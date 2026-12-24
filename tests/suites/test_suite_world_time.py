@@ -812,7 +812,7 @@ def test_w12_eval_program() -> None:
                                                start=AFTERNOON, show=lambda _line: None, day=True))
         system = llm.tool_rounds[0][0]["content"] if llm.tool_rounds else ""
         check("w12_day_reaches_the_visit", "you read tech news" in system
-              and "you read about an anime that is on air" in system
+              and "you read about anime" in system
               and "Your mood now: good mood, relaxed." in system, system[-1500:])
         check("w12_no_web_text_in_the_visit", "Nova 780" not in system and "episode 6" not in system, system[-1500:])
         counts = module.summary(visits)

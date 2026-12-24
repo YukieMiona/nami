@@ -35,9 +35,9 @@ OWN_DID_HEAD = "What you did lately outside your world of blocks (your own recor
 OWN_KIND_WORDS = {
     "cs_news": "read Counter-Strike news",
     "tech_news": "read tech news",
-    "patch_notes": "read the patch notes of a game",
-    "anime": "read about an anime that is on air",
-    "music": "looked at new music",
+    "patch_notes": "read about a game",
+    "anime": "read about anime",
+    "music": "read about music",
     "rest": "took a rest",
 }
 OWN_KIND_OTHER = "did something in your own time"

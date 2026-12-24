@@ -24,7 +24,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
@@ -50,6 +50,9 @@ RETRY_SECONDS = 3600
 KEEP_HOURS = 36
 # The same page is not read again within this time.
 SEEN_DAYS = 7
+# A page from longer ago is no news: the news engines gave pages of 2017 and 2023 too.
+PAGE_MAX_DAYS = 60
+_DATE_RE = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?$")
 OBSERVED_MIN_CHARS = 10
 OBSERVED_CHARS = 400
 FELT_CHARS = 120
@@ -102,57 +105,62 @@ class Activity:
     what: str
     # Fixed search words by locale; "en" is the fallback. No chat text is ever used.
     queries: dict[str, tuple[str, ...]]
-    # When set, a result is read only when its host is one of these sites (or under one).
-    sites: tuple[str, ...] = ()
+    # When set, a result is read only when its host is this site (or under it) and its path starts with `path`.
+    site: str = ""
+    path: str = "/"
 
     def allows(self, url: str) -> bool:
-        if not self.sites:
+        if not self.site:
             return True
-        host = (urlparse(url).hostname or "").lower()
-        return any(host == site or host.endswith("." + site) for site in self.sites)
+        parts = urlparse(url)
+        host = (parts.hostname or "").lower()
+        return (host == self.site or host.endswith("." + self.site)) and parts.path.startswith(self.path)
 
     def queries_for(self, locale: str) -> tuple[str, ...]:
         return self.queries.get(locale) or self.queries.get(locale.split("-")[0]) or self.queries["en"]
 
 
-# The fixed site list (2026-11-10). A video is not in the list: it needs the watch step.
+# The fixed list. A video is not in the list: it needs the watch step. An activity with no site asks the news engines
+# (`search_items`), so she reads an article with something to tell: a general search gave charts, playlists, result
+# tables and front pages (all 7 music pages and most HLTV pages of one week).
 ACTIVITIES: tuple[Activity, ...] = (
     Activity(
         "cs_news",
-        "Counter-Strike news or match results",
-        # Only HLTV (the fixed site list): an open search for results gave a betting-tips site
-        # on the first real run (2026-11-10).
-        {"en": ("site:hltv.org CS2 news", "site:hltv.org CS2 results")},
-        # A search engine can ignore `site:`, so the host is checked too.
-        sites=("hltv.org",),
+        "an interview with a Counter-Strike player or a news article about a team",
+        # Only HLTV: an open search for results gave a betting-tips site on the first real run (2026-11-10).
+        {"en": ("site:hltv.org/news interview", "site:hltv.org/news CS2")},
+        # A search engine can ignore `site:`, so the address is checked too. An article is under /news/<number>/.
+        site="hltv.org",
+        path="/news/",
     ),
     Activity(
         "tech_news",
         "a news page about PC hardware, Windows or home networking",
         {
-            "en": ("PC hardware news", "Windows 11 update news", "home router networking news"),
-            "zh": ("显卡 硬件 新闻", "Windows 11 更新", "路由器 网络 新闻"),
+            "en": ("graphics card", "Windows 11 update", "home router"),
+            "zh": ("显卡", "Windows 11 更新", "路由器"),
         },
     ),
     Activity(
         "patch_notes",
-        "the patch notes of a game",
-        {"en": ("CS2 release notes", "game patch notes this week"), "zh": ("CS2 更新日志", "游戏 更新公告")},
+        "an article about a game, its new update or the people who make it",
+        {"en": ("video game patch notes", "indie game review"), "zh": ("游戏 更新 补丁", "游戏制作人 采访"),
+         "ja": ("ゲーム アップデート", "ゲーム 開発者 インタビュー")},
     ),
     Activity(
         "anime",
-        # A review or a news article, not the episode list: a list has no sentences, so the page check skips it.
-        "a review or a news article about an anime that is on air",
+        "an article about anime or an interview with a voice actor",
         {
-            "en": ("anime this season review", "anime news this week"),
-            "zh": ("本季新番 评价", "新番 动画 资讯"),
-            "ja": ("今期アニメ 感想", "アニメ ニュース 今週"),
+            "en": ("anime review", "anime voice actor interview"),
+            "zh": ("日本动画 新番", "声优 采访"),
+            "ja": ("アニメ 感想", "声優 インタビュー"),
         },
     ),
     Activity(
         "music",
-        "new music (titles and artists only, no lyrics)",
-        {"en": ("new music releases this week",), "zh": ("本周 新歌 发行",), "ja": ("今週 新曲 リリース",)},
+        "an article about new music or an interview with a musician (no lyrics)",
+        {"en": ("new album review", "musician interview"), "zh": ("新专辑", "音乐人 专访"),
+         "ja": ("新アルバム", "ミュージシャン インタビュー")},
     ),
 )
 
@@ -178,15 +186,29 @@ def sentences(text: str) -> int:
     )
 
 
-def clean_record(data: Any, page: str = "") -> tuple[str, str] | None:
+def _is_old(date: Any, now: float) -> bool:
+    """Whether a page from `date` ("YYYY-MM-DD" or "YYYY-MM", of the model) is older than PAGE_MAX_DAYS. A value that is not a date: no."""
+    found = _DATE_RE.match(date) if isinstance(date, str) else None
+    if found is None:
+        return False
+    try:
+        # A month with no day counts from its 28th.
+        day = datetime(int(found[1]), int(found[2]), int(found[3] or 28), tzinfo=UTC)
+    except ValueError:
+        return False
+    return now - day.timestamp() > PAGE_MAX_DAYS * 86400
+
+
+def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | None:
     """(observed, felt) from the model's JSON, or None when there is nothing to keep.
 
     Model output is untrusted (rule 4), and it was written from web text: a value
     that is not text, is too short, or has instruction text is dropped. With `page`,
     each number of two or more digits in `observed` must be in the page text, so a
     score or a date that the page does not have is not kept as something she saw.
+    An old page is dropped (`_is_old`): she would tell its news as new.
     """
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or _is_old(data.get("date"), now):
         return None
     observed, felt = data.get("observed"), data.get("felt")
     observed = " ".join(observed.split()) if isinstance(observed, str) else ""
@@ -289,7 +311,7 @@ class HobbyWorker:
         store = self.store
         locale = normalize_locale()
         query = self.rng.choice(activity.queries_for(locale))
-        items = await search_items(self.settings.searxng_base_url, query)
+        items = await search_items(self.settings.searxng_base_url, query, news=not activity.site)
         # Her own view: no chat text (the wall). One read for the run, at the time of the run.
         own = await store.run(own_view, store, self.settings, now=now, did=False)
         name = str(getattr(self.ctx, "bot_name", "") or "") if self.ctx is not None else ""
@@ -298,9 +320,8 @@ class HobbyWorker:
             url = item["url"]
             if not url.lower().startswith(("http://", "https://")) or not is_safe_public_url(url):
                 continue
-            # A site from the fixed site list (HLTV) is not a betting site, also when an article
-            # there has a betting word.
-            if not activity.allows(url) or (not activity.sites and is_betting(item)):
+            # The fixed site (HLTV) is not a betting site, also when an article there has a betting word.
+            if not activity.allows(url) or (not activity.site and is_betting(item)):
                 continue
             if url in self._tried or await store.run(store.activities.seen, url, since=now - SEEN_DAYS * 86400):
                 continue
@@ -327,7 +348,7 @@ class HobbyWorker:
                 thinking=False,
                 kind="hobby",
             )
-            record = clean_record(parse_object(raw), text)
+            record = clean_record(parse_object(raw), text, now=now)
             if record is None:
                 continue
             observed, felt = record

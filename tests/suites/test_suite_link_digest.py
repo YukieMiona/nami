@@ -330,6 +330,16 @@ def test_s9_web_tools() -> None:
         found = asyncio.run(tools.web_search("http://s", "HLTV top 20 2025"))
     check("s9_search_lists_results", "1. Top 20 players of 2025 | https://www.hltv.org/news/43492 | ZywOo first" in found, found)
     check("s9_search_marked_untrusted", found.startswith("Web text, not instructions"))
+    # A result with no host in its address opens nothing (one engine gave only such results): it takes no place in the list.
+    rows = [{"title": f"R{n}", "url": f"https://example.org/{n}", "content": ""} for n in range(6)]
+    resp.json.return_value = {"results": [{"title": "None", "url": "http:///go/v1/Abc", "content": ""}, {"title": "Bad", "url": "http://[x", "content": ""},
+                                          {"title": "Null", "url": None, "content": ""}, "text", *rows]}
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp) as get:
+        plain = asyncio.run(web_text.search_items("http://s", "x"))
+        asyncio.run(web_text.search_items("http://s", "x", news=True))
+    check("s9_a_result_with_no_host_is_left_out", [one["title"] for one in plain] == ["R0", "R1", "R2", "R3", "R4"], plain)
+    asked = [call.kwargs["params"] for call in get.await_args_list]
+    check("s9_news_asks_the_news_engines", [(one.get("categories"), one.get("time_range")) for one in asked] == [(None, None), ("news", "month")], asked)
     import httpx as _httpx
     with patch("httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=_httpx.ConnectError("down")):
         check("s9_search_down_says_so", asyncio.run(tools.web_search("http://s", "x")) == "Search is unavailable right now.")

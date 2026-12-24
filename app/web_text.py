@@ -12,6 +12,7 @@ import html
 import logging
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -31,14 +32,26 @@ def one_line(text: Any, limit: int) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()[:limit]
 
 
-async def search_items(base_url: str, query: str) -> list[dict[str, str]] | None:
+def _has_host(url: Any) -> bool:
+    """False for an address that nobody can open: an engine of SearXNG gave `http:///go/v1/...` for each result."""
+    try:
+        return bool(urlsplit(str(url or "")).hostname)
+    except ValueError:
+        return False
+
+
+async def search_items(base_url: str, query: str, *, news: bool = False) -> list[dict[str, str]] | None:
     """The top SEARCH_RESULTS results from SearXNG (title, url, content), or None when it is unavailable.
 
-    The values are untrusted web text, cut to one line each.
+    `news`: only the news engines and the last month, so a result is an article and not the front page of a site.
+    The values are untrusted web text, cut to one line each. A result with no host in its address is left out.
     """
+    params: dict[str, Any] = {"q": query, "format": "json", "safesearch": 1}
+    if news:
+        params |= {"categories": "news", "time_range": "month"}
     try:
         async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT, trust_env=False) as client:
-            resp = await client.get(f"{base_url}/search", params={"q": query, "format": "json", "safesearch": 1})
+            resp = await client.get(f"{base_url}/search", params=params)
             resp.raise_for_status()
             data = resp.json()
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
@@ -53,8 +66,7 @@ async def search_items(base_url: str, query: str) -> list[dict[str, str]] | None
             "url": one_line(item.get("url"), 400),
             "content": one_line(item.get("content"), 200),
         }
-        for item in results[:SEARCH_RESULTS]
-        if isinstance(item, dict)
+        for item in [item for item in results if isinstance(item, dict) and _has_host(item.get("url"))][:SEARCH_RESULTS]
     ]
 
 
