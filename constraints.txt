@@ -22,7 +22,7 @@ docstring_parser==0.18.0
 edge-tts==7.3.1
 frozenlist==1.8.0
 h11==0.16.0
-holidays==0.108
+holidays==0.111
 httpcore==1.0.9
 httpcore2==2.16.2
 httpx==0.28.1
