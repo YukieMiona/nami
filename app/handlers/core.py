@@ -219,6 +219,8 @@ _CATCHUP_COMMANDS = frozenset({"forgetme", "rememberme", "forget_id"})
 # A line older than this is backlog also while the process runs: after a network outage Telegram delivers all that
 # it held. An answer after 10 minutes still fits the chat, and most outages are some lost polls of 75 seconds each.
 BACKLOG_AGE_SECONDS = 600.0
+# In this time after the start, late lines are the usual backlog of the restart, and no WARN line tells them.
+START_BACKLOG_SECONDS = 60.0
 
 
 # She chose silence: same wait as when a member tells her to be quiet.
@@ -2046,10 +2048,15 @@ async def _handle_direct_turn(
     await _flush_and_assess(ctx, bot, chat_id)
 
 
+def is_before(message: Any, moment: float) -> bool:
+    """Telegram got `message` before `moment`."""
+    date = getattr(message, "date", None)
+    return date is not None and date.timestamp() < moment
+
+
 def is_catchup_message(message: Any, started_at: float) -> bool:
     """True for backlog: Telegram got the message before this process started, or `BACKLOG_AGE_SECONDS` ago."""
-    date = getattr(message, "date", None)
-    return date is not None and date.timestamp() < max(started_at, time.time() - BACKLOG_AGE_SECONDS)
+    return is_before(message, max(started_at, time.time() - BACKLOG_AGE_SECONDS))
 
 
 class CommandCatchupMiddleware(BaseMiddleware):
@@ -2483,8 +2490,10 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     user_id = getattr(user, "id", 0) if user else int(getattr(sender_chat, "id", 0) or 0)
     username = getattr(user, "username", "") or (getattr(sender_chat, "username", "") or "")
     read = await _read_line(
-        ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_catchup=is_catchup,
-        message_id=message_id,
+        ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, message_id=message_id,
+        # Telegram can deliver a line from before the start again. A line that only an outage held is new:
+        # she does not answer it, but the words of a voice message go into the history and her memory.
+        is_catchup=is_before(message, ctx.started_at),
     )
     if read is None:
         return
@@ -2542,7 +2551,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         now = time.time()
         sent_at = message.date.timestamp()
         log_event(log, "Recorded catch-up message id=%s age=%ds without reply", getattr(message, "message_id", 0), now - sent_at)
-        if sent_at >= ctx.started_at and not 0 <= now - ctx.late_warned_at < 3600:
+        if now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
             # With a clock that is ahead, each message is late and she answers nobody: the owner must see the reason.
             ctx.late_warned_at = now
             log.warning("Messages come late and get no reply age_seconds=%d reason=network_outage_or_host_clock_ahead", now - sent_at)

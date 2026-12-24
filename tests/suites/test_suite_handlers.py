@@ -2544,6 +2544,7 @@ def _s16_outage_backlog() -> None:
     import io
     import logging
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
 
     from app.handlers import core
 
@@ -2582,6 +2583,26 @@ def _s16_outage_backlog() -> None:
         logging.getLogger("app.handlers.core").removeHandler(watch)
     check("s16_outage_line_of_11_minutes_gets_no_reply", bot.send_message.await_count == 0 and not state.pending)
     check("s16_outage_is_one_warn_line", warned.getvalue().count("Messages come late") == 1, warned.getvalue())
+
+    # A voice message that the outage held: no answer, and its words are in the history. One from before the start is not read again.
+    for mid, age, want in ((1121, 660, "午饭好吃"), (1122, 7 * 3600, "")):
+        said = MockMsg(mid, None, date_ts=now - age)
+        said.voice = SimpleNamespace(duration=5, file_size=1000, file_id="v", file_unique_id="u")
+        with patch.object(core, "_transcribe_voice_attachment", AsyncMock(return_value="午饭好吃")) as heard:
+            asyncio.run(core._handle(ctx, bot, said))
+        kept = [m["text"] for m in store.messages.recent(chat_id, 20) if m["message_id"] == mid]
+        check(f"s16_outage_voice_message_{mid}", heard.await_count == bool(want) and len(kept) == 1 and want in kept[0]
+              and bot.send_message.await_count == 0 and not state.pending, (heard.await_count, kept))
+
+    # The clock of the host is one hour ahead: the lines of now look older than the start. One WARN line tells it, not in the first minute.
+    for after, want in ((5, 0), (120, 1)):
+        ctx.started_at, ctx.late_warned_at = time.time() - after, 0.0
+        with patch.object(core.log, "warning") as warning:
+            for mid in (1131 + after, 1132 + after):
+                asyncio.run(core._handle(ctx, bot, MockMsg(mid, "@NamiBot 在吗", date_ts=time.time() - 3600)))
+        late = [call for call in warning.call_args_list if "Messages come late" in call.args[0]]
+        check(f"s16_clock_ahead_{after}_seconds_after_the_start", len(late) == want, warning.call_args_list)
+    ctx.started_at = now - 6 * 3600
 
     # An outage of some minutes: the answer still fits.
     asyncio.run(core._handle(ctx, bot, MockMsg(1104, "@NamiBot 在吗", date_ts=time.time() - 500)))
