@@ -8598,6 +8598,13 @@ def test_s47f_deploy_when_a_step_before_the_start_fails() -> None:
           (code, err[-300:], calls[-300:]))
     code, _took, err, calls = _s47_deploy("healthy", "healthy", backup="print('Backup complete')")
     check("s47f_a_good_backup_lets_the_deploy_go_on", code == 0 and _S47_UP in calls, (code, err[-300:], calls[-300:]))
+    # The cron job makes a backup at the same time: the program made no copy and exits with 3. The third call here makes one.
+    third = "import pathlib, sys; n = pathlib.Path('n'); n.write_text(n.read_text() + 'x' if n.exists() else 'x'); "
+    code, _took, err, calls = _s47_deploy("healthy", "healthy", backup=third + "print('No copy'); sys.exit(0 if len(n.read_text()) == 3 else 3)")
+    check("s47f_the_deploy_waits_for_its_own_backup", code == 0 and _S47_UP in calls, (code, err[-300:], calls[-300:]))
+    code, _took, err, calls = _s47_deploy("healthy", "healthy", backup="print('Backup complete'); raise SystemExit(3)")
+    check("s47f_no_backup_of_its_own_ends_the_deploy", code == 1 and "compose up" not in calls and "compose stop" not in calls,
+          (code, err[-300:], calls[-300:]))
 
 
 def test_s47b_telegram_requests_use_the_proxy_of_the_environment() -> None:

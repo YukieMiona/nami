@@ -1475,6 +1475,12 @@ def s9_trash_folder_is_emptied() -> None:
                 rc_ok == 0 and not third.exists() and len(list(dest.glob("bot-*.db"))) == 1,
                 (rc_ok, sorted(p.name for p in dest.iterdir())),
             )
+            # Another backup holds the lock: this run makes no copy, and its exit code tells so. The deploy needs a copy.
+            held = backup_db.acquire_lock(lock)
+            rc_busy = backup_db.run(ok_args) if held else 3  # False: a system with no such lock
+            if held:
+                backup_db.release_lock(held)
+            check("s9_a_run_with_no_copy_is_no_success", rc_busy == 3 and len(list(dest.glob("bot-*.db"))) == 1, rc_busy)
             # A purge that cannot run never stops the backup, and the owners are told why.
             fourth = in_trash("d.db.retired-" + "0" * 32, 30)
             problems = {
