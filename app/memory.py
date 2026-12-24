@@ -313,9 +313,10 @@ class MemoryWorker:
         self._embedding_func = embedding_func
         # Seconds that an HTTP 429 of the last backfill step asked for.
         self.backfill_retry_after: float | None = None
-        # The backfill (`_learn_from`): the tries of each row with no vector, and the rows of one request.
+        # The backfill (`_learn_from`): the tries of each row with no vector, and the most rows of one request for each
+        # queue: the one of a chat (its ID), and the steady one of all chats (None).
         self._vector_tries: dict[int, int] = {}
-        self._embed_rows = EMBED_BATCH_SIZE
+        self._embed_rows: dict[int | None, int] = {}
         self._embedding_session = embedding_session
         self._embedding_timeout = max(0.1, float(embedding_timeout))
         self._embedding_dims = max(0, int(embedding_dims))
@@ -612,6 +613,7 @@ class MemoryWorker:
         try:
             rows = self._vector_queue(chat_id, _EMBED_BACKFILL_BATCH)
             batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
+            await self._learn_from(chat_id, rows, batch)
             vectors = {row["id"]: vec for row, vec in zip(rows, batch.vectors, strict=True) if vec is not None}
             return self._store.memories.backfill_embeddings(chat_id, vectors, model=self._embedding_model)
         except (*_STORE_ERRORS, *_EMBEDDING_ERRORS) as exc:
@@ -629,28 +631,29 @@ class MemoryWorker:
     def _vector_queue(self, chat_id: int | None, limit: int) -> list[dict]:
         """The oldest memories with no vector, without the rows that get none (`_learn_from`). Blocking."""
         skip = [row_id for row_id, tries in self._vector_tries.items() if tries >= VECTOR_TRIES]
+        limit = min(limit, self._embed_rows.get(chat_id, limit))
         return self._store.memories.unembedded(chat_id, self._embedding_model, limit, skip)
 
-    async def _learn_from(self, rows: list[dict], batch: EmbeddingBatch) -> None:
-        """After a request of the steady backfill: find the rows that never get a vector, so that they do not stop the queue.
+    async def _learn_from(self, chat_id: int | None, rows: list[dict], batch: EmbeddingBatch) -> None:
+        """After a request for the queue of `chat_id`: find the rows that never get a vector, so that they do not stop the queue.
 
         An answer with no vector at all (`EmbeddingBatch.answered`) does not tell which text is the reason: the next request
         has half of the rows, down to one row. Then a request with one plain word tells if that row is the reason, or if the
         endpoint has no vector for any text (a wrong model name): in that case all rows stay in the queue."""
         without = [int(row["id"]) for row, vec in zip(rows, batch.vectors, strict=True) if vec is None]
         if len(without) < len(rows):
-            self._embed_rows = min(EMBED_BATCH_SIZE, self._embed_rows * 2)
+            self._embed_rows[chat_id] = min(EMBED_BATCH_SIZE, self._embed_rows.get(chat_id, EMBED_BATCH_SIZE) * 2)
             # With `embedding_func`, the rows after the first failure were not asked.
             for row_id in without if self._embedding_func is None else ():
-                self._leave_out(row_id, self._vector_tries.get(row_id, 0) + 1)
+                self._count_try(row_id)
         elif batch.answered and len(rows) > 1:
-            self._embed_rows = len(rows) // 2
+            self._embed_rows[chat_id] = len(rows) // 2
         elif batch.answered and rows and (await self._embed_many(["hello"], timeout=self._backfill_timeout())).vectors[0] is not None:
-            self._leave_out(without[0], VECTOR_TRIES)
+            self._count_try(without[0])
 
-    def _leave_out(self, row_id: int, tries: int) -> None:
-        self._vector_tries[row_id] = tries
-        if tries == VECTOR_TRIES:
+    def _count_try(self, row_id: int) -> None:
+        self._vector_tries[row_id] = self._vector_tries.get(row_id, 0) + 1
+        if self._vector_tries[row_id] == VECTOR_TRIES:
             log.warning("Memory left out of the vector index until the next start id=%d; keyword search finds it", row_id)
 
     async def _embed_many(self, texts: list[str], *, timeout: float) -> EmbeddingBatch:
@@ -696,10 +699,10 @@ class MemoryWorker:
         if self._embedding_func is None and not self._embedding_base_url:
             return 0
         try:
-            rows = await asyncio.to_thread(self._vector_queue, None, min(limit, self._embed_rows))
+            rows = await asyncio.to_thread(self._vector_queue, None, limit)
             batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
             self.backfill_retry_after = batch.retry_after
-            await self._learn_from(rows, batch)
+            await self._learn_from(None, rows, batch)
             by_chat: dict[int, dict[int, object]] = {}
             for row, vec in zip(rows, batch.vectors, strict=True):
                 if vec is not None:

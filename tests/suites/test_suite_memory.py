@@ -3672,27 +3672,28 @@ def test_b34_a_refused_memory_does_not_stop_the_vector_queue() -> None:
                 return Answer(mode["status"], {})
             return Answer(200, {"data": [{"index": i, "embedding": None if "hollow" in text else [1.0, 0.5]} for i, text in enumerate(json["input"])]})
 
-    def run(texts: list[str], steps: int) -> tuple[MemoryWorker, list[str]]:
-        """The contents with no vector after `steps` steps."""
+    def run(texts: list[str], steps: int, chat: int = 0) -> tuple[MemoryWorker, list[str]]:
+        """The contents with no vector after `steps` steps: of the steady backfill, or with `chat` of the backfill of that chat only."""
         store = Store(":memory:")
         try:
             for n, text in enumerate(texts):
-                store.memories.add(-73900 - n, text)
+                store.memories.add(chat or -73900 - n, text)
             worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0, embedding_base_url="http://embed.invalid/v1",
                                   embedding_model="m", embedding_dims=2, embedding_session=Session())
             asked.clear()
             for _ in range(steps):
-                asyncio.run(worker.backfill_step())
+                asyncio.run(worker._backfill_embeddings(chat) if chat else worker.backfill_step())
             return worker, [r["content"] for r in store.memories.unembedded(None, model="m", limit=100)]
         finally:
             store.close()
 
-    good = [f"Member{k} collects item number {k * 13 + 5}" for k in range(40)]
-    _, left = run(["a poison text", *good], 14)
+    things = ("stamps", "kites", "maps", "clocks", "shells", "coins", "drums", "quilts")
+    good = [f"Member{k} collects {things[k % 8]} from year {k * 13 + 5}" for k in range(40)]
+    _, left = run(["a poison text", *good], 16)
     check("b34_only_the_refused_row_is_left", left == ["a poison text"], (left, asked))
     check("b34_the_requests_get_big_again", max(asked[6:]) == 16, asked)
     poison = [f"a poison text {k}" for k in range(5)]
-    _, left = run([*poison, *good], 24)
+    _, left = run([*poison, *good], 40)
     check("b34_five_refused_rows_in_a_row", left == poison, (left, asked))
     # An answer with no vector for a text: some of the rows, all rows of a request, and next to a refused row.
     hollow = [f"a hollow text {k}" for k in range(16)]
@@ -3701,6 +3702,16 @@ def test_b34_a_refused_memory_does_not_stop_the_vector_queue() -> None:
         _, left = run([*bad, *good[1:]], steps)
         want = [text for text in bad if text not in good]
         check(f"b34_rows_with_no_vector_{name}", left == want, (left, asked))
+    # With the default settings only the backfill of a chat runs, after each extraction.
+    for name, bad in (("refused", [poison[0]]), ("with_no_vector", [hollow[0]]), ("with_both", [hollow[0], poison[0]])):
+        _, left = run([*bad, *good], 40, chat=-74990)
+        check(f"b34_the_queue_of_one_chat_{name}", left == bad, (left, asked))
+    # One empty answer is no reason: the row gets its vector at the next step.
+    glitch = iter([True])
+    mode["refuse"] = lambda text: text.startswith("Member0") and next(glitch, False)
+    worker, left = run([good[0]], 3)
+    check("b34_one_refusal_leaves_out_no_row", not left and list(worker._vector_tries.values()) == [1], (left, worker._vector_tries))
+    mode["refuse"] = lambda text: "poison" in text
     # The backfill of one chat after an extraction does not change the requests of the steady one.
     store = Store(":memory:")
     try:
