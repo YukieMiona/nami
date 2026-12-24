@@ -933,7 +933,8 @@ def test_s12_thoughts() -> None:
             return True
 
         with patch("app.notes.same_note_topic", jev_yes):
-            asyncio.run(worker._close_notes([told], how="tag"))
+            asyncio.run(worker._notes_said([told], how="tag"))
+            asyncio.run(worker._close_same_topic([told]))
         check("s924_proactive_close_takes_the_topic", store.thoughts.open(chat, now=now, limit=20) == [],
               store.thoughts.open(chat, now=now, limit=20))
 
@@ -4108,6 +4109,167 @@ def test_s915_the_owner_private_chat_opens_with_a_group_note() -> None:
         store.close()
 
 
+def _s915_owner_and_group(store, now: float, **changes):
+    """A worker whose owner (111) wrote 20 minutes before `now`, so her first message is due there."""
+    worker = _private_rules_worker(
+        store, proactive_idle_seconds=600, proactive_self_cooldown=1800, proactive_stale_seconds=86400,
+        proactive_daily_cap=5, proactive_owner_dm_daily_cap=5, proactive_think_cap=20,
+    )
+    if changes:
+        worker.settings = dataclasses.replace(worker.settings, **changes)
+    store.messages._add(111, 111, "Mio", "a synthetic private line s915g", ts=int(now - 1200))
+    return worker
+
+
+def test_s915_a_group_note_keeps_the_gates_of_its_group() -> None:
+    """A note of a group reaches the owner's private chat only when the group allows her first
+    messages: in PROACTIVE_CHAT_IDS and not paused, also when the pause comes during the model call.
+    Synthetic IDs and texts only."""
+    print("\n--- Section 915: a note of a group keeps the gates of its group ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from app.chat_settings import set_paused
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    owner, group, other = 111, -100123, -100456
+    store = Store(":memory:")
+    try:
+        now = time.time()
+        worker = _s915_owner_and_group(store, now, allowed_chat_ids=frozenset({group, other}))
+        note = store.thoughts._add(group, "a synthetic group note s915g", motivation=3, now=now)
+        store.thoughts._add(other, "a synthetic note of another group s915g", motivation=4, now=now)
+        got = [t["id"] for t in worker._ready_thoughts(owner, now)]
+        check("s915_a_group_outside_the_list_gives_no_note", got == [note], f"{got} note={note}")
+        set_paused(store, group, True)
+        got = [t["id"] for t in worker._ready_thoughts(owner, now)]
+        check("s915_a_paused_group_gives_no_note", got == [], str(got))
+        set_paused(store, group, False)
+
+        async def pause_then_answer(*_args, **_kwargs) -> str:
+            set_paused(store, group, True)
+            return f"a synthetic first message s915g [[thought:{note}]]"
+
+        worker._speak = AsyncMock(return_value=SpeakOutcome.SENT)
+        worker.llm.complete = AsyncMock(side_effect=pause_then_answer)
+        sent = asyncio.run(worker._tick_chat(owner, now))
+        check("s915_a_pause_during_the_model_call_stops_the_note",
+              sent is False and worker.llm.complete.await_count == 1 and worker._speak.await_count == 0,
+              f"sent={sent} model={worker.llm.complete.await_count} send={worker._speak.await_count}")
+    finally:
+        store.close()
+
+
+def test_s915_a_waiting_group_note_takes_no_place() -> None:
+    """Two group notes that wait on their members do not hide a third one that can be told."""
+    print("\n--- Section 915: a waiting note of a group takes no place ---")
+    import time
+
+    from app.db import Store
+
+    owner, group = 111, -100123
+    store = Store(":memory:")
+    try:
+        now = time.time()
+        worker = _s915_owner_and_group(store, now)
+        for member, text in ((444, "ask about the exam result s915g"), (445, "ask about the new job s915g")):
+            store.thoughts._add(group, text, motivation=4, source_user_id=member, now=now)
+            store.messages._add(group, member, "Kei", "totally different weekend hiking trip plans", ts=int(now - 60))
+        third = store.thoughts._add(group, "a third synthetic note s915g", motivation=1, now=now)
+        got = [t["id"] for t in worker._ready_thoughts(owner, now)]
+        check("s915_waiting_notes_do_not_hide_a_third", got == [third], f"{got} third={third}")
+    finally:
+        store.close()
+
+
+def test_s915_a_note_of_a_group_is_not_told_in_both_chats() -> None:
+    """A turn that runs in the group can be telling the note: her private message is not sent, and
+    does not wait for that turn. A turn of the group that starts during the private send waits, and
+    then sees the note as said."""
+    print("\n--- Section 915: a note of a group is not told in both chats ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, patch
+
+    from app import notes
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    owner, group = 111, -100123
+    store = Store(":memory:")
+    try:
+        now = time.time()
+        worker = _s915_owner_and_group(store, now)
+        note = store.thoughts._add(group, "a synthetic group note s915g", motivation=3, now=now)
+        worker.llm.complete = AsyncMock(return_value=f"a synthetic first message s915g [[thought:{note}]]")
+        worker._speak = AsyncMock(return_value=SpeakOutcome.SENT)
+
+        async def during_a_group_turn() -> tuple[bool, bool]:
+            async with worker.ctx.state(group).busy:
+                task = asyncio.create_task(worker._tick_chat(owner, now))
+                done, _ = await asyncio.wait({task}, timeout=5)
+            return bool(done), await task
+
+        no_wait, sent = asyncio.run(during_a_group_turn())
+        left = {t["id"]: t["passes"] for t in store.thoughts.open(group, now=now)}
+        check("s915_a_busy_group_stops_the_note_with_no_wait",
+              no_wait and sent is False and worker._speak.await_count == 0 and left == {note: 0},
+              f"no_wait={no_wait} sent={sent} send={worker._speak.await_count} {left}")
+
+        # A message that tells only a note of the private chat does not need the lock of the group.
+        own = store.thoughts._add(owner, "a synthetic private note s915h", motivation=5, now=now)
+        worker.llm.complete.return_value = f"a synthetic second message s915h [[thought:{own}]]"
+        worker.ctx.state(owner).proactive_wait_until = 0.0
+        _, sent = asyncio.run(during_a_group_turn())
+        check("s915_a_busy_group_does_not_stop_a_private_note",
+              sent is True and [t["id"] for t in store.thoughts.open(owner, now=now)] == [] and [t["id"] for t in store.thoughts.open(group, now=now)] == [note],
+              f"sent={sent} {store.thoughts.open(owner, now=now)}")
+        worker.llm.complete.return_value = f"a synthetic first message s915g [[thought:{note}]]"
+        store.counters.set(owner, worker._outcome_counter("sent", now), 0)
+
+        seen: list[list[int]] = []
+        turns: list[asyncio.Task] = []
+
+        async def group_turn() -> None:
+            async with worker.ctx.state(group).busy:
+                seen.append([t["id"] for t in store.thoughts.open(group, now=now)])
+
+        async def send(*_args, **_kwargs) -> SpeakOutcome:
+            turns.append(asyncio.create_task(group_turn()))
+            await asyncio.sleep(0.05)
+            return SpeakOutcome.SENT
+
+        async def send_with_a_group_turn() -> bool:
+            sent = await worker._tick_chat(owner, now)
+            await asyncio.gather(*turns)
+            return sent
+
+        said = notes.said
+
+        def slow_said(*args, **kwargs):
+            time.sleep(0.2)  # a slow store: the turn of the group must not read before the close
+            return said(*args, **kwargs)
+
+        worker._speak = send
+        worker.ctx.state(owner).proactive_wait_until = 0.0
+        during_jev: list[tuple[bool, bool, int]] = []
+
+        async def topic(_store, _settings, note_id, **_kwargs) -> list[int]:
+            state = worker.ctx.state
+            during_jev.append((state(owner).busy.locked(), state(group).busy.locked(), store.counters.get(owner, worker._outcome_counter("sent", now))))
+            return []
+
+        with patch.object(notes, "said", slow_said), patch.object(notes, "close_same_topic", topic):
+            sent = asyncio.run(send_with_a_group_turn())
+        check("s915_a_group_turn_after_the_send_sees_the_note_said", sent is True and seen == [[]],
+              f"sent={sent} seen={seen}")
+        check("s915_jev_is_asked_after_the_locks_and_the_count", during_jev == [(False, False, 1)], str(during_jev))
+    finally:
+        store.close()
+
+
 def test_s681_each_gate_stop_writes_one_line() -> None:
     """Each stop of `should_speak`, `_tick_chat` and the send pause of `tick` writes one DEBUG line
     `Gate stopped` with a stable gate name and the numbers that decided it, so the lines of some days give
@@ -4534,8 +4696,7 @@ def test_n62_the_day_cap_holds_on_the_day_of_the_send() -> None:
             {"id": 1, "text": "a synthetic note n62", "motivation": 3, "passes": 0}]
         worker._compose = AsyncMock(return_value="a synthetic first message n62")
         worker._speak = AsyncMock(return_value=SpeakOutcome.SENT)
-        worker._mark_said = AsyncMock(return_value=None)
-        worker._open_notes = lambda chat_id, now, limit=3, group_max=3: [
+        worker._open_notes = lambda chat_id, now, limit=3: [
             {"id": 1, "text": "a synthetic note n62", "motivation": 3, "passes": 0}]
         with patch.object(_proactive_mod.time, "time", lambda: midnight + 20):
             sent = asyncio.run(worker._tick_chat(group, midnight - 10))
@@ -4657,6 +4818,9 @@ def main() -> int:
     test_a_page_told_in_a_group_is_not_told_to_the_owner_again()
     test_s681_each_gate_stop_writes_one_line()
     test_s915_the_owner_private_chat_opens_with_a_group_note()
+    test_s915_a_group_note_keeps_the_gates_of_its_group()
+    test_s915_a_waiting_group_note_takes_no_place()
+    test_s915_a_note_of_a_group_is_not_told_in_both_chats()
     test_s921_her_first_message_links_the_page()
     test_s924_the_first_message_states_the_real_gap_and_count()
     test_s930_gate_stopped_once_per_change()

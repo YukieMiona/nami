@@ -16,6 +16,7 @@ import random
 import sqlite3
 import time
 import uuid
+from collections.abc import Awaitable
 from datetime import datetime
 from typing import Any
 
@@ -881,7 +882,7 @@ class ProactiveWorker(OwnMessages):
         raw = self._without_persona_note(chat_id, raw)
         # The chat can have new lines from the time of the model call.
         # Check again under the lock, with fresh facts.
-        async with state.busy:
+        async with state.busy, contextlib.AsyncExitStack() as home_locks:
             later = time.time()
             snapshot = await self._snapshot(chat_id, later)
             # After the last await before the send: a member line stored during the snapshot is seen here.
@@ -901,13 +902,19 @@ class ProactiveWorker(OwnMessages):
                 chat_id=chat_id, now=later, busy=False, check="recheck", **fresh
             ):
                 return False
-            # A /forgetme or reset during the model call must stop a line built on that note.
-            # All open notes: a new stronger note must not look like a withdrawn one.
-            still_open = {
-                int(t["id"]) for t in self._open_notes(
-                    chat_id, later, limit=self.store.thoughts.OPEN_MAX, group_max=self.store.thoughts.OPEN_MAX
-                )
-            }
+            # A message that tells a note of a group takes the lock of that group too: a turn there can be telling the
+            # note. A held lock is not waited for, so two chat locks cannot deadlock.
+            told, how = self._told_by(chat_id, raw, thoughts)
+            homes = [self.ctx.state(home).busy for home in {t["home"] for t in thoughts if "home" in t and int(t["id"]) in told}]
+            if any(lock.locked() for lock in homes):
+                self._hold(state, now)
+                self._note(chat_id, "dropped", now)
+                return _stopped(chat_id, "home_busy")
+            for lock in homes:
+                await home_locks.enter_async_context(lock)
+            # A /forgetme, a reset or a pause of the group during the model call must stop a line built on
+            # that note. All open notes: a new stronger note must not look like a withdrawn one.
+            still_open = {int(t["id"]) for t in self._open_notes(chat_id, later, limit=self.store.thoughts.OPEN_MAX)}
             named = said_thought(raw)
             if (named and named not in still_open) or not {int(t["id"]) for t in thoughts} <= still_open:
                 self._hold(state, now)
@@ -916,12 +923,17 @@ class ProactiveWorker(OwnMessages):
                     self._let_go(thoughts[0])
                 return _stopped(chat_id, "note_withdrawn")
             outcome = await self._speak(chat_id, raw, links=links, voice=voice)
-            sent_at = time.time()
+            if outcome in (SpeakOutcome.SENT, True):
+                # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
+                # sends after it counts on the new day, so that day has no extra message.
+                self._note(chat_id, "sent", time.time())
+                # Under the locks: the next turn of a group sees its note as said.
+                await self._notes_said(told, how=how)
         if outcome in (SpeakOutcome.SENT, True):
-            # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
-            # sends after it counts on the new day, so that day has no extra message.
-            self._note(chat_id, "sent", sent_at)
-            await self._mark_said(chat_id, raw, thoughts)
+            # After the locks: it asks Jev, and no chat waits for that.
+            await self._close_same_topic(told)
+            if not told:
+                self._let_go(thoughts[0])
             linked = chosen_link(raw, links)
             await self.store.run(self._mark_activities_told, chat_id, self._said_text(chat_id, raw), now, linked)
             return True
@@ -933,7 +945,8 @@ class ProactiveWorker(OwnMessages):
             await self.store.run(self._mark_activities_told, chat_id, text, now)
             told = self._notes_told(text, thoughts)
             if told:
-                await self._close_notes(told, how="topic")
+                await self._notes_said(told, how="topic")
+                await self._close_same_topic(told)
             else:
                 self._let_go(thoughts[0])
         # A failed send, an unchecked line or a deferred round was not her choice, so the note keeps its passes.
@@ -944,15 +957,17 @@ class ProactiveWorker(OwnMessages):
     def _ready_thoughts(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
         """The open notes that she can bring up now: a note that waits (`_note_waits`) is left out.
 
-        A note that waits counts no pass and stays open. A waiting note does not take the
-        place of another note, so all open notes are read.
+        A note that waits counts no pass and stays open. A waiting note does not take the place of another
+        note, so all open notes are read, and the limit of the group notes (GROUP_NOTES_MAX) comes after.
         """
-        rows = self._open_notes(chat_id, now, limit=self.store.thoughts.OPEN_MAX, group_max=GROUP_NOTES_MAX)
+        rows = self._open_notes(chat_id, now, limit=self.store.thoughts.OPEN_MAX)
         # A note of a group waits on the lines of its member in that group (`home`).
-        return [t for t in rows if not self._note_waits(int(t.get("home") or chat_id), t, now)][:limit]
+        ready = [t for t in rows if not self._note_waits(int(t.get("home") or chat_id), t, now)]
+        own = [t for t in ready if "home" not in t]
+        return (own + [t for t in ready if "home" in t][:GROUP_NOTES_MAX])[:limit]
 
-    def _open_notes(self, chat_id: int, now: float, limit: int = 3, group_max: int = GROUP_NOTES_MAX) -> list[dict]:
-        """`_thoughts` of the chat. In an owner's private chat, then at most `group_max` open notes of her groups.
+    def _open_notes(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
+        """`_thoughts` of the chat (at most `limit`). In an owner's private chat, then the open notes of her groups.
 
         Decision (2026-12-04): the private chat of an owner has little talk, so it has few notes of its
         own; the owner already gets the names and the recent text of her groups there (`dm_groups`). A group
@@ -962,21 +977,21 @@ class ProactiveWorker(OwnMessages):
         muted names (`_thoughts`). No other private chat gets a group note.
         """
         rows = self._thoughts(chat_id, now, limit=limit)
-        if not self._owner_private(chat_id) or len(rows) >= limit or group_max <= 0:
-            return rows
-        return rows + self._group_notes(now, min(limit - len(rows), group_max))
+        return rows + self._group_notes(now) if self._owner_private(chat_id) else rows
 
-    def _group_notes(self, now: float, limit: int) -> list[dict]:
-        """The open notes of her groups (`her_groups`), strongest first, each with its `home` chat and `group` title."""
+    def _group_notes(self, now: float) -> list[dict]:
+        """The open notes of her groups, strongest first, each with its `home` chat and `group` title.
+
+        Only of a group that lets her speak unprompted (`_chat_allowed`): a note keeps the gates of its group.
+        """
         found: list[dict] = []
-        for group in sorted(her_groups(self.settings)):
+        for group in sorted(filter(self._chat_allowed, her_groups(self.settings))):
             found += [{**t, "home": group} for t in self._thoughts(group, now, limit=self.store.thoughts.OPEN_MAX)]
         found.sort(key=lambda t: (-int(t.get("motivation") or 0), -int(t.get("id") or 0)))
-        kept = found[:limit]
-        titles = self.store.group_titles.known({t["home"] for t in kept})
-        for t in kept:
+        titles = self.store.group_titles.known({t["home"] for t in found})
+        for t in found:
             t["group"] = mask_muted(titles.get(t["home"], ""), self.settings.muted_names)
-        return kept
+        return found
 
     def _note_waits(self, chat_id: int, thought: dict, now: float) -> bool:
         """True when the member of the note wrote in the last NOTE_TOPIC_QUIET_SECONDS about another topic.
@@ -1031,16 +1046,13 @@ class ProactiveWorker(OwnMessages):
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Proactive thought pass not saved thought=%s: %s", thought.get("id"), exc)
 
-    async def _mark_said(self, chat_id: int, raw: str, thoughts: list[dict]) -> None:
-        """Close the thought she named. Without a valid tag, close the notes that her message tells
-        (`_notes_told`); with none of them, the strongest one counts a pass."""
+    def _told_by(self, chat_id: int, raw: str, thoughts: list[dict]) -> tuple[list[int], str]:
+        """The IDs of the notes that her message tells, and how: the note that she named (`tag`), else the notes that its
+        text tells (`topic`, `_notes_told`)."""
         named = said_thought(raw)
-        tagged = named in {int(t["id"]) for t in thoughts}
-        told = [named] if tagged else self._notes_told(self._said_text(chat_id, raw), thoughts)
-        if not told:
-            self._let_go(thoughts[0])
-            return
-        await self._close_notes(told, how="tag" if tagged else "topic")
+        if named in {int(t["id"]) for t in thoughts}:
+            return [named], "tag"
+        return self._notes_told(self._said_text(chat_id, raw), thoughts), "topic"
 
     @staticmethod
     def _notes_told(text: str, thoughts: list[dict]) -> list[int]:
@@ -1049,17 +1061,22 @@ class ProactiveWorker(OwnMessages):
             return []
         return [int(t["id"]) for t in thoughts if repeats_topic(text, str(t.get("text") or ""))]
 
-    async def _close_notes(self, note_ids: list[int], *, how: str) -> None:
-        """Close each note that she told, then the other notes of its member on its topic (Jev).
-
-        `how`: `tag` (she named it) or `topic` (her text tells it), for the debug line of `notes.said`."""
+    async def _notes_said(self, note_ids: list[int], *, how: str) -> None:
+        """Close each note that she told. `how` (`_told_by`) is for the debug line of `notes.said`."""
         for note_id in note_ids:
-            try:
-                await self.store.run(notes.said, self.store, note_id, how=how)
-                await notes.close_same_topic(self.store, self.settings, note_id)
-            except (sqlite3.Error, OSError, RuntimeError) as exc:
-                # RuntimeError: the store executor was shut down.
-                self._log.warning("Proactive thought close not saved thought=%s error=%s", note_id, type(exc).__name__)
+            await self._close(note_id, self.store.run(notes.said, self.store, note_id, how=how))
+
+    async def _close_same_topic(self, note_ids: list[int]) -> None:
+        """After `_notes_said`: close the other notes of the member of each note on its topic (Jev)."""
+        for note_id in note_ids:
+            await self._close(note_id, notes.close_same_topic(self.store, self.settings, note_id))
+
+    async def _close(self, note_id: int, job: Awaitable[Any]) -> None:
+        try:
+            await job
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            # RuntimeError: the store executor was shut down.
+            self._log.warning("Proactive thought close not saved thought=%s error=%s", note_id, type(exc).__name__)
 
     def _hold(self, state: Any, now: float) -> None:
         """Wait before she looks again. Ticks are short, so a pass must not repeat each tick."""
