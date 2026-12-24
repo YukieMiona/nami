@@ -45,7 +45,7 @@ from .sticker_note import REMEMBER_STICKER, can_remember, remember_sticker
 from .system_prompt import SystemPrompt
 from .trace import text as trace_text
 from .trace import trace
-from .voice import SEND_VOICE, VOICE_NOTE, VoiceBox
+from .voice import SEND_VOICE, VOICE_NOTE, VoiceBox, send_voice_spec
 from .watch import PAGE_HEAD as VIDEO_PAGE_HEAD
 from .watch import video_page_text, watchable_link
 from .web_text import PAGE_CHARS, fetched_text, one_line, search_items
@@ -421,6 +421,8 @@ class Tool:
     # Offered only in a turn about its topic: True from `topic(text)` for one text of
     # `turn_texts`. None: in each turn.
     topic: Callable[[str], bool] | None = None
+    # The spec for one call, when it is not the same for each call. None: `spec`.
+    spec_for: Callable[[ToolContext], dict[str, Any]] | None = None
 
     @property
     def name(self) -> str:
@@ -607,7 +609,8 @@ TOOLS: tuple[Tool, ...] = (
     # Read-only, in each chat as room_look: the world has no chat text (app/world_chat.py).
     Tool(WORLD_LOOK, _setting("world_enabled"), _run_world_look, note=WORLD_NOTE),
     # Not an action: it sends nothing. The answer carries the sound to the send step (app/voice.py).
-    Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE),
+    Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE,
+         spec_for=lambda ctx: send_voice_spec(ctx.voice.bot_name, ctx.voice.locale)),
     # Only in a talk about a sticker, with TOOLS_ENABLED (app/sticker_note.py).
     Tool(REMEMBER_STICKER, can_remember, remember_sticker, action=True, told=True),
 )
@@ -677,7 +680,7 @@ def tool_specs(
     """
     ctx = ToolContext(settings=settings, chat_id=chat_id, say=say, voice=voice)
     return [
-        tool.spec
+        tool.spec if tool.spec_for is None else tool.spec_for(ctx)
         for tool in TOOLS
         if tool.enabled(ctx)
         and (tool.topic is None or turn is None or any(tool.topic(text) for text in turn))

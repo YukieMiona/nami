@@ -13396,7 +13396,7 @@ def _voice_answers() -> SimpleNamespace:
                         segment_delay_min=0.0, segment_delay_max=0.0)
 
     def one(line: str = "我回来啦", *, chat: int = den, content: str = "", audio: bytes | None = b"OggS-1", script=None, fresh: bool = True,
-            errors=(), earlier=(), translation: str = "", wait: int = 0, store=None, **changes):
+            errors=(), earlier=(), translation: str = "", wait: int = 0, store=None, bot_name: str = "小鲸", **changes):
         if fresh:
             voice._SENT.clear()
             voice._ENGINE_REST["until"] = 0.0
@@ -13410,7 +13410,7 @@ def _voice_answers() -> SimpleNamespace:
         engine.side_effect = (lambda *_, on_wait=lambda seconds: None, **__: on_wait(wait)) if wait else None
         with patch("app.voice.synthesize_ja", new=engine):
             return kit.reply_once(dataclasses.replace(base, **changes), kit.chat(chat, "Cat Den"),
-                                  [kit.turn(line, 222, "Ann")], llm=llm, bot=bot, earlier=earlier, rows_of=(chat,), store=store)
+                                  [kit.turn(line, 222, "Ann")], llm=llm, bot=bot, earlier=earlier, rows_of=(chat,), store=store, bot_name=bot_name)
 
     engine = AsyncMock()
     hers = lambda out: [(r["text"], r["kind"]) for r in out.rows[out.chat_id] if int(r["user_id"]) == kit.BOT_ID]  # noqa: E731
@@ -13477,6 +13477,24 @@ def test_voice_she_answers_with_a_voice_message() -> None:
         out = one(line, args={"caption": f"{said} [[felt:warm]]"}, translation=translation)
         check(f"voice_caption_{name}", [v.text for v in out.bot.voices] == [under] and hers(out) == [(under, "voice")] and not out.bubbles,
               ([v.text for v in out.bot.voices], hers(out), out.bubbles))
+    # The Japanese line has names in kana. The translator gets their spelling from the line that she typed, and her own name.
+    for name, typed, given in (("typed_in_the_language_of_the_chat", '小渔"你回来啦 [[felt:warm]]', True), ("typed_in_japanese", said, False)):
+        out = one(args={"text": "シャオユー、おかえり！", "caption": typed}, translation="小渔，欢迎回来！")
+        asked = out.llm.completes[-1][0]
+        check(f"voice_caption_names_{name}", "小鲸" in asked and ('"小渔\'你回来啦"' in asked) == given and said not in asked, asked)
+
+    # Her own name: each language has one, and a name that a person gave her is hers in each language, also `小鲸`.
+    for home, bot_name, chat_name, aloud in (("zh", "小鲸", "小鲸", "Nami"), ("en", "Nami", "小鲸", "Nami"), ("zh", "露娜", "露娜", "露娜"), ("ja", "小鲸", "小鲸", "小鲸")):
+        with patch.dict(os.environ, {"BOT_LOCALE": home}):
+            store = Store(":memory:")
+            store.plans.put("chat_locale", str(den), payload="zh")
+            out = one(args={"text": "ただいま、もう寝るね。"}, translation="我回来啦，要睡了", bot_name=bot_name, store=store)
+            store.close()
+        spec = next(s for s in out.llm.specs if s["function"]["name"] == "send_voice")["function"]["parameters"]["properties"]
+        check(f"voice_her_name_aloud_{home}_{bot_name}", f"your own name, it is {aloud}, written in kana." in spec["text"]["description"]
+              and spec["caption"]["description"].endswith(f"Your own name in it is {chat_name}."), spec)
+        asked = out.llm.completes[-1][0]
+        check(f"voice_her_name_in_the_caption_{home}_{bot_name}", f"is called {chat_name}. " in asked and f"as {aloud} or" in asked, asked)
 
     # When she can choose it.
     for name, changes in (("off", {"voice_reply_enabled": False}), ("no_engine", {"tts_ja_base_url": ""})):
@@ -13791,6 +13809,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
     check("own_voice_is_one_call_of_her_own_kind", out.llm.chat_with_tools.await_count == 1
           and [c.kwargs["kind"] for c in out.llm.complete.await_args_list] == ["voice"]
           and call.kwargs["kind"] == Settings.load().proactive_kind and [s["function"]["name"] for s in call.args[1]] == ["send_voice"], call)
+    check("own_voice_her_name_aloud", "it is N, written in kana" in str(call.args[1]), call.args[1])
     check("own_voice_her_prompt_says_that_she_has_a_voice", voice.VOICE_NOTE in call.args[0][0]["content"], str(call.args[0][0])[-300:])
     check("own_voice_a_second_one_can_follow", tick(args={}, fresh=False).voices == [words])
     offered = call.args[0][0]["content"]

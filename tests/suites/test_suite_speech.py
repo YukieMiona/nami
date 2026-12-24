@@ -541,11 +541,13 @@ def test_say_uses_the_japanese_voice() -> None:
         check(f"say_ja_{name}_keeps_the_usual_voice", not asked and sent == b"edge" and edge == [(text, "alloy")], (asked, edge))
         check(f"say_ja_{name}_has_no_caption", captions == [None] and not model.complete.await_count, captions)
     # The caption: the same words in the language of the chat, in the same message.
-    for locale, language in (("zh", "Simplified Chinese"), ("en", "English")):
+    for locale, language, her_name in (("zh", "Simplified Chinese", "小鲸"), ("en", "English", "Nami")):
         _, sent, *_ = asyncio.run(say(f"calm {line}", locale=locale, words=" 「晚上好，\n还好吗？」 "))
         system, asked_line = model.complete.await_args.args
         check(f"say_ja_caption_{locale}", sent.startswith(b"OggS") and captions == ["晚上好， 还好吗？"], (sent[:8], captions))
         check(f"say_ja_caption_{locale}_asks_for_the_language", asked_line == line and system.endswith(f"in {language}."), (asked_line, system[-80:]))
+        # The text is of a member: a name in it can be another person.
+        check(f"say_ja_caption_{locale}_does_not_give_her_name", her_name not in system, system)
     asyncio.run(say(line, locale="ja"))
     check("say_ja_no_caption_in_a_japanese_chat", captions == [None] and not model.complete.await_count, captions)
     for name, words in (("error", LLMError("synthetic")), ("timeout", TimeoutError()), ("empty", ""), ("same_text", line)):

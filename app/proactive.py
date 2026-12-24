@@ -57,13 +57,13 @@ from .tools import TOOLS_SECTION, ask_with_tools
 from .trace import forget_change, trace, trace_change
 from .trace import text as trace_text
 from .voice import (
-    SEND_VOICE,
     VOICE_CALL_TOKENS,
     VOICE_NOTE,
     VoiceBox,
     VoiceNote,
     own_message,
     send_voice_note,
+    send_voice_spec,
     voice_box,
 )
 
@@ -478,7 +478,7 @@ class OwnMessages:
                 # One ID for the two calls: the think cap (`_thought_today`) counts one decision to speak.
                 request_id = f"req_{uuid.uuid4().hex}"
                 asked = None if voice is None else await ask_with_tools(
-                    self.llm, list(built.messages), [SEND_VOICE], chat_id,
+                    self.llm, list(built.messages), [send_voice_spec(voice.bot_name, voice.locale)], chat_id,
                     max_tokens=settings.proactive_max_tokens + VOICE_CALL_TOKENS, temperature=0.4, thinking=False, kind=call_kind,
                     request_id=request_id,
                 )
@@ -847,7 +847,9 @@ class ProactiveWorker(OwnMessages):
         from_groups = {"group_notes": [(t["id"], t["home"]) for t in thoughts if "home" in t]}
         _gate_opened(chat_id, notes=len(thoughts), **(from_groups if from_groups["group_notes"] else {}))
         links: list[tuple[str, str]] = []
-        voice = voice_box(self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id))
+        voice = voice_box(
+            self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id), bot_name=self.ctx.bot_name,
+        )
         raw = await self._compose(chat_id, now, thoughts, links=links, voice=voice)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.

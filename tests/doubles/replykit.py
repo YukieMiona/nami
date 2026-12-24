@@ -274,7 +274,7 @@ class FakeLLM:
     a check) returns `complete_answer`. `chat_with_tools` returns the
     next `(content, [ToolCall, ...])` step of `script`, and `(answer, [])` after
     the last step. The messages of `chat`, `stream` and `chat_with_tools` are in
-    `prompts`, in order; the names of the offered tools are in `offered`.
+    `prompts`, in order; the names of the offered tools are in `offered`, and their specs in `specs`.
     """
 
     def __init__(self, answer: str = "嗯", script: Sequence[tuple[str, list[Any]]] = (),
@@ -284,6 +284,7 @@ class FakeLLM:
         self.script = list(script)
         self.prompts: list[list[dict]] = []
         self.offered: list[str] = []
+        self.specs: list[dict] = []
         self.completes: list[tuple[str, str]] = []
 
     async def chat(self, messages: list[dict], **kwargs: Any) -> str:
@@ -295,6 +296,7 @@ class FakeLLM:
     async def chat_with_tools(self, messages: list[dict], tools: list[dict], **kwargs: Any) -> tuple[str, list[Any]]:
         self.prompts.append(messages)
         self.offered.extend(spec["function"]["name"] for spec in tools)
+        self.specs.extend(tools)
         return self.script.pop(0) if self.script else (self.answer, [])
 
     async def complete(self, system: str, user: str, **kwargs: Any) -> str:
@@ -385,6 +387,7 @@ def reply_once(
     store: Store | None = None,
     after: Any = None,
     recent_stickers: Iterable[tuple[Any, str, float]] = (),
+    bot_name: str = "机器人",
 ) -> Reply:
     """Run one reply through `core._flush` and return a `Reply`.
 
@@ -405,7 +408,7 @@ def reply_once(
         )
     ctx = core.AppContext(
         store=store, llm=llm, memory=AsyncMock(), settings=with_settings,
-        bot_id=bot_id, bot_username="NamiBot", started_at=now - 100.0,
+        bot_id=bot_id, bot_name=bot_name, bot_username="NamiBot", started_at=now - 100.0,
     )
     pending = []
     for one in turns:
