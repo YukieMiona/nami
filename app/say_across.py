@@ -33,7 +33,7 @@ from .i18n import her_names
 from .jev import is_sensitive_note
 from .names import mask_muted
 from .refusal import Refusal
-from .reply_parse import parse_reply
+from .reply_parse import mend_directives, parse_reply
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ async def say_in_chat(ctx: Any, args: dict[str, Any], *, now: float | None = Non
         # Without the names, the name of a member can go to the other chat: nothing is sent.
         log.warning("Line for another chat not sent chat=%s error=%s", ctx.chat_id, type(exc).__name__)
         return Refusal(f"{NOT_SENT}: the message could not be sent to that chat right now.")
-    segments = parse_reply(raw, sticker_enabled=False, names=her_names("", settings) | speakers)[0] if isinstance(raw, str) else []
+    segments = parse_reply(mend_directives(raw), sticker_enabled=False, names=her_names("", settings) | speakers)[0] if isinstance(raw, str) else []
     text = " ".join(" ".join(segments).split())
     if not text:
         return Refusal(f"{NOT_SENT}: the line is empty.")

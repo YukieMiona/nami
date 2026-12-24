@@ -157,6 +157,96 @@ def test_s2_bracket_and_directive_leak_defense() -> None:
     check("s2_directive_purged_from_body", "[[回复" not in combined and "160120" not in combined, combined)
 
 
+def test_s2_a_directive_in_another_form() -> None:
+    """A model also writes `[[link a5]]`, `[link:a5]` or `[[link:a5]` for `[[link:a5]]`. Each does the same as the right form, in the
+    reply, in a message that she starts and in the stream. A text in brackets that is no directive stays as it is."""
+    print("--- Section 2: a directive in another form ---")
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from app import reply_parse as rp
+    from app.handlers.compose import _guard_answer
+    from app.her_state import chosen_link
+    from app.proactive import ProactiveWorker
+
+    worker = SimpleNamespace(ctx=SimpleNamespace(bot_name="Nami"), _log=logging.getLogger("synthetic"))
+
+    def read(raw: str) -> dict[str, object]:
+        answers = {
+            asyncio.run(_guard_answer(raw, direct=True, bot_name="Nami", asleep=False, settings=None, chat_id=-100123, store=None)),
+            ProactiveWorker._without_persona_note(worker, -100123, raw),
+        }
+        check(f"s2_one_answer_{raw}", len(answers) == 1, answers, raise_on_fail=False)
+        raw = answers.pop()
+        return {
+            "text": [(b.text, b.quote_id) for b in parse_reply_bubbles(raw)[0]], "sticker": parse_reply(raw)[1],
+            "react": (rp.parse_reaction(raw), rp.parse_reaction_big(raw)), "felt": rp.parse_felt(raw), "quiet": rp.parse_quiet(raw), "thought": rp.said_thought(raw),
+            "quote": rp.parse_quote_ref(raw), "link": chosen_link(raw, [("a5", "https://www.example.org/n/1")]),
+        }
+
+    plain = read("好呀|||走")
+    for word, value in (
+        ("sticker", "happy"), ("表情", "开心"), ("react", "👍"), ("react", "❤️|big"), ("回应", "👍|大"), ("felt", "warm"), ("quiet", "30"), ("thought", "7"), ("link", "a5"),
+        ("reply", "#158548"), ("回复", "5"),
+    ):
+        right = read(f"好呀[[{word}:{value}]]|||走")
+        check(f"s2_{word}_{value}_does_something", right != plain, right, raise_on_fail=False)
+        for other in (f"[[{word} {value}]]", f"[[ {word}: {value} ]]", f"[[{word}：{value}]]", f"[{word}:{value}]", f"[ {word}: {value} ]", f"[[{word}:{value}]", f"[{word}: {value}]]"):
+            got = read(f"好呀{other}|||走")
+            check(f"s2_{other}_is_the_same", got == right, {k: (v, right[k]) for k, v in got.items() if v != right[k]}, raise_on_fail=False)
+            shown = rp.stream_text(f"好呀{other}|||走|||")
+            check(f"s2_{other}_is_not_in_the_stream", shown == "好呀", shown, raise_on_fail=False)
+    check("s2_quote_is_reply", read("好呀[[quote 5]]") == read("好呀[[reply:5]]"), read("好呀[[quote 5]]"), raise_on_fail=False)
+    for emoji in ("☺️", "✌️", "✅", "⭐", "✨", "🆒", "🇯🇵", "👍🏽", "❤️‍🔥", "👩‍❤️‍👨"):
+        check(f"s2_the_emoji_{emoji}", read(f"好呀[react:{emoji}]") == read(f"好呀[[react:{emoji}]]"), read(f"好呀[react:{emoji}]"), raise_on_fail=False)
+    # Next to another directive, a face or an English word.
+    for raw, words in (
+        ("好呀[[react:👍]][[quote 5]]", "好呀"), ("好呀[react:👍][quote:5]", "好呀"), ("好呀[[link:a5]][react:👍]", "好呀"), ("(｡>﹏<｡)[react:👍]", "(｡>﹏<｡)"),
+        ("OK[react:👍]", "OK"), ("Sure thing[[quote 5]]", "Sure thing"),
+    ):
+        got = [text for text, _quote in read(raw)["text"]]
+        check(f"s2_only_the_words_of_{raw}", got == [words], got, raise_on_fail=False)
+    # Only its own brackets go, and code before it is no reason to leave it.
+    for raw, want in (("[看这个[react:👍]]", "[看这个[[react:👍]]]"), ("[1] 好呀[react:👍]]", "[1] 好呀[[react:👍]]"), ("用 `ls` 看[react:👍]", "用 `ls` 看[[react:👍]]"),
+                      ("[[quote:5] 好呀 [react:👍]]", "[[reply:5]] 好呀 [[react:👍]]"), ("[a [react:👍]] b [react:👍]]", "[a [[react:👍]]] b [[react:👍]]"),
+                      ("好耶(`・ω・´)[react:👍](`・ω・´)", "好耶(`・ω・´)[[react:👍]](`・ω・´)"), ("哼(`へ´) [react:👍] 才不是(´∀`)", "哼(`へ´) [[react:👍]] 才不是(´∀`)")):
+        check(f"s2_the_brackets_of_{raw}", rp.mend_directives(raw) == want, rp.mend_directives(raw), raise_on_fail=False)
+    check("s2_words_in_brackets_after_it", rp.mend_directives("好呀[react:👍](笑)") == "好呀[[react:👍]](笑)", rp.mend_directives("好呀[react:👍](笑)"), raise_on_fail=False)
+    for words in (
+        "[link:官网](https://www.example.org/a)", "写成 [[Page name]] 就行", "把 [reply] 改掉", "推荐你看[[Reply 1988]]，超好看", "搜 [[sticker shock]] 就有", "[[react native]] 我不熟",
+        "data[link:a5] 这样写", "切片 s[quote:5] 这样", "[link: https://www.example.org/a]", "[反应: 放热]", "[quiet: please] is on the door", "[reply:5](https://www.example.org/a)",
+        "He [felt hurt] by that", "开头写 [quiet 30] 就行", "见 [quote 1]", "`[react:👍]` 这样写", "[回应：……]让人难受", "[反应：？]", "[反应：★★★]", "她[回应：！！]",
+        "写 `return [quiet:30]` 就行", "写 `foo()[quiet:10]`", "```\nx = [link:a5]\n[[quote 5]]\n```", "用 `items[i][reply:1]` 切片",
+    ):
+        got = rp.mend_directives(words)
+        check(f"s2_no_directive_{words}", got == words, got, raise_on_fail=False)
+
+
+def test_s2_a_directive_in_another_form_in_a_voice_and_in_another_chat() -> None:
+    """The caption of a voice message, and a line for another chat, have no such directive either."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.voice import VoiceBox
+
+    box = VoiceBox(SimpleNamespace(muted_names=(), her_name="", bot_name="Nami"), -100123)
+    with contextlib.suppress(AttributeError):  # the sound itself needs settings that this test does not give
+        asyncio.run(box.speak({"text": "おやすみ", "caption": "晚安[react:👍]"}))
+    check("s2_the_caption_has_only_her_words", (box.caption, box._directives) == ("晚安", ["[[react:👍]]"]), (box.caption, box._directives))
+
+
+def test_s2_a_copied_name_with_the_line_that_it_answers() -> None:
+    """A line of the transcript is `name（回复 other：text）：words`. When the model copies it, only the words go out."""
+    names = ("Nami", "小明", "Ann Lee")
+    for raw in ("Nami（回复 小明：在吗）：好呀", "小明 (回复 Nami: 在): 好呀", "Ann Lee（回复 Nami：行(笑)）：好呀", "#12) [21:03] Nami（回复 小明：在吗）：好呀", "Nami（回复 Ann (HK)：在吗）：好呀", "Nami：（回复 小明：在吗）好呀"):
+        got = parse_reply(raw, sticker_enabled=False, names=names)[0]
+        check(f"s2_only_her_words_{raw}", got == ["好呀"], got, raise_on_fail=False)
+    for words in ("小明（昨天那个）：我没说过", "小明（回复超时）：服务器没响应", "小明（回复 超时了）：服务器没响应", "小明（回复了）：他说行", "他（回复 小明：在吗）：好呀"):
+        got = parse_reply(words, sticker_enabled=False, names=names)[0]
+        check(f"s2_another_text_{words}", bool(got) and got[0].endswith(words[-3:]) and got[0].startswith(words[0]), got, raise_on_fail=False)
+
+
 def test_s2_a_copied_reaction_mark_stays_home() -> None:
     """The transcript shows the reactions of a line. If she copies such a mark in an answer, it does not go out."""
     names = [
@@ -908,6 +998,9 @@ def main() -> int:
     test_focused_settings_fallback()
     test_s1_access_control_and_permissions()
     test_s2_bracket_and_directive_leak_defense()
+    test_s2_a_directive_in_another_form()
+    test_s2_a_directive_in_another_form_in_a_voice_and_in_another_chat()
+    test_s2_a_copied_name_with_the_line_that_it_answers()
     test_s2_a_copied_reaction_mark_stays_home()
     test_s3_html_and_think_tag_sanitization()
     test_s4_stopword_and_punctuation_purification()

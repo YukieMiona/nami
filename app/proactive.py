@@ -50,6 +50,7 @@ from .reply_parse import (
     drop_reasoning_lines,
     is_pass,
     is_reasoning_leak,
+    mend_directives,
     parse_reply,
     said_thought,
     wake_hours,
@@ -296,6 +297,9 @@ class OwnMessages:
         A line that is only a plan is silence before this (`is_reasoning_leak`); a line with a note
         and words to the chat keeps the words.
         """
+        if (mended := mend_directives(raw)) != raw:
+            self._log.warning("Directive in another form mended chat=%s chars=%d", chat_id, len(raw))
+            raw = mended
         kept = drop_reasoning_lines(raw, self.ctx.bot_name)
         if kept != raw:
             self._log.warning(

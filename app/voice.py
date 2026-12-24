@@ -32,7 +32,7 @@ from .jev import VOICE_MIN, voice_score
 from .llm_types import LLMError
 from .prompt_files import with_output_language
 from .refusal import Refusal
-from .reply_parse import bubble_spans, parse_reply
+from .reply_parse import bubble_spans, mend_directives, parse_reply
 from .speech import chinese_part, is_japanese, synthesize_ja
 from .trace import text as trace_text
 from .trace import trace
@@ -312,7 +312,7 @@ class VoiceBox:
             return Refusal(f"{NOT_SPOKEN}: this answer already has one.")
         raw_text, raw_caption = args.get("text"), args.get("caption")
         text = one_line(_NOT_SPOKEN_RE.sub(" ", raw_text), 1000) if isinstance(raw_text, str) else ""
-        line = one_line(raw_caption, 1000) if isinstance(raw_caption, str) else ""
+        line = one_line(mend_directives(raw_caption), 1000) if isinstance(raw_caption, str) else ""
         # The directives first: a bar in one of them ([[react:❤|big]]) is a part of it.
         caption, directives = _take_directives(line)
         caption = one_line(_BARS_RE.sub(" ", caption), 1000)

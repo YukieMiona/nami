@@ -5180,6 +5180,8 @@ def _s27_the_action(store, owner, member, tea, hall, name, settings, call) -> No
     # A mark of a reply is not text for the people in that chat.
     out = act(owner, owner, "Tea Room", "<think>想一下</think>大家好")
     check("s27_reasoning_is_not_sent", out.startswith("Sent") and said == [(tea, "大家好")], f"{out} {said}")
+    out = act(owner, owner, "Tea Room", "大家好[react:👍]")
+    check("s27_a_directive_in_another_form_is_not_sent", out.startswith("Sent") and said == [(tea, "大家好")], f"{out} {said}")
     # A label of hers stays, and her own name at the start of the line goes.
     out = act(owner, owner, "Tea Room", "提醒：明天降温")
     check("s27_a_label_is_sent", out.startswith("Sent") and said == [(tea, "提醒：明天降温")], f"{out} {said}")
