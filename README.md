@@ -112,7 +112,7 @@ docker compose logs --tail 40 nami
 | `Privacy mode: still enabled` | Do question 3 again. Then remove her from the group and add her again. |
 | `Ignoring group` | This group is not on her list. [Change your answers](#every-day), and type `n` at question 4. |
 | `Primary model refused`, or `HTTP 401` | The model key or the model name is wrong. [Change your answers](#every-day), and type `n` at question 5. |
-| `HTTP 402` | The account of the model has no money. Top it up. |
+| `has no money`, or `HTTP 402` | The account of the model has no money. Top it up. |
 | `Configuration error`, or `TG_BOT_TOKEN was refused` | The line names a setting. [Change your answers](#every-day), and type `n` at its question: `TG_BOT_TOKEN` is 2, `ALLOWED_CHAT_IDS` and `OWNER_IDS` are 4, `LLM_API_KEY` is 5. |
 | something else | Search the [issues](https://github.com/YukieMiona/nami/issues), or open a new one. Do not paste a key or a token. |
 

@@ -515,9 +515,7 @@ INTERJECT_PACE_DEFAULT = 0.6
 # Cost limit alert: dispatches private notifications to owners; warns in chat when COST_GATE=on.
 # Rate limiting cooldown window per group in seconds; 0 disables rate limiting.
 COST_ALERT_WINDOW_SECONDS_MAX = 86400
-# The text in the chat when the budget is spent (COST_ALERT_GROUP_TEXT). The default window
-# (COST_ALERT_WINDOW_SECONDS) is in app/cost.py, with the alert.
-COST_ALERT_GROUP_TEXT = "今天有点累了，先歇会儿，晚点再来。"
+# The default window (COST_ALERT_WINDOW_SECONDS) is in app/cost.py, with the alert.
 
 
 def _name_list(name: str) -> tuple[str, ...]:
@@ -756,6 +754,7 @@ class Settings:
     cost_gate: str
     cost_alert_enabled: bool
     cost_alert_window_seconds: int
+    # "": the text of the locale catalog (`cost_alert_group`) in the language of the chat.
     cost_alert_group_text: str
 
     log_level: str
@@ -1227,7 +1226,7 @@ class Settings:
             cost_alert_window_seconds=_int(
                 "COST_ALERT_WINDOW_SECONDS", int(COST_ALERT_WINDOW_SECONDS)
             ),
-            cost_alert_group_text=_str("COST_ALERT_GROUP_TEXT", COST_ALERT_GROUP_TEXT),
+            cost_alert_group_text=_str("COST_ALERT_GROUP_TEXT"),
             log_level=_str("LOG_LEVEL", "INFO").upper(),
             log_dir=_str("LOG_DIR", os.path.join(_str("DATA_DIR", "/data"), "logs"), allow_empty=True),
             fortune_seed_version=_str("FORTUNE_SEED_VERSION", "fortune_v1"),

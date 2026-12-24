@@ -27,6 +27,7 @@ from .cost import REPLY_KINDS
 from .llm_types import (
     TOKEN_COUNT_MAX,
     LLMError,
+    NoMoney,
     OnText,
     Picture,
     ReplyUsage,
@@ -317,6 +318,8 @@ _KNOWN_ERROR_CODES = frozenset(
         "image_not_read",
         "deadline_unreachable",
         "model_not_found",
+        "credit_balance_exhausted",
+        "Arrearage",
     }
 )
 # The answers of the primary that only a person can fix: a model name that the endpoint does not
@@ -327,6 +330,10 @@ _KNOWN_ERROR_CODES = frozenset(
 _CONFIG_REFUSAL_CODES = frozenset({"model_not_found"})
 _CONFIG_REFUSAL_STATUSES = frozenset({401, 403})
 _CONFIG_REFUSAL_LOG_EVERY = 3600.0
+# The account has no money: HTTP 402 (DeepSeek "Insufficient Balance", OpenRouter, Anthropic `billing_error`), or
+# one of these codes: OpenAI with HTTP 429, and Alibaba Model Studio with HTTP 400. A spend limit has another code: a
+# top-up does not end it. `insufficient_quota` is not here: Model Studio sends it for too many tokens in one minute.
+_NO_MONEY_CODES = frozenset({"credit_balance_exhausted", "Arrearage"})
 # HTTP 503 with one of these codes is a refusal: the primary is not tried first for
 # _PRIMARY_REFUSAL_COOLDOWN seconds. HTTP 429 starts it with any code.
 _REFUSAL_COOLDOWN_CODES = frozenset({"model_capacity_exhausted", "server_busy", "agy_unavailable"})
@@ -359,6 +366,17 @@ def _error_code(body: str) -> str:
         return _code_of(json.loads(body))
     except (TypeError, ValueError, RecursionError):
         return "other"
+
+
+def _no_money(status: int, code: str) -> bool:
+    """True when the answer of a provider tells that its account has no money."""
+    return status == 402 or code in _NO_MONEY_CODES
+
+
+def _http_error(status: int, full_body: str, model: str) -> LLMError:
+    """The error for an HTTP status of a provider: `NoMoney`, or a plain `LLMError`."""
+    text = f"HTTP {status}, body {len(full_body[:400])} chars{_provider_message(full_body)}"
+    return NoMoney(text, model) if _no_money(status, _error_code(full_body)) else LLMError(text)
 
 
 def tool_messages(calls: list[Any], results: list[str], content: str = "") -> list[dict[str, Any]]:
@@ -987,9 +1005,10 @@ class LLMClient:
 
     def _note_config_refusal(self, status: int, code: str, model: str) -> None:
         """One ERROR line when the primary refused for a cause that only a person can fix
-        (`_CONFIG_REFUSAL_CODES`, `_CONFIG_REFUSAL_STATUSES`), at most one in
+        (`_CONFIG_REFUSAL_CODES`, `_CONFIG_REFUSAL_STATUSES`, `_no_money`), at most one in
         _CONFIG_REFUSAL_LOG_EVERY seconds for each status, code and model. The model name is a setting."""
-        if code not in _CONFIG_REFUSAL_CODES and status not in _CONFIG_REFUSAL_STATUSES:
+        no_money = _no_money(status, code)
+        if not no_money and code not in _CONFIG_REFUSAL_CODES and status not in _CONFIG_REFUSAL_STATUSES:
             return
         now = time.monotonic()
         last = self._config_refusal_logged.get((status, code, model))
@@ -997,7 +1016,8 @@ class LLMClient:
             return
         self._config_refusal_logged[(status, code, model)] = now
         log.error(
-            "Primary model refused for a configuration cause status=%d code=%s model=%s every=%ds",
+            "%s status=%d code=%s model=%s every=%ds",
+            "Primary model account has no money, top it up" if no_money else "Primary model refused for a configuration cause",
             status,
             code,
             model,
@@ -1018,16 +1038,16 @@ class LLMClient:
         - 429, 503, 504 with `fail_fast` (the fallback can answer): a retry gives the same answer.
           Raise, so that the fallback gets the request. 429, and 503 with a known code, also
           start the refusal cooldown of `kind` (`_cooldown_name`; also with no fail_fast: an image description).
+          429 for an account with no money: raise, also with no fallback.
         A cause that only a person can fix also writes one ERROR line (`_note_config_refusal`).
         The code is logged only as a known word, and no part of the body."""
         if not primary:
             return None
         code = _error_code(full_body)
         self._note_config_refusal(status, code, model)
-        text = f"HTTP {status}, body {len(full_body[:400])} chars{_provider_message(full_body)}"
-        err: LLMError
+        err = _http_error(status, full_body, model)
         if status == 400 and code == "image_input_not_supported":
-            action, err = "raise", LLMError(text)
+            action = "raise"
         elif status == 502 and code == "image_not_read":
             action, err = "raise", ImageNotRead(f"Image not read by the model (HTTP {status})")
         elif status == 503 and code == "deadline_unreachable":
@@ -1036,9 +1056,9 @@ class LLMClient:
         elif status in (429, 503, 504):
             if status == 429 or (status == 503 and code in _REFUSAL_COOLDOWN_CODES):
                 self._cooldown(self._cooldown_name(kind)).start_refusal(status, code)
-            if not fail_fast:
+            if not fail_fast and not isinstance(err, NoMoney):
                 return None
-            action, err = "fallback", LLMError(text)
+            action = "fallback" if fail_fast else "raise"
         else:
             return None
         log.warning(
@@ -1937,7 +1957,7 @@ class LLMClient:
                 if refusal is not None:
                     raise refusal
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt_i < retries:
-                    last = LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                    last = _http_error(resp.status_code, full_body, target_model)
                     backoff = 1.2 * (attempt_i + 1)
                     told = _retry_after(resp.headers.get("Retry-After"))
                     wait = told if resp.status_code == 429 and told else backoff
@@ -1945,7 +1965,7 @@ class LLMClient:
                         "LLM HTTP %s retry_in=%.1fs body_chars=%d", resp.status_code, wait, len(body)
                     )
                 else:
-                    raise LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                    raise _http_error(resp.status_code, full_body, target_model)
 
             if attempt_i < retries:
                 sleep_wait = wait if wait is not None else 1.2 * (attempt_i + 1)
@@ -2334,7 +2354,7 @@ class LLMClient:
                         if refusal is not None:
                             raise refusal
                         if resp.status_code in (429, 500, 502, 503, 504) and attempt_i < retries:
-                            last = LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                            last = _http_error(resp.status_code, full_body, model)
                             backoff = 1.2 * (attempt_i + 1)
                             told = _retry_after(resp.headers.get("Retry-After"))
                             wait = told if resp.status_code == 429 and told else backoff
@@ -2347,7 +2367,7 @@ class LLMClient:
                             )
                             return None
                         else:
-                            raise LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                            raise _http_error(resp.status_code, full_body, model)
 
                     async for line in resp.aiter_lines():
                         if deadline is not None and time.monotonic() >= deadline:

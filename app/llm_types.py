@@ -132,6 +132,14 @@ class LLMError(Exception):
     """Raised when the provider refuses or fails a request."""
 
 
+class NoMoney(LLMError):
+    """The provider refused the request because the account of `model` has no money: only a top-up helps."""
+
+    def __init__(self, message: str, model: str) -> None:
+        super().__init__(message)
+        self.model = model
+
+
 class Picture(NamedTuple):
     """One image that a reply is about. `note` tells the model which message it belongs to; `url` is a data URL."""
 

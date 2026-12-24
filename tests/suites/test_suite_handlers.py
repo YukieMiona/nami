@@ -2126,6 +2126,7 @@ def test_s14_core_exception_narrowing_and_boundary_resilience() -> None:
     mock_bot.send_message.side_effect = aiohttp.ClientConnectionError("Alert drop")
     mock_state = SimpleNamespace(group_cost_alerted=False, cost_alert_at=0.0)
     mock_ctx = SimpleNamespace(
+        store=SimpleNamespace(plans=SimpleNamespace(get=lambda *_key: None)),
         settings=SimpleNamespace(cost_gate=0.0, cost_alert_window_seconds=300, cost_alert_enabled=True, owner_ids=[12345], cost_alert_group_text="alert"),
     )
     asyncio.run(gates.cost_alert(mock_ctx, mock_bot, -1001, mock_state, spent=10.0, budget=5.0, blocked=True))
@@ -9287,6 +9288,152 @@ def test_s40_reply_sent_names_the_model_that_answered() -> None:
     check("s40_no_record_uses_the_route", " model=fb-model fallback=True " in got.sent, got.sent)
 
 
+def test_an_account_with_no_money_tells_the_owner() -> None:
+    """The provider refuses each request because the account has no money: the third failure sends each owner one
+    private text in plain words, in the language of the owner and not of the group. The group and /stats show no raw
+    error. (The real model client with doubles of the HTTP endpoints; synthetic IDs, names and texts.)"""
+    print("\n--- An account with no money tells the owner ---")
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    from app.handlers import core
+    from app.handlers.stats import _stats_overall
+    from app.llm import LLMClient
+    from tests.doubles import replykit as kit
+
+    owner, other, hall = 111, 112, -100784
+    settings = kit.settings(
+        owner_ids=frozenset({owner, other}), allowed_chat_ids=frozenset({hall}), allow_any_chat=False,
+        segment_delay_min=0.0, segment_delay_max=0.0, sticker_enabled=False, stream_enabled=False, reply_delay_enabled=False,
+    )
+    deepseek = (402, {"error": {"message": "Insufficient Balance", "type": "unknown_error", "param": None, "code": "invalid_request_error"}})
+    model_studio = (400, {"error": {"message": "Access denied, please make sure your account is in good standing.", "code": "Arrearage"}})
+    openai = (429, {"error": {"message": "The balance is depleted", "type": "insufficient_quota", "code": "credit_balance_exhausted"}})
+    busy = (400, {"error": {"message": "Synthetic refusal", "code": "other"}})
+    health = core.HEALTH
+    saved = dict(vars(health))
+
+    def endpoint(got):
+        return httpx.MockTransport(lambda _request: httpx.Response(got[0], json=got[1]))
+
+    def model(fallback):
+        extra = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"} if fallback else {}
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="pm-synthetic", timeout=2.0, total_timeout=6.0, **extra)
+        if fallback:
+            client._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=endpoint(fallback))
+        return client
+
+    def ask(store, client, answer):
+        """One direct line of a member in the group, with a primary that gives `answer`."""
+        client._client = httpx.AsyncClient(base_url="https://p.mock", transport=endpoint(answer))
+        # No pause before each of the 30 calls. The runner reads the line "failed 3 times" of the client as a failed check.
+        with patch("app.handlers.core._pre_typing", new=AsyncMock()), patch.object(logging.getLogger("app.llm"), "disabled", True):
+            return kit.reply_once(settings, kit.chat(hall, "Game Hall"), [kit.turn("在吗", 222, "Ren")], llm=client, store=store)
+
+    ok = (200, {"choices": [{"message": {"content": "在呀"}, "finish_reason": "stop"}]})
+    try:
+        for name, answer, fallback, no_money in (
+            ("deepseek_402", deepseek, None, "pm-synthetic"),
+            ("openai_credit_balance", openai, None, "pm-synthetic"),
+            ("model_studio_arrearage", model_studio, None, "pm-synthetic"),
+            # The fallback fails for another reason: the primary answers again after a top-up.
+            ("primary_and_a_broken_fallback", deepseek, busy, "pm-synthetic"),
+            ("broken_primary_and_the_fallback", busy, deepseek, "fb"),
+            ("another_error", busy, None, ""),
+        ):
+            vars(health).update(failures=0, last_error="", last_alert_at=0.0, alerted=False)
+            store, client = Store(":memory:"), model(fallback)
+            try:
+                store.plans.put("chat_locale", str(hall), payload="ja")
+                store.plans.put("chat_locale", str(other), payload="en")
+                outs = [ask(store, client, answer) for _ in range(4)]
+                notes = [note for out in outs for note in out.elsewhere]
+                shown = "\n".join(text for out in outs for text in out.bubbles)
+                told = dict(notes)
+                check(f"no_money_{name}_each_owner_gets_one_text", [chat for chat, _text in notes] == [owner, other], notes)
+                if no_money:
+                    check(f"no_money_{name}_the_text_is_in_plain_words",
+                          "没钱" in told.get(owner, "") and "充值" in told[owner] and no_money in told[owner]
+                          and "no money" in told.get(other, "") and "Top it up" in told[other]
+                          and not any(raw in text for text in told.values() for raw in ("HTTP", "Error", "body ")), notes)
+                else:
+                    check(f"no_money_{name}_keeps_the_alert_with_the_error", f"HTTP {answer[0]}" in told.get(owner, "")
+                          and "充值" not in told[owner], notes)
+                check(f"no_money_{name}_the_group_gets_a_short_line", all(len(out.bubbles) == 1 for out in outs)
+                      and not re.search(r"HTTP|Error|402|429|Balance|quota", shown), shown)
+                stats = _stats_overall(SimpleNamespace(store=store, settings=settings), 0, 0.0)
+                check(f"no_money_{name}_stats", ("没钱" in stats and "HTTP" not in stats) if no_money else "HTTP" in stats, stats[-160:])
+                again = ask(store, client, ok)
+                check(f"no_money_{name}_the_owners_read_that_it_works_again", [chat for chat, _text in again.elsewhere] == [owner, other]
+                      and "恢复" in dict(again.elsewhere).get(owner, "") and "recovered" in dict(again.elsewhere).get(other, ""), again.elsewhere)
+            finally:
+                store.close()
+    finally:
+        vars(health).clear()
+        vars(health).update(saved)
+
+
+def test_the_daily_budget_texts_have_the_language_of_the_reader() -> None:
+    """At the daily budget the group reads the text of the settings, or with no value a text in the language of the
+    group. The private warning has the language of the owner. (Synthetic IDs and texts.)"""
+    print("\n--- The daily budget texts have the language of the reader ---")
+    from unittest.mock import patch
+
+    from tests.doubles import replykit as kit
+
+    owner, hall = 111, -100785
+    old_default = "今天有点累了，先歇会儿，晚点再来。"
+
+    def at_the_budget(*, bot: str, group: str = "", private: str = "", gate: str = "on", text: str | None = "") -> tuple[str, str]:
+        """(the text in the group, the text to the owner) of one direct line, with COST_ALERT_GROUP_TEXT=`text`."""
+        env = {"BOT_LOCALE": bot, **({} if text is None else {"COST_ALERT_GROUP_TEXT": text})}
+        with patch.dict(os.environ, env):
+            if text is None:
+                os.environ.pop("COST_ALERT_GROUP_TEXT", None)
+            settings = dataclasses.replace(
+                Settings.load(), owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({hall}), cost_gate=gate,
+                cost_budget_daily=1.0, cost_prices={"m-budget": (1e6, 1e6, 1e6)}, cost_alert_enabled=True, stream_enabled=False,
+                sticker_enabled=False, segment_delay_min=0.0, segment_delay_max=0.0, reply_delay_enabled=False,
+            )
+            store = Store(":memory:")
+            try:
+                store.llm.record_call(kind="chat", model="m-budget", input_tokens=5, output_tokens=0, duration_ms=1)
+                for chat, locale in ((hall, group), (owner, private)):
+                    if locale:
+                        store.plans.put("chat_locale", str(chat), payload=locale)
+                out = kit.reply_once(settings, kit.chat(hall, "Game Hall"), [kit.turn("在吗", 222, "Ren")], store=store)
+            finally:
+                store.close()
+        return "\n".join(out.bubbles), "\n".join(note for _chat, note in out.elsewhere)
+
+    han, kana = re.compile(r"[\u4e00-\u9fff]"), re.compile(r"[\u3040-\u30ff]")
+    said, warned = at_the_budget(bot="en")
+    check("budget_an_english_bot_writes_english", bool(said and warned) and not han.search(said + warned) and "5.00" in warned and "1.00" in warned,
+          (said, warned))
+    said, warned = at_the_budget(bot="ja", text=None)
+    check("budget_a_japanese_bot_writes_japanese", bool(kana.search(said) and kana.search(warned)), (said, warned))
+    said, warned = at_the_budget(bot="zh")
+    check("budget_a_chinese_bot_keeps_its_texts", said == old_default
+          and warned == "超预算提醒：今日模型花费 5.00 元，已达上限 1.00 元。已拦下这条回复。", (said, warned))
+    said, warned = at_the_budget(bot="en", group="ja")
+    check("budget_the_group_and_the_owner_have_their_own_language", bool(kana.search(said) and warned and not (han.search(warned) or kana.search(warned))),
+          (said, warned))
+    said, warned = at_the_budget(bot="en", private="zh-tw")
+    check("budget_the_owner_chose_a_language", not han.search(said) and warned.startswith("超預算提醒"), (said, warned))
+    for value in ("Back tomorrow.", old_default):
+        said, _warned = at_the_budget(bot="ja", text=value)
+        check(f"budget_a_value_of_the_owner_stays[{value[:4]}]", said == value, said)
+    said, warned = at_the_budget(bot="en", gate="shadow")
+    check("budget_with_no_gate_only_the_owner_reads_it", "5.00" in warned and not han.search(warned) and said == "嗯", (said, warned))
+
+
+def _check_owner_chat() -> None:
+    test_an_account_with_no_money_tells_the_owner()
+    test_the_daily_budget_texts_have_the_language_of_the_reader()
+    test_s608_the_menu_button_of_the_owners()
+
+
 _S41_OWNER, _S41_HALL = 111, -100996
 
 
@@ -14484,6 +14631,7 @@ def main() -> int:
     test_s4_outbound_formatting_and_pangu()
     test_s5_group_events_and_unpin_safety()
     test_s7_guard_clauses_and_topic_focus()
+    _check_owner_chat()
     test_s8_utf16_entity_extraction_and_emoji_offsets()
     test_s10_reply_state_follows_delivery()
     test_s10_batch_order_and_prompt_guidance()
@@ -14653,7 +14801,6 @@ def main() -> int:
     test_s572_a_reply_does_not_start_with_the_name_of_a_member()
     test_s588_the_panel_pages_of_the_settings_table()
     test_s588_the_tap_command_of_the_agent_tool()
-    test_s608_the_menu_button_of_the_owners()
     test_s725_the_pacing_record_is_the_only_writer()
     test_s725_her_reply_rows_go_through_one_writer()
     test_s735_a_runtime_error_is_not_a_telegram_error()
