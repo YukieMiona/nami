@@ -79,7 +79,6 @@ def own_lines(turns: Sequence[PendingTurn]) -> list[dict[str, Any]]:
                 "user_id": int(getattr(message.from_user, "id", 0) or 0),
                 "text": turn.text,
                 "reply_to_user_id": int(getattr(getattr(answered, "from_user", None), "id", 0) or 0),
-                "reply_to_name": display_name(answered) if answered is not None else "",
             })
     return rows
 

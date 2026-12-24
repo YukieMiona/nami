@@ -13617,7 +13617,7 @@ def _voice_the_reminder(use) -> None:
     # Jev decides if the moment suits. The text of a private chat of a member does not go to Jev.
     keyed = {"jev_api_key": "synthetic"}
     store = Store(":memory:")
-    mine = [{"user_id": 222, "text": text, "reply_to_user_id": 0, "reply_to_name": ""} for text in ("我回来啦", "好累")]
+    mine = [{"user_id": 222, "text": text, "reply_to_user_id": 0} for text in ("我回来啦", "好累")]
     for name, chat, score, want, asks in (
         ("suits", use.den, 0.9, True, 1), ("does_not_suit", use.den, 0.1, False, 1), ("no_answer", use.den, None, True, 1),
         ("private_chat_of_the_owner", 111, 0.1, True, 0), ("private_chat_of_a_member", 222, 0.1, True, 0),
@@ -13675,6 +13675,7 @@ def _voice_what_jev_reads(use) -> None:
 
     bo = SimpleNamespace(id=333, is_bot=False, first_name="Bolin", last_name="", full_name="Bolin", username=None)
     cy = SimpleNamespace(**{**vars(bo), "id": 444, "first_name": "Cy", "full_name": "Cy"})
+    renamed = SimpleNamespace(**{**vars(bo), "first_name": "Dee", "full_name": "Dee"})
     chat = kit.chat(use.den, "Cat Den")
     said_by = lambda user: SimpleNamespace(reply_to_message=kit.fake_message("昨天离职了", chat, user.id, user.full_name))  # noqa: E731
     store = Store(":memory:")
@@ -13688,6 +13689,7 @@ def _voice_what_jev_reads(use) -> None:
             ("two_lines", [ann("我回来啦"), ann("好累")], ["我回来啦", "好累"]),
             ("an_answer_to_a_member", [ann("抱抱", **vars(said_by(cy)))], ["抱抱"]),
             ("an_answer_to_a_forgetme_member", [ann("抱抱", **vars(said_by(bo)))], None),
+            ("an_answer_to_a_forgetme_member_with_a_new_name", [ann("抱抱", **vars(said_by(renamed)))], None),
             ("a_forgetme_name", [ann("好累"), ann("听说Bolin离职了")], None),
             ("a_forgetme_member", [kit.turn("我回来啦", 333, "Bolin")], None),
             ("a_forwarded_message", [ann("好累"), ann("我离职了", forward_origin=SimpleNamespace(sender_user=bo))], None),
