@@ -601,11 +601,24 @@ def test_s9_command_menus_and_identity() -> None:
 
     # 3. _set_identity execution
     me_user = SimpleNamespace(first_name="OldName")
-    asyncio.run(app_main._set_identity(mock_bot, me_user))
+    has_name = asyncio.run(app_main._set_identity(mock_bot, me_user))
     check("s9_set_identity_updates_name_when_different", mock_bot.set_my_name.call_count == 1)
-    check("s9_set_identity_updates_descriptions_multilingual", mock_bot.set_my_description.call_count == 4)
-    check("s9_set_identity_updates_short_descriptions_multilingual", mock_bot.set_my_short_description.call_count == 4)
-    check("s9_set_identity_updates_menu_button", mock_bot.set_chat_menu_button.call_count == 1)
+    check("s9_set_identity_gives_the_new_name", has_name == app_main.bot_display_name(), has_name)
+    refused = SimpleNamespace(**{**vars(mock_bot), "set_my_name": AsyncMock(side_effect=Exception("Too Many Requests"))})
+    check("s9_set_identity_gives_the_old_name_when_telegram_refuses", asyncio.run(app_main._set_identity(refused, me_user)) == "OldName")
+    check("s9_set_identity_updates_descriptions_multilingual", mock_bot.set_my_description.call_count == 8)
+    check("s9_set_identity_updates_short_descriptions_multilingual", mock_bot.set_my_short_description.call_count == 8)
+    check("s9_set_identity_updates_menu_button", mock_bot.set_chat_menu_button.call_count == 2)
+
+    # The first start: @BotFather has another name (`Nami` in the double), and she has the name of the catalog at once.
+    from tests.suites._fixtures import run_main_until_polling
+
+    made, real_context = [], app_main.AppContext
+    with (unittest.mock.patch.object(app_main, "AppContext", lambda **fields: made.append(real_context(**fields)) or made[-1]),
+          unittest.mock.patch.object(app_main, "bot_display_name", lambda: "小鲸")):
+        run_main_until_polling()
+    names = [ctx.bot_name for ctx in made]
+    check("s9_the_first_start_has_the_new_name", names == ["小鲸"], names)
 
 
 def test_s9_the_logging_setup() -> None:

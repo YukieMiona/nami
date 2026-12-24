@@ -1853,7 +1853,9 @@ async def compose_reply(
     known = _finish_context(ctx, message, read, quote=quote, incoming=incoming, user_line=user_line, shown=shown)
     if took is not None:
         took["context"] = read.took_ms.get("read", 0) / 1000.0
-    voice = voice_box(ctx.settings, chat_id, topic_texts or (incoming,), llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id))
+    voice = voice_box(
+        ctx.settings, chat_id, topic_texts or (incoming,), llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id), bot_name=bot_name,
+    )
     prompt = _build_prompt(
         ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, photo_note=photo_note,
         incoming=incoming, user_line=user_line, self_title=self_title, say=say, voice=voice,

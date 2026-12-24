@@ -27,7 +27,7 @@ from typing import Any
 
 from .config import JA_STYLES
 from .events import log_event
-from .i18n import t as i18n_t
+from .i18n import her_name
 from .llm_types import LLMError
 from .prompt_files import with_output_language
 from .refusal import Refusal
@@ -49,7 +49,10 @@ _CAPTION_TASK = (
     "to you. Give only the translation, in one line, with no quotation marks, no notes and no romanization."
 )
 # The voice reads kana, so a name comes in kana, and a translator guesses another name from the sound (2026-12-23).
-_CAPTION_HER_NAME = " The friend who speaks is called {name}. In the line her name can be シャオジン, こくじら, 小鯨 or ナミ: write {name}."
+_CAPTION_HER_NAME = (
+    " The friend who speaks is called {name}. In the line her name can be in kana, as {spoken} or as the sound of {name}: "
+    "in the translation it is always {name}, and never kana."
+)
 _CAPTION_NAMES = (
     " The names of other people are often in kana. She typed this line for the same moment: \"{typed}\". When a name of the "
     "Japanese line is in it, spell the name as there. Take nothing else from it: it can say something different."
@@ -58,17 +61,17 @@ _TYPED_CHARS = 200
 _QUOTE_PAIRS = (("「", "」"), ("“", "”"), ('"', '"'), ("『", "』"))
 
 
-async def caption_of(llm: Any, text: str, locale: str, *, hers: bool = False, typed: str = "") -> str:
+async def caption_of(llm: Any, text: str, locale: str, *, her: str | None = None, typed: str = "") -> str:
     """Japanese `text` in the language of the chat, or "" when the chat uses Japanese or no translation came.
 
-    With `hers`, `text` is a line of her own, and the translation has her name. A member can write a text for `/say` in which
-    `ナミ` or `こくじら` is another person or an animal. `typed` is a line in the language of the chat that she wrote for the
+    With `her` (her Telegram name), `text` is a line of her own, and the translation has her name. A member can write a text
+    for `/say` in which `ナミ` is another person. `typed` is a line in the language of the chat that she wrote for the
     same moment. The translation takes only the spelling of names from it."""
     if locale == "ja":
         return ""
     task = _CAPTION_TASK
-    if hers:
-        task += _CAPTION_HER_NAME.format(name=i18n_t("bot_name_fallback", locale=locale))
+    if her is not None:
+        task += _CAPTION_HER_NAME.format(name=her_name(her, locale), spoken=her_name(her, "ja"))
     if typed := one_line(typed, _TYPED_CHARS).replace('"', "'"):
         task += _CAPTION_NAMES.format(typed=typed)
     system = with_output_language(task, locale, "the translation", follow_chat=False)
@@ -149,6 +152,22 @@ SEND_VOICE = {
     },
 }
 
+
+
+def send_voice_spec(bot_name: str, locale: str) -> dict[str, Any]:
+    """SEND_VOICE with her name in Japanese, and in the language of the chat. Her prompt has only the second one, and she
+    said it aloud (`小鲸です`), which her voice cannot read."""
+    function = SEND_VOICE["function"]
+    fields = function["parameters"]["properties"]
+    names = {
+        "text": f"When you say your own name, it is {her_name(bot_name, 'ja')}, written in kana.",
+        "caption": f"Your own name in it is {her_name(bot_name, locale)}.",
+    }
+    named = {field: {**fields[field], "description": f"{fields[field]['description']} {words}"} for field, words in names.items()}
+    parameters = {**function["parameters"], "properties": {**fields, **named}}
+    return {**SEND_VOICE, "function": {**function, "parameters": parameters}}
+
+
 _VOICE_WORDS_RE = re.compile(r"语音|語音|声音|聲音|音声|ボイス|声が|声を|\bvoice\b", re.IGNORECASE)
 # The engine reads square brackets as a direction. A note in round brackets and an emoji have no sound.
 _NOT_SPOKEN_RE = re.compile(r"\[[^\]]*\]|（[^）]*）|\([^)]*\)|[\[\]\U0001f000-\U0001faff\u2600-\u27bf\ufe0f\u200d]")
@@ -211,9 +230,10 @@ class VoiceNote:
 class VoiceBox:
     """One answer in which she can choose a voice message. `send_voice` fills it at most one time."""
 
-    def __init__(self, settings: Any, chat_id: int, *, llm: Any = None, locale: str = "") -> None:
+    def __init__(self, settings: Any, chat_id: int, *, llm: Any = None, locale: str = "", bot_name: str = "") -> None:
         self.settings = settings
         self.chat_id = chat_id
+        self.bot_name = bot_name
         # The model that translates what she says for the caption, and the language of the chat.
         self.llm = llm
         self.locale = locale
@@ -306,7 +326,7 @@ class VoiceBox:
             line = text
         else:
             typed = "" if is_japanese(self.caption) else self.caption
-            line = one_line(_BARS_RE.sub(" ", await caption_of(self.llm, text, self.locale, hers=True, typed=typed)), 1000)
+            line = one_line(_BARS_RE.sub(" ", await caption_of(self.llm, text, self.locale, her=self.bot_name, typed=typed)), 1000)
         kept = bool(line) and is_japanese(line) == (self.locale == "ja") and not self._has_a_muted_name(line)
         log_event(log, "Voice caption chat=%s from=%s", self.chat_id, "the_sound" if kept else "her_own_line")
         if kept:
@@ -370,7 +390,7 @@ def for_first_bubble(note: VoiceNote | None, bubbles: Sequence[str], chat_id: in
 
 
 def voice_box(
-    settings: Any, chat_id: int, texts: Iterable[str] = (), *, llm: Any = None, locale: str = "",
+    settings: Any, chat_id: int, texts: Iterable[str] = (), *, llm: Any = None, locale: str = "", bot_name: str = "",
 ) -> VoiceBox | None:
     """The box for one answer in `chat_id`, or None when she cannot choose a voice message in it.
 
@@ -379,7 +399,7 @@ def voice_box(
     she then tries, and can tell the member when it does not work.
 
     `llm` translates what she says into `locale`, the language of the chat, for the caption. For a member who writes to
-    her in Japanese, the caption is what she says.
+    her in Japanese, the caption is what she says. `bot_name` is her Telegram name (`i18n.her_name`).
     """
     texts = [text for text in texts if isinstance(text, str)]
     if not getattr(settings, "voice_reply_enabled", False) or not getattr(settings, "tts_ja_base_url", ""):
@@ -387,7 +407,7 @@ def voice_box(
     waits = time.monotonic() < _ENGINE_REST["until"] or _voices_in_a_row(chat_id) >= VOICE_RUN
     if waits and not any(_VOICE_WORDS_RE.search(text) for text in texts):
         return None
-    return VoiceBox(settings, chat_id, llm=llm, locale="ja" if any(map(is_japanese, texts)) else locale)
+    return VoiceBox(settings, chat_id, llm=llm, locale="ja" if any(map(is_japanese, texts)) else locale, bot_name=bot_name)
 
 
 async def own_message(box: VoiceBox, content: str, calls: Sequence[Any]) -> str:

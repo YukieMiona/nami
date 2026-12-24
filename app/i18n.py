@@ -506,6 +506,14 @@ def locale_from_text(text: str | None, client: str | None = None) -> str | None:
     return None
 
 
+def her_name(bot_name: str, locale: str) -> str:
+    """Her name in the language `locale`. `bot_name` is her Telegram name, one name for all chats: at each start it gets the
+    catalog name of BOT_LOCALE, and each language has its own (`小鲸`, `Nami`). Another name is one that a person gave
+    her: it is her name in each language."""
+    home = resolve_locale(os.environ.get("BOT_LOCALE")) or DEFAULT_LOCALE
+    return t("bot_name_fallback", locale=locale) if bot_name in ("", t("bot_name_fallback", locale=home)) else bot_name
+
+
 def current_locale() -> str:
     """Return active locale, prioritizing runtime override then environment with dialect normalization."""
     return normalize_locale()
