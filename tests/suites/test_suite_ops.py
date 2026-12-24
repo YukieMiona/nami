@@ -5370,6 +5370,12 @@ def test_s37_her_reports_become_issues() -> None:
         check("n87_the_muted_names_near_that_database_count_too", not [c for c in calls if job.REPORT_LABEL in c], calls)
         check("s37_names_match_whole_words", job.has_name("Mio said", {"mio"}) and not job.has_name("premio", {"Mio"})
               and job.has_name("问小雪在吗", {"小雪"}) and not job.has_name("a b", {"a"}))
+        # The same handles as the bot (`names_in_text`): the last check for a /forgetme after the report was kept.
+        from app.names import names_in_text
+        handles = {"Mio", "Qz", "user1", "小雪", "Ann Lee"}
+        for text in ("mio_bob is here", "ask bob_mio", "mio2 won", "team 2mio", "premio", "mioko", "qz_art", "an qz3 file", "the 4qz rule", "user1_b",
+                     "user12 here", "xuser1", "小雪2号", "ann_lee", "lee_k", "Ann Lee2"):
+            check(f"s37_the_same_names_as_the_bot_{text}", job.has_name(text, handles) == names_in_text(text, handles), text)
 
 
 def test_s32_the_pr_body_check() -> None:

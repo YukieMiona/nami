@@ -39,6 +39,9 @@ class Forgetme(TableGroup):
         self._hide_of_member = hide_of_member
         # (opt-out records, time read, names, all names) of names().
         self._forgotten_cache: tuple[tuple, float, frozenset[str], frozenset[str]] | None = None
+        # How many times a member used /forgetme or /rememberme since the start. A caller that waits between its choice
+        # of texts and their send compares it: another value means that the choice is old.
+        self.changes = 0
 
     def opted_out(self, user_id: int) -> bool:
         """Whether this user asked the bot to stop keeping notes about them.
@@ -331,6 +334,7 @@ class Forgetme(TableGroup):
                                 (note, hidden_note, ts, int(chat_id), uid),
                             )
                             count += int(cur.rowcount or 0)
+        self.changes += 1
         return count
 
     def move_stash(self, old: int, new: int) -> None:

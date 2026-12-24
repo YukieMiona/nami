@@ -957,7 +957,7 @@ class MemoryWorker:
             if hours_left <= 0:
                 continue
             # Last, so a note that would be dropped anyway never leaves. A /forgetme can land during each
-            # await of this loop: no Jev call starts after it.
+            # await of this loop: no note leaves after it (`jev.ask` examines its own wait).
             if opted_out():
                 return
             if await is_sensitive_note(text, self.jev_settings, chat_id, store=self._store):

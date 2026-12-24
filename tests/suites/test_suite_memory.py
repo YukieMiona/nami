@@ -3063,6 +3063,59 @@ def test_s924_no_note_after_a_forgetme_or_reset_during_jev() -> None:
             store.close()
 
 
+def test_s924_no_text_leaves_after_a_forgetme_during_a_read() -> None:
+    """A /forgetme lands while a caller of Jev waits for the store: the text about that member does not leave. (Synthetic text.)"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app import jev, notes, tools
+    from app.db import Store
+
+    chat, alpha = -100151, 4301
+    settings = SimpleNamespace(jev_api_key="synthetic", muted_names=(), reminders_enabled=True, tz_offset=8, owner_ids=())
+
+    def leaves(call, during: str) -> int:
+        """The requests to Jev of `call(store)` when the /forgetme lands right after the store job `during`."""
+        store = Store(":memory:")
+        store.messages._add(chat, alpha, "Alpha", "hello", message_id=1)
+        on_thread = store.run
+
+        async def run(fn, *args, **kwargs):
+            out = await on_thread(fn, *args, **kwargs)
+            if fn.__name__ == during:
+                store.forgetme.set(alpha, True)
+            return out
+
+        try:
+            with patch.object(store, "run", run), patch.object(jev, "_post", AsyncMock(return_value={"q": {"noul": 0.1}})) as post:
+                asyncio.run(call(store))
+            return post.await_count
+        finally:
+            store.close()
+
+    async def sensitive(store) -> None:
+        await jev.is_sensitive_note("ask about the exam", settings, chat, store=store)
+
+    async def said_topic(store) -> None:
+        notes.said(store, notes.add(store, chat, "the lantern raid was fun", motivation=3, source_user_id=alpha))
+        await notes.topic_said(store, settings, chat, "how did the lantern raid end", alpha)
+
+    async def other_notes(store) -> None:
+        said = notes.add(store, chat, "the lantern raid was fun", motivation=3, source_user_id=alpha)
+        notes.add(store, chat, "how did the lantern raid end", motivation=3, source_user_id=alpha)
+        notes.said(store, said)
+        await notes.close_same_topic(store, settings, said)
+
+    async def reminder(store) -> None:
+        ctx = tools.ToolContext(settings=settings, chat_id=chat, store=store, user_id=alpha)
+        await tools._run_set_reminder(ctx, {"note": "ask about the exam", "when": 120})
+
+    for name, call, during in (("the_names", sensitive, "names"), ("the_said_notes", said_topic, "_said_of_member"),
+                               ("the_topic", other_notes, "_topic_of"), ("the_reminder_check", reminder, "check_reminder")):
+        got = leaves(call, "nothing"), leaves(call, during)
+        check(f"s924_no_request_after_a_forgetme_during_{name}", got[0] > 0 and got[1] == 0, got)
+
+
 def test_s924_no_jev_call_after_a_forgetme() -> None:
     """A /forgetme during one Jev call of the thought save: no later Jev call starts, and no group word is
     written after it. (Synthetic IDs and text.)"""
@@ -4060,6 +4113,7 @@ def main() -> None:
     test_thoughts_keep_only_what_is_safe()
     test_s924_no_note_after_a_forgetme_or_reset_during_jev()
     test_s924_no_jev_call_after_a_forgetme()
+    test_s924_no_text_leaves_after_a_forgetme_during_a_read()
     test_reopen_fills_each_missing_memory_index()
     test_bigram_inverted_index_and_rrf()
     test_deduplication_and_near_duplicates()

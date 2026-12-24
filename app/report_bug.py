@@ -212,8 +212,11 @@ async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None
         if store is None:
             raise RuntimeError("no store")
         earlier = await call(saved, store)
-        # The names last: no wait from this read to the check of the text, so a /forgetme cannot land between them.
+        # The names last. A /forgetme can land while they are read: then this report is not checked with all names.
+        changes = store.forgetme.changes
         names = await call(store.forgetme.names, shared=True)
+        if store.forgetme.changes != changes:
+            raise RuntimeError("the names changed")
     except (sqlite3.Error, RuntimeError) as exc:
         # Without the names, a report about a /forgetme member cannot be found; without the saved
         # reports, the limit cannot be counted: not sent.

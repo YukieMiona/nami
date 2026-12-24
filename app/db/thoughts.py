@@ -117,7 +117,7 @@ class Thoughts(TableGroup):
         return [dict(r) for r in rows]
 
     def _topic_of(self, thought_id: int, *, now: float | None = None) -> dict | None:
-        """For a note that she just said: its chat, its text, the names of the members of the chat, and the open
+        """For a note that she just said: its chat, its member, its text, the names of the members of the chat, and the open
         notes of the same member in the chat (`others`). None for a note that has no member, that waited for a
         later time, or that has the name of a /forgetme member. The others leave out the same notes as
         `_member_notes`, so a /forgetme member gives no others."""
@@ -135,7 +135,10 @@ class Thoughts(TableGroup):
             r for r in self._member_notes(chat_id, int(row["source_user_id"]), "open", self._clock.now(now))
             if int(r["id"]) != int(thought_id)
         ]
-        return {"chat_id": chat_id, "text": str(row["text"]), "names": self._member_names(chat_id), "others": others}
+        return {
+            "chat_id": chat_id, "member": int(row["source_user_id"]), "text": str(row["text"]),
+            "names": self._member_names(chat_id), "others": others,
+        }
 
     def _said_of_member(
         self, chat_id: int, source_user_id: int, *, hours: int = 24, now: float | None = None
