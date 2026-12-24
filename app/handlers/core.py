@@ -2636,6 +2636,9 @@ _STT_MAX_DURATION_SECONDS = 120        # 2 minutes max duration for voice/audio 
 _SAY_LAST_INVOKED: dict[int, float] = {}
 _SAY_COOLDOWN_SECONDS = 10.0
 _SAY_MAX_CHARS = 200
+# The voice lines that the members of one chat can ask for in 24 hours: a paid voice service has no other limit. In memory only.
+_SAY_PER_DAY = 30
+_SAY_TIMES: dict[int, list[float]] = {}
 
 
 @router.message(Command("say"))
@@ -2672,8 +2675,16 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
             if elapsed < _SAY_COOLDOWN_SECONDS:
                 await message.reply(i18n_t("say_cooldown", seconds=int(_SAY_COOLDOWN_SECONDS - elapsed) + 1))
                 return
+        _SAY_TIMES[chat_id] = [t for t in _SAY_TIMES.get(chat_id, ()) if now - t < 86400]
+        if len(_SAY_TIMES[chat_id]) >= _SAY_PER_DAY:
+            log.info("/say refused chat=%s reason=day_limit limit=%d", chat_id, _SAY_PER_DAY)
+            await message.reply(i18n_t("say_day_limit", limit=_SAY_PER_DAY))
+            return
         # Reserve cooldown slot before awaiting synthesis to shield against concurrency bursts
         _SAY_LAST_INVOKED[chat_id] = now
+        # Each request counts, also one that fails: the service can take longer than the pause, and it can make (and bill)
+        # a line after the time-out here.
+        _SAY_TIMES[chat_id].append(now)
 
     try:
         # Tone-adaptive voice styling aligned with dynamic chat mood

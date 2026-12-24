@@ -291,6 +291,48 @@ def test_say_command_wire() -> None:
     check("say_synthesis_failure_frees_cooldown", -100773 not in core._SAY_LAST_INVOKED)
     core._SAY_LAST_INVOKED.pop(-100772, None)
 
+    # The members of one chat can ask for 30 voice lines in 24 hours, also when they fail, and an owner has no limit.
+    def said(at: float, chat_id: int = -100774, user: int = 12345, audio: bytes = b"ogg") -> str:
+        message = say_message("/say 你好", chat_id)
+        message.from_user.id, message.reply_voice = user, AsyncMock()
+        with patch("app.handlers.core.synthesize_speech", new=AsyncMock(return_value=audio)), \
+             patch("app.chat_settings.get_chat_effective_tone", return_value="normal"), patch("app.handlers.core.time.time", return_value=at):
+            asyncio.run(core.on_say_command(message, ctx, None))
+        return "voice" if message.reply_voice.await_count else message.reply.await_args.args[0]
+
+    start, limit = 1_800_000_000.0, i18n_t("say_day_limit", limit=30)
+    lines = [said(start + 60 * n) for n in range(28)]
+    check("say_failed_line_is_told", said(start + 1700, audio=b"") == i18n_t("say_failed"))
+
+    async def two_at_once() -> list[str]:
+        """The second call comes after the pause, while the service still makes the line of the first one."""
+        made = asyncio.Event()
+
+        async def slow(*_a, **_k) -> bytes:
+            await made.wait()
+            return b"ogg"
+
+        first, second = say_message("/say 你好", -100774), say_message("/say 你好", -100774)
+        first.reply_voice, second.reply_voice = AsyncMock(), AsyncMock()
+        with patch("app.handlers.core.synthesize_speech", new=slow), patch("app.chat_settings.get_chat_effective_tone", return_value="normal"), \
+             patch("app.handlers.core.time.time", side_effect=[start + 1720, start + 1740]):
+            running = asyncio.create_task(core.on_say_command(first, ctx, None))
+            await asyncio.sleep(0)
+            later = asyncio.create_task(core.on_say_command(second, ctx, None))
+            await asyncio.sleep(0)
+            made.set()
+            await asyncio.gather(running, later)
+        return ["voice" if m.reply_voice.await_count else m.reply.await_args.args[0] for m in (first, second)]
+
+    lines += asyncio.run(two_at_once())
+    check("say_day_limit_of_a_chat", lines == ["voice"] * 29 + [limit], lines)
+    check("say_day_limit_not_for_an_owner", said(start + 1900, user=88888888) == "voice")
+    check("say_day_limit_not_for_another_chat", said(start + 1900, chat_id=-100775) == "voice")
+    check("say_day_limit_ends_after_24_hours", said(start + 86401) == "voice" and said(start + 86420) == limit)
+    for chat_id in (-100774, -100775):
+        core._SAY_LAST_INVOKED.pop(chat_id, None)
+        core._SAY_TIMES.pop(chat_id, None)
+
 
 def test_japanese_voice_gets_only_japanese_text() -> None:
     """The Japanese voice cannot read Chinese. Each text with a Chinese sentence stays with the usual voice, also

@@ -469,6 +469,7 @@
     "say_usage_ja": "日本語の文では声を選べます：<code>/say calm こんばんは</code>（cute はかわいい声、calm は落ち着いた声）。",
     "say_too_long": "メッセージが長すぎます（最大 {limit} 文字）",
     "say_cooldown": "クールダウン中です。あと {seconds} 秒お待ちください",
+    "say_day_limit": "このチャットの24時間分の音声（{limit}件）を使い切りました。しばらくしてからお試しください",
     "say_failed": "メッセージの送信に失敗しました",
     "say_ja_unavailable": "今は日本語の声が使えません。しばらくしてからもう一度お試しください。",
     "say_send_failed": "送信エラーが発生しました",

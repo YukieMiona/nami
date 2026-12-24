@@ -469,6 +469,7 @@
     "say_usage_ja": "For Japanese text you can select her voice: <code>/say calm こんばんは</code> (cute or calm).",
     "say_too_long": "Text to read aloud can be at most {limit} characters.",
     "say_cooldown": "Voice synthesis is cooling down. Please try again in {seconds} s.",
+    "say_day_limit": "This chat has used its {limit} voice lines of the last 24 hours. Please try again later.",
     "say_failed": "Voice synthesis failed. Please try again later.",
     "say_ja_unavailable": "Her Japanese voice is not available now. Please try again later.",
     "say_send_failed": "Couldn't send the voice message.",
