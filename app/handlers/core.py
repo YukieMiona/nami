@@ -2243,7 +2243,9 @@ async def _read_line(
             stored = text or (i18n_t("quote_video_dur", dur=dur) if dur > 0 else i18n_t("quote_video"))
         kind = "video"
     elif voice_obj:
-        if not is_catchup:
+        # A voice message that only an outage held gets no answer (`is_catchup`), but it is new: its words go into the
+        # history and her memory. One from before the start can be a second delivery.
+        if not is_before(message, ctx.started_at):
             voice_transcription = await _transcribe_voice_attachment(
                 ctx, bot, message, voice_obj, chat_id, is_group
             )
@@ -2490,10 +2492,8 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     user_id = getattr(user, "id", 0) if user else int(getattr(sender_chat, "id", 0) or 0)
     username = getattr(user, "username", "") or (getattr(sender_chat, "username", "") or "")
     read = await _read_line(
-        ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, message_id=message_id,
-        # Telegram can deliver a line from before the start again. A line that only an outage held is new:
-        # she does not answer it, but the words of a voice message go into the history and her memory.
-        is_catchup=is_before(message, ctx.started_at),
+        ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_catchup=is_catchup,
+        message_id=message_id,
     )
     if read is None:
         return

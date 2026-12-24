@@ -2594,6 +2594,13 @@ def _s16_outage_backlog() -> None:
         check(f"s16_outage_voice_message_{mid}", heard.await_count == bool(want) and len(kept) == 1 and want in kept[0]
               and bot.send_message.await_count == 0 and not state.pending, (heard.await_count, kept))
 
+    # A held sticker is not one of the last stickers of the talk.
+    held = MockMsg(1123, None, date_ts=now - 660)
+    held.sticker = SimpleNamespace(file_id="s", file_unique_id="su", emoji="x", set_name="", is_animated=False, is_video=False, width=1, height=1, file_size=1)
+    with patch.object(core, "spawn_sticker_tag") as tag:
+        asyncio.run(core._handle(ctx, bot, held))
+    check("s16_outage_sticker_is_not_recent", not state.recent_stickers and tag.call_count == 0, state.recent_stickers)
+
     # The clock of the host is one hour ahead: the lines of now look older than the start. One WARN line tells it, not in the first minute.
     for after, want in ((5, 0), (120, 1)):
         ctx.started_at, ctx.late_warned_at = time.time() - after, 0.0
