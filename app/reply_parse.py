@@ -962,6 +962,11 @@ def _bigrams(text: str) -> set[str]:
     return {compact[i : i + 2] for i in range(len(compact) - 1)}
 
 
+# The marks around an address that are no words of hers: an address with only these is the address alone. An emoji is hers.
+_ADDRESS_MARKS = ".,!?;:()<>[]{}*'\"`/~…。，！？；：（）《》【】"
+_WHITESPACE = " \t\r\n\u3000"
+
+
 class _SeenPieces:
     """Only pieces with a shared bigram can reach the overlap threshold."""
 
@@ -969,8 +974,20 @@ class _SeenPieces:
         self.sizes: list[int] = []
         self.positions: dict[str, list[int]] = {}
         self.marks: set[str] = set()
+        self.addresses: set[str] = set()
 
     def repeated(self, text: str) -> bool:
+        # A long address is most of the characters of its bubble, so two pages of one site were alike, and so were two
+        # bubbles with one address and different words. A new address is new; with no new one, her words decide.
+        addresses = {found.split("://", 1)[1].rstrip(_ADDRESS_MARKS) for found in _URL_SPAN_RE.findall(text)}
+        new = bool(addresses - self.addresses)
+        self.addresses |= addresses
+        if not addresses or _is_markdown_table_row(text):
+            return self._alike(text)
+        words = _URL_SPAN_RE.sub(" ", text)
+        return (self._alike(words) or not words.strip(_ADDRESS_MARKS + _WHITESPACE)) and not new
+
+    def _alike(self, text: str) -> bool:
         # Two rows of a table share the bars and often a cell, so only the same row again is a repeat.
         row = _is_markdown_table_row(text)
         grams = set() if row else _bigrams(text)

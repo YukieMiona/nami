@@ -33,6 +33,7 @@ from .her_state import build as build_state
 from .i18n import (
     current_locale,
     get_chat_locale,
+    her_names,
     normalize_locale,
 )
 from .jev import looks_like_a_plan
@@ -235,6 +236,8 @@ class OwnMessages:
         self._log = log or _LOG
         # One pause for her first messages and her follow-ups: Telegram is down for both.
         self.pause = pause or SendPause()
+        # The names at the start of the lines of the last prompt, for each chat (`_recent_lines`).
+        self._shown_names: dict[int, set[str]] = {}
 
     def chat_ids(self) -> list[int]:
         """这一轮要巡检的群。
@@ -330,10 +333,9 @@ class OwnMessages:
             self._log.warning("Proactive told activities read unavailable chat=%s error=%s", chat_id, type(exc).__name__)
             return []
 
-    def _said_text(self, raw: str) -> str:
+    def _said_text(self, chat_id: int, raw: str) -> str:
         """The words of her message, as the bubbles have them (no tags)."""
-        segments, _sticker = parse_reply(raw, max_segments=self.settings.proactive_max_segments, sticker_enabled=False)
-        return " ".join(segments)
+        return " ".join(self._parse(chat_id, raw))
 
     def _mark_activities_told(self, chat_id: int, text: str, now: float, linked: str = "") -> None:
         """Mark each recent activity that `text` tells (`near_text.repeats_topic`) as told in this chat,
@@ -538,11 +540,15 @@ class OwnMessages:
 
         Her own lines are marked "(you)", so she does not take her unanswered question
         for a member's. The lines from before a /reset and the lines that ``Messages.visible``
-        hides for /forgetme are left out, and muted names are masked.
+        hides for /forgetme are left out, and muted names are masked. The names of the lines are kept for the parse of
+        her answer (`_parse_options`).
         """
+        shown_names = self._shown_names[chat_id] = set()
         bot_id = int(getattr(self.ctx, "bot_id", 0) or 0)
         try:
             boundary = self.store.messages.context_reset_boundary(chat_id)
+            # A note in the prompt can have the name of a member with no line in it.
+            shown_names |= self.store.messages.speaker_names(chat_id)
             shown = self.store.messages.visible(chat_id, rows_max, read="proactive")
             rows = [r for r in shown if not boundary.hides(r)]
         except (sqlite3.Error, OSError) as exc:
@@ -558,6 +564,7 @@ class OwnMessages:
             name = str(row.get("name") or NO_NAME)
             if bot_id and user_id == bot_id:
                 name = f"{name} (you)"
+            shown_names.add(mask_muted(name, muted))
             lines.append(mask_muted(f"{name}：{text[:chars]}", muted))
         return lines
 
@@ -594,15 +601,25 @@ class OwnMessages:
             return 0
         return min(cap - count for (_seconds, cap), count in zip(windows, used, strict=True))
 
+    def _parse_options(self, chat_id: int) -> dict[str, Any]:
+        """The options of each parse of a message that she starts, as `_parse_options` of a reply. With names, the parse
+        takes a name off the start of a bubble and keeps a label of hers: `提醒：明天降温` went out as `明天降温`. The
+        names are hers, those of the chat and of her prompt (the model can copy `Name：text` and `Name (you)：text`), and
+        the muted ones."""
+        names = her_names(self.ctx.bot_name, self.settings) | self._shown_names.get(chat_id, set()) | set(self.settings.muted_names)
+        return {"max_segments": self._max_bubbles(chat_id), "names": names}
+
+    def _parse(self, chat_id: int, raw: str, changes: list[str] | None = None) -> list[str]:
+        """The bubbles of a message that she starts."""
+        return parse_reply(raw, sticker_enabled=False, changes=changes, **self._parse_options(chat_id))[0]
+
     def _segments(self, chat_id: int, raw: str) -> list[str]:
         """把模型写好的一段话切成气泡。空列表：没有能发的话。
 
         分段、截断、相似去重、盘古之白全走 ``reply_parse.parse_reply``：主动开口和
         被回复走的是同一套出站规矩。贴纸不参与 —— 没有哪条消息可挂。
         """
-        segments, _sticker = parse_reply(
-            raw, max_segments=self._max_bubbles(chat_id), sticker_enabled=False, changes=(changes := [])
-        )
+        segments = self._parse(chat_id, raw, changes=(changes := []))
         if changes:
             log_event(self._log, "Proactive line changed by the parse chat=%s changes=%s", chat_id, ",".join(changes))
         if not segments:
@@ -834,7 +851,7 @@ class ProactiveWorker(OwnMessages):
         raw = await self._compose(chat_id, now, thoughts, links=links, voice=voice)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.
-        passed = is_pass(raw) or (wake is not None and not parse_reply(raw, sticker_enabled=False)[0])
+        passed = is_pass(raw) or (wake is not None and not self._parse(chat_id, raw))
         if (
             not raw
             or passed
@@ -891,15 +908,15 @@ class ProactiveWorker(OwnMessages):
             # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
             # sends after it counts on the new day, so that day has no extra message.
             self._note(chat_id, "sent", sent_at)
-            await self._mark_said(raw, thoughts)
+            await self._mark_said(chat_id, raw, thoughts)
             linked = chosen_link(raw, links)
-            await self.store.run(self._mark_activities_told, chat_id, self._said_text(raw), now, linked)
+            await self.store.run(self._mark_activities_told, chat_id, self._said_text(chat_id, raw), now, linked)
             return True
         self._hold(state, now)
         self._note(chat_id, "dropped", now)
         if outcome is SpeakOutcome.REPEATED:
             # She told this topic before: its source is marked as told, so it does not come back.
-            text = self._said_text(raw)
+            text = self._said_text(chat_id, raw)
             await self.store.run(self._mark_activities_told, chat_id, text, now)
             told = self._notes_told(text, thoughts)
             if told:
@@ -1005,12 +1022,12 @@ class ProactiveWorker(OwnMessages):
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Proactive thought pass not saved thought=%s: %s", thought.get("id"), exc)
 
-    async def _mark_said(self, raw: str, thoughts: list[dict]) -> None:
+    async def _mark_said(self, chat_id: int, raw: str, thoughts: list[dict]) -> None:
         """Close the thought she named. Without a valid tag, close the notes that her message tells
         (`_notes_told`); with none of them, the strongest one counts a pass."""
         named = said_thought(raw)
         tagged = named in {int(t["id"]) for t in thoughts}
-        told = [named] if tagged else self._notes_told(self._said_text(raw), thoughts)
+        told = [named] if tagged else self._notes_told(self._said_text(chat_id, raw), thoughts)
         if not told:
             self._let_go(thoughts[0])
             return
@@ -1283,7 +1300,7 @@ class ProactiveWorker(OwnMessages):
 
     def _bubble_count(self, text: str, chat_id: int) -> int:
         """The number of bubbles of `text` in the parse of her first message in the chat (`_segments`)."""
-        return len(parse_reply(text, max_segments=self._max_bubbles(chat_id), sticker_enabled=False)[0])
+        return len(self._parse(chat_id, text))
 
     async def _speak(self, chat_id: int, raw: str, *, links: list[tuple[str, str]] | None = None,
                      voice: VoiceBox | None = None) -> SpeakOutcome:
@@ -1318,7 +1335,7 @@ class ProactiveWorker(OwnMessages):
             trace("proactive", "discarded", chat=chat_id, reason="repeats her message of the last 24 hours",
                   age_seconds=age, window_seconds=OWN_REPEAT_SECONDS, line=trace_text(text), her_message=trace_text(earlier))
             return SpeakOutcome.REPEATED
-        note = voice.note_for(segments) if voice is not None else None
+        note = voice.note_for(segments, **self._parse_options(chat_id)) if voice is not None else None
         if links:
             linked_segments, linked = attach_link(
                 segments, raw, links, bubbles=lambda text: self._bubble_count(text, chat_id), topic="proactive",

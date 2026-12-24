@@ -524,6 +524,13 @@ def t(key: str, locale: str | None = None, **kwargs: Any) -> str:
     return template
 
 
+def her_names(bot_name: str, settings: Any) -> set[str]:
+    """Her names: her Telegram name, her persona name in each locale, BOT_NAMES and SELF_ALIASES. The parse of an answer
+    takes such a name off the start of a bubble (`Nami：`), and with names it keeps another label (`提醒：`)."""
+    persona_names = {t("bot_name_fallback", locale=loc) for loc in SUPPORTED_LOCALES}
+    return {bot_name, *persona_names, *settings.bot_names, *settings.self_names}
+
+
 def template_variants(key: str) -> tuple[str, ...]:
     """Raw templates for `key` across every loaded locale, deduplicated.
 
