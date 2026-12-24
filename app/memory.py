@@ -313,11 +313,9 @@ class MemoryWorker:
         self._embedding_func = embedding_func
         # Seconds that an HTTP 429 of the last backfill step asked for.
         self.backfill_retry_after: float | None = None
-        # The backfill (`_learn_from`): the tries of each row with no vector, the rows of one request, and the single
-        # rows that were refused since the last vector.
+        # The backfill (`_learn_from`): the tries of each row with no vector, and the rows of one request.
         self._vector_tries: dict[int, int] = {}
         self._embed_rows = EMBED_BATCH_SIZE
-        self._refused_rows: list[int] = []
         self._embedding_session = embedding_session
         self._embedding_timeout = max(0.1, float(embedding_timeout))
         self._embedding_dims = max(0, int(embedding_dims))
@@ -614,7 +612,7 @@ class MemoryWorker:
         try:
             rows = self._vector_queue(chat_id, _EMBED_BACKFILL_BATCH)
             batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
-            self._learn_from(rows, batch)
+            await self._learn_from(rows, batch)
             vectors = {row["id"]: vec for row, vec in zip(rows, batch.vectors, strict=True) if vec is not None}
             return self._store.memories.backfill_embeddings(chat_id, vectors, model=self._embedding_model)
         except (*_STORE_ERRORS, *_EMBEDDING_ERRORS) as exc:
@@ -634,29 +632,22 @@ class MemoryWorker:
         skip = [row_id for row_id, tries in self._vector_tries.items() if tries >= VECTOR_TRIES]
         return self._store.memories.unembedded(chat_id, self._embedding_model, min(limit, self._embed_rows), skip)
 
-    def _learn_from(self, rows: list[dict], batch: EmbeddingBatch) -> None:
+    async def _learn_from(self, rows: list[dict], batch: EmbeddingBatch) -> None:
         """Find the rows that never get a vector, so that they do not stop the queue.
 
         A refused request (`EmbeddingBatch.refused`) does not tell which text is the reason: the next one has half of the
-        rows, down to one row, and that row is then left out. When 3 single rows in a row are refused, the endpoint refuses
-        each text (a wrong model name): no row is the reason, and all of them stay in the queue."""
+        rows, down to one row. Then a request with one plain word tells if that row is the reason, or if the endpoint
+        refuses each text (a wrong model name): in that case all rows stay in the queue."""
         without = [int(row["id"]) for row, vec in zip(rows, batch.vectors, strict=True) if vec is None]
         if len(without) < len(rows):
             self._embed_rows = min(EMBED_BATCH_SIZE, self._embed_rows * 2)
-            self._refused_rows.clear()
             # With `embedding_func`, the rows after the first failure were not asked.
             for row_id in without if self._embedding_func is None else ():
                 self._leave_out(row_id, self._vector_tries.get(row_id, 0) + 1)
         elif batch.refused and len(rows) > 1:
             self._embed_rows = len(rows) // 2
-        elif batch.refused:
-            self._refused_rows += without
+        elif batch.refused and (await self._embed_many(["hello"], timeout=self._backfill_timeout())).vectors[0] is not None:
             self._leave_out(without[0], VECTOR_TRIES)
-            if len(self._refused_rows) >= 3:
-                for row_id in self._refused_rows:
-                    self._vector_tries.pop(row_id, None)
-                self._refused_rows.clear()
-                self._embed_rows = EMBED_BATCH_SIZE
 
     def _leave_out(self, row_id: int, tries: int) -> None:
         self._vector_tries[row_id] = tries
@@ -709,7 +700,7 @@ class MemoryWorker:
             rows = await asyncio.to_thread(self._vector_queue, None, limit)
             batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
             self.backfill_retry_after = batch.retry_after
-            self._learn_from(rows, batch)
+            await self._learn_from(rows, batch)
             by_chat: dict[int, dict[int, object]] = {}
             for row, vec in zip(rows, batch.vectors, strict=True):
                 if vec is not None:

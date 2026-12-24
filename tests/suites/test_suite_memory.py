@@ -3684,15 +3684,19 @@ def test_b34_a_refused_memory_does_not_stop_the_vector_queue() -> None:
     good = [f"Member{k} collects item number {k * 13 + 5}" for k in range(40)]
     _, left = run(["a poison text", *good], 14)
     check("b34_only_the_refused_row_is_left", left == ["a poison text"], (left, asked))
-    check("b34_the_requests_get_big_again", max(asked[6:]) == 16 and len(asked) <= 14, asked)
-    _, left = run(["a poison text", "a second poison text", *good], 24)
-    check("b34_two_refused_rows", left == ["a poison text", "a second poison text"], (left, asked))
+    check("b34_the_requests_get_big_again", max(asked[6:]) == 16, asked)
+    poison = [f"a poison text {k}" for k in range(5)]
+    _, left = run([*poison, *good], 24)
+    check("b34_five_refused_rows_in_a_row", left == poison, (left, asked))
     hollow = [f"a hollow text {k}" for k in range(15)]
     _, left = run([*hollow, *good], 60)
     check("b34_rows_with_no_vector_make_room", left == hollow, (left, asked))
     mode["refuse"] = lambda text: True
     worker, left = run(good, 40)
-    check("b34_an_endpoint_that_refuses_all_leaves_out_no_row", len(left) == 40 and sum(n >= 3 for n in worker._vector_tries.values()) <= 2, worker._vector_tries)
+    check("b34_an_endpoint_that_refuses_all_leaves_out_no_row", len(left) == 40 and not worker._vector_tries, worker._vector_tries)
+    mode["refuse"] = lambda text: len(asked) <= 12
+    worker, left = run(good, 20)
+    check("b34_all_rows_get_a_vector_when_it_is_back", not left and not worker._vector_tries, (left, asked))
     mode["status"] = 503
     worker, left = run(good, 5)
     check("b34_an_outage_changes_nothing", set(asked) == {16} and not worker._vector_tries, (asked, worker._vector_tries))
