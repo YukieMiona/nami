@@ -5072,6 +5072,156 @@ def test_s31_the_cli_gives_the_lines_of_one_turn() -> None:
         check("s31_no_folder_gives_the_next_step", code == 2 and "--dir" in shown.get("next", ""), shown)
 
 
+def test_a_cooldown_needs_only_one_other_model() -> None:
+    """The primary is down. With the fallback or a second model it gets a cooldown; with neither,
+    each request asks it."""
+    print("\n--- A cooldown of the primary with a second model and no fallback ---")
+
+    import httpx
+
+    import app.llm as llm_mod
+    from app.llm import LLMClient, PrimaryUnavailable, direct_reply
+    from app.llm_types import LLMError, UsePlan
+
+    asked: list[str] = []
+    refusal = (429, "rate_limit_exceeded")
+    plain = (400, "")
+
+    class Second:
+        model = "second-model"
+        works = True
+
+        async def answer_with_tools(self, messages, tools, **more):
+            asked.append("second")
+            if not self.works:
+                raise LLMError("No answer from the reply model")
+            return "second answer", [], {}
+
+    def make(*, use: str = "reply", second: bool = True, cooldown: float = 0.0, **more):
+        state = {"primary": refusal}
+        model = Second()
+
+        def primary(req: httpx.Request) -> httpx.Response:
+            asked.append("primary")
+            if state["primary"] is None:
+                return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"},
+                                                              "finish_reason": "stop"}], "usage": {}})
+            status, code = state["primary"]
+            return httpx.Response(status, json={"error": {"code": code, "message": "synthetic"}})
+
+        client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=5.0, total_timeout=20.0,
+                           fallback_cooldown=cooldown, primary_wait=3.0, **more)
+        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
+        if second:
+            client.set_reply_model(model, orders={use: "second"})
+        return client, state, model
+
+    async def ask(client, kind: str = "chat", **more) -> tuple[str, list[str]]:
+        asked.clear()
+        with direct_reply(kinds=("chat",) if kind == "chat" else ()):
+            try:
+                answer = await client.chat([{"role": "user", "content": "在吗"}], kind=kind, thinking=False, **more)
+            except LLMError:
+                answer = ""
+        return answer, list(asked)
+
+    def in_cooldown(client) -> tuple[bool, str]:
+        status = client.provider_status()
+        return status["primary_in_cooldown"], status["active_model"]
+
+    async def run() -> None:
+        # A refusal of the primary: the next reply asks the second model alone.
+        client, state, model = make()
+        await ask(client)
+        got = await ask(client)
+        check("cooldown_second_after_a_refusal", got == ("second answer", ["second"]), got)
+        check("cooldown_second_status_names_it", in_cooldown(client) == (True, "second-model"), in_cooldown(client))
+        # The second model leaves the settings during the cooldown: a reply asks the primary again, and
+        # the status shows no cooldown.
+        client.set_reply_model(None)
+        check("cooldown_no_status_after_the_second_left", in_cooldown(client) == (False, "primary-model"), in_cooldown(client))
+        client.set_reply_model(model, orders={"reply": "second"})
+        # A call that the second model cannot take still asks the primary, and the cooldown stays.
+        state["primary"] = None
+        got = await ask(client, json_mode=True)
+        check("cooldown_a_json_reply_asks_the_primary", got == ("primary answer", ["primary"]), got)
+        got = await ask(client)
+        check("cooldown_stays_after_a_json_reply", got == ("second answer", ["second"]), got)
+        # The second model fails in the cooldown: the primary gets the reply, and the cooldown ends.
+        model.works = False
+        got = await ask(client)
+        check("cooldown_the_primary_after_a_failed_second", got == ("primary answer", ["second", "primary"]), got)
+        check("cooldown_ends_after_a_failed_second", in_cooldown(client) == (False, "primary-model"), in_cooldown(client))
+
+        # LLM_FALLBACK_COOLDOWN: also an answer of the second model starts it.
+        client, state, model = make(cooldown=300.0)
+        state["primary"] = plain
+        await ask(client)
+        got = await ask(client)
+        check("cooldown_second_after_its_answer", got == ("second answer", ["second"]), got)
+
+        # LLM_FALLBACK_COOLDOWN: also 3 failures in a row start it.
+        client, state, model = make(cooldown=300.0)
+        state["primary"] = plain
+        model.works = False
+        for _ in range(3):
+            await ask(client)
+        got = await ask(client)
+        check("cooldown_second_after_3_failures", got == ("", ["second", "primary"]), got)
+
+        # A call with no next model counts its failures, and starts no cooldown for the other calls.
+        client, state, model = make(cooldown=300.0)
+        state["primary"] = plain
+        for _ in range(3):
+            await ask(client, json_mode=True)
+        got = await ask(client)
+        check("cooldown_none_from_calls_with_no_next_model", got == ("second answer", ["primary", "second"]), got)
+
+        # A reply plan with no fallback, next to a configured one: the second model is the next model.
+        client, state, model = make(second=False, fallback_base_url="https://f", fallback_model="backup-model",
+                                    fallback_api_key="fk")
+        client.set_plans({"reply": UsePlan(second=(model,), fallback=False)})
+        await ask(client)
+        got = await ask(client)
+        check("cooldown_second_of_a_plan_with_no_fallback", got == ("second answer", ["second"])
+              and in_cooldown(client) == (True, "second-model"), (got, in_cooldown(client)))
+
+        # A world visit with a second model has the same cooldown.
+        client, state, model = make(use="world")
+        await ask(client, kind="world")
+        got = await ask(client, kind="world")
+        check("cooldown_second_of_the_world", got == ("second answer", ["second"]), got)
+
+        # No other model: each request asks the primary, and no cooldown shows.
+        client, state, model = make(second=False, cooldown=300.0)
+        warning.reset_mock()
+        info.reset_mock()
+        for _ in range(4):
+            got = await ask(client)
+        check("cooldown_none_with_no_other_model", "primary" in got[1] and in_cooldown(client) == (False, "primary-model"),
+              (got, in_cooldown(client)))
+        check("cooldown_no_line_with_no_other_model", not any("in cooldown after" in str(c.args[0]) for c in said()), said())
+
+        # A photo: the description gets the short wait when a reply model can write the reply.
+        for second, want in ((True, PrimaryUnavailable), (False, LLMError)):
+            client, state, model = make(second=second)
+            state["primary"] = (503, "")
+            await ask(client)
+            try:
+                await client.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AA==")
+                raised = None
+            except LLMError as exc:
+                raised = type(exc)
+            check(f"cooldown_photo_wait_second_{second}".lower(), raised is want, raised)
+
+    with patch.object(llm_mod.log, "warning") as warning, patch.object(llm_mod.log, "info") as info, \
+            patch("asyncio.sleep", new=AsyncMock()):
+        def said() -> list:
+            return warning.call_args_list + info.call_args_list
+
+        asyncio.run(run())
+
+
 def test_s35_the_errors_become_issues() -> None:
     """`ops/error_issues.py` reads the new ERROR lines, groups them by class, and makes or updates
     one issue for each class with metadata only."""
@@ -9669,6 +9819,7 @@ def main() -> int:
     test_s32_the_pr_body_check()
     test_s33_the_reply_model_for_a_kind_of_her_own_message()
     test_s34_the_reply_model_as_the_second_model()
+    test_a_cooldown_needs_only_one_other_model()
     test_s930_debug_log_lines_have_the_date_and_zone()
     test_s930_a_text_value_has_its_own_cap()
     test_s930_the_model_line_names_the_chat_and_the_caller()

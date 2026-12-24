@@ -406,8 +406,10 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 #
 # - Each request tries the primary first. With LLM_FALLBACK_COOLDOWN=0 (the
 #   default) no request skips the primary. A value above 0 starts a cooldown:
-# after a fallback answer, or after 3 primary failures in a row,
-#   the requests go to the fallback first for that many seconds.
+#   after a fallback answer, or after 3 primary failures in a row, the requests
+#   go to the next model first for that many seconds.
+# - A cooldown needs a next model: the fallback, or the reply or world model as
+#   the second model. With neither, each request asks the primary.
 # - When a request can use the fallback, a stream from the primary has
 #   LLM_PRIMARY_WAIT seconds (default: LLM_TIMEOUT) to give its first text
 #   (content, reasoning or a tool call). A stream that started keeps the
@@ -422,7 +424,7 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 # - HTTP 429, 503 and 504 from the primary are not tried again when the fallback can answer: a retry
 #   gives the same answer, so the fallback gets the request at once (`_primary_refusal`). HTTP 429, and
 #   503 with the code model_capacity_exhausted, server_busy or agy_unavailable, also start a cooldown
-#   of _PRIMARY_REFUSAL_COOLDOWN seconds: a request that can use the fallback goes there first.
+#   of _PRIMARY_REFUSAL_COOLDOWN seconds: a request with a next model goes there first.
 # - A reply call with a next model sends a deadline (`_reply_deadline_headers`: LLM_PRIMARY_WAIT in ms). HTTP 503 with the code
 #   deadline_unreachable is raised at once, with no retry and no refusal cooldown (`_primary_refusal`).
 # - The primary must not use the whole deadline. On 2026-11-12 (15:52 to
@@ -439,11 +441,12 @@ _FALLBACK_RESERVE_MAX_SHARE = 0.5
 # With a cooldown above 0: after this many primary failures in a row, the
 # primary goes into cooldown also when no fallback call succeeded.
 _PRIMARY_FAILURES_FOR_COOLDOWN = 3
-# With a fallback configured, the primary is "unreachable now" when a call
-# failed with no answer (a timeout, a transport error, HTTP 502/503/504) less
-# than this many seconds ago and no call succeeded since. Then a photo
-# description (the fallback cannot do it) gets LLM_PRIMARY_WAIT for its whole
-# call, not the whole deadline (11-13: a join waited 90 s).
+# With another model for a reply (the fallback or a reply model), the primary is
+# "unreachable now" when a call failed with no answer (a timeout, a transport
+# error, HTTP 502/503/504) less than this many seconds ago and no call succeeded
+# since. Then a photo description (the fallback cannot do it) gets
+# LLM_PRIMARY_WAIT for its whole call, not the whole deadline (11-13: a join
+# waited 90 s).
 _PRIMARY_FAILING_WINDOW = 300.0
 # A transport error that comes in faster than this gets one immediate retry at
 # the primary: a kept connection that the proxy closed fails at once.
@@ -614,17 +617,14 @@ def call_lane(kind: str) -> str:
 class PrimaryCooldown:
     """The cooldown state of the primary model for one lane. Each change of the state goes
     through a method of this object: the primary failures in a row, the last failure with no answer, and the
-    time until which a request that can use the fallback goes there first (after 3 failures in a row with
+    time until which a request with a next model goes there first (after 3 failures in a row with
     LLM_FALLBACK_COOLDOWN above 0, after an answer of the fallback or of the second model, or after a refusal
-    of the primary)."""
+    of the primary). `other` names the next model for the log line (`LLMClient._other_model`); with "" no
+    cooldown starts."""
 
-    def __init__(
-        self, *, model: str, fallback_model: str, has_fallback: bool, fallback_cooldown: float, lane: str = "reply",
-    ) -> None:
+    def __init__(self, *, model: str, fallback_cooldown: float, lane: str = "reply") -> None:
         self._lane = lane
         self._model = model
-        self._fallback_model = fallback_model
-        self._has_fallback = has_fallback
         self._fallback_cooldown = max(0.0, float(fallback_cooldown))
         self._until = 0.0
         # True while the cooldown was started by a refusal (the INFO line when it ends).
@@ -640,30 +640,25 @@ class PrimaryCooldown:
         """The primary failures in a row."""
         return self._failures
 
-    def set_has_fallback(self, has_fallback: bool) -> None:
-        """A live change of the fallback (its key was set or removed in the control app)."""
-        self._has_fallback = has_fallback
-
     def remaining(self) -> float:
-        """The seconds that are left of the cooldown; 0 with no fallback or no cooldown."""
-        left = self._until - time.monotonic()
-        return left if self._has_fallback and left > 0 else 0.0
+        """The seconds that are left of the cooldown; 0 with no cooldown."""
+        return max(0.0, self._until - time.monotonic())
 
-    def active(self, use_fallback: bool) -> bool:
-        """True if a request that can use the fallback goes there first now. One INFO line
+    def active(self, has_next: bool) -> bool:
+        """True if a request with a next model goes there first now. One INFO line
         when the cooldown of a refusal has ended: the primary is tried first again."""
         now = time.monotonic()
         if self._refusal_on and now >= self._until:
             self._refusal_on = False
             log.info("Primary model %s is tried again after a refusal cooldown lane=%s", self._model, self._lane)
-        return use_fallback and now < self._until
+        return has_next and now < self._until
 
-    def note_failure(self, exc: BaseException, *, may_cool_down: bool = True) -> None:
+    def note_failure(self, exc: BaseException, *, other: str = "") -> None:
         """Count a primary failure; warn on the 3rd in a row and every 20th after.
 
-        From the 3rd failure in a row, start the primary cooldown if a
-        fallback is configured and the primary is not in cooldown now. A call
-        that cannot use the fallback (may_cool_down=False) only counts.
+        From the 3rd failure in a row, start the primary cooldown if the call
+        has a next model (`other`) and the primary is not in cooldown now. A
+        call with no next model only counts.
         """
         if self._failures == 0:
             self._failing_since = time.time()
@@ -681,18 +676,17 @@ class PrimaryCooldown:
             )
         now = time.monotonic()
         if (
-            may_cool_down
-            and self._has_fallback
+            other
             and self._fallback_cooldown > 0
             and self._failures >= _PRIMARY_FAILURES_FOR_COOLDOWN
             and now >= self._until
         ):
             self._until = now + self._fallback_cooldown
             log.warning(
-                "Primary model %s in cooldown after %d failures; fallback %s is used for %.0fs lane=%s",
+                "Primary model %s in cooldown after %d failures; %s is used for %.0fs lane=%s",
                 self._model,
                 self._failures,
-                self._fallback_model,
+                other,
                 self._fallback_cooldown,
                 self._lane,
             )
@@ -705,49 +699,45 @@ class PrimaryCooldown:
         self._last_no_answer = 0.0
 
     def unreachable_now(self) -> bool:
-        """With a fallback configured: a primary call failed with no answer less
-        than _PRIMARY_FAILING_WINDOW seconds ago, and no primary call succeeded since."""
-        return (
-            self._has_fallback
-            and self._last_no_answer > 0.0
-            and time.monotonic() - self._last_no_answer < _PRIMARY_FAILING_WINDOW
-        )
+        """A primary call failed with no answer less than _PRIMARY_FAILING_WINDOW
+        seconds ago, and no primary call succeeded since."""
+        return self._last_no_answer > 0.0 and time.monotonic() - self._last_no_answer < _PRIMARY_FAILING_WINDOW
 
-    def end_after_fallback_failure(self, exc: BaseException, *, retry: bool) -> None:
-        """The fallback failed while the primary was in cooldown: end the cooldown,
-        so that the cooldown cannot send each request to a fallback that does not
+    def end_after_next_failure(self, other: str, error: str, *, retry: bool) -> None:
+        """No next model answered while the primary was in cooldown: end the cooldown,
+        so that the cooldown cannot send each request to a model that does not
         work. A failure of the primary retry does not start a new cooldown."""
         self._until = 0.0
         self._refusal_on = False
         log.warning(
-            "Fallback model %s failed in cooldown error=%s; cooldown ended retry_primary=%s lane=%s",
-            self._fallback_model,
-            error_text(exc),
+            "%s failed in cooldown error=%s; cooldown ended retry_primary=%s lane=%s",
+            other,
+            error,
             retry,
             self._lane,
         )
 
-    def start_refusal(self, status: int, code: str) -> None:
+    def start_refusal(self, status: int, code: str, other: str) -> None:
         """The primary refused the request on purpose (HTTP 429, or 503 with a known code): for
-        _PRIMARY_REFUSAL_COOLDOWN seconds the requests that can use the fallback go there first."""
-        if not self._has_fallback or _PRIMARY_REFUSAL_COOLDOWN <= 0:
+        _PRIMARY_REFUSAL_COOLDOWN seconds the requests with a next model go there first."""
+        if not other or _PRIMARY_REFUSAL_COOLDOWN <= 0:
             return
         now = time.monotonic()
         if now >= self._until:
             log.info(
-                "Primary model %s in cooldown after a refusal status=%d code=%s; fallback %s is used for %.0fs lane=%s",
+                "Primary model %s in cooldown after a refusal status=%d code=%s; %s is used for %.0fs lane=%s",
                 self._model,
                 status,
                 code,
-                self._fallback_model,
+                other,
                 _PRIMARY_REFUSAL_COOLDOWN,
                 self._lane,
             )
         self._until = max(self._until, now + _PRIMARY_REFUSAL_COOLDOWN)
         self._refusal_on = True
 
-    def after_fallback_answer(self) -> None:
-        """With LLM_FALLBACK_COOLDOWN above 0: a fallback answer starts or
+    def after_fallback_answer(self, other: str) -> None:
+        """With LLM_FALLBACK_COOLDOWN above 0: an answer of a next model starts or
         extends the cooldown. With 0 nothing changes: the next request tries the
         primary first."""
         if self._fallback_cooldown <= 0:
@@ -755,9 +745,9 @@ class PrimaryCooldown:
         now = time.monotonic()
         if now >= self._until:
             log.warning(
-                "Primary model %s in cooldown after a fallback answer; fallback %s is used for %.0fs lane=%s",
+                "Primary model %s in cooldown after a fallback answer; %s is used for %.0fs lane=%s",
                 self._model,
-                self._fallback_model,
+                other,
                 self._fallback_cooldown,
                 self._lane,
             )
@@ -770,7 +760,7 @@ class CallRoute:
 
     1. `first`: the models before the primary (the `first` models of the `UsePlan`); a failure goes on to the next one.
     2. The primary in its cooldown (`PrimaryCooldown.active`): the second model, the fallback, then
-       the primary one time when the fallback failed and time is left.
+       the primary one time when neither answered and time is left.
     3. Else: the primary, the second model, the fallback.
 
     `second`: the models that can answer after the primary (the reply model, the world model). `fallback`: the
@@ -957,10 +947,17 @@ class LLMClient:
         cooldown = self._cooldowns.get(name)
         if cooldown is None:
             cooldown = self._cooldowns[name] = PrimaryCooldown(
-                model=self._model, fallback_model=self._fallback_model, has_fallback=self._has_fallback,
-                fallback_cooldown=self._fallback_cooldown, lane=name,
+                model=self._model, fallback_cooldown=self._fallback_cooldown, lane=name,
             )
         return cooldown
+
+    def _other_model(self, use: str) -> str:
+        """The model that can answer a call of `use` when the primary does not, for the log lines:
+        the fallback, or the second model of a use with no fallback. "": none, so no cooldown starts."""
+        plan = self._plan(use)
+        if self._has_fallback and (plan.fallback or not plan.second):
+            return f"fallback {self._fallback_model}"
+        return f"second model {self._model_name(plan.second)}" if plan.second else ""
 
     def _own_key_group(self, client: httpx.AsyncClient, kind: str) -> str:
         """The group whose own key a request to `client` for `kind` uses; "" for the
@@ -1058,7 +1055,8 @@ class LLMClient:
             action, err = "next_model", DeadlineUnreachable(f"Deadline {deadline_ms} ms unreachable (HTTP {status})")
         elif status in (429, 503, 504):
             if status == 429 or (status == 503 and code in _REFUSAL_COOLDOWN_CODES):
-                self._cooldown(self._cooldown_name(kind)).start_refusal(status, code)
+                other = self._other_model(self._use(kind)[0])
+                self._cooldown(self._cooldown_name(kind)).start_refusal(status, code, other)
             if not fail_fast and not isinstance(err, NoMoney):
                 return None
             action = "fallback" if fail_fast else "raise"
@@ -1110,10 +1108,7 @@ class LLMClient:
             if self._fallback_client is not None:
                 self._fallback_client.headers["Authorization"] = f"Bearer {fallback}"
             has_fallback = bool(self._fallback_base_url and self._fallback_model and fallback)
-            if has_fallback != self._has_fallback:
-                self._has_fallback = has_fallback
-                for cooldown in self._cooldowns.values():
-                    cooldown.set_has_fallback(has_fallback)
+            self._has_fallback = has_fallback
         log.info("Model keys changed primary=%s fallback=%s", "set" if self._api_key else "none",
                  "set" if self._has_fallback else "none")
 
@@ -1137,7 +1132,11 @@ class LLMClient:
         now = time.monotonic()
         # The reply lane: the route of a reply now. The background lane: its longest cooldown, of LLM_API_KEY
         # or of a use with its own key.
-        cooldown_left = self._cooldown(self._cooldown_name("chat")).remaining()
+        # With no next model a reply asks the primary, so it is in no cooldown.
+        reply_cooldown = self._cooldown(self._cooldown_name("chat"))
+        other = self._other_model("reply")
+        cooldown_left = reply_cooldown.remaining() if other else 0.0
+        next_model = self._fallback_model if other.startswith("fallback ") else self._model_name(self._plan("reply").second)
         background_left = max(
             cd.remaining() for name, cd in self._cooldowns.items() if name.partition("/")[0] == "background"
         )
@@ -1146,7 +1145,7 @@ class LLMClient:
             "model": self._model,
             "fallback_configured": self._has_fallback,
             "fallback_model": self._fallback_model if self._has_fallback else "",
-            "active_model": self._fallback_model if primary_in_cooldown else self._model,
+            "active_model": next_model if primary_in_cooldown else self._model,
             # The model that writes the direct replies first; "" when the primary does (no reply
             # model, or REPLY_MODEL_ORDER=second). `second_model`: the reply model in the order second.
             "reply_model": self._model_name(self._plan("reply").first),
@@ -1523,31 +1522,40 @@ class LLMClient:
         cooldown = self._cooldown(route.lane)
         primary_model = route.model or self._model
         fallback_model = route.fallback_model or self._fallback_model
-        if cooldown.active(route.fallback):
+        other = self._other_model(route.use) if route.has_next else ""
+        if cooldown.active(route.has_next):
             # REPLY_MODEL_ORDER=second: the reply model comes before the fallback.
             second = await ask_second("primary_in_cooldown")
             if second is not None:
                 return second, None
-            client = self._get_fallback_client()
-            try:
-                out = await call(
-                    client, fallback_model, deadline=dl, reason=first_reason or "primary_in_cooldown", last_model=False,
-                )
-                return out, (fallback_model, True)
-            except _FALLBACK_EXCEPTIONS as fb_exc:
-                # The fallback does not work: end the cooldown, and try the primary one time in this
-                # request if time is left. Text that the chat already shows is not sent again.
-                retry = not shown() and time.monotonic() < dl
-                cooldown.end_after_fallback_failure(fb_exc, retry=retry)
-                if not retry:
-                    raise
+            if route.fallback:
+                client = self._get_fallback_client()
                 try:
-                    out = await call(self._client, primary_model, deadline=dl, reason="fallback_failed_in_cooldown")
-                except _FALLBACK_EXCEPTIONS as exc:
-                    cooldown.note_failure(exc, may_cool_down=False)
-                    raise
-                cooldown.note_ok()
-                return out, (primary_model, False)
+                    out = await call(
+                        client, fallback_model, deadline=dl, reason=first_reason or "primary_in_cooldown", last_model=False,
+                    )
+                    return out, (fallback_model, True)
+                except _FALLBACK_EXCEPTIONS as fb_exc:
+                    # The fallback does not work: end the cooldown, and try the primary one time in this
+                    # request if time is left. Text that the chat already shows is not sent again.
+                    retry = not shown() and time.monotonic() < dl
+                    cooldown.end_after_next_failure(f"Fallback model {fallback_model}", error_text(fb_exc), retry=retry)
+                    if not retry:
+                        raise
+                    reason = "fallback_failed_in_cooldown"
+            else:
+                # The second model was the only next model: the primary is the last one, also for a
+                # bubble that the second model cut, which its answer writes over. With no time left
+                # the call raises.
+                cooldown.end_after_next_failure(f"Second model {self._model_name(route.second)}", "no answer", retry=True)
+                reason = "second_failed_in_cooldown"
+            try:
+                out = await call(self._client, primary_model, deadline=dl, reason=reason)
+            except _FALLBACK_EXCEPTIONS as exc:
+                cooldown.note_failure(exc)
+                raise
+            cooldown.note_ok()
+            return out, (primary_model, False)
 
         primary_started = time.monotonic()
         try:
@@ -1566,7 +1574,7 @@ class LLMClient:
             cooldown.note_ok()
             return out, (primary_model, False)
         except _FALLBACK_EXCEPTIONS as exc:
-            cooldown.note_failure(exc, may_cool_down=route.fallback)
+            cooldown.note_failure(exc, other=other)
             if not shown():
                 # REPLY_MODEL_ORDER=second: the reply model answers before the fallback, also with
                 # no fallback configured.
@@ -1574,13 +1582,13 @@ class LLMClient:
                 if second is not None:
                     # As after an answer of the fallback: with LLM_FALLBACK_COOLDOWN above 0 the
                     # next requests do not wait for the primary first.
-                    cooldown.after_fallback_answer()
+                    cooldown.after_fallback_answer(other)
                     return second, None
             if shown() or not route.fallback or time.monotonic() >= dl:
                 raise
             self._note_fallback_used(exc, time.monotonic() - primary_started, fallback_model)
             out = await call(self._get_fallback_client(), fallback_model, deadline=dl, reason="primary_failover")
-            cooldown.after_fallback_answer()
+            cooldown.after_fallback_answer(other)
             return out, (fallback_model, True)
 
     async def _second_answer(
@@ -2785,14 +2793,16 @@ class LLMClient:
     async def describe_image(
         self, *, system: str, prompt: str, data_url: str, max_tokens: int = 200
     ) -> str:
-        # The fallback cannot describe an image. With a fallback configured and
-        # the primary unreachable now (a failure with no answer in the last 300 s),
+        # The fallback cannot describe an image. When another model can write the reply (the
+        # fallback or a reply model) and the primary is unreachable now (a failure with no answer in
+        # the last 300 s),
         # the call has LLM_PRIMARY_WAIT in all, not the whole deadline: on 11-13 a
         # join waited 90 s for a description that did not come. A failure in that
         # wait raises PrimaryUnavailable, so the caller does not keep the empty result.
         deadline = None
         # A failure of each lane counts: the primary is the same model for replies and background work.
-        short = any(cd.unreachable_now() for cd in self._cooldowns.values())
+        other_writer = self._has_fallback or bool(self._plan("reply").models)
+        short = other_writer and any(cd.unreachable_now() for cd in self._cooldowns.values())
         if short:
             deadline = time.monotonic() + self._primary_wait
             log.warning(
