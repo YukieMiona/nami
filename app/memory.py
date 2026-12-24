@@ -1020,8 +1020,9 @@ class MemoryWorker:
         for_trace = {"read": "profile_refresh", "chat_id": chat_id}
 
         def usable(found: list[dict]) -> list[dict]:
-            # A message that names or answers a /forgetme member does not go to the prompt.
-            texts = [r for r in found if (r.get("text") or "").strip()]
+            # A message that names or answers a /forgetme member does not go to the prompt. A poll line holds
+            # options, not the words of the member who sent it.
+            texts = [r for r in found if (r.get("text") or "").strip() and r.get("kind") != "poll"]
             return self._store.forgetme.drop_lines(texts, **for_trace)
 
         mine = usable([r for r in rows if r["user_id"] == user_id])
