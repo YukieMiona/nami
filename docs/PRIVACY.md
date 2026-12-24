@@ -39,7 +39,7 @@ This page tells which data goes where. It is for the owner, who runs the bot, an
 
 With a key, Jev helps her to see when a talk has ended, and if one of her lines repeats an earlier one. It is a service of TypeSafe.
 
-- From a group, it gets the last 8 lines of the members. She sends them after she speaks, and before she joins with no invitation. With `PROACTIVE_JEV_GATE`, she also sends them before she writes first. It also gets drafts of her own lines and notes.
+- From a group, it gets the last 8 lines of the members. She sends them after she speaks, and before she joins with no invitation. With `PROACTIVE_JEV_GATE`, she also sends them before she writes first. With her voice on, she can send the message that she answers, to learn if a spoken answer fits. It also gets drafts of her own lines and notes.
 - From the private chat of the owner, it gets only her own text. This is a line that is similar to one of her last 10 minutes, or two of her notes about the same topic.
 - With `PROACTIVE_DM_FOLLOW_UP`, it also gets the end of that private talk and her draft.
 - The name of each speaker becomes `Member1`, `Member2` and so on. Handles, emails and links are replaced. The words of a member who used `/forgetme` are left out. All other text goes as it is written, also a name that a member writes in a message.

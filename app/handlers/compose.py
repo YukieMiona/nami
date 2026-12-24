@@ -1855,6 +1855,8 @@ async def compose_reply(
     voice = voice_box(
         ctx.settings, chat_id, topic_texts or (incoming,), llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id), bot_name=bot_name,
     )
+    if voice is not None:
+        await voice.read_moment(topic_texts or (incoming,), note_owner, ctx.store)
     prompt = _build_prompt(
         ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, photo_note=photo_note,
         incoming=incoming, user_line=user_line, self_title=self_title, say=say, voice=voice,

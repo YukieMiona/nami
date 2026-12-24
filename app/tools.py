@@ -777,7 +777,8 @@ async def answer_with_tools(
     clock = asyncio.get_running_loop().time
     left = TOOLS_DEADLINE
     for round_no in range(MAX_TOOL_ROUNDS):
-        asked = await ask_with_tools(llm, convo, tools, chat_id, round_no=round_no + 1)
+        offer = convo if voice is None else voice.reminded(convo)
+        asked = await ask_with_tools(llm, offer, tools, chat_id, round_no=round_no + 1)
         if asked is None:
             break
         content, calls = asked
