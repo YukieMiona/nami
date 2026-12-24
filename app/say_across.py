@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from typing import Any
 
 from .access import her_chats, is_group_chat
 from .across_chats import quoted
+from .i18n import her_names
 from .jev import is_sensitive_note
 from .names import mask_muted
 from .refusal import Refusal
@@ -108,8 +110,15 @@ async def say_in_chat(ctx: Any, args: dict[str, Any], *, now: float | None = Non
     if not target:
         return Refusal(f"{NOT_SENT}: {reason}")
     raw = args.get("text")
-    # As a reply: no reasoning, no marks for a quote, a sticker or a reaction.
-    segments, _ = parse_reply(raw, sticker_enabled=False) if isinstance(raw, str) else ([], None)
+    # As a reply: no reasoning, no marks for a quote, a sticker or a reaction. A name that the model copied from a line of a chat
+    # of hers does not go out (her prompt can have lines of each one), and another label stays (`提醒：`).
+    try:
+        speakers = set().union(*map(ctx.store.messages.speaker_names, her_chats(settings) | {int(ctx.chat_id)}))
+    except sqlite3.Error as exc:
+        # Without the names, the name of a member can go to the other chat: nothing is sent.
+        log.warning("Line for another chat not sent chat=%s error=%s", ctx.chat_id, type(exc).__name__)
+        return Refusal(f"{NOT_SENT}: the message could not be sent to that chat right now.")
+    segments = parse_reply(raw, sticker_enabled=False, names=her_names("", settings) | speakers)[0] if isinstance(raw, str) else []
     text = " ".join(" ".join(segments).split())
     if not text:
         return Refusal(f"{NOT_SENT}: the line is empty.")

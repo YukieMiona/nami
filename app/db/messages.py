@@ -217,6 +217,18 @@ class Messages(TableGroup):
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
+    SPEAKER_ROWS = 300
+
+    def speaker_names(self, chat_id: int) -> set[str]:
+        """The names on the last SPEAKER_ROWS rows of the chat, hers too. Only for the parse of a line of hers: a model can
+        copy `Name：text` from its prompt, and such a name must not go out. The names go to no prompt and to no member."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT name FROM (SELECT name FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?)",
+                (int(chat_id), self.SPEAKER_ROWS),
+            ).fetchall()
+        return {str(r["name"]) for r in rows if r["name"]}
+
     MEMBER_HISTORY_ROWS = 50
 
     def member_history(self, chat_id: int, user_id: int, before_id: int) -> dict | None:

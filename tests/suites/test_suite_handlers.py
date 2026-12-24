@@ -5097,6 +5097,28 @@ def _s27_the_action(store, owner, member, tea, hall, name, settings, call) -> No
     # A mark of a reply is not text for the people in that chat.
     out = act(owner, owner, "Tea Room", "<think>想一下</think>大家好")
     check("s27_reasoning_is_not_sent", out.startswith("Sent") and said == [(tea, "大家好")], f"{out} {said}")
+    # A label of hers stays, and her own name at the start of the line goes.
+    out = act(owner, owner, "Tea Room", "提醒：明天降温")
+    check("s27_a_label_is_sent", out.startswith("Sent") and said == [(tea, "提醒：明天降温")], f"{out} {said}")
+    out = act(owner, owner, "Tea Room", "Nami：明天降温")
+    check("s27_her_name_is_not_sent", out.startswith("Sent") and said == [(tea, "明天降温")], f"{out} {said}")
+    # A name that the model copied from a line of this chat, of the other one or of a third one does not go there.
+    store.messages._add(owner, 222, "Alice", "a synthetic line", message_id=9101)
+    store.messages._add(tea, 223, "阿明", "a synthetic line", message_id=9102)
+    store.messages._add(hall, 224, "Carol", "a synthetic line", message_id=9103)
+    for speaker in ("Alice", "阿明", "Carol"):
+        out = act(owner, owner, "Tea Room", f"{speaker}：明天降温")
+        check(f"s27_the_name_of_a_speaker_is_not_sent_{speaker}", out.startswith("Sent") and said == [(tea, "明天降温")], f"{out} {said}")
+    # With no names from the database, the line stays here and she knows it.
+    import sqlite3
+
+    def no_names(chat_id):
+        raise sqlite3.OperationalError("synthetic")
+
+    store.messages.speaker_names = no_names
+    out = act(owner, owner, "Tea Room", "Alice：明天降温")
+    check("s27_no_line_without_the_names", out.startswith(refused) and not said, f"{out} {said}")
+    del store.messages.speaker_names
     # Her other chats show a title with a muted name masked and cut to 32 characters.
     store.group_titles.remember(hall, "Zed fan club " + "x" * 40)
     out = act(owner, owner, "Outside Yard", "大家好")

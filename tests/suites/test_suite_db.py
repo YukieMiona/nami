@@ -2717,6 +2717,7 @@ _S565_NAMES = {
     "profiles.find": "one member that the owner names in /whoami",
     "profiles.federated": "one member, for /whoami in a private chat",
     "profiles.active": "the roster of a chat, for the reply prompt; no note in it names the member",
+    "messages.speaker_names": "the names that the parse takes off a line of hers; they go to no prompt and to no member",
 }
 # They cannot run with the values below; each has a reason.
 _S565_NOT_CALLED = {

@@ -1691,6 +1691,34 @@ def test_n62_a_bubble_keeps_its_bounds_after_the_spaces() -> None:
         check(f"n62_punctuation_repeat_{raw}", got == want, f"got {got!r}")
 
 
+def test_a_new_address_is_never_a_repeat() -> None:
+    """Two pages of one site share most of the characters of their addresses, so the second bubble was taken for a repeat
+    and did not go out. With an address that is not new, her other words decide. (Synthetic addresses.)"""
+    print("\n--- Section: a new address is never a repeat ---")
+    from app.reply_parse import parse_reply
+
+    site = "https://www.example.org/news/2026/12/24/"
+    one, two = f"{site}first-page", f"{site}second-page"
+    for name, raw, want in (
+        ("two_pages_of_one_site", [one, two], [one, two]),
+        ("the_same_words_before_two_pages", [f"看 {one}", f"看 {two}"], [f"看 {one}", f"看 {two}"]),
+        ("one_page_and_other_words", [f"看 {one}", f"走吧 {one} 好玩"], [f"看 {one}", f"走吧 {one} 好玩"]),
+        ("two_pages_in_a_table", [f"| x | {one} |", f"| x | {two} |"], [f"| x | {one} |", f"| x | {two} |"]),
+        ("the_same_bubble", [f"看 {one}", f"看 {one}"], [f"看 {one}"]),
+        ("a_row_with_a_known_page", [f"| x | {one} |", f"| y | {two} |", f"| x | {two} |"],
+         [f"| x | {one} |", f"| y | {two} |", f"| x | {two} |"]),
+        ("the_same_page", [one, one], [one]),
+        ("the_page_alone_again", [f"看 {one}", one, f"{one}.", f"{one}。", f"<{one}>", f"**{one}**", f"{one}/", f"{one}~", f"{one}…",
+                                 one.replace("https", "http")],
+         [f"看 {one}"]),
+        ("the_page_again_with_an_emoji", [f"今天看到的这一页写得真好 {one}", f"{one} 😂"], [f"今天看到的这一页写得真好 {one}", f"{one} 😂"]),
+        ("the_same_words_after_a_page", ["好呀", f"看 {one}", "好呀"], ["好呀", f"看 {one}"]),
+        ("the_same_row", [f"| x | {one} |", f"| x | {one} |"], [f"| x | {one} |"]),
+    ):
+        got = parse_reply("\n".join(raw), max_segments=5, sticker_enabled=False)[0]
+        check(f"address_{name}", got == want, f"got {got!r}")
+
+
 from hypothesis import example, given, settings as prop_settings
 from hypothesis import strategies as st
 
@@ -2183,6 +2211,7 @@ def main() -> int:
     test_s735_the_default_look_is_english()
     test_s731_persona_files_have_no_outer_blank_lines()
     test_n62_a_bubble_keeps_its_bounds_after_the_spaces()
+    test_a_new_address_is_never_a_repeat()
 
     print("\n==========================================")
     print(f"TEST_SUITE_PERSONA FINISHED: PASS={PASS}, FAIL={FAIL}")

@@ -1149,6 +1149,62 @@ def test_s15_bubble_limit_keeps_the_end() -> None:
     check("s15_no_words_are_lost", sent == ["你好呀，今天天气不错", "要不要出去走走"], repr(sent))
 
 
+def test_s15_her_own_message_keeps_a_label() -> None:
+    """A message that she starts keeps a label of hers (`提醒：明天降温` went out as `明天降温`). A name that the lines of her
+    prompt show does not go out: her name, `Name (you)` and the name of a member. A muted name does not go out either.
+    The parse uses the names of the prompt also when the chat goes on, so the told text is the sent text. The caption of
+    a voice message has the same options, so its sound stays. (Synthetic IDs, names and text.)"""
+    print("\n--- Section 15: a message that she starts keeps a label ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    chat = -100123
+    store = Store(":memory:")
+    worker = _private_rules_worker(store, muted_names=("Zed",))
+    bot_id, her = int(worker.ctx.bot_id), worker.ctx.bot_name
+    try:
+        now = int(time.time())
+        store.messages._add(chat, 225, "Ola", "a synthetic line", message_id=30, ts=now - 1300)
+        for n in range(6):
+            store.messages._add(chat, 226, "Before", f"line {n}", message_id=40 + n, ts=now - 1290 + n)
+        store.messages._add(chat, 222, "Yuki Mio", "a synthetic line", message_id=1, ts=now - 1200)
+        store.messages._add(chat, bot_id, her, "a synthetic answer", message_id=2, ts=now - 1100)
+        store.messages._add(chat, 223, "Dr：Who", "a synthetic line", message_id=3, ts=now - 1000)
+        prompt = str(worker._idle_prompt(chat, now, locale="zh", thoughts=[{"id": 1, "text": "a synthetic note"}]))
+        check("s15_own_label_the_prompt_has_the_lines", "Yuki Mio：a synthetic line" in prompt and f"{her} (you)：" in prompt and "Ola" not in prompt, prompt[-600:])
+        for n in range(12):
+            store.messages._add(chat, 224, "Later", f"line {n}", message_id=10 + n, ts=now - 900 + n)
+        for raw, want in (
+            ("提醒：明天降温", ["提醒：明天降温"]),
+            ("今天的结论：早点睡|||结论：晚安", ["今天的结论：早点睡", "结论：晚安"]),
+            (f"{her}：明天降温", ["明天降温"]),
+            (f"{her} (you)：明天降温", ["明天降温"]),
+            ("Yuki Mio：明天降温", ["明天降温"]),
+            ("Nami：明天降温", ["明天降温"]),
+            ("Dr：Who：明天降温", ["明天降温"]),
+            ("Ola：明天降温", ["明天降温"]),
+            ("Zed：明天降温", ["明天降温"]),
+        ):
+            # The parse runs on the event loop, so it must not read the store.
+            with patch.object(store.messages, "visible", side_effect=AssertionError("the parse read the store")):
+                got, told = worker._segments(chat, raw), worker._said_text(chat, raw)
+            check(f"s15_own_label_{raw}", got == want, repr(got))
+            check(f"s15_own_label_told_{raw}", told == " ".join(want), told)
+        worker._send = AsyncMock(return_value=(SpeakOutcome.SENT, float(now)))
+        voice = MagicMock()
+        voice.note_for = lambda bubbles, **options: options
+        asyncio.run(worker._speak(chat, "提醒：明天降温", voice=voice))
+        options = worker._send.await_args.kwargs["voice"]
+        check("s15_own_label_the_caption_has_the_options",
+              {her, "Yuki Mio", "Nami"} <= set(options["names"]) and options["max_segments"] == worker._max_bubbles(chat), repr(options))
+    finally:
+        store.close()
+
+
 def test_s15_send_outage_pauses_wakeups() -> None:
     import asyncio
     import dataclasses
@@ -4518,6 +4574,7 @@ def main() -> int:
     test_s14_the_absence_read()
     test_s15_bubble_limit_keeps_the_end()
     test_s15_send_outage_pauses_wakeups()
+    test_s15_her_own_message_keeps_a_label()
     test_s18_owner_private_chat()
     test_s17_opener_uses_the_chat_calendar()
     test_s17b_a_model_error_gives_no_opener()

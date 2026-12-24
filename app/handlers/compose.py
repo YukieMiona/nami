@@ -36,11 +36,11 @@ from ..her_state import absence as absence_of
 from ..her_state import attach_link, drive_notes
 from ..her_state import build as build_state
 from ..i18n import (
-    SUPPORTED_LOCALES,
     bare_media_tags,
     calculate_text_relevance,
     current_locale,
     get_chat_locale,
+    her_names,
     template_variants,
 )
 from ..i18n import t as i18n_t
@@ -1645,12 +1645,11 @@ def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
     names, the parse removes only a name, not any short label.
     """
     settings = ctx.settings
-    persona_names = {i18n_t("bot_name_fallback", locale=loc) for loc in SUPPORTED_LOCALES}
     return {
         "max_segments": settings.reply_segments_max,
         "max_sentences": settings.reply_max_sentences,
         "hour": hour,
-        "names": {ctx.bot_name, *persona_names, *settings.bot_names, *settings.self_names, *prompt.names},
+        "names": her_names(ctx.bot_name, settings) | set(prompt.names),
     }
 
 
