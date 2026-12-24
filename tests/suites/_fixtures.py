@@ -246,6 +246,8 @@ def run_main_until_polling(allowed_chat_id: int = -100777) -> SimpleNamespace:
             ):
                 seen.code = asyncio.run(app_main.main())
     finally:
+        # The router is one object of the process, and a router has one dispatcher: the next run makes a new one.
+        app_main.router._parent_router = None
         for lg, level in zip(loggers, levels):
             lg.removeHandler(capture)
             lg.setLevel(level)
