@@ -17,7 +17,7 @@ annotated-types==0.8.0
 anthropic==1.17.0
 anyio==4.15.1
 attrs==26.1.0
-certifi==2026.10.23
+certifi==2026.11.20
 docstring_parser==0.18.0
 edge-tts==7.3.1
 frozenlist==1.8.0
