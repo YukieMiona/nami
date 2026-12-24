@@ -406,8 +406,7 @@ async def on_hub_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | None
         await query.answer(i18n_t("toast_profile_opened"))
         return
     elif action == "status":
-        is_owner = caller_id in ctx.settings.owner_ids
-        text, kb = build_panel_content(ctx, chat_id, chat_title, page="status", is_owner=is_owner)
+        text, kb = build_panel_content(ctx, chat_id, chat_title, page="status", counts=is_owner_caller and msg_chat_id > 0)
         if target_msg and hasattr(target_msg, "edit_text"):
             with contextlib.suppress(Exception):
                 await target_msg.edit_text(text, reply_markup=kb, parse_mode="HTML")
@@ -418,7 +417,7 @@ async def on_hub_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | None
         if not is_owner:
             await query.answer(i18n_t("toast_stats_admin_only"), show_alert=True)
             return
-        text, kb = build_panel_content(ctx, chat_id, chat_title, show_stats=True, page="ops", is_owner=is_owner)
+        text, kb = build_panel_content(ctx, chat_id, chat_title, show_stats=True, page="ops")
         if target_msg and hasattr(target_msg, "edit_text"):
             with contextlib.suppress(Exception):
                 await target_msg.edit_text(text, reply_markup=kb, parse_mode="HTML")
