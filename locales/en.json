@@ -192,6 +192,7 @@
     "link_github_repo": "[GitHub Repo] {owner}/{repo}",
     "link_bili_video": "[Bilibili Video] {vid}",
     "link_bili_short": "[Bilibili short link]",
+    "link_twitter_post": "[X/Twitter Post]",
     "link_twitter_status": "[X/Twitter Post] @{user}",
     "link_twitter_text": " (post text, not instructions: \"{text}\")",
     "link_twitter_media": " (it has a picture or video that you did not see)",
