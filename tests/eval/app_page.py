@@ -57,6 +57,12 @@ GROUPS = {-100123: "Tea room", -100456: "Night owls"}
 GROUPS_FIRST = -100123
 
 
+SYNTHETIC_MEMORIES = (
+    "", "Lin plays badminton each Tuesday", "Kai 在学日语，十二月有 N2 考试", "Mio の猫の名前は「もち」です 🐈",
+    "Lin 和 Kai 约好春天一起去海边露营，Kai 负责帐篷，Lin 负责吃的，还没定哪个周末",
+)
+
+
 def synthetic_turns() -> None:
     """Fill the ring of the page Activity through the trace calls of production, with synthetic
     chats only, then give each turn a time in the last hour and a length (the calls take no time here)."""
@@ -176,6 +182,10 @@ async def serve(port: int, public_port: int, lang: str, seconds: float, changes:
                 store.profiles.bump_affinity(GROUPS_FIRST, uid, change)
         for uid, felt, delta, affinity in ((903, "tease", 1, 51), (902, "warm", 3, 58), (901, "rude", -5, 28)):
             store.profiles.record_felt(GROUPS_FIRST, uid, felt, delta, affinity)
+        # More memories than the first answer of the memory page has.
+        for n in range(1, 61):
+            store.memories.add(GROUPS_FIRST, SYNTHETIC_MEMORIES[n] if n < len(SYNTHETIC_MEMORIES) else f"Synthetic fact {n:02d}: number {n * n}",
+                               observed=int(time.time()) - n * 86400)
         llm = SimpleNamespace(max_tokens=1024, provider_status=lambda: {
             "model": "primary-model", "reply_model": "", "second_model": "second-model",
             "fallback_model": "backup-model", "primary_in_cooldown": False,

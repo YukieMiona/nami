@@ -616,6 +616,23 @@ class Memories(TableGroup):
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def page(self, chat_id: int, *, limit: int = 50, query: str = "") -> tuple[int, list[dict]]:
+        """How many memories of a chat she can still use, and the newest of them (the memory page of the control app).
+
+        `query`: only the memories with this text; a letter from a to z matches in both cases. Unlike
+        `list_admin`, a memory that lapsed is not in the list: it is what a tap on "delete" gives.
+        """
+        text = re.sub(r"([\\%_])", r"\\\1", " ".join(query.split()))
+        where = f" FROM memories WHERE chat_id = ? AND {_live()} AND content LIKE ? ESCAPE '\\'"
+        params = (chat_id, self._clock.now(), f"%{text}%")
+        with self._lock:
+            total = self._conn.execute(f"SELECT COUNT(*) AS n{where}", params).fetchone()
+            rows = self._conn.execute(
+                f"SELECT id, content, COALESCE(NULLIF(valid_from, 0), ts) AS observed{where} ORDER BY observed DESC, id DESC LIMIT ?",
+                (*params, max(1, int(limit))),
+            ).fetchall()
+        return int(total["n"]), [dict(row) for row in rows]
+
     def _like_search(
         self,
         chat_id: int,
