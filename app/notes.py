@@ -11,7 +11,7 @@ link). The modules that find or use a note report an event here:
 - `said`: she brought the note up. It is closed.
 - `close_same_topic` (async): after `said`, close the other open notes of the same member in the chat on the
   same topic (`topic_words` finds a candidate, Jev decides).
-- `drop_chat`: a context reset ends all open notes of the chat.
+- `drop_chat`: a context reset ends the open notes of the chat, apart from the notes for a time (`due_at`).
 - `purge`: the daily job deletes notes that ended or expired more than 7 days ago.
 
 The SQL is in the Store (`Store.thoughts._add` and the others); only this module calls it, and
@@ -204,7 +204,7 @@ and return their IDs. Without Jev nothing closes: a note told twice is better th
 
 
 def drop_chat(store: Any, chat_id: int) -> None:
-    """A context reset ends her open notes of the chat."""
+    """A context reset ends her open notes of the chat. A note for a time stays."""
     count = store.thoughts._drop_chat(chat_id)  # noqa: SLF001 - the owner of the notes
     trace("proactive", "notes closed", chat=chat_id, how="reset", count=count)
 

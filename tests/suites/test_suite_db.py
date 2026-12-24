@@ -2261,9 +2261,11 @@ def test_rem_notes_for_a_later_time() -> None:
         again = store.thoughts._add(-100125, "ask about the move", motivation=4, now=far + 3600)
         check("rem_open_note_is_a_repeat", again == 0, again)
         check("rem_ended_note_is_not_a_repeat", store.thoughts._add(-100125, "ask about the move", motivation=4, now=far + 90000) > 0)
-        # /reset drops waiting notes too.
+        # A new topic ends the notes with no time, and keeps the ones for a time.
+        waiting = texts(due)
         store.thoughts._drop_chat(chat)
-        check("rem_reset_drops_waiting", texts(due) == [], texts(due))
+        check("rem_reset_keeps_only_the_notes_for_a_time", "another plain" in waiting and "another plain" not in texts(due)
+              and "ask about the exam" in texts(due), (waiting, texts(due)))
     finally:
         store.close()
 
@@ -3039,7 +3041,7 @@ def test_s62_purge_counts_seven_days_from_said() -> None:
     for status, expected in (("dropped", [0, 1, 0, 0]), ("open", [0, 0, 0, 1])):
         with contextlib.closing(Store(":memory:")) as store:
             store.clock.set(created)
-            notes.add(store, chat, "ask about the trip", motivation=4, due_at=due, hours=24)
+            notes.add(store, chat, "ask about the trip", motivation=4, due_at=due if status == "open" else 0, hours=24)
             store.clock.set(due)
             if status == "dropped":
                 notes.drop_chat(store, chat)
@@ -3281,10 +3283,8 @@ def test_p26_note_visibility_and_terminal_states() -> None:
             store.clock.set(due)
             status, passes = "open", 0
             for command in commands:
-                if command == "reset":
+                if command == "reset":   # this note is for a time, so a new topic does not end it
                     notes.drop_chat(store, CHAT)
-                    if status == "open":
-                        status = "dropped"
                 elif command == "say":
                     assert notes.said(store, key) == (status == "open")
                     if status == "open":
