@@ -13455,6 +13455,11 @@ def test_voice_she_answers_with_a_voice_message() -> None:
         out = one(line, args={"caption": f"{said} [[felt:warm]]"}, translation=translation)
         check(f"voice_caption_{name}", [v.text for v in out.bot.voices] == [under] and hers(out) == [(under, "voice")] and not out.bubbles,
               ([v.text for v in out.bot.voices], hers(out), out.bubbles))
+    # The Japanese line has names in kana. The translator gets their spelling from the line that she typed, and her own name.
+    for name, typed, given in (("typed_in_the_language_of_the_chat", '小渔"你回来啦 [[felt:warm]]', True), ("typed_in_japanese", said, False)):
+        out = one(args={"text": "シャオユー、おかえり！", "caption": typed}, translation="小渔，欢迎回来！")
+        asked = out.llm.completes[-1][0]
+        check(f"voice_caption_names_{name}", "小鲸" in asked and ('"小渔\'你回来啦"' in asked) == given and said not in asked, asked)
 
     # When she can choose it.
     for name, changes in (("off", {"voice_reply_enabled": False}), ("no_engine", {"tts_ja_base_url": ""})):
