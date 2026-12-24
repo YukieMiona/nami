@@ -31,8 +31,8 @@ private const val STEP = 50
 private fun escaped(text: String): String =
     text.encodeToByteArray().joinToString("") { byte -> "%" + (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
-/** The start of a memory, for the question before a delete. */
-private fun start(text: String): String = if (text.length <= 100) text else text.take(100).trimEnd { it.isHighSurrogate() } + "…"
+/** At most the first 100 characters, and no half of an emoji at the end. */
+private fun start(text: String): String = text.take(100).trimEnd { it.isHighSurrogate() }
 
 @Composable
 fun MemoryPage(frame: Frame, chat: String) {
@@ -43,7 +43,7 @@ fun MemoryPage(frame: Frame, chat: String) {
     var found by remember { mutableStateOf<JsonElement?>(null) }
     val path = "/api/chats/$chat$MEMORIES"
     // The server searches for at most 100 characters, and a longer line of a request is refused.
-    val address = "$path?limit=$limit&q=${escaped(query.trim().take(100))}"
+    val address = "$path?limit=$limit&q=${escaped(start(query.trim()))}"
     val wanted by rememberUpdatedState(address to loads)
     val name = texts["chat_memories"]
     LaunchedEffect(name) { frame.name(name) }
@@ -73,9 +73,14 @@ fun MemoryPage(frame: Frame, chat: String) {
             for (row in rows) {
                 BasicComponent(endActions = {
                     IconAction(MiuixIcons.Symbol.Close1) {
-                        frame.ask(texts.fill("memory_delete_ask", "text" to start(plain(row.text("text")))), texts["memory_delete"]) {
+                        frame.ask(texts.fill("memory_delete_ask", "text" to plain(row.text("text")).let { if (it.length > 100) start(it) + "…" else it }), texts["memory_delete"]) {
                             call("DELETE", "$path/${row.long("id")}") { answer ->
-                                frame.tell(if (answer.status == 200) texts["memory_deleted"] else result(texts, answer))
+                                // 404: a newer wording took the place of the row; the reload shows it.
+                                frame.tell(when (answer.status) {
+                                    200 -> texts["memory_deleted"]
+                                    404 -> texts["not_changed"]
+                                    else -> result(texts, answer)
+                                })
                                 loads += 1
                             }
                         }
