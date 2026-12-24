@@ -239,7 +239,8 @@ async function main() {
   // The script of the app is blocked, so the app cannot start before the notice: an `error` event at
   // DOMContentLoaded must show it. Then the script is added again: the late start must remove the screen.
   const early = await send("Page.addScriptToEvaluateOnNewDocument", { source:
-    "document.addEventListener('DOMContentLoaded', function () { window.dispatchEvent(new Event('error')); });" });
+    "document.addEventListener('DOMContentLoaded', function () { window.dispatchEvent(new ErrorEvent('error', " +
+    "{ error: new WebAssembly.CompileError('invalid value type') })); });" });
   await send("Network.setBlockedURLs", { urls: ["*/m/nami.js*"] });
   const failing = new URL(url);
   failing.pathname = "/m/";
@@ -262,8 +263,17 @@ async function main() {
   while (Date.now() < until && !(await evaluate(gone).catch(() => false))) { await sleep(200); }
   const removed = await evaluate(gone).catch(() => false);
   if (!shown) { problems.push("start failure: the notice start_failed is not shown"); }
+  // The log of the server gets the class of the error, as one word of UI_SEEN.
+  const told = await evaluate("performance.getEntriesByType('resource').map((e) => e.name.split('seen=')[1]).filter(Boolean)[0] || ''");
+  if (told !== "old_browser") { problems.push(`start failure: the server was told ${JSON.stringify(told)}, not old_browser`); }
+  const causes = await evaluate(`[new WebAssembly.LinkError("import object field"), new RangeError("could not allocate memory"),
+    new TypeError("Failed to fetch dynamically imported module"), new TypeError("Load failed"), new Error("Failed to create WebGL context"),
+    new Error("x"), "text", null, undefined].map((e) => window.namiStartCause(e, "rejection")).join(" ")`);
+  if (causes !== "old_browser memory download download graphics rejection rejection rejection rejection") {
+    problems.push(`start failure: the classes of the errors are ${causes}`);
+  }
   if (!removed) { problems.push("start failure: the app started late and the loading screen stays"); }
-  console.log(`step start failure: notice=${shown} removed=${removed}`);
+  console.log(`step start failure: notice=${shown} told=${told} removed=${removed}`);
   await miuix({ url, send, evaluate, settle, posts, gets });
   ws.close();
 }

@@ -22,6 +22,17 @@
     return code.indexOf("ja") === 0 ? "ja" : "en";
   }
 
+  // The class of a start error, as one fixed word (`UI_SEEN` of app/control_api.py): the text of the error stays here.
+  // An old WebView cannot compile the app: it needs WebAssembly with garbage collection.
+  window.namiStartCause = function (error, other) {
+    var text = String((error && error.name) || "") + " " + String((error && error.message) || error || "");
+    if (/CompileError|LinkError|SyntaxError/.test(text)) { return "old_browser"; }
+    if (/memory/i.test(text)) { return "memory"; }
+    if (/fetch|network|load failed|import/i.test(text)) { return "download"; }
+    if (/webgl|skia|surface|gpu/i.test(text)) { return "graphics"; }
+    return other;
+  };
+
   function back(why) {
     if (started || failed) { return; }
     failed = true;
@@ -38,8 +49,8 @@
     }).catch(function () { return null; });
   }
   var timer = window.setTimeout(function () { back("start_timeout"); }, START_MS);
-  window.addEventListener("error", function () { back("script_error"); });
-  window.addEventListener("unhandledrejection", function () { back("rejection"); });
+  window.addEventListener("error", function (event) { back(window.namiStartCause(event.error || event.message, "script_error")); });
+  window.addEventListener("unhandledrejection", function (event) { back(window.namiStartCause(event.reason, "rejection")); });
   window.namiStarted = function () {
     if (started) { return; }
     started = true;

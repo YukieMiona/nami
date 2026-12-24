@@ -243,7 +243,7 @@ PAGE_TEXTS = {
 PAGE_NOTICES = {"start_failed": "app_notice_start_failed"}
 #: If the app started on a device, or why it did not: the value of `GET /ui.json?seen=<value>`
 #: that `bridge.js` sends. Only these fixed words are logged; any other value is not.
-UI_SEEN = frozenset({"started", "start_timeout", "script_error", "rejection"})
+UI_SEEN = frozenset({"started", "start_timeout", "old_browser", "memory", "download", "graphics", "script_error", "rejection"})
 #: The minimum time between two log lines of the same value (the path needs no initData).
 UI_SEEN_GAP = 60.0
 _ui_seen_at: dict[str, float] = {}
