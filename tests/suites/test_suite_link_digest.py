@@ -1071,6 +1071,51 @@ def test_s12_tool_registry() -> None:
         real.close()
 
 
+def test_s13b_post_link_forms_and_paragraphs() -> None:
+    print("--- Section 13b: each form of a link to a post, and each paragraph of the post ---")
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    import app.link_digest as ld
+
+    def oembed(*paragraphs: str) -> str:
+        """The form of an answer of publish.x.com, with synthetic text."""
+        body = "".join(f'<p lang="en" dir="ltr">{p}</p>' for p in paragraphs)
+        html_part = (f'<blockquote class="twitter-tweet" data-dnt="true">{body}&mdash; Some One (@someone) '
+                     '<a href="https://x.com/someone/status/30?ref_src=twsrc%5Etfw">May 1, 2020</a></blockquote>\n\n')
+        return json.dumps({"url": "https://x.com/someone/status/30", "author_name": "Some One",
+                           "author_url": "https://x.com/someone", "html": html_part, "type": "rich"})
+
+    forms = (
+        ("https://x.com/i/status/31", "i/status/31", ""),
+        ("https://x.com/i/status/32?s=20", "i/status/32", ""),
+        ("https://x.com/i/web/status/33/photo/1", "i/status/33", ""),
+        ("https://mobile.x.com/jack/status/34?s=20", "jack/status/34", "@jack"),
+        ("https://mobile.twitter.com/jack/status/35/photo/1", "jack/status/35", "@jack"),
+        ("https://mobile.twitter.com/i/status/36", "i/status/36", ""),
+    )
+    ld._tweet_misses.clear()
+    store = Store(":memory:")
+    try:
+        for link, asked, name in forms:
+            fetch = AsyncMock(return_value=oembed("a synthetic post"))
+            with patch.object(ld, "fetch_public_html", fetch):
+                got = asyncio.run(ld.digest_urls_cached(store, f"Look {link} now", locale="en", tweet_text=True))
+            urls = [c.args[0].split("&url=")[-1] for c in fetch.await_args_list]
+            check(f"s13b_text_of_{link}", "a synthetic post" in got and urls == [f"https://x.com/{asked}"], f"{got} {urls}")
+            check(f"s13b_name_of_{link}", "[X/Twitter Post]" in got and (name in got if name else "@" not in got), got)
+    finally:
+        store.close()
+
+    profile = parse_special_platform_url("https://mobile.x.com/jack", locale="en")
+    check("s13b_mobile_profile", "@jack" in profile, profile)
+
+    two = ld.parse_tweet_oembed(oembed("first part<br>same paragraph", 'second part <a href="#">pic.twitter.com/Ab1</a>'))
+    check("s13b_each_paragraph", two == ("first part same paragraph second part", True), repr(two))
+    long = ld.parse_tweet_oembed(oembed("x" * 300, "y" * 300))[0]
+    check("s13b_paragraphs_share_the_limit", len(long) == 400 and long.endswith("y…"), f"{len(long)} {long[-5:]}")
+
+
 def test_s14_set_reminder() -> None:
     """Set_reminder keeps her own note for a later time."""
     print("\n--- Section 14: set_reminder ---")
@@ -2627,6 +2672,7 @@ def main() -> int:
     test_s11_search_chat()
     test_s12_tool_registry()
     test_s13_tweet_text()
+    test_s13b_post_link_forms_and_paragraphs()
     test_s14_set_reminder()
     test_s15_her_room()
     test_s15b_room_tools_only_in_a_turn_about_her_room()

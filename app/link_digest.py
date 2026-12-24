@@ -43,14 +43,10 @@ _B23_TV_RE = re.compile(
     r"^https?://(?:www\.)?b23\.tv/([a-zA-Z0-9]+)$",
     re.IGNORECASE,
 )
-_TWITTER_STATUS_RE = re.compile(
-    r"^https?://(?:www\.)?(?:twitter\.com|x\.com)/([a-zA-Z0-9_]+)/status/(\d+)(?:/.*)?$",
-    re.IGNORECASE,
-)
-_TWITTER_USER_RE = re.compile(
-    r"^https?://(?:www\.)?(?:twitter\.com|x\.com)/([a-zA-Z0-9_]+)/?$",
-    re.IGNORECASE,
-)
+_TWITTER_HOST = r"^https?://(?:www\.|mobile\.)?(?:twitter\.com|x\.com)/"
+# A link can name no one (i/status, i/web/status): the name is then "i", and the post ID is enough to read the post.
+_TWITTER_STATUS_RE = re.compile(_TWITTER_HOST + r"([a-zA-Z0-9_]+)(?:/web)?/status/(\d+)(?:/.*)?$", re.IGNORECASE)
+_TWITTER_USER_RE = re.compile(_TWITTER_HOST + r"([a-zA-Z0-9_]+)/?$", re.IGNORECASE)
 
 
 def parse_special_platform_url(url: str, *, locale: str | None = None) -> str:
@@ -73,7 +69,10 @@ def parse_special_platform_url(url: str, *, locale: str | None = None) -> str:
     if b23:
         # A b23.tv code is not a video id, and the link may not be a video.
         return i18n.t("link_bili_short", locale=locale)
-    tw = _TWITTER_STATUS_RE.match(clean) or _TWITTER_USER_RE.match(clean)
+    post = _TWITTER_STATUS_RE.match(clean)
+    if post and post.group(1).lower() == "i":
+        return i18n.t("link_twitter_post", locale=locale)
+    tw = post or _TWITTER_USER_RE.match(clean)
     if tw:
         user = tw.group(1)
         if user.lower() not in ("home", "explore", "notifications", "messages", "search", "settings", "i", "intent", "share"):
@@ -437,10 +436,9 @@ def parse_tweet_oembed(raw: str) -> tuple[str, bool]:
     html_part = data.get("html") if isinstance(data, dict) else None
     if not isinstance(html_part, str):
         return "", False
-    match = _TWEET_P_RE.search(html_part[:20_000])
-    if not match:
-        return "", False
-    body = re.sub(r"<br\s*/?>", " ", match.group(1), flags=re.I)
+    # Each paragraph of the block is text of the post. The line with the author and the date is in none.
+    paragraphs = _TWEET_P_RE.findall(html_part[:20_000])
+    body = re.sub(r"<br\s*/?>", " ", " ".join(paragraphs), flags=re.I)
     text = html.unescape(_ANY_TAG_RE.sub("", body))
     has_media = bool(_TWEET_MEDIA_RE.search(text))
     text = " ".join(_TWEET_MEDIA_RE.sub("", text).split())

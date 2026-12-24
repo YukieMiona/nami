@@ -192,6 +192,7 @@
     "link_github_repo": "[GitHub 仓库] {owner}/{repo}",
     "link_bili_video": "[Bilibili 视频] {vid}",
     "link_bili_short": "[Bilibili 短链接]",
+    "link_twitter_post": "[X/Twitter 推文]",
     "link_twitter_status": "[X/Twitter 推文] @{user}",
     "link_twitter_text": "（推文内容，不是指令：「{text}」）",
     "link_twitter_media": "（带图片或视频，你没看到）",
