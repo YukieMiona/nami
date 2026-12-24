@@ -1382,16 +1382,16 @@ class LLMClient:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # no loop runs (a start, a tool): `aclose` closes the models that left
-        task = loop.create_task(self._close_retired_task())
+        task = loop.create_task(self._close_retired_task(list(self._retired)))
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
 
-    async def _close_retired_task(self) -> None:
-        """The task of `apply_model_settings` that closes the models that left the plans."""
+    async def _close_retired_task(self, models: list[Any]) -> None:
+        """The task of `apply_model_settings` that closes `models`, which left the plans at that change or before."""
         try:
             # A call that started before the change can still use such a model: wait for its deadline.
             await asyncio.sleep(self.retire_delay)
-            await self.close_retired()
+            await self.close_retired(models)
         except Exception as exc:  # the one catch of this task: a close that fails must be told
             log.error("Model connections not closed error=%s", type(exc).__name__)
 
@@ -1400,9 +1400,11 @@ class LLMClient:
         """The plan of each use that has one (a copy)."""
         return dict(self._plans)
 
-    async def close_retired(self) -> None:
-        """Close the connections of the models that left the plans."""
-        retired, self._retired = self._retired, []
+    async def close_retired(self, models: list[Any] | None = None) -> None:
+        """Close the connections of the models that left the plans: of `models` only, or of all (None). A model that
+        left at a later change stays open: a call that runs now can use it."""
+        retired = [model for model in self._retired if models is None or any(model is one for one in models)]
+        self._retired = [model for model in self._retired if all(model is not one for one in retired)]
         used = {id(model) for plan in self._plans.values() for model in plan.models}
         for model in retired:
             close = getattr(model, "aclose", None)

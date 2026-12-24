@@ -7653,6 +7653,27 @@ def test_s44b_a_plan_gives_the_models_of_a_use() -> None:
     open_before = not closing._client.is_closed
     asyncio.run(client.close_retired())
     check("s44b_a_model_that_left_the_plans_is_closed", open_before and closing._client.is_closed, closing._client.is_closed)
+
+    async def two_changes() -> tuple[bool, bool, bool]:
+        """Two changes, and the first one is due: the model of the second change can be in use, so it stays open."""
+        first, second = http_model(prov.OPENAI_CHAT), http_model(prov.OPENAI_CHAT)
+        due = [asyncio.Event(), asyncio.Event()]
+        waits = iter(due)
+        with patch("app.llm.asyncio.sleep", lambda _seconds: next(waits).wait()):
+            for plans in ({"reply": UsePlan(first=(first,))}, {"reply": UsePlan(first=(second,))}, {}):
+                client.set_plans(plans)
+                if client._retired:
+                    client._close_retired_later()
+                    await asyncio.wait(client._closing, timeout=0.01)
+            due[0].set()
+            await asyncio.wait(client._closing, timeout=0.1, return_when=asyncio.FIRST_COMPLETED)
+            after_first = second._client.is_closed
+            due[1].set()
+            await asyncio.wait(client._closing, timeout=1)
+        return first._client.is_closed, after_first, second._client.is_closed
+
+    got = asyncio.run(two_changes())
+    check("s44b_a_model_of_a_later_change_stays_open", got == (True, False, True), got)
     asyncio.run(client.aclose())
 
 
