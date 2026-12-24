@@ -787,6 +787,12 @@ def test_h17_a_linked_address() -> None:
               her_state.without_tracking(kept))
     check("h17_fragment_is_kept", her_state.without_tracking("https://example.org/p?utm_source=x#/r") ==
           "https://example.org/p#/r", her_state.without_tracking("https://example.org/p?utm_source=x#/r"))
+    # The front page of a site shows other things some hours later: she tells what she read there with no link.
+    for page, given in (("https://example.org", False), ("https://example.org/", False), ("https://example.org/?lang=en", False),
+                        ("https://example.org/?utm_source=feed&hl=de", False), ("https://example.org/?p=12", True),
+                        ("https://example.org/?lang=en&id=3", True), ("https://example.org/#/news/3", True), ("https://example.org/en", True)):
+        links = her_state.activity_links([{**row, "source_url": page}], now=now)
+        check(f"h17_front_page_{page[19:] or 'bare'}", bool(links) == given, str(links))
     # She wrote the address with its tracking keys herself: the page is not added a second time.
     own = "看https://example.org/p?utm_source=x&x=1了 h17"
     out, chosen = her_state.attach_link([own], f"{own}[[link:a7]]", [("a7", "https://example.org/p?x=1")],
