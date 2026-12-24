@@ -31,6 +31,9 @@ private const val STEP = 50
 private fun escaped(text: String): String =
     text.encodeToByteArray().joinToString("") { byte -> "%" + (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
+/** The start of a memory, for the question before a delete. */
+private fun start(text: String): String = if (text.length <= 100) text else text.take(100).trimEnd { it.isHighSurrogate() } + "…"
+
 @Composable
 fun MemoryPage(frame: Frame, chat: String) {
     val texts = frame.texts
@@ -39,16 +42,18 @@ fun MemoryPage(frame: Frame, chat: String) {
     var loads by remember { mutableStateOf(0) }
     var found by remember { mutableStateOf<JsonElement?>(null) }
     val path = "/api/chats/$chat$MEMORIES"
-    val address = "$path?limit=$limit&q=${escaped(query.trim())}"
-    val wanted by rememberUpdatedState(address)
+    // The server searches for at most 100 characters, and a longer line of a request is refused.
+    val address = "$path?limit=$limit&q=${escaped(query.trim().take(100))}"
+    val wanted by rememberUpdatedState(address to loads)
     val name = texts["chat_memories"]
     LaunchedEffect(name) { frame.name(name) }
     LaunchedEffect(address, loads) {
         // A letter that follows in 300 ms starts the wait again: one request for a typed word.
         if (found != null) delay(300)
+        val asked = address to loads
         call("GET", address) { answer ->
-            // An answer for the text of before does not take the place of a newer one.
-            if (address == wanted) {
+            // An answer for the text of before, or from before a delete, does not take the place of a newer one.
+            if (asked == wanted) {
                 if (answer.status == 200) found = answer.body else frame.tell(result(texts, answer))
             }
         }
@@ -68,7 +73,7 @@ fun MemoryPage(frame: Frame, chat: String) {
             for (row in rows) {
                 BasicComponent(endActions = {
                     IconAction(MiuixIcons.Symbol.Close1) {
-                        frame.ask(texts.fill("memory_delete_ask", "text" to plain(row.text("text"))), texts["memory_delete"]) {
+                        frame.ask(texts.fill("memory_delete_ask", "text" to start(plain(row.text("text")))), texts["memory_delete"]) {
                             call("DELETE", "$path/${row.long("id")}") { answer ->
                                 frame.tell(if (answer.status == 200) texts["memory_deleted"] else result(texts, answer))
                                 loads += 1

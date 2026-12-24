@@ -504,7 +504,7 @@ class Memories(TableGroup):
                 )
             self._commit()
 
-    def invalidate(self, chat_id: int, memory_id: int, at: int = 0) -> bool:
+    def invalidate(self, chat_id: int, memory_id: int, at: int = 0, *, live: bool = False) -> bool:
         """Retire one memory: it stops being true from `at` onward.
 
         This is not the same axis as `superseded`. Superseded says a newer
@@ -514,7 +514,8 @@ class Memories(TableGroup):
 
         `at` defaults to now; a timestamp at or below zero means now. Returns
         whether a row was actually touched, so callers can tell a real
-        retirement from an unknown id.
+        retirement from an unknown id. With `live`, a row that she no longer uses is not
+        touched: a newer wording took its place, it lapsed, or its member used /forgetme.
         """
         try:
             when = int(at)
@@ -524,8 +525,8 @@ class Memories(TableGroup):
             when = self._clock.now()
         with self._lock:
             cursor = self._conn.execute(
-                "UPDATE memories SET invalid_at = ? WHERE chat_id = ? AND id = ?",
-                (when, chat_id, memory_id),
+                f"UPDATE memories SET invalid_at = ? WHERE chat_id = ? AND id = ?{f' AND {_live()}' if live else ''}",
+                (when, chat_id, memory_id, *((self._clock.now(),) if live else ())),
             )
             self._commit()
         return cursor.rowcount > 0

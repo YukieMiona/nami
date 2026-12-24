@@ -3424,6 +3424,12 @@ def test_s17_the_memories_of_a_chat() -> None:
             after = ask("GET", group)
             check("s17_a_deleted_memory_leaves_the_list_and_her_recall", done == (200, {"ok": True}) and after[1]["total"] == 2
                   and "Lin plays badminton" not in texts(after) and before and not recalled(), [done, after, before, recalled()])
+            # The page shows a list of before; the worker wrote a newer wording of the first memory since then.
+            store.memories.add(group, "Kai drinks 100% juice now", observed=noon + 2 * 86400)
+            old = ask("DELETE", group, f"/{ids['Kai drinks 100% juice']}")
+            now_there = texts(ask("GET", group, q="juice"))
+            check("s17_a_row_that_she_no_longer_uses_is_not_reported_as_deleted", old == ask("DELETE", group, f"/{ids['Lin plays badminton']}")
+                  == (404, {"error": "not_a_memory"}) and now_there == ["Kai drinks 100% juice now"], [old, now_there])
             check("s17_the_count_of_the_chat_is_the_count_of_the_page",
                   api.answer("GET", f"/api/chats/{group}", head)[1]["counts"]["memories_live"] == 2, "")
             check("s17_the_delete_line_has_numbers_only", told.call_count == 1 and "badminton" not in repr(told.call_args)

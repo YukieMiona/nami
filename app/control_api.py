@@ -1043,7 +1043,8 @@ class Api:
         try:
             if chat_id not in chat_settings.chat_ids(self.ctx.settings, store, user_id):
                 return 404, {"error": "not_a_chat"}
-            done = store.memories.invalidate(chat_id, number)
+            # The list of the page can be old: a row with a newer wording is not a delete of the fact.
+            done = store.memories.invalidate(chat_id, number, live=True)
         except sqlite3.Error as exc:
             log.warning("Memory not retired chat=%s id=%d error=%s", chat_id, number, type(exc).__name__)
             return 503, {"error": "not_stored"}
