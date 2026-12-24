@@ -1088,10 +1088,6 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
     user_id = query.from_user.id if query.from_user else 0
     is_owner = user_id in ctx.settings.owner_ids
     action = parts[1]
-    # Allow any member to collapse panel cards while restricting settings to owner.
-    if action != "close" and not is_owner:
-        await query.answer(i18n_t("toast_admin_required"), show_alert=True)
-        return
     try:
         chat_id = int(parts[2])
     except ValueError:
@@ -1103,6 +1099,10 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         chat_title = getattr(target_msg.chat, "title", "") or ""
     user_lang = getattr(query.from_user, "language_code", None) if query.from_user else None
     set_context_locale(chat_settings.effective_locale(ctx.store, chat_id, user_lang))
+    # Allow any member to collapse panel cards while restricting settings to owner.
+    if action != "close" and not is_owner:
+        await query.answer(i18n_t("toast_admin_required"), show_alert=True)
+        return
 
     # Reset idle auto-dismiss timer for chat panel.
     if target_msg and hasattr(target_msg, "message_id"):
