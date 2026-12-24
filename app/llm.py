@@ -1523,7 +1523,9 @@ class LLMClient:
         primary_model = route.model or self._model
         fallback_model = route.fallback_model or self._fallback_model
         other = self._other_model(route.use) if route.has_next else ""
-        if cooldown.active(route.has_next):
+        # An image goes to the primary also in a cooldown: the colour probe examines the primary, and its result holds for
+        # each next image.
+        if cooldown.active(route.has_next and route.use != "vision"):
             # REPLY_MODEL_ORDER=second: the reply model comes before the fallback.
             second = await ask_second("primary_in_cooldown")
             if second is not None:
@@ -1667,8 +1669,8 @@ class LLMClient:
         fallback). After a failure, the rest of this direct reply skips the models of the plan; a model
         of another use is skipped for `_WORLD_MODEL_COOLDOWN` seconds. `second` (REPLY_MODEL_ORDER=second)
         is the reason why the primary did not answer before this call. The call can then use the time that
-        is left of `deadline`; with a fallback configured it uses half of that time at most, so the fallback
-        can still answer. The route of its answer has fallback=True: the primary did not write it (read
+        is left of `deadline`; with a fallback configured, or in a cooldown of the primary, it uses half of that time at most, so the
+        next model can still answer. The route of its answer has fallback=True: the primary did not write it (read
         `model=` to know which model did). `last`: no model comes after this one, so it has all the time
         that is left.
 
@@ -1695,7 +1697,9 @@ class LLMClient:
             limit = min(attempt, deadline - started)
         elif second:
             left = deadline - started
-            limit = min(attempt, left * _SECOND_MODEL_SHARE if self._has_fallback else left)
+            # In a cooldown the primary comes after it, so a second model that hangs must not use all the time.
+            follows = self._has_fallback or second == "primary_in_cooldown"
+            limit = min(attempt, left * _SECOND_MODEL_SHARE if follows else left)
         else:
             limit = min(attempt, self._primary_deadline(deadline, True) - started)
         if limit < _REPLY_MODEL_MIN_SECONDS:
@@ -2802,7 +2806,8 @@ class LLMClient:
         deadline = None
         # A failure of each lane counts: the primary is the same model for replies and background work.
         other_writer = self._has_fallback or bool(self._plan("reply").models)
-        short = other_writer and any(cd.unreachable_now() for cd in self._cooldowns.values())
+        # With a model of its own for images, the primary is not the only one that can describe it.
+        short = other_writer and not self._plan("vision").models and any(cd.unreachable_now() for cd in self._cooldowns.values())
         if short:
             deadline = time.monotonic() + self._primary_wait
             log.warning(

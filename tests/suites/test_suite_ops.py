@@ -5087,17 +5087,20 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
     refusal = (429, "rate_limit_exceeded")
     plain = (400, "")
 
+    limits: list[float] = []
+
     class Second:
         model = "second-model"
         works = True
 
-        async def answer_with_tools(self, messages, tools, **more):
+        async def answer_with_tools(self, messages, tools, *, limit, **more):
             asked.append("second")
+            limits.append(limit)
             if not self.works:
                 raise LLMError("No answer from the reply model")
             return "second answer", [], {}
 
-    def make(*, use: str = "reply", second: bool = True, cooldown: float = 0.0, **more):
+    def make(*, use: str = "reply", second: bool = True, cooldown: float = 0.0, timeout: float = 5.0, **more):
         state = {"primary": refusal}
         model = Second()
 
@@ -5109,7 +5112,7 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
             status, code = state["primary"]
             return httpx.Response(status, json={"error": {"code": code, "message": "synthetic"}})
 
-        client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=5.0, total_timeout=20.0,
+        client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=timeout, total_timeout=20.0,
                            fallback_cooldown=cooldown, primary_wait=3.0, **more)
         client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
         if second:
@@ -5152,6 +5155,13 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
         got = await ask(client)
         check("cooldown_the_primary_after_a_failed_second", got == ("primary answer", ["second", "primary"]), got)
         check("cooldown_ends_after_a_failed_second", in_cooldown(client) == (False, "primary-model"), in_cooldown(client))
+
+        # A second model that hangs in the cooldown leaves time for the primary. After a failed primary it is the last one.
+        client, state, model = make(timeout=20.0)
+        limits.clear()
+        await ask(client)
+        await ask(client)
+        check("cooldown_time_is_left_for_the_primary", limits[0] > 15 and limits[1] <= 10, limits)
 
         # LLM_FALLBACK_COOLDOWN: also an answer of the second model starts it.
         client, state, model = make(cooldown=300.0)
@@ -5213,6 +5223,24 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
             except LLMError as exc:
                 raised = type(exc)
             check(f"cooldown_photo_wait_second_{second}".lower(), raised is want, raised)
+        # A model of its own for images has the usual time, also when the primary is away.
+        client, state, model = make(timeout=20.0)
+        client.set_plans({"reply": UsePlan(second=(model,)), "vision": UsePlan(first=(model,))})
+        state["primary"] = (503, "")
+        await ask(client)
+        limits.clear()
+        with contextlib.suppress(LLMError):
+            await client.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AA==")
+        check("cooldown_photo_of_its_own_model_has_the_usual_time", limits and max(limits) > 3.0, limits)
+        # A cooldown of the background work does not send the colour probe of the primary to the second model.
+        client, state, model = make(cooldown=300.0)
+        client.set_plans({"background": UsePlan(second=(model,)), "vision": UsePlan(second=(model,))})
+        await ask(client, kind="summary")
+        state["primary"] = None
+        asked.clear()
+        with contextlib.suppress(LLMError):
+            await client.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AA==")
+        check("cooldown_the_probe_asks_the_primary", asked and set(asked) == {"primary"}, asked)
 
     with patch.object(llm_mod.log, "warning") as warning, patch.object(llm_mod.log, "info") as info, \
             patch("asyncio.sleep", new=AsyncMock()):
