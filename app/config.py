@@ -894,6 +894,9 @@ class Settings:
     # (old chat ID, new chat ID) of each group that became a supergroup, from the database
     # (`group_moves.with_moves`), not from the environment.
     moved_groups: tuple[tuple[int, int], ...] = ()
+    # The groups of `allowed_chat_ids` that an owner added her to and that ALLOWED_CHAT_IDS does not name. They come
+    # from the database (`group_moves.with_added`).
+    added_groups: frozenset[int] = frozenset()
     # Her own room: the tools room_look and room_change.
     room_enabled: bool = False
     # Folder for the room file; empty: <DATA_DIR>/room.

@@ -51,6 +51,9 @@ from .hub import (  # noqa: F401
     on_lang_command,
     on_menu,
 )
+from .joins import (  # noqa: F401
+    on_her_place,
+)
 from .memory import (  # noqa: F401
     on_forget_id,
     on_memories,

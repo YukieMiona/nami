@@ -232,7 +232,7 @@ def run_main_until_polling(
             return AsyncMock(return_value=True)
 
     async def fake_start_polling(dispatcher, bot, **kwargs) -> None:
-        seen.dispatcher, seen.bot = dispatcher, bot
+        seen.dispatcher, seen.bot, seen.asked = dispatcher, bot, kwargs["allowed_updates"]
         seen.closed_early = bot.session.close.await_count > 0
         if during is not None:
             await during(dispatcher, bot, kwargs["ctx"])

@@ -551,6 +551,7 @@
     "prompt_sent_photo": "[發了一張圖]",
     "health_fallback_missing": "未配置（主供應商失敗即報錯）",
     "health_alert": "模型故障告警：已連續失敗 {failures} 次。\n最近錯誤：{err}\n備用供應商：{fallback}",
+    "owner_added_her": "我進了「{group}」，以後在那裡也會說話。不想讓我待在那裡的話，把我移出群就好。",
     "health_recovered": "模型恢復通知：模型呼叫已恢復正常（此前連續失敗 {failures} 次，故障持續約 {minutes} 分鐘）。",
     "health_no_money": "模型故障告警：模型 {model} 的帳號裡沒錢了，她現在沒辦法回覆。給這個帳號儲值，儲值以後她會接著回覆。",
     "stats_no_money": "模型帳號裡沒錢了",

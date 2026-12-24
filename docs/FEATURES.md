@@ -38,12 +38,13 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 
 ## area/chat — messages and access
 
-- **Starts at:** `app/messages.py` (who sent what), `app/access.py` (`chat_allowed`, the cooldown), the routers in `app/handlers/`. A group that becomes a supergroup: `app/group_moves.py`.
-- **A user causes it:** each message in an allowed chat (`ALLOWED_CHAT_IDS`, or `*`).
+- **Starts at:** `app/messages.py` (who sent what), `app/access.py` (`chat_allowed`, the cooldown), the routers in `app/handlers/`. A group that becomes a supergroup: `app/group_moves.py`. A group that an owner adds her to: `app/handlers/joins.py`.
+- **A user causes it:** each message in an allowed chat (`ALLOWED_CHAT_IDS`, a group that an owner added her to, or `*`).
 - **Operate:** `nami_cli.py say` with `--set allowed_chat_ids=-100123`.
 - **Suites:** `handlers`, `security`.
 - **Pitfalls:**
   - With `ALLOWED_CHAT_IDS=*` there is no list of groups; the code uses the groups with a stored message in the last 30 days (`dm_groups.startup_group_ids`).
+  - Read the allowed groups from `ctx.settings.allowed_chat_ids`, not from the environment: it also has the groups that an owner added her to, and the new IDs of supergroups.
   - A chat ID can change: Telegram gives a group a new one when it becomes a supergroup. `Store.move_group` moves each table that has a `chat_id`, and each `plans` record whose key starts with the chat ID. If you keep a chat ID in another place (a payload, a file, a setting), move it there too.
 
 ## area/persona — persona, tone and feelings

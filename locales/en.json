@@ -551,6 +551,7 @@
     "prompt_sent_photo": "[sent a photo]",
     "health_fallback_missing": "not configured (a primary failure is final)",
     "health_alert": "Model failure alert: {failures} consecutive failures.\nLast error: {err}\nFallback provider: {fallback}",
+    "owner_added_her": "I am in “{group}” now, and I talk there too. If you do not want that, remove me from the group.",
     "health_recovered": "Model recovered: calls are succeeding again (after {failures} consecutive failures over about {minutes} min).",
     "health_no_money": "Model failure alert: the account of the model {model} has no money, so she cannot answer. Top it up, and she answers again after that.",
     "stats_no_money": "the account of the model has no money",

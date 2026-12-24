@@ -45,6 +45,17 @@ def with_moves(settings: Settings, moves: Mapping[int, int]) -> Settings:
     return replace(settings, **lists, moved_groups=tuple(sorted(moves.items())))
 
 
+def with_added(settings: Settings, added: Mapping[int, int]) -> Settings:
+    """`settings` with the groups that an owner added her to (`added`: chat ID -> owner, `Store.owner_groups`) next to the
+    groups of ALLOWED_CHAT_IDS. A group that was there before and is not now goes, unless the setting names it. A user
+    who is not in OWNER_IDS any more gives no permission. With ALLOWED_CHAT_IDS=* there is no list."""
+    if settings.allow_any_chat:
+        return settings
+    named = settings.allowed_chat_ids - settings.added_groups
+    more = frozenset(chat for chat, owner in added.items() if owner in settings.owner_ids) - named
+    return replace(settings, allowed_chat_ids=named | more, added_groups=more)
+
+
 def moved_ids(message: Any) -> tuple[int, int] | None:
     """(old ID, new ID) of a service message that tells a change from a basic group to a supergroup, else None."""
     chat = getattr(getattr(message, "chat", None), "id", None)
@@ -66,17 +77,18 @@ def move(ctx: Any, old: int, new: int) -> bool:
     try:
         if ctx.store.group_moves().get(old) == new:
             return True
-        if not chat_allowed(ctx.settings, old, is_private=False):
+        left_by = ctx.store.owner_groups(left=True).get(old)
+        if not chat_allowed(ctx.settings, old, is_private=False) and left_by not in ctx.settings.owner_ids:
             return False
         rows = ctx.store.move_group(old, new)
-        moves = ctx.store.group_moves()
+        moves, added = ctx.store.group_moves(), ctx.store.owner_groups()
     except sqlite3.Error as exc:
         log.error("Group not moved to its supergroup old=%s new=%s error=%s", old, new, type(exc).__name__)
         return False
     if rows is None:
         log.warning("Group not moved to its supergroup old=%s new=%s reason=new_chat_has_rows", old, new)
         return False
-    ctx.settings = with_moves(ctx.settings, moves)
+    ctx.settings = with_added(with_moves(with_added(ctx.settings, {}), moves), added)
     share_settings(ctx)
     log_event(log, "Group became a supergroup old=%s new=%s rows=%d", old, new, rows)
     return True
