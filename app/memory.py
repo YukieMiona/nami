@@ -630,7 +630,7 @@ class MemoryWorker:
 
     def _vector_queue(self, chat_id: int | None, limit: int) -> list[dict]:
         """The oldest memories with no vector, without the rows that get none (`_learn_from`). Blocking."""
-        skip = [row_id for row_id, tries in self._vector_tries.items() if tries >= VECTOR_TRIES]
+        skip = [row_id for row_id, tries in list(self._vector_tries.items()) if tries >= VECTOR_TRIES]
         limit = min(limit, self._embed_rows.get(chat_id, limit))
         return self._store.memories.unembedded(chat_id, self._embedding_model, limit, skip)
 
