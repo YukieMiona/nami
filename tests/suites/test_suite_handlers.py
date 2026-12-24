@@ -25,7 +25,7 @@ import os
 import re
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1624,8 +1624,9 @@ def test_n86_one_good_night_in_a_night() -> None:
     async def an_hour_later(_ctx, _bot, _state):
         clock[0] = 3600.0
 
+    after_noon = message("晚安", 112, date=datetime.now(UTC) + timedelta(hours=1))
     with patch("time.time", lambda: real_time() + clock[0]):
-        got = scene(message("晚安", 111), message("晚安", 112), thinking=an_hour_later, tz_offset=kit.noon_offset() - 1.0)[0]
+        got = scene(message("晚安", 111), after_noon, thinking=an_hour_later, tz_offset=kit.noon_offset() - 1.0)[0]
     check("n86_the_night_is_the_one_of_the_message", got == [["晚安喵"], ["晚安喵"]], got)
 
     # A night goes from noon to noon on her clock.
@@ -2281,7 +2282,7 @@ def _s16_kit():
 
     store = Store(":memory:")
     chat_id = -10099
-    started_at = 2000000.0
+    started_at = time.time() - 100.0
 
     class MockUser:
         def __init__(self, uid=101, is_bot=False, username="alice"):
@@ -2351,6 +2352,7 @@ def test_s16_restart_catchup_process_start_guard() -> None:
     k = _s16_kit()
     _s16_backlog_messages(k)
     _s16_records_and_live_messages(k)
+    _s16_outage_backlog()
 
 
 def _s16_backlog_messages(k) -> None:
@@ -2535,6 +2537,58 @@ def _s16_records_and_live_messages(k) -> None:
     if state.flush_task:
         state.flush_task.cancel()
     state.pending.clear()
+
+
+def _s16_outage_backlog() -> None:
+    """The process runs for hours: the lines that a long network outage held are backlog."""
+    import io
+    import logging
+    from types import SimpleNamespace
+
+    from app.handlers import core
+
+    k = _s16_kit()
+    store, chat_id, ctx, bot, MockMsg = k.store, k.chat_id, k.ctx, k.mock_bot, k.MockMsg
+    now = time.time()
+    ctx.started_at = now - 6 * 3600
+
+    asyncio.run(core._handle(ctx, bot, MockMsg(1101, "@NamiBot 中午吃什么", date_ts=now - 7200)))
+    lines = [(m["message_id"], m["ts"]) for m in store.messages.recent(chat_id, 10)]
+    check("s16_outage_line_stored_with_its_own_time", lines == [(1101, int(now - 7200))], lines)
+    state = ctx.state(chat_id)
+    check("s16_outage_line_gets_no_reply",
+          bot.send_message.await_count == 0 and not state.pending and state.flush_task is None)
+
+    ran: list[str] = []
+
+    async def run(event, data):
+        ran.append(data["command"].command)
+
+    guard = core.CommandCatchupMiddleware(ctx)
+    for mid, name in ((1102, "say"), (1103, "forgetme")):
+        old = MockMsg(mid, f"/{name}", date_ts=now - 7200)
+        asyncio.run(guard(run, old, {"command": SimpleNamespace(command=name)}))
+    check("s16_outage_command_dropped_privacy_runs", ran == ["forgetme"], ran)
+
+    # One WARN line tells it, not one for each message: with a clock that is ahead, each message is late.
+    warned = io.StringIO()
+    watch = logging.StreamHandler(warned)
+    logging.getLogger("app.handlers.core").addHandler(watch)
+    try:
+        ctx.late_warned_at = 0.0
+        for mid, age in ((1111, 660), (1112, 7200)):
+            asyncio.run(core._handle(ctx, bot, MockMsg(mid, "@NamiBot 还在吗", date_ts=time.time() - age)))
+    finally:
+        logging.getLogger("app.handlers.core").removeHandler(watch)
+    check("s16_outage_line_of_11_minutes_gets_no_reply", bot.send_message.await_count == 0 and not state.pending)
+    check("s16_outage_is_one_warn_line", warned.getvalue().count("Messages come late") == 1, warned.getvalue())
+
+    # An outage of some minutes: the answer still fits.
+    asyncio.run(core._handle(ctx, bot, MockMsg(1104, "@NamiBot 在吗", date_ts=time.time() - 500)))
+    check("s16_line_after_a_short_outage_gets_a_reply", bot.send_message.await_count >= 1)
+    if state.flush_task:
+        state.flush_task.cancel()
+
 
 def test_s18_join_or_pass() -> None:
     from types import SimpleNamespace

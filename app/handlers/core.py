@@ -216,6 +216,9 @@ class PendingTurn:
 
 # These change what she keeps about a member, so a restart must not lose them.
 _CATCHUP_COMMANDS = frozenset({"forgetme", "rememberme", "forget_id"})
+# A line older than this is backlog also while the process runs: after a network outage Telegram delivers all that
+# it held. An answer after 10 minutes still fits the chat, and most outages are some lost polls of 75 seconds each.
+BACKLOG_AGE_SECONDS = 600.0
 
 
 # She chose silence: same wait as when a member tells her to be quiet.
@@ -387,8 +390,10 @@ class AppContext:
     llm: LLMClient
     memory: MemoryWorker
     bot_id: int = 0
-    # Set again just before polling. Messages dated before this are backlog.
+    # Set again just before polling. Messages dated before this are backlog (`is_catchup_message`).
     started_at: float = field(default_factory=time.time)
+    # When a WARN line last told that messages come late (`_handle`).
+    late_warned_at: float = 0.0
     bot_name: str = "机器人"
     bot_username: str = ""
     can_read_all_group_messages: bool = True
@@ -2042,9 +2047,9 @@ async def _handle_direct_turn(
 
 
 def is_catchup_message(message: Any, started_at: float) -> bool:
-    """True if Telegram received this message before this process started."""
+    """True for backlog: Telegram got the message before this process started, or `BACKLOG_AGE_SECONDS` ago."""
     date = getattr(message, "date", None)
-    return date is not None and date.timestamp() < started_at
+    return date is not None and date.timestamp() < max(started_at, time.time() - BACKLOG_AGE_SECONDS)
 
 
 class CommandCatchupMiddleware(BaseMiddleware):
@@ -2532,9 +2537,15 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
             continue
         store.profiles.touch(chat_id, member_id, member_name, getattr(member, "username", "") or "")
 
-    # The backlog is context. She answers nothing from before this process started.
+    # The backlog is context. She answers nothing from it.
     if is_catchup:
-        log_event(log, "Recorded catch-up message id=%s without reply", getattr(message, "message_id", 0))
+        now = time.time()
+        sent_at = message.date.timestamp()
+        log_event(log, "Recorded catch-up message id=%s age=%ds without reply", getattr(message, "message_id", 0), now - sent_at)
+        if sent_at >= ctx.started_at and not 0 <= now - ctx.late_warned_at < 3600:
+            # With a clock that is ahead, each message is late and she answers nobody: the owner must see the reason.
+            ctx.late_warned_at = now
+            log.warning("Messages come late and get no reply age_seconds=%d reason=network_outage_or_host_clock_ahead", now - sent_at)
         # Pruning can drop a large backlog, so memory must still read it.
         if not is_anon and user_id:
             spawn_memory(ctx, chat_id, user_id, display, chat.title or "")
