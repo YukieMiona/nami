@@ -143,13 +143,15 @@ def save_reminder(
 ) -> str | Refusal:
     """Keep a checked note for its time. The result is plain text for the model."""
     now = time.time() if now is None else now
-    # A /forgetme can land between the checks and here (the last check is a network call).
-    if store.forgetme.opted_out(int(user_id)):
-        return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them.")
-    saved = notes.add(
-        store, chat_id, text, motivation=MOTIVATION, source_user_id=int(user_id), hours=OPEN_HOURS, due_at=int(due), now=now,
-        source="reminder",
-    )
+    # A /forgetme can land between the checks and here (the last check is a network call). One transaction: a
+    # /forgetme in another thread comes before all of it, or after all of it.
+    with store.transaction():
+        if store.forgetme.opted_out(int(user_id)):
+            return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them.")
+        saved = notes.add(
+            store, chat_id, text, motivation=MOTIVATION, source_user_id=int(user_id), hours=OPEN_HOURS, due_at=int(due),
+            now=now, source="reminder",
+        )
     if not saved:
         return Refusal(f"{NOT_SAVED}: you already have this note, or too many notes are waiting in this chat.")
     at = datetime.fromtimestamp(due, local_zone(settings)).strftime(_WHEN_FORMAT)

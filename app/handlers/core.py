@@ -594,6 +594,23 @@ def _think_after_reply(
         keep_task(job)
 
 
+def _keep_watch_thought(store: Store, chat_id: int, text: str, sharer: int, replied_at: float) -> str:
+    """Store the note of a watch. Returns "" when it is stored, else the reason. Blocking: use Store.run."""
+    # One transaction: a /forgetme or a reset in another thread comes before all of it, or after all of it.
+    with store.transaction():
+        # A new topic (/new, the hub and the panel button: topic.reset_topic) changes topic_gen and the boundary.
+        if store.messages.context_reset_boundary(chat_id).ts >= replied_at:
+            return "reset"
+        if sharer > 0 and store.forgetme.opted_out(sharer):
+            return "forgetme"
+        # notes.add refuses the same text within a day, and a chat with Thoughts.OPEN_MAX open notes.
+        stored = notes.add(
+            store, chat_id, text, motivation=WATCH_THOUGHT_MOTIVATION,
+            source_user_id=max(0, sharer), hours=WATCH_THOUGHT_HOURS, source="watch",
+        )
+    return "" if stored else "limit"
+
+
 async def _think_after_watch(
     ctx: AppContext,
     chat_id: int,
@@ -625,10 +642,7 @@ async def _think_after_watch(
             text = ""
             if not isinstance(result, Watched):
                 reason = "no_result"
-            elif state.topic_gen != topic_gen or (
-                await store.run(store.messages.context_reset_boundary, chat_id)
-            ).ts >= replied_at:
-                # A new topic (/new, the hub and the panel button: topic.reset_topic) changes topic_gen and the boundary.
+            elif state.topic_gen != topic_gen:
                 reason = "reset"
             elif state.watched_links.get(url, 0.0) >= replied_at:
                 reason = "already_said"
@@ -637,15 +651,7 @@ async def _think_after_watch(
                 if thought_text_blocked(text):
                     reason = "blocked"
             if not reason:
-                if sharer > 0 and await store.run(store.forgetme.opted_out, sharer):
-                    reason = "forgetme"
-                elif not await store.run(
-                    notes.add, store, chat_id, text, motivation=WATCH_THOUGHT_MOTIVATION,
-                    source_user_id=max(0, sharer), hours=WATCH_THOUGHT_HOURS, source="watch",
-                ):
-                    # notes.add refuses the same text within a day, and a chat with
-                    # Thoughts.OPEN_MAX open notes.
-                    reason = "limit"
+                reason = await store.run(_keep_watch_thought, store, chat_id, text, sharer, replied_at)
         except (sqlite3.Error, OSError, RuntimeError) as exc:
             # RuntimeError: the store executor was shut down.
             log.error("Watch thought not stored chat=%s reason=store error=%s", chat_id, type(exc).__name__)

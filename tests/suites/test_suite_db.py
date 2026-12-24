@@ -1634,6 +1634,34 @@ def test_s79_the_mask_of_names_that_touch() -> None:
     check("s79_mask_is_not_longer_than_the_name", masked == ["◯", "风 ◯◯", "◯… Zorblatx"], masked)
 
 
+def test_forgetme_name_in_a_handle() -> None:
+    """A name of a /forgetme member is found in a handle that joins it to more words. (Synthetic names.)"""
+    print("\n--- Section: /forgetme name in a handle ---")
+    from app.jev import scrub
+    from app.names import names_in_text
+
+    # A handle joins words with "_" and digits. A name of 2 letters keeps the digits, and a name that ends with a
+    # digit does not match a longer number.
+    handles = {"Mio", "Qz", "user1"}
+    for label, text, want in (
+        ("underscore_after", "mio_bob is here", True),
+        ("underscore_before", "ask bob_mio", True),
+        ("digit_after", "mio2 won", True),
+        ("digit_before", "team 2mio", True),
+        ("two_letter_name_underscore", "qz_art", True),
+        ("two_letter_name_digit", "an qz3 file", False),
+        ("two_letter_name_after_digit", "the 4qz rule", False),
+        ("digit_name_underscore", "user1_b", True),
+        ("digit_name_longer_number", "user12 here", False),
+        ("letters_around_a_digit_name", "xuser1", False),
+    ):
+        check(f"s445_matcher_{label}", names_in_text(text, handles) is want, text)
+        masked = scrub(text, (), handles)
+        check(f"s79_mask_{label}", (masked != text) is want and not names_in_text(masked, handles), masked)
+    masked = scrub("x_Zorb…", (), {"Zorblat"})
+    check("s79_mask_a_cut_name_after_an_underscore", masked == "x_◯◯…", masked)
+
+
 def test_forgetme_name_in_text_of_another_member() -> None:
     """A text by member Alpha that names member Mio is left out of each prompt read after Mio's /forgetme."""
     print("\n--- Section: /forgetme name in a text of another member ---")
@@ -3564,6 +3592,7 @@ def main() -> None:
     test_s565_forgetme_between_the_vector_scan_and_the_lock()
     test_s753_the_store_does_not_load_the_embedding_client()
     test_s79_the_mask_of_names_that_touch()
+    test_forgetme_name_in_a_handle()
     test_forgetme_name_in_text_of_another_member()
     test_forgetme_name_filter_keeps_the_count()
     test_forgetme_name_paging_and_shared_name()

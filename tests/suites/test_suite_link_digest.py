@@ -2309,6 +2309,22 @@ def test_s19_report_bug_keeps_each_report() -> None:
         check("s19_two_reports_at_the_same_time_use_the_limit_once",
               sorted(isinstance(r, str) and r.startswith("Reported") for r in results) == [False, True] and len(kept(store)[1]) == 3, (results, kept(store)[1]))
 
+        # A /forgetme while the saved reports are read: the report that names the member does not go out.
+        rb.reset()
+        lines.lines.clear()
+        store = Store(":memory:")
+        stores.append(store)
+        store.profiles.touch(-100123, 555, "Quillon", "")
+        read_saved = rb.saved
+
+        def forget_then_read(opened):
+            opened.forgetme.set(555, True)
+            return read_saved(opened)
+
+        with patch.object(rb, "saved", forget_then_read):
+            named = run(store, {**good, "what": "Quillon cannot open the door."})
+        check("s19_forgetme_during_the_read_refuses", isinstance(named, Refusal) and "names a person" in named.text, named)
+
         # A store that cannot be read: no report, so the limit cannot be passed.
         class Broken:
             forgetme = SimpleNamespace(names=lambda *, shared=False: frozenset())

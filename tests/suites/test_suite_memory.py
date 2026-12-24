@@ -2248,6 +2248,7 @@ def test_g16_optout_during_embedding() -> None:
         asyncio.run(worker.maybe_extract_memories(-74, "group"))
         saved = store.memories.texts(-74)
         check("g16_embed_chunk_redone", len(calls) >= 2, f"calls={len(calls)}")
+        check("g16_embed_nothing_sent_after_forgetme", "Erin fact from the first pass" not in embeds, f"got {embeds}")
         check("g16_embed_first_pass_not_stored", not any("first pass" in m for m in saved), f"got {saved}")
         check("g16_embed_other_member_kept", any("Finn fact from the redone chunk" in m for m in saved), f"got {saved}")
     finally:
@@ -3060,6 +3061,89 @@ def test_s924_no_note_after_a_forgetme_or_reset_during_jev() -> None:
             check(f"s924_no_note_after_{event}_during_jev", called == [event] and rows == 0, (called, rows))
         finally:
             store.close()
+
+
+def test_s924_no_jev_call_after_a_forgetme() -> None:
+    """A /forgetme during one Jev call of the thought save: no later Jev call starts, and no group word is
+    written after it. (Synthetic IDs and text.)"""
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app import notes
+    from app.db import Store
+
+    print("\n--- No Jev call and no write after a /forgetme during a Jev call ---")
+    chat, alpha, beta = -100151, 4301, 4302
+
+    # The sender of the two thoughts opts out during the call for the first one, which is sensitive: the loop goes
+    # to the second thought.
+    store = Store(":memory:")
+    try:
+        sent: list[str] = []
+
+        async def sensitive(text, *args, **kwargs):
+            sent.append(text)
+            store.forgetme.set(alpha, True)
+            return True
+
+        worker_self = SimpleNamespace(_store=store, bot_id=9, jev_settings=SimpleNamespace(jev_api_key="synthetic"))
+        items = [{"text": "那三局最后打完了吗", "msg_id": 5}, {"text": "新键盘用着顺手吗", "msg_id": 5}]
+        with patch("app.memory.is_sensitive_note", sensitive):
+            asyncio.run(MemoryWorker._save_thoughts(worker_self, chat, items, {5: alpha}, {5: int(time.time()) - 60}))
+        check("s924_no_note_leaves_after_a_forgetme", sent == ["那三局最后打完了吗"], sent)
+    finally:
+        store.close()
+
+    # Another speaker of the chunk opts out during the first call: the topic check does not send the note.
+    store = Store(":memory:")
+    try:
+        earlier = notes.add(store, chat, "不知道后来那三局打完没", motivation=3, source_user_id=alpha)
+        notes.said(store, earlier)
+        compared: list[str] = []
+
+        async def not_sensitive(text, *args, **kwargs):
+            store.forgetme.set(beta, True)
+            return False
+
+        async def same_topic(first, *args, **kwargs):
+            compared.append(first)
+            return False
+
+        worker_self = SimpleNamespace(_store=store, bot_id=9, jev_settings=SimpleNamespace(jev_api_key="synthetic"))
+        with patch("app.memory.is_sensitive_note", not_sensitive), patch.object(notes, "same_note_topic", same_topic):
+            asyncio.run(MemoryWorker._save_thoughts(
+                worker_self, chat, [{"text": "那三局最后打完了吗", "msg_id": 5}], {5: alpha, 6: beta},
+                {5: int(time.time()) - 60}))
+        check("s924_no_topic_check_after_a_forgetme", compared == [], compared)
+    finally:
+        store.close()
+
+    # The extraction: a group word is not written after a /forgetme that came during the thought save.
+    store = Store(":memory:")
+    try:
+        for mid in range(1, 9):
+            store.messages._add(chat, alpha, "Alpha", f"the lantern raid line number {mid}", message_id=mid)
+
+        class Extractor:
+            async def complete(self, system, prompt, **kwargs):
+                return json.dumps({"memories": [], "slangs": [{"term": "lantern", "meaning": "the night raid"}],
+                                   "thoughts": [{"text": "ask about the lantern raid", "msg_id": 8}]})
+
+        at_forgetme: list[dict] = []
+
+        async def forget(text, *args, **kwargs):
+            store.forgetme.set(alpha, True)
+            at_forgetme.append(store.plans.list_slangs(chat))
+            return True
+
+        worker = MemoryWorker(store=store, llm=Extractor(), extract_every=10, profile_every=50)
+        with patch("app.memory.is_sensitive_note", forget):
+            asyncio.run(worker._extract_rows(chat, "Synthetic Group", store.messages.after(chat, 0, 50)))
+        check("s924_no_group_word_after_a_forgetme", at_forgetme == [store.plans.list_slangs(chat)],
+              (at_forgetme, store.plans.list_slangs(chat)))
+    finally:
+        store.close()
 
 
 def test_thoughts_keep_only_what_is_safe() -> None:
@@ -3975,6 +4059,7 @@ def main() -> None:
     test_memory_storage_and_chat_isolation()
     test_thoughts_keep_only_what_is_safe()
     test_s924_no_note_after_a_forgetme_or_reset_during_jev()
+    test_s924_no_jev_call_after_a_forgetme()
     test_reopen_fills_each_missing_memory_index()
     test_bigram_inverted_index_and_rrf()
     test_deduplication_and_near_duplicates()

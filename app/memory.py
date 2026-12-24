@@ -873,7 +873,8 @@ class MemoryWorker:
 
         # Embed everything before writing anything, so the consent check below
         # follows the last await and a redo never meets half-stored facts.
-        vectors = [await self._embed(text) for text, _ in candidates]
+        # No text of the chunk goes to the embedding service after a /forgetme: the chunk is redone.
+        vectors = [None if self._any_opted_out(speakers) else await self._embed(text) for text, _ in candidates]
         if candidates and self._any_opted_out(speakers):
             log.info("Re-extracting chat=%s: a speaker opted out while embedding", chat_id)
             return await self._extract_rows(
@@ -895,14 +896,6 @@ class MemoryWorker:
             )
             added += 1
 
-        if isinstance(parsed, dict) and not is_replay:
-            mark = shard_mark or initial_mark
-            fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
-            try:
-                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
-            except _STORE_ERRORS as exc:
-                log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
-
         # 自动术语与缩写发现入库：仅在尚未收录时自动写入
         if isinstance(slangs, list):
             existing_slangs = self._store.plans.list_slangs(chat_id)
@@ -919,6 +912,14 @@ class MemoryWorker:
             if slang_added:
                 log.info("Slang learned chat=%s added=%d", chat_id, slang_added)
 
+        if isinstance(parsed, dict) and not is_replay:
+            mark = shard_mark or initial_mark
+            fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
+            try:
+                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
+            except _STORE_ERRORS as exc:
+                log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
+
         if added:
             log.info("Memories added chat=%s added=%d", chat_id, added)
         return added
@@ -929,6 +930,10 @@ class MemoryWorker:
             return
         now = time.time()
         boundary = self._store.messages.context_reset_boundary(chat_id)
+
+        def opted_out() -> bool:
+            return any(self._store.forgetme.opted_out(uid) for uid in set(sender_of.values()))
+
         for item in items[:3]:
             if not isinstance(item, dict):
                 continue
@@ -951,18 +956,23 @@ class MemoryWorker:
             hours_left = hours - int((now - said_at) // 3600)
             if hours_left <= 0:
                 continue
-            # Last, so a note that would be dropped anyway never leaves.
+            # Last, so a note that would be dropped anyway never leaves. A /forgetme can land during each
+            # await of this loop: no Jev call starts after it.
+            if opted_out():
+                return
             if await is_sensitive_note(text, self.jev_settings, chat_id, store=self._store):
                 continue
             # A topic of this member that she said in the last 24 hours. Before the checks below: no
             # await may come between them and the save.
+            if opted_out():
+                return
             if await notes.topic_said(self._store, self.jev_settings, chat_id, text, sender):
                 continue
             # A reset or /forgetme can land during the Jev calls.
             boundary = self._store.messages.context_reset_boundary(chat_id)
             if boundary.hides({"id": source, "ts": said_at}) or said_at <= boundary.ts:
                 continue
-            if any(self._store.forgetme.opted_out(uid) for uid in set(sender_of.values())):
+            if opted_out():
                 return
             motivation = _bounded_int(item.get("motivation"), 1, 5, 3)
             notes.add(
