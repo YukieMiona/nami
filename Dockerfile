@@ -9,7 +9,7 @@
 # Gradle, the Kotlin and Compose libraries, the font MiSans and Fluent UI Emoji, and makes the emoji font (about
 # 11 minutes with 8 cores). The fonts have a layer of their own, so a change of the app does not make them again.
 # The bundle is the same for each platform, so this stage runs on the platform of the builder.
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk@sha256:c861c938f5ca89b5f2c22ac53d1dc270a1b029bace4fbccb6aa7966d569656d0 AS miuix
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS miuix
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv unzip curl \
     && rm -rf /var/lib/apt/lists/*
