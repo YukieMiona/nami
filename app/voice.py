@@ -27,7 +27,7 @@ from typing import Any
 
 from .config import JA_STYLES
 from .events import log_event
-from .i18n import her_name
+from .i18n import her_name, template_variants
 from .jev import VOICE_MIN, voice_score
 from .llm_types import LLMError
 from .prompt_files import with_output_language
@@ -215,6 +215,7 @@ def _words(text: str) -> str:
 
 
 # For each chat: when she last sent a voice message that she chose (monotonic seconds), and how many followed each other.
+# A voice message that Telegram refused counts as VOICE_RUN of them: the next one would be refused too.
 _SENT: dict[int, tuple[float, int]] = {}
 # Until when the engine rests (monotonic seconds), and how many requests in a row had no sound.
 _ENGINE_REST = {"until": 0.0, "failed": 0}
@@ -224,6 +225,14 @@ def _voices_in_a_row(chat_id: int) -> int:
     """How many voice messages that she chose followed each other in this chat, up to now (VOICE_RUN)."""
     last, count = _SENT.get(chat_id, (0.0, 0))
     return count if time.monotonic() - last < VOICE_GAP_SECONDS else 0
+
+
+def _without_voice_label(text: str) -> str:
+    """`text` without the label that the code writes before the words of a member's own voice message (`[Voice: hello]`):
+    the label is not a word about her voice."""
+    for template in template_variants("tag_voice_transcript"):
+        text = text.replace(template.partition("{text}")[0], " ")
+    return text
 
 
 def _quiet(chat_id: int) -> bool:
@@ -267,14 +276,17 @@ class VoiceBox:
         self._said = ""
         self._busy = False
 
-    async def read_moment(self, texts: Iterable[str], member: int, store: Any) -> None:
-        """Set `moment`: Jev reads `texts` (the messages that she answers) when the chat did not hear her for some time or a
+    async def read_moment(self, lines: Sequence[dict[str, Any]], store: Any) -> None:
+        """Set `moment`: Jev reads `lines` (the messages that she answers) when the chat did not hear her for some time or a
         member speaks of her voice. With no Jev the time alone decides: with a question about facts she writes all the same.
-        `member` wrote all of `texts`; 0: more than one member. The words of a /forgetme member do not go to Jev."""
+
+        `lines` are rows for `Forgetme.drop_lines` (`batching.own_lines`). When one of them is a line of, about or to a
+        /forgetme member, no line goes to Jev."""
         if not (self.asked or _quiet(self.chat_id)):
             return
-        known = bool(member) and not store.forgetme.opted_out(member)
-        score = await voice_score(texts, self.settings, self.chat_id, store=store) if known else None
+        kept = store.forgetme.drop_lines(list(lines), read="voice_moment", chat_id=self.chat_id)
+        texts = [line["text"] for line in kept] if len(kept) == len(lines) else []
+        score = await voice_score(texts, self.settings, self.chat_id, store=store) if texts else None
         self.moment = score is None or score >= VOICE_MIN
         trace("tools", "voice moment", chat=self.chat_id, asked=self.asked, score=score, suits=self.moment)
 
@@ -355,7 +367,7 @@ class VoiceBox:
                 return Refusal(f"{NOT_SPOKEN}: your voice is still asleep and wakes up now. You can speak again in about "
                                f"{rest} seconds. Answer in text now.")
             return Refusal(f"{NOT_SPOKEN}: your voice does not work right now. Answer in text.")
-        _ENGINE_REST["failed"] = 0
+        _ENGINE_REST.update(until=0.0, failed=0)
         self.note = VoiceNote(audio, style)
         log_event(log, "Voice message made chat=%s style=%s chars=%d bytes=%d ms=%d", self.chat_id, style, len(text),
                   len(audio), took * 1000)
@@ -455,7 +467,7 @@ def voice_box(
     `llm` translates what she says into `locale`, the language of the chat, for the caption. For a member who writes to
     her in Japanese, the caption is what she says. `bot_name` is her Telegram name (`i18n.her_name`).
     """
-    texts = [text for text in texts if isinstance(text, str)]
+    texts = [_without_voice_label(text) for text in texts if isinstance(text, str)]
     if not getattr(settings, "voice_reply_enabled", False) or not getattr(settings, "tts_ja_base_url", ""):
         return None
     waits = time.monotonic() < _ENGINE_REST["until"] or _voices_in_a_row(chat_id) >= VOICE_RUN
@@ -480,8 +492,8 @@ async def own_message(box: VoiceBox, content: str, calls: Sequence[Any]) -> str:
 
 async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str, **kwargs: Any) -> Any:
     """Send `caption` as the text of the voice message `voice`, or alone when Telegram does not take the voice message
-    (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts it
-    when Telegram took it. `kwargs`: the reply target, the thread and the notification flag, as for
+    (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts both
+    (`_SENT`). `kwargs`: the reply target, the thread and the notification flag, as for
     `send_message`. An error of the plain message goes to the caller."""
     from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
     from aiogram.types import BufferedInputFile
@@ -494,6 +506,7 @@ async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str
                 # It can be about the quote: the caller tries again with no quote.
                 raise
             voice.refused = True
+            _SENT[chat_id] = (time.monotonic(), VOICE_RUN)
             log.warning("Voice message refused chat=%s error=%s; the words go out as text", chat_id, type(exc).__name__)
         else:
             voice.sent = True

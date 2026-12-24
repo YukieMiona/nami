@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -56,6 +56,27 @@ Requeue = Callable[["list[PendingTurn]", float], None]
 
 # A batch with a poll: a bot cannot vote, so she says her choice. Model-only.
 POLL_VOTE_FACT = "(A Telegram bot cannot vote in a poll. If you choose an option, say your choice in words.)"
+
+
+def own_lines(turns: Sequence[PendingTurn]) -> list[dict[str, Any]]:
+    """The texts that the members of the batch wrote, as rows for `Forgetme.drop_lines`. For a service outside the reply (Jev).
+
+    Empty when one message is forwarded or answers a message of another chat: it has, or is about, the words of a person
+    whom the filter cannot find. A message with no text has no row: its line is a label that the code wrote."""
+    rows: list[dict[str, Any]] = []
+    for turn in turns:
+        message = turn.message
+        if any(getattr(message, field, None) is not None for field in ("forward_origin", "forward_from", "external_reply")):
+            return []
+        answered = getattr(message, "reply_to_message", None)
+        if turn.text:
+            rows.append({
+                "user_id": int(getattr(message.from_user, "id", 0) or 0),
+                "text": turn.text,
+                "reply_to_user_id": int(getattr(getattr(answered, "from_user", None), "id", 0) or 0),
+                "reply_to_name": display_name(answered) if answered is not None else "",
+            })
+    return rows
 
 
 def incoming_for(turn: PendingTurn, photo_note: str) -> str:

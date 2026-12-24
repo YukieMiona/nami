@@ -13616,18 +13616,18 @@ def _voice_the_reminder(use) -> None:
     check("voice_no_reminder_with_no_tool", not any(lines(use.one("在吗", script=[], voice_reply_enabled=False))))
     # Jev decides if the moment suits. The text of a private chat of a member does not go to Jev.
     keyed = {"jev_api_key": "synthetic"}
-    # Nor do the words of a /forgetme member, or of a batch with more than one member.
-    gone = SimpleNamespace(forgetme=SimpleNamespace(opted_out=lambda member: member == 333))
-    for name, chat, member, score, want, asks in (
-        ("suits", use.den, 222, 0.9, True, 1), ("does_not_suit", use.den, 222, 0.1, False, 1), ("no_answer", use.den, 222, None, True, 1),
-        ("private_chat_of_the_owner", 111, 111, 0.1, True, 0), ("private_chat_of_a_member", 222, 222, 0.1, True, 0),
-        ("a_forgetme_member", use.den, 333, 0.1, True, 0), ("more_members", use.den, 0, 0.1, True, 0),
+    store = Store(":memory:")
+    mine = [{"user_id": 222, "text": text, "reply_to_user_id": 0, "reply_to_name": ""} for text in ("我回来啦", "好累")]
+    for name, chat, score, want, asks in (
+        ("suits", use.den, 0.9, True, 1), ("does_not_suit", use.den, 0.1, False, 1), ("no_answer", use.den, None, True, 1),
+        ("private_chat_of_the_owner", 111, 0.1, True, 0), ("private_chat_of_a_member", 222, 0.1, True, 0),
     ):
         with patch("app.jev.jev_score", new=AsyncMock(return_value=score)) as jev:
             box = voice.VoiceBox(dataclasses.replace(use.base, **keyed), chat)
             voice._SENT.clear()
-            asyncio.run(box.read_moment(("我回来啦", "好累"), member, gone))
+            asyncio.run(box.read_moment(mine, store))
         check(f"voice_moment_{name}", (box.moment, jev.await_count) == (want, asks) and (not asks or "我回来啦 / 好累" in str(jev.await_args.args[0])), (box.moment, jev.await_args))
+    store.close()
     with patch("app.voice.voice_score", new=AsyncMock(return_value=0.1)) as jev:
         got = lines(use.one("在吗", script=[], **keyed))
     check("voice_no_reminder_when_it_does_not_suit", jev.await_count == 1 and not any(got), got)
@@ -13651,10 +13651,59 @@ def _voice_the_reminder(use) -> None:
     got = [pause(audio=None) for _ in range(6)]
     check("voice_engine_off_longer_pauses", got == [600, 1200, 2400, 4800, 7200, 7200], got)
     check("voice_engine_wakes_up_its_own_time", pause(wait=75) == 75)
-    pause()
+    # A sound ends the pause for each chat, also when it comes in the middle of it.
+    pause(audio=None)
+    use.one("想听你的声音", fresh=False)
+    check("voice_a_sound_ends_the_pause", "send_voice" in use.one("在吗", chat=-100772, script=[], fresh=False).offered, voice._ENGINE_REST)
     check("voice_a_sound_starts_the_count_again", pause(audio=None) == 600)
+    # The label of a member's own voice message is not a word about her voice, and what the member says in it can be one.
+    for name, line, want in (("label", "[语音: 午饭好吃]", False), ("english_label", "[Voice: lunch was fine]", False),
+                             ("asks_in_it", "[语音: 想听你的声音]", True)):
+        box = voice.voice_box(use.base, use.den, (line,))
+        check(f"voice_{name}_in_a_voice_message", (box is not None and box.asked) == want, line)
     voice._SENT.clear()
     voice._ENGINE_REST.update(until=0.0, failed=0)
+
+
+def _voice_what_jev_reads(use) -> None:
+    """To learn if the moment suits her voice, Jev gets the text that one member wrote. When a line is of, about or to a member
+    who used /forgetme, or can be the words of another person, no line goes to Jev, and the time alone decides."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import voice
+    from tests.doubles import replykit as kit
+
+    bo = SimpleNamespace(id=333, is_bot=False, first_name="Bolin", last_name="", full_name="Bolin", username=None)
+    cy = SimpleNamespace(**{**vars(bo), "id": 444, "first_name": "Cy", "full_name": "Cy"})
+    chat = kit.chat(use.den, "Cat Den")
+    said_by = lambda user: SimpleNamespace(reply_to_message=kit.fake_message("昨天离职了", chat, user.id, user.full_name))  # noqa: E731
+    store = Store(":memory:")
+    for user in (bo, cy):
+        store.messages._add(use.den, user.id, user.full_name, "早", message_id=60_000 + user.id, ts=time.time() - 9000)
+    store.forgetme.set(bo.id, True)
+    ann = lambda text, **more: kit.turn(text, 222, "Ann", **more)  # noqa: E731
+    try:
+        for name, turns, want in (
+            ("one_line", [ann("我回来啦")], ["我回来啦"]),
+            ("two_lines", [ann("我回来啦"), ann("好累")], ["我回来啦", "好累"]),
+            ("an_answer_to_a_member", [ann("抱抱", **vars(said_by(cy)))], ["抱抱"]),
+            ("an_answer_to_a_forgetme_member", [ann("抱抱", **vars(said_by(bo)))], None),
+            ("a_forgetme_name", [ann("好累"), ann("听说Bolin离职了")], None),
+            ("a_forgetme_member", [kit.turn("我回来啦", 333, "Bolin")], None),
+            ("a_forwarded_message", [ann("好累"), ann("我离职了", forward_origin=SimpleNamespace(sender_user=bo))], None),
+            ("a_forward_of_a_hidden_user", [ann("我离职了", forward_origin=SimpleNamespace(sender_user_name="B"))], None),
+            ("an_answer_to_another_chat", [ann("抱抱", external_reply=SimpleNamespace(origin=None))], None),
+            ("a_label_of_the_code", [ann("", stored="[贴纸: 离职后哭]")], None),
+            ("two_members", [ann("我回来啦"), kit.turn("好累", 444, "Cy")], None),
+        ):
+            voice._SENT.clear()
+            with patch("app.voice.voice_score", new=AsyncMock(return_value=0.1)) as jev:
+                kit.reply_once(use.base, chat, turns, llm=kit.FakeLLM("好呀", script=[]), store=store)
+            got = [list(call.args[0]) for call in jev.await_args_list]
+            check(f"voice_jev_reads_{name}", got == ([want] if want else []), got)
+    finally:
+        store.close()
+        voice._SENT.clear()
 
 
 def test_voice_she_answers_with_a_voice_message() -> None:
@@ -13675,6 +13724,7 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     one, hers, read = use.one, use.hers, use.read
 
     _voice_the_reminder(use)
+    _voice_what_jev_reads(use)
     out = one(args={"caption": f"{words} [[felt:warm]]"})
     check("voice_one_message_with_the_words_under_it", [(v.text, v.kwargs["voice"]) for v in out.bot.voices] == [(words, b"OggS-1")] and not out.bubbles,
           (out.bot.voices, out.bubbles))
@@ -13820,7 +13870,10 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     # Telegram: a member who takes no voice messages gets the words; a quote that it refuses is left out; a timeout has a second try.
     out = one(errors=[TelegramBadRequest])
     check("voice_refused_by_telegram_goes_as_text", not out.bot.voices and out.bubbles == [words] and hers(out) == [(words, "text")], (out.bubbles, hers(out)))
-    check("voice_refused_by_telegram_starts_no_gap", den not in voice._SENT, voice._SENT)
+    # The next one would be refused too: a try costs seconds, so she writes for the same time as after two of them.
+    check("voice_refused_by_telegram_is_not_tried_at_once", not offered() and offered("想听你的声音"), voice._SENT)
+    later(10.1)
+    check("voice_refused_by_telegram_is_tried_later", offered())
     earlier = [kit.Row(333, "Bo", "还有谁在群里呀", ago=9, message_id=70_001), kit.Row(444, "Cy", "我先走啦", ago=5, message_id=70_003)]
     refused = TelegramBadRequest(method=SimpleNamespace(), message="Bad Request: QUOTE_TEXT_INVALID")
     out = one(args={"caption": f"{words} [[reply:70001]]"}, errors=[refused], earlier=earlier)
