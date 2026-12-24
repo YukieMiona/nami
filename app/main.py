@@ -207,6 +207,38 @@ def configure_debug_log(settings: Settings) -> frozenset[str]:
     return on
 
 
+class _ShortOutages(logging.Filter):
+    """The polling of aiogram writes an ERROR line for each failed request, also when the network is back some seconds later and
+    she lost nothing. Such a line is a WARN here. An outage of OUTAGE_SECONDS is an ERROR, one time in that period. A refused
+    token or a second bot with the token does not go away: these stay errors."""
+
+    OUTAGE_SECONDS = 300.0
+    PASSING = frozenset({"TelegramNetworkError", "TelegramServerError", "TelegramRetryAfter", "RestartingTelegram"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._since = self._last = 0.0
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if str(record.msg).startswith("Connection established"):
+            self._last = 0.0  # the end of an outage
+        if record.levelno != logging.ERROR or not isinstance(record.args, tuple) or not self.PASSING & set(map(str, record.args[:1])):
+            return True
+        # aiogram tries again after 5 seconds, and a request that gets no answer takes 90 seconds. After a longer time, or with a
+        # clock that was set back, this is a new outage.
+        if not 0 <= record.created - self._last <= 180:
+            self._since = record.created
+        self._last = record.created
+        if record.created - self._since >= self.OUTAGE_SECONDS:
+            self._since = record.created
+        else:
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+        return True
+
+
+_short_outages = _ShortOutages()
+
+
 def setup_logging(level: str, log_dir: str | Path | None = None) -> None:
     level_name = str(level).strip().upper() if level else "INFO"
     # The five levels of AGENTS.md ("Logs"): ERROR, WARN, INFO, DEBUG, NONE. `logging` knows WARN.
@@ -248,6 +280,7 @@ def setup_logging(level: str, log_dir: str | Path | None = None) -> None:
     root_logger.addHandler(stdout_handler)
 
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
+    logging.getLogger("aiogram.dispatcher").addFilter(_short_outages)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     dir_str = str(log_dir or "").strip()
