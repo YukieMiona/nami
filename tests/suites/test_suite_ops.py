@@ -9553,6 +9553,57 @@ def test_p39_usage_priority_and_model_exceptions() -> None:
     check("p39_error_dispatch", *property_result(dispatch))
 
 
+def test_s9_a_short_outage_of_telegram_is_no_error() -> None:
+    """The polling fails some times and works again: WARN lines. An outage of 5 minutes: one ERROR line in each 5 minutes. A
+    refused token and a second bot: each line stays an ERROR."""
+    import logging
+
+    import app.main as app_main
+
+    old_level, old_handlers = logging.getLogger().level, list(logging.root.handlers)
+    dispatcher = logging.getLogger("aiogram.dispatcher")
+    seen: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.levelname)
+
+    def levels(error: str, times: list[float]) -> list[str]:
+        seen.clear()
+        for at in times:
+            if at < 0:  # the network is back at this time
+                record = dispatcher.makeRecord(dispatcher.name, logging.INFO, "", 0, "Connection established (tryings = %d, bot id = %d)", (1, 1), None)
+                at = -at
+            else:
+                record = dispatcher.makeRecord(dispatcher.name, logging.ERROR, "", 0, "Failed to fetch updates - %s: %s", (error, "synthetic"), None)
+            record.created = at
+            dispatcher.handle(record)
+        return list(seen)
+
+    try:
+        app_main.setup_logging("info")
+        app_main.setup_logging("info")
+        logging.root.handlers[:] = [Keep()]
+        warn, error = "WARNING", "ERROR"
+        for name, kind, times, want in (
+            ("some_seconds", "TelegramNetworkError", [1000, 1001, 1003, 1008], [warn] * 4),
+            ("two_short_ones", "TelegramServerError", [10_000, 10_005, 10_400, 10_405], [warn] * 4),
+            ("no_answer_at_all", "TelegramNetworkError", [20_000 + 90 * n for n in range(9)], [warn] * 4 + [error] + [warn] * 3 + [error]),
+            ("one_failure_now_and_then", "TelegramNetworkError", [t for n in range(6) for t in (25_000 + 170 * n, -(25_001 + 170 * n))], [warn, "INFO"] * 6),
+            ("a_clock_that_goes_back", "TelegramNetworkError", [28_000, 28_090] + [24_400 + 90 * n for n in range(5)], [warn] * 6 + [error]),
+            ("a_refused_token", "TelegramUnauthorizedError", [30_000, 30_005], [error] * 2),
+            ("a_second_bot", "TelegramConflictError", [40_000, 40_005], [error] * 2),
+        ):
+            got = levels(kind, times)
+            check(f"s9_outage_{name}", got == want, got, raise_on_fail=False)
+        seen.clear()
+        dispatcher.error("Another failure of the dispatcher")
+        check("s9_another_error_stays", seen == [error], seen, raise_on_fail=False)
+    finally:
+        logging.root.handlers[:] = old_handlers
+        logging.getLogger().setLevel(old_level)
+
+
 def main() -> int:
     test_p38_stream_completion_and_deadline()
     test_p39_usage_priority_and_model_exceptions()
@@ -9571,6 +9622,7 @@ def main() -> int:
     test_s8_the_shutdown_block_of_main()
     test_s9_command_menus_and_identity()
     test_s9_the_logging_setup()
+    test_s9_a_short_outage_of_telegram_is_no_error()
     test_s9_background_tasks_and_get_me_retry()
     test_s11_behavioral_regression_and_preflight_checks()
     test_s12_legacy_calls_cannot_alias_request_ids()
