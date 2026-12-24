@@ -127,10 +127,14 @@ def chat_source(settings: Any, chat_id: int) -> str:
 
 def group_may_read(settings: Any, source: str) -> bool:
     """Whether a group can be shown an entry from `source`: an owner's private chat, her evening, or a
-    group of `her_chats` (the allow list). Not a member's private chat, and not an entry with no source."""
+    group of `her_chats` (the allow list). Not a member's private chat, and not an entry with no source.
+    An entry of a group that became a supergroup has the old ID of the group."""
     if source in ("owner", EVENING):
         return True
-    return source.startswith("group:") and int(source.removeprefix("group:")) in her_chats(settings)
+    if not source.startswith("group:"):
+        return False
+    group = int(source.removeprefix("group:"))
+    return dict(getattr(settings, "moved_groups", ())).get(group, group) in her_chats(settings)
 
 
 def _split_source(entry: str) -> tuple[str, str]:

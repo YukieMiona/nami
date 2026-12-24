@@ -103,6 +103,7 @@ RULES: tuple[tuple[str, str], ...] = (
     # input: what comes in from a chat: access, the message, quotes, media, voice, links, the
     # text of a web page, and the checks of a text before it is kept or said.
     ("app.access", "input"),
+    ("app.group_moves", "input"),
     ("app.messages", "input"),
     ("app.quotes", "input"),
     ("app.input_checks", "input"),

@@ -45,6 +45,7 @@ from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
 from .events import EVENT_MARK, raised_at
 from .follow_up import FOLLOW_UP_POLL_SECONDS, FollowUpWorker
+from .group_moves import GroupMoveMiddleware, move_on_refusal, with_moves
 from .handlers import (
     AppContext,
     CommandCatchupMiddleware,
@@ -876,6 +877,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         stack.callback(store.checkpoint)
         # The values of the old config page of /panel move from their rows into the override file once.
         settings = settings_table.move_old_rows(store, settings)
+        settings = with_moves(settings, store.group_moves())
 
         llm = build_llm(settings)
         stack.push_async_callback(llm.aclose)
@@ -941,6 +943,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         )
         stack.push_async_callback(bot.session.close)
         bot.session.middleware(_polling_readiness())
+        bot.session.middleware(move_on_refusal(ctx))
         dispatcher = Dispatcher()
 
         try:
@@ -961,7 +964,8 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
 
         # Group whitelist access control: intercept events from unauthorized groups, preventing
         # message persistence, welcome replies, memory extraction, and model invocations.
-        guard = AccessGuard(settings)
+        guard = AccessGuard(ctx)
+        dispatcher.message.outer_middleware(GroupMoveMiddleware(ctx))
         dispatcher.message.outer_middleware(guard)
         dispatcher.edited_message.outer_middleware(guard)
         dispatcher.message_reaction.outer_middleware(guard)

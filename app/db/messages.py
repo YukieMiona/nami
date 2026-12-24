@@ -73,13 +73,15 @@ def _parse_context_reset(payload: str) -> tuple[float, int | None, bool]:
 # The chat-line columns of a messages read, with `reply_to_user_id`: the sender of the answered message
 # (`reply_to_id` is its Telegram message ID), or 0 when that message is not stored. The /forgetme rule
 # of the prompt paths (`Forgetme.drop_lines`) reads it. Alias `m` is the row.
-# The `reply_to_id > 0` test is in the ON clause. Inside the subquery, SQLite 3.40 with no sqlite_stat1
+# The `reply_to_id <> 0` test is in the ON clause. Inside the subquery, SQLite 3.40 with no sqlite_stat1
 # does not use idx_messages_msg_id, and each reply row scans the chat. SQLite 3.46 of the
 # image uses the index in both forms; this form uses it in both versions.
+# A Telegram ID below 0 is of the time before the group became a supergroup (`Store.move_group`): it joins an
+# answer to its message, and a reader gets 0, because no message of the chat has it now. Such a row is `moved`.
 _LINE_COLUMNS = (
-    "m.id, m.user_id, m.name, m.text, m.kind, m.reply_to_id, m.reply_to_name, m.reply_to_text, m.ts,"
-    " m.message_id, COALESCE(o.user_id, 0) AS reply_to_user_id FROM messages m"
-    " LEFT JOIN messages o ON m.reply_to_id > 0 AND o.id = (SELECT p.id FROM messages p"
+    "m.id, m.user_id, m.name, m.text, m.kind, MAX(m.reply_to_id, 0) AS reply_to_id, m.reply_to_name,"
+    " m.reply_to_text, m.ts, MAX(m.message_id, 0) AS message_id, m.message_id < 0 AS moved, COALESCE(o.user_id, 0) AS reply_to_user_id FROM messages m"
+    " LEFT JOIN messages o ON m.reply_to_id <> 0 AND o.id = (SELECT p.id FROM messages p"
     " WHERE p.chat_id = m.chat_id AND p.message_id = m.reply_to_id ORDER BY p.id LIMIT 1)"
 )
 
@@ -546,7 +548,7 @@ class Messages(TableGroup):
         """
         sql = (
             "SELECT message_id, text FROM messages"
-            " WHERE chat_id = ? AND message_id <> 0"
+            " WHERE chat_id = ? AND message_id > 0"
             " AND TRIM(COALESCE(text, '')) <> ''"
         )
         params: list = [chat_id]

@@ -68,6 +68,7 @@ DERIVED_FIELDS_WHITELIST: set[str] = {
     "CONFIG_WARNINGS",
     "BOT_ID",
     "PROVIDER_KEYS",  # from data/provider_keys.json, not from the environment
+    "MOVED_GROUPS",  # from the database (app/group_moves.py), not from the environment
     "MODEL_PROVIDERS_APP",  # from env_override.json only, not from the environment
 }
 

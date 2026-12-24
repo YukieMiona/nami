@@ -333,6 +333,22 @@ class Forgetme(TableGroup):
                             count += int(cur.rowcount or 0)
         return count
 
+    def move_stash(self, old: int, new: int) -> None:
+        """Give the set-aside notes of the group `old` its new ID (`Store.move_group`, which holds the transaction)."""
+        for key, payload in self._conn.execute(
+            "SELECT key, payload FROM plans WHERE kind = ?", (self._OPTOUT_STASH_KIND,)
+        ).fetchall():
+            try:
+                stash = json.loads(payload or "[]")
+            except ValueError:
+                continue  # /rememberme cannot read it either (`set`)
+            moved = [[new if int(chat_id) == old else chat_id, *notes] for chat_id, *notes in stash]
+            if moved != stash:
+                self._conn.execute(
+                    "UPDATE plans SET payload = ? WHERE kind = ? AND key = ?",
+                    (json.dumps(moved, ensure_ascii=False), self._OPTOUT_STASH_KIND, key),
+                )
+
     def purge_stash(self, *, now: float | None = None) -> int:
         """Finish /forgetme once the undo window has passed.
 

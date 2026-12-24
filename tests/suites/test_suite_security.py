@@ -91,7 +91,7 @@ def test_s1_access_control_and_permissions() -> None:
         called_handler.append(True)
         return "handler_ok"
 
-    guard = AccessGuard(s_whitelist)
+    guard = AccessGuard(SimpleNamespace(settings=s_whitelist))
     mock_event_allowed = SimpleNamespace(chat=SimpleNamespace(id=-100111, type="supergroup"), from_user=SimpleNamespace(id=123))
     mock_event_denied = SimpleNamespace(chat=SimpleNamespace(id=-9999, type="supergroup"), from_user=SimpleNamespace(id=123))
 
@@ -324,7 +324,7 @@ def test_s7_callback_authorization() -> None:
 
     # AccessGuard judges callback queries by the clicked message's chat.
     s_whitelist = SimpleNamespace(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({group}), allow_any_chat=False)
-    guard = AccessGuard(s_whitelist)
+    guard = AccessGuard(SimpleNamespace(settings=s_whitelist))
     seen: list[bool] = []
 
     async def handler(event: object, data: dict) -> str:
@@ -581,6 +581,326 @@ def test_focused_settings_fallback() -> None:
         store.close()
 
 
+_OLD_GROUP, _NEW_GROUP = -4100123, -1002000000123
+_ELSEWHERE, _ELSEWHERE_NEW = -4100999, -1002000000999
+
+
+def _group_update(chat_id: int, message_id: int, *, edited: bool = False, **fields: object) -> object:
+    """An update as Telegram sends it: a message in a group (a basic group or a supergroup, by its ID)."""
+    from datetime import UTC, datetime
+
+    from aiogram.types import Chat, Message, Update, User
+
+    kind = "supergroup" if chat_id < -(10**12) else "group" if chat_id < 0 else "private"
+    message = Message(
+        message_id=message_id, date=datetime.now(UTC), chat=Chat(id=chat_id, type=kind, title="Synthetic"),
+        from_user=User(id=111, is_bot=False, first_name="Mio"), **fields,
+    )
+    return Update(update_id=message_id, **{"edited_message" if edited else "message": message})
+
+
+def _probe(dispatcher: object) -> list[int]:
+    """The chat ID of each message that passes the access control. No handler runs."""
+    passed: list[int] = []
+
+    async def probe(_handler: object, event: object, _data: dict) -> None:
+        passed.append(event.chat.id)
+
+    dispatcher.message.outer_middleware(probe)
+    return passed
+
+
+def _chat_tables(store: object) -> list[str]:
+    names = [row[0] for row in store._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()]
+    return sorted(n for n in names if any(c[1] == "chat_id" for c in store._conn.execute(f"PRAGMA table_info({n})").fetchall()))
+
+
+def _rows_of(store: object, chat_id: int) -> dict[str, int]:
+    """The row count of a chat in each table that has a chat_id (read from the database, so a new table is here too)."""
+    return {n: store._conn.execute(f"SELECT COUNT(*) FROM {n} WHERE chat_id = ?", (chat_id,)).fetchone()[0] for n in _chat_tables(store)}
+
+
+def _fill_chat(store: object, chat_id: int) -> None:
+    """One synthetic row of the chat in each table that has a chat_id."""
+    for table in _chat_tables(store):
+        columns = [c for c in store._conn.execute(f"PRAGMA table_info({table})").fetchall() if c[1] != "id" and c[2] != "BLOB"]
+        values = [chat_id if c[1] == "chat_id" else 900 + i if c[2] == "INTEGER" else f"w{i}" for i, c in enumerate(columns)]
+        store._conn.execute(
+            f"INSERT INTO {table} ({', '.join(c[1] for c in columns)}) VALUES ({', '.join('?' for _ in columns)})", values
+        )
+    store._conn.commit()
+
+
+def test_s8_an_allowed_group_becomes_a_supergroup() -> None:
+    """Telegram gives a group a new chat ID when it becomes a supergroup, and tells it with one service message in
+    each of the two chats. She goes on in the new chat, also after a restart, with what she knows of the group."""
+    print("--- Section 8: An allowed group becomes a supergroup ---")
+    import tempfile
+
+    from app import chat_settings, diary
+    from app.persona import format_transcript, tail_ref_maps
+    from tests.suites._fixtures import run_main_until_polling
+
+    told_old = {"chat_id": _OLD_GROUP, "message_id": 5001, "migrate_to_chat_id": _NEW_GROUP}
+    told_new = {"chat_id": _NEW_GROUP, "message_id": 1, "migrate_from_chat_id": _OLD_GROUP}
+    env = {"PROACTIVE_CHAT_IDS": f"{_OLD_GROUP},{_ELSEWHERE}", "AUTO_UNPIN_CHAT_IDS": str(_OLD_GROUP),
+           "OWNER_IDS": "777", "PROACTIVE_ENABLED": "true"}
+    for order, (first, second) in {"old_first": (told_old, told_new), "new_first": (told_new, told_old)}.items():
+        got: dict = {}
+
+        async def live(dispatcher, bot, ctx, first=first, second=second, got=got) -> None:
+            store = ctx.store
+            passed = _probe(dispatcher)
+            _fill_chat(store, _OLD_GROUP)
+            store.messages._add(_OLD_GROUP, 222, "Ren", "a line of Ren", message_id=1)
+            store.messages._add(_OLD_GROUP, 111, "Mio", "I agree", message_id=2, reply_to_id=1, reply_to_name="x")
+            store.memories.add(_OLD_GROUP, "Mio keeps a quokka plush", weight=3, source_user_id=111)
+            store.memories.add(_OLD_GROUP, "她喜欢红茶", weight=3, source_user_id=111)
+            store.profiles.touch(_OLD_GROUP, 222, "Ren", "ren_s8")
+            store.profiles.set_note(_OLD_GROUP, 222, "likes tea")
+            store.profiles.touch(_OLD_GROUP, 333, "Kai", "kai_s8")
+            store.profiles.reset_affinity(_OLD_GROUP, 333)
+            store.plans.set_slang(_OLD_GROUP, "zzq", "a nap")
+            store.stickers.add("f", "u8", "x", "s", chat_id=_OLD_GROUP)
+            store.stickers.set_note("u8", "a sleepy cat", user_id=111, chat_id=_OLD_GROUP)
+            store.reactions.add(chat_id=_OLD_GROUP, message_id=1, user_id=111, new_emoji="x")
+            chat_settings.set_pacing(store, _OLD_GROUP, 0.25)
+            chat_settings.set_paused(store, _OLD_GROUP, True)
+            diary.write_entry(ctx.settings, "a quiet morning", source=diary.chat_source(ctx.settings, _OLD_GROUP))
+            store.forgetme.set(222, True)
+            before = _rows_of(store, _OLD_GROUP)
+            await dispatcher.feed_update(bot, _group_update(**first))
+            await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 2, text="hello"))
+            got["passed"] = list(passed)
+            got["moved"] = _rows_of(store, _NEW_GROUP) == before and not any(_rows_of(store, _OLD_GROUP).values())
+            got["rows"] = (before, _rows_of(store, _NEW_GROUP), _rows_of(store, _OLD_GROUP))
+            await dispatcher.feed_update(bot, _group_update(**second))
+            await dispatcher.feed_update(bot, _group_update(**first))
+            got["again"] = _rows_of(store, _NEW_GROUP) == before and not any(_rows_of(store, _OLD_GROUP).values())
+            got["lists"] = [sorted(getattr(ctx.settings, f"{name}_chat_ids")) for name in ("allowed", "proactive", "auto_unpin")]
+            got["worker"] = ctx.proactive.chat_ids()
+            got["old_keys"] = [tuple(r) for r in store._conn.execute(
+                "SELECT kind, key FROM plans WHERE key LIKE ? AND kind <> 'group_moved'", (f"{_OLD_GROUP}%",)).fetchall()]
+            got["pacing"] = chat_settings.pacing_of(store, _NEW_GROUP, 0.5)
+            got["paused"] = chat_settings.is_paused(store, _NEW_GROUP)
+            got["recall"] = [r["content"] for r in store.memories.recall_dated(_NEW_GROUP, "quokka", 5)]
+            got["two_characters"] = [r["content"] for r in store.memories.recall_dated(_NEW_GROUP, "红茶", 5)]
+            got["slang"] = store.plans.list_slangs(_NEW_GROUP)
+            got["sticker"] = store.stickers.words("u8", chat_id=_NEW_GROUP)
+            got["reset"] = store.profiles._affinity_was_reset(_NEW_GROUP, 333)
+            got["diary"] = diary.read_entries(ctx.settings, {}, group=True).text
+            # The messages of a supergroup start again at ID 1: an old message with the ID 1 is another message.
+            got["visible"] = [r["text"] for r in store.messages.visible(_NEW_GROUP, 20, read="s8")]
+            got["new_line"] = store.messages.record(_NEW_GROUP, 111, "Mio", "first line", message_id=1, once=True)
+            got["edited"] = store.messages.update_by_message_id(_NEW_GROUP, 2, "an edit of another message")
+            got["reactions"] = store.reactions.counts_for_messages(_NEW_GROUP, [1, 2])
+            got["ids"] = [r["message_id"] for r in store.messages.recent(_NEW_GROUP, 20)]
+            rows = store.messages.recent(_NEW_GROUP, 20)
+            got["numbers"] = [part.split(")")[0] for entry in format_transcript(rows, "Nami", index_tail=12)
+                              for part in entry["content"].split("#")[1:]]
+            got["quotes"] = [{n: r["text"] for n, r in rows_of.items()} for rows_of in tail_ref_maps(rows, 12)]
+            store.forgetme.set(222, False)
+            got["note_back"] = (store.profiles.get(_NEW_GROUP, 222) or {}).get("note")
+
+        async def restarted(dispatcher, bot, ctx, got=got) -> None:
+            passed = _probe(dispatcher)
+            await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 9, text="hello again"))
+            await dispatcher.feed_update(bot, _group_update(_OLD_GROUP, 9, text="nobody can write here"))
+            got["after_restart"] = passed
+            got["lists_after_restart"] = [sorted(getattr(ctx.settings, f"{n}_chat_ids")) for n in ("allowed", "proactive", "auto_unpin")]
+
+        async def removed(dispatcher, bot, ctx, second=second, got=got) -> None:
+            passed = _probe(dispatcher)
+            await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 10, text="still here?"))
+            await dispatcher.feed_update(bot, _group_update(**second))
+            await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 11, text="and now?"))
+            got["after_removal"] = passed
+
+        with tempfile.TemporaryDirectory() as folder:
+            run = run_main_until_polling(_OLD_GROUP, during=live, folder=folder, env=env)
+            run_main_until_polling(_OLD_GROUP, during=restarted, folder=folder, env=env)
+            run_main_until_polling(_ELSEWHERE, during=removed, folder=folder, env=env)
+        name = f"s8_{order}"
+        lists = [[_NEW_GROUP], [_NEW_GROUP, _ELSEWHERE], [_NEW_GROUP]]
+        soft = {"raise_on_fail": False}
+        check(f"{name}_a_line_in_the_new_chat_passes", got["passed"] == [_NEW_GROUP], got["passed"], **soft)
+        check(f"{name}_each_row_is_under_the_new_id", got["moved"], got["rows"], **soft)
+        check(f"{name}_the_second_message_changes_nothing", got["again"], **soft)
+        check(f"{name}_each_list_of_chats_has_the_new_id", got["lists"] == lists, got["lists"], **soft)
+        check(f"{name}_her_own_messages_go_to_the_new_chat", got["worker"] == [_NEW_GROUP], got["worker"], **soft)
+        check(f"{name}_no_small_record_stays", got["old_keys"] == [], got["old_keys"], **soft)
+        check(f"{name}_settings_of_the_chat", got["pacing"] == (0.25, False) and got["paused"], (got["pacing"], got["paused"]), **soft)
+        check(f"{name}_memories", "Mio keeps a quokka plush" in got["recall"], got["recall"], **soft)
+        check(f"{name}_memories_by_two_characters", "她喜欢红茶" in got["two_characters"], got["two_characters"], **soft)
+        check(f"{name}_slang_and_sticker_note", got["slang"] == {"zzq": "a nap"} and got["sticker"] == "a sleepy cat",
+              (got["slang"], got["sticker"]), **soft)
+        check(f"{name}_affinity_reset", got["reset"], **soft)
+        check(f"{name}_diary_entry_of_the_group", "a quiet morning" in got["diary"], got["diary"], **soft)
+        check(f"{name}_an_answer_to_a_forgetme_member_stays_hidden",
+              "I agree" not in got["visible"] and "w3" in got["visible"], got["visible"], **soft)
+        check(f"{name}_a_new_message_id_is_not_an_old_message",
+              got["new_line"] > 0 and got["edited"] == 0 and got["reactions"] == {}, (got["new_line"], got["edited"], got["reactions"]), **soft)
+        check(f"{name}_no_old_message_id_is_a_target", sorted(set(got["ids"])) == [0, 1], got["ids"], **soft)
+        # The number 1 in the prompt is the new message 1 only: a quote of an old line would go to a new message.
+        check(f"{name}_an_old_line_has_no_number", got["numbers"] == ["1"] and all(
+              set(rows_of.values()) == {"first line"} for rows_of in got["quotes"]), (got["numbers"], got["quotes"]), **soft)
+        check(f"{name}_rememberme_brings_the_note_back", got["note_back"] == "likes tea", got["note_back"], **soft)
+        check(f"{name}_after_a_restart", got["after_restart"] == [_NEW_GROUP] and got["lists_after_restart"] == lists,
+              (got["after_restart"], got["lists_after_restart"]), **soft)
+        check(f"{name}_the_owner_removes_the_group_by_its_old_id", got["after_removal"] == [], got["after_removal"], **soft)
+        lines = [r.getMessage() for r in run.records if str(_NEW_GROUP) in r.getMessage() and str(_OLD_GROUP) in r.getMessage()]
+        check(f"{name}_one_log_line_has_both_ids", len(lines) == 1, lines, **soft)
+
+
+def test_s8_a_group_change_gives_no_other_access() -> None:
+    """Only the service message of Telegram for an allowed group moves a group, and never into the rows of another one."""
+    print("--- Section 8: What does not move a group ---")
+    from aiogram.types import Chat, Message
+
+    from tests.suites._fixtures import run_main_until_polling
+
+    in_use = -1002000000555
+    refused = {
+        "a_group_that_is_not_allowed": dict(chat_id=_ELSEWHERE, migrate_to_chat_id=_ELSEWHERE_NEW),
+        "a_new_chat_from_a_group_that_is_not_allowed": dict(chat_id=_ELSEWHERE_NEW, migrate_from_chat_id=_ELSEWHERE),
+        "to_a_private_chat": dict(chat_id=_OLD_GROUP, migrate_to_chat_id=666),
+        "from_a_private_chat": dict(chat_id=_ELSEWHERE_NEW, migrate_from_chat_id=777),
+        "to_the_same_id": dict(chat_id=_OLD_GROUP, migrate_to_chat_id=_OLD_GROUP),
+        "to_a_basic_group": dict(chat_id=_OLD_GROUP, migrate_to_chat_id=_ELSEWHERE),
+        "a_private_chat_that_names_a_group": dict(chat_id=666, migrate_from_chat_id=_OLD_GROUP),
+        "to_a_chat_that_has_rows": dict(chat_id=_OLD_GROUP, migrate_to_chat_id=in_use),
+        "an_edit": dict(chat_id=_ELSEWHERE_NEW, migrate_from_chat_id=_OLD_GROUP, edited=True),
+        "a_quote_of_a_service_message": dict(
+            chat_id=_ELSEWHERE_NEW, text="look",
+            reply_to_message=Message(message_id=4, date=0, chat=Chat(id=_ELSEWHERE_NEW, type="supergroup"), migrate_from_chat_id=_OLD_GROUP)),
+    }
+    results: dict = {}
+
+    async def live(dispatcher, bot, ctx) -> None:
+        store = ctx.store
+        passed = _probe(dispatcher)
+        for chat in (_OLD_GROUP, _ELSEWHERE, 777):
+            _fill_chat(store, chat)
+        store.memories.add(in_use, "a fact of another group", weight=3)
+        chats = (_OLD_GROUP, _ELSEWHERE, _ELSEWHERE_NEW, in_use, 777, 666)
+        before = {chat: _rows_of(store, chat) for chat in chats}
+        for number, (name, fields) in enumerate(refused.items(), start=10):
+            passed.clear()
+            await dispatcher.feed_update(bot, _group_update(message_id=number, **fields))
+            for chat in (_ELSEWHERE, _ELSEWHERE_NEW, in_use, 666):
+                await dispatcher.feed_update(bot, _group_update(chat, number + 100, text="can I come in"))
+            results[name] = ([c for c in passed if c != _OLD_GROUP], {chat: _rows_of(store, chat) for chat in chats} == before)
+        # The control: the same group with a real change.
+        passed.clear()
+        await dispatcher.feed_update(bot, _group_update(_OLD_GROUP, 90, migrate_to_chat_id=_NEW_GROUP))
+        # Telegram never moves one group two times, and two groups never become one.
+        await dispatcher.feed_update(bot, _group_update(_OLD_GROUP, 91, migrate_to_chat_id=_ELSEWHERE_NEW))
+        for chat in (_NEW_GROUP, _ELSEWHERE_NEW):
+            await dispatcher.feed_update(bot, _group_update(chat, 92, text="hello"))
+        results["control"] = passed
+
+    async def each_group(dispatcher, bot, ctx) -> None:
+        # ALLOWED_CHAT_IDS=*: the old chat stays allowed, so the record of the move is what stops a second one.
+        store = ctx.store
+        _probe(dispatcher)
+        _fill_chat(store, _OLD_GROUP)
+        await dispatcher.feed_update(bot, _group_update(_OLD_GROUP, 90, migrate_to_chat_id=_NEW_GROUP))
+        _fill_chat(store, _OLD_GROUP)
+        await dispatcher.feed_update(bot, _group_update(_OLD_GROUP, 91, migrate_to_chat_id=_ELSEWHERE_NEW))
+        results["each_group"] = [any(_rows_of(store, chat).values()) for chat in (_NEW_GROUP, _ELSEWHERE_NEW)]
+
+    run_main_until_polling(_OLD_GROUP, during=live, env={"OWNER_IDS": "777"})
+    run_main_until_polling(during=each_group, env={"ALLOWED_CHAT_IDS": "*"})
+    check("s8_one_group_moves_one_time", results["each_group"] == [True, False], results["each_group"], raise_on_fail=False)
+    for name in refused:
+        entered, same = results[name]
+        check(f"s8_{name}_gives_no_access", entered == [], entered, raise_on_fail=False)
+        check(f"s8_{name}_moves_no_row", same, raise_on_fail=False)
+    check("s8_the_real_change_works_after_them", results["control"] == [_NEW_GROUP], results["control"])
+
+
+def test_s8_a_refused_message_tells_the_new_chat() -> None:
+    """She got no service message, because she was off for too long. Telegram refuses her next message to the old chat
+    and names the new one: she goes on there. A refusal for another chat moves nothing."""
+    print("--- Section 8: A refused message tells the new chat ---")
+    from aiogram.exceptions import TelegramMigrateToChat
+    from aiogram.methods import SendMessage
+
+    from tests.suites._fixtures import request_through_bot, run_main_until_polling
+
+    got: dict = {}
+
+    async def live(dispatcher, bot, ctx) -> None:
+        store = ctx.store
+        passed = _probe(dispatcher)
+        for chat in (_OLD_GROUP, _ELSEWHERE):
+            _fill_chat(store, chat)
+        before = _rows_of(store, _OLD_GROUP)
+
+        async def send(chat: int, new: int) -> bool:
+            """One message through the request middlewares of the bot. True when the caller gets the refusal."""
+            method = SendMessage(chat_id=chat, text="a synthetic line")
+
+            async def request(_bot, _method):
+                raise TelegramMigrateToChat(method=method, message="Bad Request: group chat was upgraded", migrate_to_chat_id=new)
+
+            try:
+                await request_through_bot(bot, request, method)
+            except TelegramMigrateToChat:
+                return True
+            return False
+
+        got["told"] = [await send(_ELSEWHERE, _ELSEWHERE_NEW), await send(777, _ELSEWHERE_NEW), await send(_OLD_GROUP, 666)]
+        got["other"] = [any(_rows_of(store, chat).values()) for chat in (_ELSEWHERE_NEW, 666)] + [_rows_of(store, _OLD_GROUP) == before]
+        got["told"].append(await send(_OLD_GROUP, _NEW_GROUP))
+        got["moved"] = _rows_of(store, _NEW_GROUP) == before and not any(_rows_of(store, _OLD_GROUP).values())
+        await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 2, text="hello"))
+        got["passed"] = passed
+
+    run_main_until_polling(_OLD_GROUP, during=live)
+    check("s8_the_caller_gets_each_refusal", got["told"] == [True] * 4, got["told"], raise_on_fail=False)
+    check("s8_a_refusal_for_another_chat_moves_nothing", got["other"] == [False, False, True], got["other"], raise_on_fail=False)
+    check("s8_a_refusal_moves_the_group", got["moved"] and got["passed"] == [_NEW_GROUP], (got["moved"], got["passed"]))
+
+
+def test_s8_a_failed_move_changes_nothing() -> None:
+    """An error of the database in the middle of the move leaves all rows and the allow list. The second service message
+    of Telegram does the move."""
+    print("--- Section 8: A move is all rows or none ---")
+    from tests.suites._fixtures import run_main_until_polling
+
+    got: dict = {}
+
+    async def live(dispatcher, bot, ctx) -> None:
+        store = ctx.store
+        passed = _probe(dispatcher)
+        _fill_chat(store, _OLD_GROUP)
+        store.plans.put("chat_pacing", str(_OLD_GROUP), payload="0.25")
+        before = _rows_of(store, _OLD_GROUP)
+        tables = _chat_tables(store)
+        for table in tables:
+            store._conn.execute(f"CREATE TRIGGER stop_s8 BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+            await dispatcher.feed_update(bot, _group_update(_OLD_GROUP, 5001, migrate_to_chat_id=_NEW_GROUP))
+            store._conn.execute("DROP TRIGGER stop_s8")
+            got[table] = (_rows_of(store, _OLD_GROUP) == before and not any(_rows_of(store, _NEW_GROUP).values())
+                          and store.plans.get("chat_pacing", str(_OLD_GROUP)) is not None)
+        passed.clear()
+        await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 2, text="hello"))
+        got["not_yet"] = list(passed)
+        await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 1, migrate_from_chat_id=_OLD_GROUP))
+        await dispatcher.feed_update(bot, _group_update(_NEW_GROUP, 3, text="hello"))
+        got["then"] = passed
+        got["rows"] = _rows_of(store, _NEW_GROUP) == before
+        got["tables"] = tables
+
+    run = run_main_until_polling(_OLD_GROUP, during=live)
+    check("s8_an_error_in_each_table_moves_no_row", all(got[t] for t in got["tables"]), got, raise_on_fail=False)
+    check("s8_a_failed_move_gives_no_access", got["not_yet"] == [], got["not_yet"], raise_on_fail=False)
+    check("s8_the_next_service_message_does_the_move", got["then"] == [_NEW_GROUP] and got["rows"], got["then"], raise_on_fail=False)
+    errors = [r.getMessage() for r in run.records if r.levelname == "ERROR" and str(_OLD_GROUP) in r.getMessage()]
+    check("s8_a_failed_move_writes_an_error_line", len(errors) == len(got["tables"]), errors[:2])
+
+
 def main() -> int:
     print("=== Domain Test Suite: Security and Access Control (test_suite_security.py) ===")
     test_focused_leaderboard_group_context()
@@ -596,6 +916,10 @@ def main() -> int:
     test_s6_stream_holds_a_directive_that_spans_a_separator()
     test_s6_stream_shows_only_the_start_of_the_sent_bubble()
     test_s7_callback_authorization()
+    test_s8_an_allowed_group_becomes_a_supergroup()
+    test_s8_a_group_change_gives_no_other_access()
+    test_s8_a_refused_message_tells_the_new_chat()
+    test_s8_a_failed_move_changes_nothing()
 
     print(f"\nSECURITY DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1

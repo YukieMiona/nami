@@ -879,6 +879,9 @@ class Settings:
     # (2026-11-11: a DEBUG line shows the text by default).
     debug_topics: tuple[str, ...] = ()
     debug_text: bool = True
+    # (old chat ID, new chat ID) of each group that became a supergroup, from the database
+    # (`group_moves.with_moves`), not from the environment.
+    moved_groups: tuple[tuple[int, int], ...] = ()
     # Her own room: the tools room_look and room_change.
     room_enabled: bool = False
     # Folder for the room file; empty: <DATA_DIR>/room.
