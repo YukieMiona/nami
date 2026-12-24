@@ -3075,7 +3075,8 @@ def test_s924_no_text_leaves_after_a_forgetme_during_a_read() -> None:
     settings = SimpleNamespace(jev_api_key="synthetic", muted_names=(), reminders_enabled=True, tz_offset=8, owner_ids=())
 
     def leaves(call, during: str) -> int:
-        """The requests to Jev of `call(store)` when the /forgetme lands right after the store job `during`."""
+        """The requests to Jev of `call(store)` when a /forgetme lands right after the store job `during`. It is of a member
+        whom the note can be about, and not of the member of the note."""
         store = Store(":memory:")
         store.messages._add(chat, alpha, "Alpha", "hello", message_id=1)
         on_thread = store.run
@@ -3083,7 +3084,7 @@ def test_s924_no_text_leaves_after_a_forgetme_during_a_read() -> None:
         async def run(fn, *args, **kwargs):
             out = await on_thread(fn, *args, **kwargs)
             if fn.__name__ == during:
-                store.forgetme.set(alpha, True)
+                store.forgetme.set(4302, True)
             return out
 
         try:
@@ -3114,6 +3115,69 @@ def test_s924_no_text_leaves_after_a_forgetme_during_a_read() -> None:
                                ("the_topic", other_notes, "_topic_of"), ("the_reminder_check", reminder, "check_reminder")):
         got = leaves(call, "nothing"), leaves(call, during)
         check(f"s924_no_request_after_a_forgetme_during_{name}", got[0] > 0 and got[1] == 0, got)
+
+
+def test_s924_a_forgetme_of_a_member_who_did_not_speak() -> None:
+    """A member can be in the lines of others only. A /forgetme of that member during the extraction redoes the chunk. And a
+    line of a member who used /forgetme long before does not take the notes about the others away. (Synthetic text.)"""
+    from unittest.mock import AsyncMock, patch
+
+    from app import reminders
+    from app.refusal import Refusal
+
+    chat, alpha, beta, quillon = -100152, 4301, 4302, 4303
+
+    for when in ("the_model_call", "a_vector"):
+        store = Store(":memory:")
+        try:
+            store.profiles.touch(chat, quillon, "Quillon", "")
+            for mid in range(1, 25):
+                store.messages._add(chat, alpha, "Alpha", f"line {mid} Quillon has an exam on Friday, I like tea", message_id=mid)
+            for mid in range(25, 49):
+                store.messages._add(chat, beta, "Beta", f"line {mid} the green tea was good today", message_id=mid)
+            prompts: list[str] = []
+            embeds: list[str] = []
+
+            class Extractor:
+                async def complete(self, system, prompt, *args, prompts=prompts, store=store, when=when, **kwargs):
+                    prompts.append(prompt)
+                    if when == "the_model_call" and len(prompts) == 1:
+                        store.forgetme.set(quillon, True)
+                    return json.dumps({"memories": ["Beta likes tea", "Quillon has an exam on Friday"] if len(prompts) == 1 else ["Beta likes tea"]})
+
+            async def embed(text: str, embeds=embeds, store=store, when=when):
+                embeds.append(text)
+                if when == "a_vector" and len(embeds) == 1:
+                    store.forgetme.set(quillon, True)
+
+            worker = MemoryWorker(store=store, llm=Extractor(), extract_every=10, profile_every=50, quiet_seconds=0)
+            worker._embedding_func = embed
+            asyncio.run(worker._extract_rows(chat, "Synthetic Group", store.messages.after(chat, 0, 60)))
+            named = [text for text in (*embeds, *(m["content"] for m in store.memories.unembedded(None, limit=50))) if "Quillon" in text]
+            check(f"s924_a_named_member_forgets_during_{when}", len(prompts) == 2 and "Quillon" not in prompts[1] and not named and "Beta likes tea" in embeds,
+                  (len(prompts), named, embeds))
+        finally:
+            store.close()
+
+    store = Store(":memory:")
+    try:
+        store.forgetme.set(alpha, True)
+        worker_self = SimpleNamespace(_store=store, bot_id=9, jev_settings=SimpleNamespace(jev_api_key=""))
+        items = [{"text": "新键盘用着顺手吗", "msg_id": 6}, {"text": "那三局最后打完了吗", "msg_id": 5}]
+        with patch("app.memory.is_sensitive_note", AsyncMock(return_value=False)):
+            asyncio.run(MemoryWorker._save_thoughts(worker_self, chat, items, {5: alpha, 6: beta}, {5: int(time.time()) - 60, 6: int(time.time()) - 60}))
+        got = [r["text"] for r in store.thoughts.open(chat)]
+        check("s924_the_notes_about_the_others_stay", got == ["新键盘用着顺手吗"], got)
+        # A reminder that names such a member, checked first and saved after the /forgetme.
+        store.profiles.touch(chat, quillon, "Quillon", "")
+        settings = SimpleNamespace(tz_offset=8)
+        first = reminders.check_reminder(store, settings, beta, "ask Quillon about the exam", 120)
+        store.forgetme.set(quillon, True)
+        late = reminders.save_reminder(store, settings, chat, beta, first[1], first[2])
+        again = reminders.check_reminder(store, settings, beta, "ask Quillon about the exam", 120)
+        check("s924_no_reminder_names_a_forgotten_member", first[0] is None and isinstance(late, Refusal) and isinstance(again[0], Refusal), (first, late, again))
+    finally:
+        store.close()
 
 
 def test_s924_no_jev_call_after_a_forgetme() -> None:
@@ -4114,6 +4178,7 @@ def main() -> None:
     test_s924_no_note_after_a_forgetme_or_reset_during_jev()
     test_s924_no_jev_call_after_a_forgetme()
     test_s924_no_text_leaves_after_a_forgetme_during_a_read()
+    test_s924_a_forgetme_of_a_member_who_did_not_speak()
     test_reopen_fills_each_missing_memory_index()
     test_bigram_inverted_index_and_rrf()
     test_deduplication_and_near_duplicates()

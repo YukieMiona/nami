@@ -2335,6 +2335,18 @@ def test_s19_report_bug_keeps_each_report() -> None:
 
         with patch.object(store.forgetme, "names", then_forget):
             late = run(store, {**good, "what": "The door did not open for Dovrel."})
+        kept_before = len(kept(store)[1])
+
+        async def send_then_forget(chat_id, text):
+            store.messages._add(-100123, 557, "Marrow", "hello", message_id=557)
+            store.forgetme.set(557, True)
+            return True
+
+        rb.configure(send_then_forget)
+        out = run(store, {**good, "what": "The door did not open for Marrow."})
+        rb.configure(sender)
+        check("s19_forgetme_during_the_send_keeps_no_row", isinstance(out, str) and out.startswith("Reported") and len(kept(store)[1]) == kept_before,
+              (out, kept(store)))
         check("s19_forgetme_during_the_read_of_the_names", isinstance(late, Refusal) and "could not be checked" in late.text, late)
 
         # A store that cannot be read: no report, so the limit cannot be passed.
