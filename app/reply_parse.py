@@ -139,6 +139,43 @@ _REACT_DIRECTIVE_RE = re.compile(
     r"\[\[\s*(?:回应|反应|react)\s*[:：]\s*([^\]\s|]{1,12}?)\s*(?:\|\s*(大|big))?\s*\]\]",
     re.IGNORECASE,
 )
+# The words of a directive, and the values that it can have.
+_DIRECTIVE_VALUES = {
+    "sticker|表情": "|".join([*EMOTION_IDS, *_EMOTION_ALIASES]),
+    # One emoji, with its joined parts and its skin color. The first ones are older than the emoji blocks, and ★ is no emoji.
+    "react|回应|反应": r"[☀☁☃☔☕☘☝☠☹☺♥⚠⚡⚽⛄⛅✅✈-✍✔✨❄❌❓❗❣❤⭐\U0001f170-\U0001faff][\ufe0f\u200d♀♂❤\U0001f170-\U0001faff]{0,9}(?:\|(?:大|big))?",
+    "reply|quote|回复": r"#?\d{1,12}",
+    "felt|感受": "|".join(FELT_IDS),
+    "quiet": r"\d{1,3}",
+    "thought": r"#?\d{1,12}",
+    "link": r"a\d{1,9}",
+}
+
+
+def _one_directive(to_value: str, words: Iterable[str] = tuple(_DIRECTIVE_VALUES)) -> str:
+    return "[ ]?(?:" + "|".join(f"(?:{word})(?:{to_value})(?:{_DIRECTIVE_VALUES[word]})" for word in words) + ")[ ]?"
+
+
+# A directive that the model wrote in another form: `[[link a5]]`, `[react:👍]`, `[[quote:5]`. With one bracket on each side it
+# needs the colon: `[felt hurt]` is a text. The word is in small letters, because `[[Reply 1988]]` is a title. After a backtick
+# it is code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
+_LOOSE_DIRECTIVE_RE = re.compile(
+    rf"(?<![\[`])(?:\[\[{_one_directive('[ ]?[:：][ ]?|[ ]')}|(?<![A-Za-z0-9_])\[{_one_directive('[ ]?[:：][ ]?')}"
+    rf"|\[{_one_directive('[ ]?[:：][ ]?', ['react|回应|反应'])})\]{{1,2}}(?!\]|\(\w*:?//)"
+)
+
+
+def mend_directives(raw: str) -> str:
+    """The answer of the model with each directive in the form that the parse and the readers know. In another form, nothing was
+    done and members saw it as text. A text in brackets with no valid value is no directive and stays."""
+
+    def right_form(found: re.Match) -> str:
+        word, value = re.split(r"[ ]?[:：][ ]?|[ ]", found[0].strip("[] "), maxsplit=1)
+        return f"[[{'reply' if word == 'quote' else word}:{value}]]"
+
+    return _LOOSE_DIRECTIVE_RE.sub(right_form, raw or "")
+
+
 # The start of a note of the model to itself, after the bracket: [心理活动：…], 【思考：…】, [23:50 …].
 _NOTE_WORDS = "心理活动|心理|内心独白|内心|思考|分析|推测|推断|回复思路|动作|叹气|笑|白眼|撇嘴"
 _NOTE_LABEL = rf"\s*(?:\d{{1,2}}:\d{{2}}(?::\d{{2}})?|{_NOTE_WORDS}|注意)[:：\s]"
@@ -303,7 +340,7 @@ def stream_reader(
         complete = raw[:_stream_cut(raw)] if max_segments > 1 else ""
         if complete != done:
             bubbles, _ = parse_reply_bubbles(
-                drop_reasoning_lines(complete, bot_name), max_segments=max_segments, sticker_enabled=False,
+                drop_reasoning_lines(mend_directives(complete), bot_name), max_segments=max_segments, sticker_enabled=False,
                 max_sentences=max_sentences, hour=hour, names=names,
             )
             done, shown = complete, bubbles[0].text if bubbles else ""
@@ -381,7 +418,8 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
     for name in sorted({n.strip() for n in names if n and n.strip()}, key=len, reverse=True):
         if len(name) > _NAME_PREFIX_CHARS or name.isdigit():
             continue
-        found = re.match(re.escape(name) + rf"\**\s*(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
+        # A line that answers another one has `（回复 other：text）` between the name and the colon (`persona`).
+        found = re.match(re.escape(name) + rf"\**\s*(?:[（(]\s*回复 (?:[^（()）:：\n]|[（(][^（()）\n]*[)）]){{1,40}}[:：](?:[^（()）\n]|[（(][^（()）\n]*[)）])*[)）]\s*)?(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
         if found:
             return start[found.end():]
     return text

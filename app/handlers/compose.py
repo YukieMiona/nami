@@ -72,6 +72,7 @@ from ..reply_parse import (
     drop_reasoning_lines,
     is_pass,
     is_reasoning_leak,
+    mend_directives,
     parse_quote_ref,
     parse_reaction,
     parse_reaction_big,
@@ -1471,6 +1472,9 @@ async def _guard_answer(
         raise
     # A direct reply loses its plan lines; any reply loses a note on her persona at the start of a
     # line, and keeps the rest of that line. A join with a full plan line is silence above.
+    if (mended := mend_directives(raw)) != raw:
+        log.warning("Directive in another form mended chat=%s chars=%d", chat_id, len(raw or ""))
+        raw = mended
     kept = drop_reasoning_lines(raw, bot_name)
     if kept != raw:
         log.warning("Plan lines removed from a reply chars=%d kept_chars=%d", len(raw or ""), len(kept))
