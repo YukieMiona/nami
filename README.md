@@ -59,7 +59,7 @@ To copy a line of this page, press the button at the right end of its box. To pa
 cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/yukiemiona/nami python -m app.setup; docker compose up -d
 ```
 
-Docker first downloads about 260 MB. You see lines in English for some minutes: wait until it asks for a language. Then the setup asks you for one thing at a time, in your language:
+Docker first downloads about 180 MB. You see lines in English for some minutes: wait until it asks for a language. Then the setup asks you for one thing at a time, in your language:
 
 | It asks for | What you do |
 |---|---|

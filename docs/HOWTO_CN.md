@@ -203,7 +203,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 
 使用代理时，Docker 和运行命令的 shell 都要设置：`sudo HTTPS_PROXY=http://<主机>:<端口> bash deploy.sh --build`。只有 Docker 设置了代理时，每次查找基础镜像要等约 125 秒。
 
-不带 ffmpeg 的镜像约小 448 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，也不能看视频。`deploy.sh` 不使用这个选项。
+不带 ffmpeg 的镜像约小 200 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，也不能看视频。`deploy.sh` 不使用这个选项。
 
 ## 不用 Docker 运行
 

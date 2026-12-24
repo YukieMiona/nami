@@ -59,7 +59,7 @@ curl -fsSL https://get.docker.com | sh
 cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/yukiemiona/nami python -m app.setup; docker compose up -d
 ```
 
-Docker 会先下载约 260 MB。几分钟里屏幕上都是英文，等到它让你选语言为止。然后安装程序用你的语言提问，一次只问一件事：
+Docker 会先下载约 180 MB。几分钟里屏幕上都是英文，等到它让你选语言为止。然后安装程序用你的语言提问，一次只问一件事：
 
 | 它问什么 | 你做什么 |
 |---|---|
