@@ -499,20 +499,16 @@ def _is_bilibili(url: str) -> bool:
 
 
 def _bilibili_metadata(url: str) -> dict:
-    """yt-dlp's page metadata. Runs in a thread.
-
-    A video page needs no format work (process=False). A b23.tv short link is
-    a redirect, which only the full resolve follows.
-    """
+    """yt-dlp's page metadata, with no format work (process=False). Runs in a thread."""
     import yt_dlp
 
-    if _B23_TV_RE.match(url.split("?")[0].split("#")[0].rstrip("/")):
-        from .watch import resolve_streams
+    from .watch import YTDLP, video_page
 
-        return resolve_streams(url)
-    opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 15, "retries": 1, "extractor_retries": 1}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=False, process=False) or {}
+    with yt_dlp.YoutubeDL(YTDLP) as ydl:
+        info = ydl.extract_info(video_page(url), download=False, process=False) or {}
+        if info.get("_type") == "url":  # a video page can lead to the page of a series, which has the title
+            info = ydl.extract_info(info["url"], download=False, process=False) or {}
+        return info
 
 
 def _clean_title(title: object) -> str:
