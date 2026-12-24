@@ -13,7 +13,6 @@ the logs record only the tool name, the result size and the time.
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import re
 import sqlite3
@@ -554,7 +553,6 @@ async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Ref
         return fn(*call) if runner is None else await runner(fn, *call)
 
     try:
-        reset_before = await on_store(ctx.store.messages.context_reset_boundary, ctx.chat_id)
         refusal, note, due = await on_store(
             check_reminder, ctx.store, ctx.settings, ctx.user_id, args.get("note"), args.get("when")
         )
@@ -564,10 +562,7 @@ async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Ref
         # Last, so a note that is refused anyway never leaves (as `_save_thoughts`).
         if await is_sensitive_note(note, ctx.settings, ctx.chat_id, store=ctx.store):
             return SENSITIVE_REFUSAL
-        return await on_store(
-            functools.partial(save_reminder, reset_before=reset_before),
-            ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due,
-        )
+        return await on_store(save_reminder, ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due)
     except (sqlite3.Error, OSError, RuntimeError) as exc:
         # sqlite3 from the store; OSError from a local time that the platform cannot show;
         # RuntimeError from a store that is closing. run_tool never raises.

@@ -160,10 +160,13 @@ class Thoughts(TableGroup):
         )
 
     def _drop_chat(self, chat_id: int) -> int:
-        """A context reset ends her notes on the old topic too. Returns the count of notes that it ended."""
+        """A context reset ends the notes that would bring the old topic back. Returns their count.
+
+        A note for a time (`due_at`) stays: it belongs to that time and to the person who has the exam, not to the talk
+        that ends now, and each member of a chat can start a new topic."""
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE thoughts SET status = 'dropped' WHERE chat_id = ? AND status = 'open'", (int(chat_id),)
+                "UPDATE thoughts SET status = 'dropped' WHERE chat_id = ? AND status = 'open' AND due_at = 0", (int(chat_id),)
             )
             self._commit()
             return int(cur.rowcount or 0)

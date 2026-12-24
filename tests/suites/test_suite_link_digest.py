@@ -1154,15 +1154,15 @@ def test_s14_set_reminder() -> None:
 
         with patch("app.tools.is_sensitive_note", new=forgetme_during_check):
             refused("s14_forgetme_during_last_check", {"note": "ask 404 about the trip", "when": 60}, user_id=404)
-        # A /reset that lands during the last check: the note is not saved.
+        # A new topic (/new) that lands during the last check: the note is for a time, so it is saved.
         async def reset_during_check(text, settings, chat_id, *, store):
             store.plans.put("chat_context_reset", str(chat_id), payload=json.dumps({"ts": time.time(), "max_id": 0}))
             return False
 
         with patch("app.tools.is_sensitive_note", new=reset_during_check):
-            got = asyncio.run(tools.run_tool(on, -100126, "set_reminder", {"note": "ask about the old topic", "when": 60}, store=store, user_id=101)).text
-        check("s14_reset_during_last_check", got.startswith("Not saved") and "reset" in got
-              and store._conn.execute("SELECT COUNT(*) FROM thoughts WHERE chat_id = -100126").fetchone()[0] == 0, got)
+            got = asyncio.run(tools.run_tool(on, -100126, "set_reminder", {"note": "ask how the move went", "when": 60}, store=store, user_id=101)).text
+        check("s14_new_topic_during_last_check", got.startswith("Saved for")
+              and store._conn.execute("SELECT COUNT(*) FROM thoughts WHERE chat_id = -100126 AND status = 'open'").fetchone()[0] == 1, got)
         # A store error is a refusal too, so her text is not taken as "done".
         with patch.object(store.thoughts, "_add", side_effect=sqlite3.OperationalError("database is locked")):
             refused("s14_store_error_is_a_refusal", {"note": "ask about the move", "when": 60})

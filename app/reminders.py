@@ -139,20 +139,13 @@ def save_reminder(
     text: str,
     due: int,
     *,
-    reset_before: Any = None,
     now: float | None = None,
 ) -> str | Refusal:
-    """Keep a checked note for its time. The result is plain text for the model.
-
-    `reset_before` is the chat's reset boundary from before the checks.
-    """
+    """Keep a checked note for its time. The result is plain text for the model."""
     now = time.time() if now is None else now
-    # A /forgetme or a /reset can land between the checks and here (the last check is a
-    # network call). A note on the old topic must not outlive a reset (as `_save_thoughts`).
+    # A /forgetme can land between the checks and here (the last check is a network call).
     if store.forgetme.opted_out(int(user_id)):
         return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them.")
-    if reset_before is not None and store.messages.context_reset_boundary(chat_id) != reset_before:
-        return Refusal(f"{NOT_SAVED}: the chat was reset while you wrote the note.")
     saved = notes.add(
         store, chat_id, text, motivation=MOTIVATION, source_user_id=int(user_id), hours=OPEN_HOURS, due_at=int(due), now=now,
         source="reminder",
