@@ -1038,7 +1038,7 @@
     "setup_owner_is_you": "Are you {name}? Then you can change her settings later. (Enter = yes, n = no):",
     "setup_owner_steps": "Then tell me who you are. Open this link with your Telegram, and press START:\n   https://t.me/{user}?start={number}",
     "setup_model_title": "Give her a model to think with",
-    "setup_model_steps": "Nami thinks with an AI model of a company. This costs money: a child must ask a parent.\nDeepSeek is prepaid. When the money is used up, she stops. It cannot cost more.\nYou get a key, which is a password for your money there. Show it to nobody.\n1. Open this page in the browser, and make an account:  {url}\n2. Top up a small amount.\n3. Make a new API key and copy it. It starts with sk-\n(You have a key of another company? Type  other )",
+    "setup_model_steps": "Nami thinks with an AI model of a company. This costs money.\nDeepSeek is prepaid. When the money is used up, she stops. It cannot cost more.\nYou get a key, which is a password for your money there. Show it to nobody.\n1. Open this page in the browser, and make an account:  {url}\n2. Top up a small amount.\n3. Make a new API key and copy it. It starts with sk-\n(You have a key of another company? Type  other )",
     "setup_model_now": "Now she uses the model {model} at  {url}\nPaste a new key for it. For another company or model, type  other",
     "setup_model_paste": "Paste the key here:",
     "setup_model_shape": "That is not a key: it has a space or a line break, or it is too short. Copy it again.",

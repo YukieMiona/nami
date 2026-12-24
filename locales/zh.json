@@ -1038,7 +1038,7 @@
     "setup_owner_is_you": "你是 {name} 吗？是的话，以后你可以改她的设置。（回车 = 是，n = 不是）：",
     "setup_owner_steps": "那就告诉我你是谁。用你的 Telegram 打开这个链接，点「开始」（START）：\n   https://t.me/{user}?start={number}",
     "setup_model_title": "给她一个会思考的模型",
-    "setup_model_steps": "小鲸用别的公司的 AI 模型来思考。这要花钱：小朋友要先问爸爸妈妈。\nDeepSeek 是先充值再用。钱用完她就停下，不会多花。\n你会拿到一个 key，它就像那里的钱包密码，不要给别人看。\n1. 在浏览器里打开这个网页，注册一个账号：{url}\n2. 充值一点钱。\n3. 新建一个 API key 并复制。它以 sk- 开头。\n（你有别的公司的 key？输入 other ）",
+    "setup_model_steps": "小鲸用别的公司的 AI 模型来思考。这要花钱。\nDeepSeek 是先充值再用。钱用完她就停下，不会多花。\n你会拿到一个 key，它就像那里的钱包密码，不要给别人看。\n1. 在浏览器里打开这个网页，注册一个账号：{url}\n2. 充值一点钱。\n3. 新建一个 API key 并复制。它以 sk- 开头。\n（你有别的公司的 key？输入 other ）",
     "setup_model_now": "她现在用的模型是 {model}，地址是 {url}\n粘贴它的新 key。想换一家公司或换一个模型，就输入 other",
     "setup_model_paste": "把 key 粘贴到这里：",
     "setup_model_shape": "这不是 key：里面有空格或换行，或者太短。请再复制一次。",

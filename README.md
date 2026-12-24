@@ -10,11 +10,11 @@ You need:
 
 - a computer that stays on. She lives there: while it sleeps or is off, she does not answer. On Windows, open **Settings**, **System**, **Power**, and set the sleep time to **Never**. A small rented Linux server is also good, for example with Ubuntu 24.04 and 2 GB of memory;
 - Telegram. It helps to have it on the same computer: [web.telegram.org](https://web.telegram.org) works in the browser;
-- a little money for the AI model that she thinks with. A child must ask a parent for this.
+- a little money for the AI model that she thinks with.
 
 ### 1. Install Docker
 
-Docker is the box that she runs in. This is the longest step. A child must do it with a parent, who can also make the DeepSeek account of step 3 and pay for it.
+Docker is the box that she runs in. This is the longest step.
 
 **Windows**
 
