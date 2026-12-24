@@ -147,11 +147,14 @@ class EmbeddingBatch:
 
     An entry is None when the text was empty or the answer had no valid vector
     for it. `retry_after` has the seconds of a `Retry-After` header of an HTTP
-    429 answer, from RETRY_AFTER_MIN to RETRY_AFTER_MAX.
+    429 answer, from RETRY_AFTER_MIN to RETRY_AFTER_MAX. `refused`: the endpoint
+    refused the request for what is in it (HTTP 400, 413 or 422), so the same
+    request fails again.
     """
 
     vectors: list[list[float] | None]
     retry_after: float | None = None
+    refused: bool = False
 
 
 def _api_url(base_url: str) -> str:
@@ -183,8 +186,8 @@ async def _post(
     api_key: str,
     timeout: float,
     session: Any | None,
-) -> tuple[Any, float | None]:
-    """POST one embeddings request. Gives (the JSON of a 200 answer or None, the Retry-After of a 429)."""
+) -> tuple[Any, float | None, int]:
+    """POST one embeddings request. Gives (the JSON of a 200 answer or None, the Retry-After of a 429, the status)."""
     import aiohttp
 
     headers = {"Content-Type": "application/json"}
@@ -192,9 +195,9 @@ async def _post(
         headers["Authorization"] = f"Bearer {api_key}"
     timeout_cfg = aiohttp.ClientTimeout(total=timeout, sock_connect=min(3.0, timeout))
 
-    async def read(resp: Any) -> tuple[Any, float | None]:
+    async def read(resp: Any) -> tuple[Any, float | None, int]:
         if resp.status == 200:
-            return await resp.json(), None
+            return await resp.json(), None, 200
         err_text = await resp.text()
         wait = _retry_after(resp.headers.get("Retry-After")) if resp.status == 429 else None
         if not log_refused_key(log, "embeddings", resp.status, "memory_search_by_keyword_only"):
@@ -202,7 +205,7 @@ async def _post(
                 "Embedding endpoint refused url=%s status=%d body_chars=%d retry_after=%s",
                 api_url, resp.status, len(err_text), wait,
             )
-        return None, wait
+        return None, wait, resp.status
 
     # Re-use caller session when provided, or open an ephemeral context session
     if session is not None and not getattr(session, "closed", True):
@@ -285,13 +288,13 @@ async def get_embeddings(
         log.warning("Embedding unavailable reason=aiohttp_not_installed")
         return EmbeddingBatch(vectors)
     try:
-        data, wait = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
+        data, wait, status = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
     except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as exc:
         # ValueError: a body that is not JSON.
         log.warning("Embedding batch request failed texts=%d error=%s", len(sent), type(exc).__name__)
         return EmbeddingBatch(vectors)
     if data is None:
-        return EmbeddingBatch(vectors, retry_after=wait)
+        return EmbeddingBatch(vectors, retry_after=wait, refused=status in (400, 413, 422))
     for i, vec in zip(sent, _vectors_from_answer(data, len(sent), api_url), strict=True):
         vectors[i] = vec
     return EmbeddingBatch(vectors)
@@ -326,7 +329,7 @@ async def get_embedding(
         }
         if dimensions > 0:
             payload["dimensions"] = dimensions
-        data, _wait = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
+        data, _wait, _status = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
         if data is not None:
             return _vector_from_answer(data, api_url)
     except ImportError:

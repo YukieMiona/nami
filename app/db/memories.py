@@ -10,6 +10,7 @@ memories that have a name of such a member. The maintenance reads (`unembedded`,
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import math
 import os
@@ -940,9 +941,12 @@ class Memories(TableGroup):
         chat_id: int | None = None,
         model: str = "",
         limit: int = 100,
+        skip: Iterable[int] = (),
     ) -> list[dict]:
-        """Fetch active memory rows that lack embeddings or were computed with a different model."""
+        """Fetch active memory rows that lack embeddings or were computed with a different model. `skip`: IDs to leave out."""
         where_sql, params = self._unembedded_filter(chat_id, model)
+        where_sql += " AND id NOT IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(skip)))
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT id, chat_id, content, ts FROM memories WHERE {where_sql} ORDER BY id ASC LIMIT ?",

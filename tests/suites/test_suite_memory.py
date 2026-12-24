@@ -3633,6 +3633,71 @@ def test_s738_backfill_step_sends_one_request() -> None:
         store.close()
 
 
+def test_b34_a_refused_memory_does_not_stop_the_vector_queue() -> None:
+    """The endpoint refuses a request (HTTP 400) for one of its texts, or gives no vector for a text. The other memories get
+    their vectors, and only that row is left out. An endpoint that refuses each text leaves out no row. (Synthetic texts.)"""
+    from app.db import Store
+
+    asked: list[int] = []
+    mode = {"refuse": lambda text: "poison" in text, "status": 400}
+
+    class Answer:
+        def __init__(self, status: int, body: dict) -> None:
+            self.status, self._body, self.headers = status, body, {}
+
+        async def json(self) -> dict:
+            return self._body
+
+        async def text(self) -> str:
+            return "refused"
+
+        async def __aenter__(self) -> Answer:
+            return self
+
+        async def __aexit__(self, *exc) -> None:
+            return None
+
+    class Session:
+        closed = False
+
+        def post(self, url: str, *, json: dict, **kwargs) -> Answer:
+            asked.append(len(json["input"]))
+            if any(map(mode["refuse"], json["input"])):
+                return Answer(mode["status"], {})
+            return Answer(200, {"data": [{"index": i, "embedding": None if "hollow" in text else [1.0, 0.5]} for i, text in enumerate(json["input"])]})
+
+    def run(texts: list[str], steps: int) -> tuple[MemoryWorker, list[str]]:
+        """The contents with no vector after `steps` steps."""
+        store = Store(":memory:")
+        try:
+            for n, text in enumerate(texts):
+                store.memories.add(-73900 - n, text)
+            worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0, embedding_base_url="http://embed.invalid/v1",
+                                  embedding_model="m", embedding_dims=2, embedding_session=Session())
+            asked.clear()
+            for _ in range(steps):
+                asyncio.run(worker.backfill_step())
+            return worker, [r["content"] for r in store.memories.unembedded(None, model="m", limit=100)]
+        finally:
+            store.close()
+
+    good = [f"Member{k} collects item number {k * 13 + 5}" for k in range(40)]
+    _, left = run(["a poison text", *good], 14)
+    check("b34_only_the_refused_row_is_left", left == ["a poison text"], (left, asked))
+    check("b34_the_requests_get_big_again", max(asked[6:]) == 16 and len(asked) <= 14, asked)
+    _, left = run(["a poison text", "a second poison text", *good], 24)
+    check("b34_two_refused_rows", left == ["a poison text", "a second poison text"], (left, asked))
+    hollow = [f"a hollow text {k}" for k in range(15)]
+    _, left = run([*hollow, *good], 60)
+    check("b34_rows_with_no_vector_make_room", left == hollow, (left, asked))
+    mode["refuse"] = lambda text: True
+    worker, left = run(good, 40)
+    check("b34_an_endpoint_that_refuses_all_leaves_out_no_row", len(left) == 40 and sum(n >= 3 for n in worker._vector_tries.values()) <= 2, worker._vector_tries)
+    mode["status"] = 503
+    worker, left = run(good, 5)
+    check("b34_an_outage_changes_nothing", set(asked) == {16} and not worker._vector_tries, (asked, worker._vector_tries))
+
+
 def test_b03_vector_scan_releases_the_store_lock() -> None:
     """The vector scan scores rows without the store lock, in chunks, with the same result."""
     print("\n--- Vector scan off the store lock ---")
@@ -4006,6 +4071,7 @@ def main() -> None:
     test_s723_embedding_request_asks_for_the_dims()
     test_s738_backfill_step_sends_one_request()
     test_b03_vector_scan_releases_the_store_lock()
+    test_b34_a_refused_memory_does_not_stop_the_vector_queue()
     test_b27_vector_scan_reads_without_the_store_lock()
     test_g16_profile_optout()
     test_g16_optout_during_extraction_call()
