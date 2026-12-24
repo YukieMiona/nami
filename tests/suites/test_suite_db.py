@@ -2724,6 +2724,8 @@ _S565_NOT_CALLED = {
     "close": "closes the store",
     "transaction": "a context manager, not a read",
     "run": "runs a given function off the event loop",
+    "move_group": "gives the rows of a chat a new chat ID and returns their count",
+    "forgetme.move_stash": "a write of move_group, with no result",
     "messages.record": "takes a Telegram message",
     "llm.record_call": "a write of the cost ledger, with no member data",
 }

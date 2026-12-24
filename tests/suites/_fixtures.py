@@ -185,14 +185,28 @@ def background_vacuum(store, path: str, hold: float):
             job.result(timeout=5)
 
 
-def run_main_until_polling(allowed_chat_id: int = -100777) -> SimpleNamespace:
+async def request_through_bot(bot: SimpleNamespace, make_request, method: object) -> object:
+    """Send `method` through each request middleware that the entry point gave to the bot, as aiogram does (the first one is
+    the outermost). `make_request(bot, method)` is the answer of Telegram."""
+    for middleware in reversed(bot.middlewares):
+        make_request = (lambda inner, outer: lambda b, m: outer(inner, b, m))(make_request, middleware)
+    return await make_request(bot, method)
+
+
+def run_main_until_polling(
+    allowed_chat_id: int = -100777, *, during=None, folder: str | None = None, env: dict[str, str] | None = None,
+) -> SimpleNamespace:
     """Run the real `app.main.main()` with a fake Telegram bot, up to the start of polling.
 
     `Dispatcher.start_polling` is replaced by a function that records the dispatcher and the bot and
     returns, so the real shutdown then runs. Returns the bot (`middlewares` = what the entry point gave
     to `bot.session.middleware`), the dispatcher, the exit code, the log records of the run, and `closed_early`:
     True when the session of the bot was closed before the polling started.
+
+    `during(dispatcher, bot, ctx)` is awaited in the place of the polling, with the store open. `folder` is a data
+    folder that stays (two runs with one folder are a restart), and `env` has more settings.
     """
+    import contextlib
     import asyncio
     import logging
     import tempfile
@@ -220,6 +234,8 @@ def run_main_until_polling(allowed_chat_id: int = -100777) -> SimpleNamespace:
     async def fake_start_polling(dispatcher, bot, **kwargs) -> None:
         seen.dispatcher, seen.bot = dispatcher, bot
         seen.closed_early = bot.session.close.await_count > 0
+        if during is not None:
+            await during(dispatcher, bot, kwargs["ctx"])
 
     class Capture(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
@@ -232,10 +248,11 @@ def run_main_until_polling(allowed_chat_id: int = -100777) -> SimpleNamespace:
         lg.addHandler(capture)
         lg.setLevel(logging.DEBUG)
     try:
-        with tempfile.TemporaryDirectory() as folder:
+        with contextlib.nullcontext(folder) if folder else tempfile.TemporaryDirectory() as folder:
             env = {
                 "TG_BOT_TOKEN": "123456:SYNTHETIC_TOKEN", "LLM_API_KEY": "fake_key", "ALLOWED_CHAT_IDS": str(allowed_chat_id),
                 "DATA_DIR": folder, "LOG_DIR": folder, "PLANNER_ENABLED": "false", "PANEL_PORT": "0",
+                **(env or {}),
             }
             with (
                 patch.dict("os.environ", env, clear=True),

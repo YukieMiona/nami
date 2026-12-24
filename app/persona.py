@@ -588,6 +588,10 @@ _STALE_ANCHOR_SECONDS = 1800
 
 def _is_fresh_for_anchor(row: dict, now_ts: int) -> bool:
     """判断一条历史消息是否仍在可被引用的新鲜度窗口内（ts 缺失或为 0 的测试桩默认放行）。"""
+    if row.get("moved"):
+        # A line of before the group became a supergroup has no message in the chat, and the new messages count from 1:
+        # its line number would be the number of one of them.
+        return False
     if now_ts <= 0:
         return True
     ts = int(row.get("ts") or 0)

@@ -26,7 +26,7 @@ Each section does one task. The commands start in the folder of your bot (`cd ~/
 
 `/panel` changes the usual settings in Telegram, with no file. A setting that you changed in `/panel` or in the control app wins over `.env`: it is in `data/env_override.json`.
 
-To remove a group or an owner, delete its ID from `ALLOWED_CHAT_IDS` or `OWNER_IDS`.
+To remove a group or an owner, delete its ID from `ALLOWED_CHAT_IDS` or `OWNER_IDS`. When Telegram turns a group into a supergroup, its ID changes: she goes on in the new chat, and `.env` keeps the old ID. To remove such a group, delete its old ID.
 
 If a number is not valid, she uses the default, and the log has a line `Setting ignored name=<NAME>`.
 

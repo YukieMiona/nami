@@ -451,11 +451,10 @@ def test_s8_the_readiness_middleware() -> None:
         check(f"s8_stdout_failure_preserves_updates_{type(error).__name__}", asyncio.run(broken_stdout_case(error)))
 
     # The real entry point gives the readiness middleware to the bot, and logs no premature marker.
-    from tests.suites._fixtures import run_main_until_polling
+    from tests.suites._fixtures import request_through_bot, run_main_until_polling
 
     started = run_main_until_polling()
     check("s8_entry_reaches_polling", started.code == 0 and started.bot is not None, started.code)
-    check("s8_entry_registers_one_readiness_middleware", len(started.bot.middlewares) == 1)
     # What the start opens (the store, the model client, the bot session) stays open until the polling ends.
     check("s8_entry_keeps_the_session_open_until_polling", started.closed_early is False and started.bot.session.close.await_count == 1,
           (started.closed_early, started.bot.session.close.await_count))
@@ -463,17 +462,18 @@ def test_s8_the_readiness_middleware() -> None:
     check("s8_entry_gives_the_proxy_session", type(started.bot.given_session).__name__ == "EnvProxySession",
           started.bot.given_session)
 
-    async def poll_through_registered_middleware():
+    async def poll_through_registered_middlewares():
         output = io.StringIO()
 
         async def make_request(_bot, _method):
             return []
 
         with contextlib.redirect_stdout(output):
-            await started.bot.middlewares[0](make_request, started.bot, GetUpdates())
+            await request_through_bot(started.bot, make_request, GetUpdates())
         return output.getvalue()
 
-    check("s8_entry_middleware_reports_the_first_poll", asyncio.run(poll_through_registered_middleware()) == marker)
+    # One marker: the entry point registers one readiness middleware.
+    check("s8_entry_middleware_reports_the_first_poll", asyncio.run(poll_through_registered_middlewares()) == marker)
     check("s8_entry_logs_no_premature_marker",
           not any("polling loop active" in r.getMessage() for r in started.records))
 

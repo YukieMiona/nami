@@ -91,11 +91,13 @@ def _cooldown_ok(chat_id: int, now: float) -> bool:
 
 
 class AccessGuard(BaseMiddleware):
-    """Router middleware discarding incoming events from unauthorized chats."""
+    """Router middleware discarding incoming events from unauthorized chats.
 
-    def __init__(self, settings: Any) -> None:
+    It reads `ctx.settings` for each event: the list changes when a group becomes a supergroup (app/group_moves.py)."""
+
+    def __init__(self, ctx: Any) -> None:
         super().__init__()
-        self._settings = settings
+        self._ctx = ctx
 
     async def __call__(
         self,
@@ -110,7 +112,7 @@ class AccessGuard(BaseMiddleware):
             chat = getattr(getattr(event, "message", None), "chat", None)
         chat_id = int(getattr(chat, "id", 0) or 0)
         is_private = str(getattr(chat, "type", "") or "") == "private"
-        if chat_allowed(self._settings, chat_id, is_private):
+        if chat_allowed(self._ctx.settings, chat_id, is_private):
             return await handler(event, data)
         self._note_denied(chat_id, is_private, str(getattr(chat, "title", "") or ""))
         return None
