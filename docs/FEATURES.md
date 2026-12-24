@@ -89,7 +89,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 
 - **Starts at:** `app/llm.py` (the client, the fallback and its cooldown, `provider_status()`), `app/reply_model.py` (the second model). Each call is a row of `llm_calls` (`Store.llm.record_call`).
 - **A user causes it:** each reply, picture, memory, world visit and other kind.
-- **Operate:** the use of today by kind and by model: `nami_cli.py api "GET /api/discover"`; the models: `nami_cli.py api "GET /api/status"`.
+- **Operate:** the use of today by kind and by model: `nami_cli.py api "GET /api/discover"`; the models: `nami_cli.py api "GET /api/status"`. When the account of the primary or the fallback has no money (`NoMoney` in `app/llm_types.py`), the alert after 3 failed replies (`core._health_alert`) tells each owner to top it up.
 - **Suites:** `ops`, `config`.
 - **Pitfalls:** rule 4 of `AGENTS.md`: model output is untrusted (`null`, wrong types, `1e999`). A model endpoint can have a request limit. A bench must stay below the limit of your endpoint. The `error` field of a call row can hold a part of a provider message: do not show it. A measurement of what the model chooses must use the model that makes this choice in production. A key and a header with a credential stay with the host that they were given for. `LLMError` is a `RuntimeError`, so `except RuntimeError` also catches an error of the model. A copy of a `SystemPrompt` with `str` loses `stable_chars`, and no error tells it.
 

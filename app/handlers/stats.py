@@ -142,7 +142,7 @@ def _stats_overall(ctx: AppContext, since: int, day_start: float) -> str:
         "stats_configured" if bool(getattr(ctx.settings, "llm_fallback_model", "")) else "stats_not_configured"
     )
     if HEALTH.failures > 0:
-        err = HEALTH.last_error.strip() or i18n_t("stats_unknown_error")
+        err = i18n_t("stats_no_money") if HEALTH.no_money else HEALTH.last_error.strip() or i18n_t("stats_unknown_error")
         health_line = i18n_t("stats_health_failing", n=HEALTH.failures, err=err, fallback=fb_status)
     else:
         health_line = i18n_t("stats_health_ok", fallback=fb_status)

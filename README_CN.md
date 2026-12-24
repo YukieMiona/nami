@@ -112,7 +112,7 @@ docker compose logs --tail 40 nami
 | `Privacy mode: still enabled` | 再做一次第 3 个问题。然后把她移出群，再加进来。 |
 | `Ignoring group` | 这个群不在她的名单里。[修改答案](#平时怎么用)，在第 4 个问题输入 `n`。 |
 | `Primary model refused` 或 `HTTP 401` | 模型的 key 或模型名称不对。[修改答案](#平时怎么用)，在第 5 个问题输入 `n`。 |
-| `HTTP 402` | 模型的账号里没有钱。去充值。 |
+| `has no money` 或 `HTTP 402` | 模型的账号里没有钱。去充值。 |
 | `Configuration error` 或 `TG_BOT_TOKEN was refused` | 这行会写出一个设置的名字。[修改答案](#平时怎么用)，在对应的问题输入 `n`：`TG_BOT_TOKEN` 是第 2 个，`ALLOWED_CHAT_IDS` 和 `OWNER_IDS` 是第 4 个，`LLM_API_KEY` 是第 5 个。 |
 | 别的内容 | 搜索[议题](https://github.com/YukieMiona/nami/issues)，或者新建一个。不要贴出 key 或机器人的代码。 |
 

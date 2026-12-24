@@ -753,12 +753,14 @@ async def _health_alert(ctx: AppContext, bot: Bot) -> None:
         and getattr(settings, "llm_fallback_base_url", "")
         and getattr(settings, "llm_fallback_api_key", "")
     )
-    text = health_alert_text(
-        HEALTH.failures,
-        HEALTH.last_error,
-        fallback_configured=fallback_configured,
-    )
     for owner_id in sorted(getattr(settings, "owner_ids", frozenset())):
+        text = health_alert_text(
+            HEALTH.failures,
+            HEALTH.last_error,
+            fallback_configured=fallback_configured,
+            no_money=HEALTH.no_money,
+            locale=chat_settings.owner_locale(ctx.store, owner_id),
+        )
         try:
             await bot.send_message(owner_id, text)
         except TELEGRAM_ERRORS as exc:  # Alert failure does not interrupt reply workflow.
@@ -780,8 +782,8 @@ async def _health_recovered(
             minutes = max(0.1, (time.time() - HEALTH.last_alert_at) / 60.0)
         else:
             minutes = 0.0
-    text = health_recovered_text(actual_failures, minutes)
     for owner_id in sorted(getattr(settings, "owner_ids", frozenset())):
+        text = health_recovered_text(actual_failures, minutes, locale=chat_settings.owner_locale(ctx.store, owner_id))
         try:
             await bot.send_message(owner_id, text)
         except TELEGRAM_ERRORS as exc:  # Recovery notification failure does not interrupt reply workflow.

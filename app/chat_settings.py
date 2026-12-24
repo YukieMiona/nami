@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import os
 import re
 import sqlite3
 import time
@@ -156,6 +157,12 @@ def effective_locale(store: Any, chat_id: int, user_language_code: str | None = 
     if client in SUPPORTED_LOCALES:
         return client
     return current_locale()
+
+
+def owner_locale(store: Any, owner_id: int) -> str:
+    """The language of a private note to an owner: the choice for the private chat, else `BOT_LOCALE`. The locale of
+    the context does not count: in a turn, it is the language of the group that caused the note."""
+    return effective_locale(store, owner_id, resolve_locale(os.environ.get("BOT_LOCALE")) or DEFAULT_LOCALE)
 
 
 def set_locale(store: Any, chat_id: int, locale: str) -> str:

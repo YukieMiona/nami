@@ -34,6 +34,7 @@ from ..decide import (
     reply_necessity,
 )
 from ..events import log_event
+from ..i18n import t as i18n_t
 from ..tg_errors import TELEGRAM_ERRORS
 from .batching import Requeue
 from .bg import GOOD_NIGHT_NOTE, JOIN_OFFER_NOTE, STOP_OFFER_NOTE
@@ -382,15 +383,16 @@ async def cost_alert(
         return
     state.cost_alert_at = now
     if notify_owner:
-        text = cost_alert_owner_text(spent, budget, blocked)
         for owner_id in sorted(settings.owner_ids):
+            text = cost_alert_owner_text(spent, budget, blocked, locale=chat_settings.owner_locale(ctx.store, owner_id))
             try:
                 await bot.send_message(owner_id, text)
             except TELEGRAM_ERRORS as exc:  # Notification failure does not interrupt reply workflow.
                 log.info("Cost alert to owner not sent owner=%s: %s", owner_id, exc)
     if notify_group:
+        text = settings.cost_alert_group_text or i18n_t("cost_alert_group", locale=chat_settings.effective_locale(ctx.store, chat_id))
         try:
-            await bot.send_message(chat_id, settings.cost_alert_group_text)
+            await bot.send_message(chat_id, text)
         except TELEGRAM_ERRORS as exc:  # Group notification failure does not interrupt reply workflow.
             log.warning("Cost note to group not sent chat=%s: %s", chat_id, exc)
 

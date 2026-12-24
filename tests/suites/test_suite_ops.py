@@ -122,7 +122,6 @@ def test_s3_cost_calculation_and_pricing() -> None:
     check("s3_custom_prices_parsed", "custom-model" in parsed)
 
     # Section 3.1: Behavioral cost_alert_plan & formatting
-    from app.config import COST_ALERT_GROUP_TEXT
     from app.cost import cost_alert_owner_text, cost_alert_plan
     now = 1727345678.0
     check("s3_alert_plan_on_initial", cost_alert_plan("on", last_at=0.0, now=now) == (True, True))
@@ -131,7 +130,6 @@ def test_s3_cost_calculation_and_pricing() -> None:
     check("s3_alert_plan_window_cooldown", cost_alert_plan("on", last_at=now - 10, now=now, window=3600) == (False, False))
     check("s3_alert_plan_window_expired", cost_alert_plan("on", last_at=now - 3601, now=now, window=3600) == (True, True))
     check("s3_alert_owner_text_format", "超预算提醒" in cost_alert_owner_text(0.12, 0.10, True))
-    check("s3_alert_group_text_format", bool(COST_ALERT_GROUP_TEXT))
 
     # Section 3.2: Behavioral _cost_alert send-path execution
     try:
@@ -149,11 +147,12 @@ def test_s3_cost_calculation_and_pricing() -> None:
             return SimpleNamespace(message_id=9001)
 
     ctx_cost = SimpleNamespace(
+        store=SimpleNamespace(plans=SimpleNamespace(get=lambda *_key: None)),
         settings=SimpleNamespace(
             cost_gate="on",
             cost_alert_enabled=True,
             cost_alert_window_seconds=3600,
-            cost_alert_group_text=COST_ALERT_GROUP_TEXT,
+            cost_alert_group_text="Back tomorrow.",
             owner_ids=frozenset({10001, 10002}),
         )
     )
@@ -4314,6 +4313,43 @@ def _s27_refusals_that_a_person_must_fix(LLMClient, LLMError, ImageNotRead, Imag
               errors_since(m) == [f"Primary model refused for a configuration cause status={status} code=other model=pm every=3600s"],
               errors_since(m))
 
+    # The account of the provider has no money: one ERROR line that tells it, for each status and code that a provider
+    # documents (402: DeepSeek, OpenRouter, Anthropic; 429: OpenAI; 400: Alibaba Model Studio). A retry cannot help, also
+    # with no fallback.
+    for status, code in ((402, "invalid_request_error"), (429, "credit_balance_exhausted"), (400, "Arrearage")):
+        for path in ("chat", "stream"):
+            body = {"error": {"message": "Insufficient Balance: MARKER", "type": "insufficient_quota", "code": code}}
+            c = make(Ep(respond=refuse(status, body)), Ep())
+            m = mark()
+            answers = [call(c, path), call(c, path)]
+            shown_code = "other" if status == 402 else code
+            check(f"s27_{path}_{status}_{code}_no_money_one_error_line", answers == ["fallback answer"] * 2 and errors_since(m) == [
+                f"Primary model account has no money, top it up status={status} code={shown_code} model=pm every=3600s"],
+                (answers, errors_since(m)))
+            primary = Ep(respond=refuse(status, body))
+            result = call(make(primary), path)
+            check(f"s27_{path}_{status}_{code}_no_money_is_not_tried_again", isinstance(result, LLMError) and primary.count == 1,
+                  (result, primary.count))
+
+    from app.health import HealthWatch
+
+    def unreachable(_count: int, _streaming: bool) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed") from OSError("synthetic")
+
+    limit = {"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}}
+    for path in ("chat", "stream"):
+        # The fallback cannot be reached: its error has a cause of its own, and the owner still reads which account to top up.
+        watch = HealthWatch()
+        result = call(make(Ep(respond=refuse(402, {"error": {"message": "Insufficient Balance: MARKER"}})), Ep(respond=unreachable)), path)
+        watch.note_failure(result)
+        check(f"s27_{path}_no_money_and_no_way_to_the_fallback", isinstance(result, LLMError) and watch.no_money == "pm", (result, watch))
+        # Too many tokens in one minute at Alibaba Model Studio: the account has money, and the next try works.
+        busy = Ep("primary answer", respond=lambda n, _streaming: refuse(429, limit)(n, _streaming) if n == 1 else None)
+        m = mark()
+        result = call(make(busy), path)
+        check(f"s27_{path}_a_quota_for_one_minute_is_tried_again", result == "primary answer" and busy.count == 2 and not errors_since(m),
+              (result, busy.count, errors_since(m)))
+
     def group_key_refused(req: httpx.Request) -> httpx.Response:
         if req.headers.get("Authorization") == "Bearer gk":
             return httpx.Response(401, json={"error": {"message": "MARKER"}})
@@ -4327,9 +4363,11 @@ def _s27_refusals_that_a_person_must_fix(LLMClient, LLMError, ImageNotRead, Imag
     check("s27_group_key_refused_then_default_key_passes_no_error_line",
           result == "primary answer" and not errors_since(m) and bool(since(m, "Model key refused group=reply status=401")),
           (result, errors_since(m), since(m)))
-    # Other refusals write no ERROR line: a 400 with another code, a 429, a 503.
+    # Other refusals write no ERROR line: a 400 with another code, a 429 (also a spend limit: a top-up does not
+    # help), a 503.
     m = mark()
-    for status, code in ((400, "image_input_not_supported"), (400, "MARKER_code"), (429, "rate_limit_exceeded"), (503, "server_busy")):
+    for status, code in ((400, "image_input_not_supported"), (400, "MARKER_code"), (429, "rate_limit_exceeded"), (429, "project_spend_limit_exceeded"),
+                         (503, "server_busy")):
         call(make(Ep(respond=refuse(status, code_body(code))), Ep()), "chat")
     check("s27_other_refusals_no_error_line", not errors_since(m) and len(lines) > m, errors_since(m))
     # The error job makes one class of the line for each status, code and model: one issue, not one an hour.
