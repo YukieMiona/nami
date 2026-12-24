@@ -12463,6 +12463,27 @@ def _s588_a_tap_changes_a_setting(p) -> None:
           warned.call_args)
 
 
+def _s588_a_refused_tap_speaks_the_language_of_the_member() -> None:
+    """A member who taps a setting reads the refusal in the language of the chat, else in the language of the client."""
+    from unittest.mock import AsyncMock
+
+    from tests.doubles import replykit as kit
+
+    from app import chat_settings, i18n
+    from app.handlers import core
+    from app.handlers.panel import on_panel_callback
+
+    store = Store(":memory:")
+    ctx = core.AppContext(store=store, llm=None, memory=None, settings=kit.settings(owner_ids=frozenset({111})), bot_id=kit.BOT_ID, bot_username="NamiBot", started_at=0.0)
+    chat_settings.set_locale(store, -100124, "zh-tw")
+    for chat_id, client, want in ((-100123, "ja", "ja"), (-100123, "en", "en"), (-100124, "ja", "zh-tw")):
+        query = SimpleNamespace(data=f"pnl:lang:{chat_id}", from_user=SimpleNamespace(id=222, language_code=client), message=None, answer=AsyncMock())
+        asyncio.run(on_panel_callback(query, ctx, None))
+        said = query.answer.await_args.args[0]
+        check(f"s588_refusal_in_{want}_for_{client}", said == i18n.t("toast_admin_required", locale=want), said, raise_on_fail=False)
+    store.close()
+
+
 def _s588_only_an_owner_and_the_limit_of_a_button(p) -> None:
     """4 and 5: only an owner in the private chat; each button fits 64 bytes, also the topics."""
     import asyncio
@@ -12564,6 +12585,7 @@ def _s588_the_restart(p) -> None:
 
 def test_s588_the_tap_command_of_the_agent_tool() -> None:
     """`nami_cli.py tap` gives the taps to `on_panel_callback` and tells the page, the toast and the file."""
+    _s588_a_refused_tap_speaks_the_language_of_the_member()
     import os
     import sys
     from pathlib import Path
