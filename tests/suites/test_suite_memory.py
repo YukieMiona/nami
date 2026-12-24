@@ -3159,6 +3159,28 @@ def test_s924_a_forgetme_of_a_member_who_did_not_speak() -> None:
         finally:
             store.close()
 
+    # An answer with no memory, but with a group word about that member.
+    store = Store(":memory:")
+    try:
+        store.profiles.touch(chat, quillon, "Quillon", "")
+        for mid in range(1, 25):
+            store.messages._add(chat, alpha if mid % 2 else beta, "Alpha" if mid % 2 else "Beta",
+                                f"line {mid} " + ("the Quillon move again" if mid % 2 else "the green tea was good today"), message_id=mid)
+        asked: list[str] = []
+
+        class Words:
+            async def complete(self, system, prompt, *args, **kwargs):
+                asked.append(prompt)
+                if len(asked) == 1:
+                    store.forgetme.set(quillon, True)
+                return json.dumps({"memories": [], "slangs": [{"term": "the move", "meaning": "what Quillon did"}] if len(asked) == 1 else []})
+
+        worker = MemoryWorker(store=store, llm=Words(), extract_every=10, profile_every=50, quiet_seconds=0)
+        asyncio.run(worker._extract_rows(chat, "Synthetic Group", store.messages.after(chat, 0, 60)))
+        check("s924_a_named_member_forgets_before_a_group_word", len(asked) == 2 and not store.plans.list_slangs(chat), (len(asked), store.plans.list_slangs(chat)))
+    finally:
+        store.close()
+
     store = Store(":memory:")
     try:
         store.forgetme.set(alpha, True)
@@ -3166,7 +3188,9 @@ def test_s924_a_forgetme_of_a_member_who_did_not_speak() -> None:
         items = [{"text": "新键盘用着顺手吗", "msg_id": 6}, {"text": "那三局最后打完了吗", "msg_id": 5}]
         with patch("app.memory.is_sensitive_note", AsyncMock(return_value=False)):
             asyncio.run(MemoryWorker._save_thoughts(worker_self, chat, items, {5: alpha, 6: beta}, {5: int(time.time()) - 60, 6: int(time.time()) - 60}))
-        got = [r["text"] for r in store.thoughts.open(chat)]
+        # All rows, also the ones that the reads hide.
+        with store._lock:
+            got = [r["text"] for r in store._conn.execute("SELECT text FROM thoughts")]
         check("s924_the_notes_about_the_others_stay", got == ["新键盘用着顺手吗"], got)
         # A reminder that names such a member, checked first and saved after the /forgetme.
         store.profiles.touch(chat, quillon, "Quillon", "")
@@ -3333,6 +3357,7 @@ def test_thoughts_keep_only_what_is_safe() -> None:
 
     async def forget_during_call(*_args):
         store.forgetme.opted_out.return_value = True
+        store.forgetme.changes = 1
         return 0.3
 
     with _patch("app.jev.jev_score", side_effect=forget_during_call):
