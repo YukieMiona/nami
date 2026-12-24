@@ -22,8 +22,7 @@ filler phrases of FILLER, and must not give a person as the source of a rule (AT
 It also prints `PR body: the merge closes #N` for each issue that GitHub closes at the merge
 (the words close, fix and resolve in each form, before `#N`). A close word in a line with
 other text is a problem: GitHub closes the issue there too ("Fixes #519 is not claimed" closed #519).
-A body with no close word and no `Refs #N` line is a problem too: the merge then closes nothing and links
-to no issue, and the issue stays open.
+A body with no issue is correct: `Why` tells the reason.
 """
 
 from __future__ import annotations
@@ -52,8 +51,6 @@ _CLOSE = re.compile(
     r"(?<![\w/-])(close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+((?:[\w.-]+/[\w.-]+)?#(\d+))\b", re.IGNORECASE)
 # Code: a fenced block or a code span (not read for close words).
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
-# A reference to the task issue that does not close it: `Refs #N` at the start of a line.
-_REFS = re.compile(r"^[ \t]*[-*]?[ \t]*Refs:?[ \t]+(?:[\w.-]+/[\w.-]+)?#\d+", re.MULTILINE | re.IGNORECASE)
 _TRAILER = re.compile(r"^[ \t]*(?:(?:Fixes|Refs|Closes)[ \t]+#\d*.*|\U0001F916.*)$", re.MULTILINE | re.IGNORECASE)
 
 
@@ -144,10 +141,7 @@ def problems(body: str) -> list[str]:
                 "`## Verification`: give the `SUMMARY pass=<n> fail=<n>` line of each suite run, "
                 "or write `Not applicable: <reason>`"
             )
-    closed = closes(body)
-    if not closed and not _REFS.search(_CODE.sub(" ", _COMMENT.sub("", body or ""))):
-        out.append("no `Fixes #<n>` and no `Refs #<n>` line: name the task issue on its own line")
-    for issue, own_line in closed:
+    for issue, own_line in closes(body):
         if not own_line:
             out.append(f"a close word before {issue} in a line with other text closes {issue} at the merge: put "
                        f"`Fixes {issue}` on its own line, or write the issue with no close word")

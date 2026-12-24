@@ -4,8 +4,8 @@ This file is for all persons and coding agents that change the code. `CLAUDE.md`
 
 ## Before you start
 
-- Read the issue for your task. Each task is its own issue. `CHANGELOG.md` lists the changes of each version that a user can see.
-- The labels, the `tracking` issues and the task board are for the maintainers: another contributor opens an issue, then a PR.
+- If your task has an issue, read it. `CHANGELOG.md` lists the changes of each version that a user can see.
+- A fix needs no issue: the section `Why` of the PR tells the reason. Before a larger change, open an issue, so that you do not write code that does not fit. The labels, the `tracking` issues and the task board are for the maintainers.
 - Find open work with the labels of the issues. Each open task has one label from `status/now`, `status/next`, `status/later`, `status/blocked` or `needs-owner`. It also has one label from `priority/P1` to `priority/P3`, and `area/*` labels. A `tracking` issue is a list of small items of one area.
 - When you start the work on a task issue, change its label to `status/now`.
 - If you need an answer from the maintainer, make a new issue with the label `needs-owner`. Write one question and the default that you use until the maintainer answers. Continue the work with the default.
@@ -166,7 +166,7 @@ Lines from before 2026-11-11 do not obey all of these rules (some are in Chinese
 
 ## Commits and pull requests
 
-- Use Conventional Commits: a subject of 72 characters or less (`ops/check_pr_body.py` examines the title of the PR, which becomes the subject), and `Refs #<issue>` in the body. Put `Fixes #<issue>` in the PR body and in the commit that completes the task: the merge then closes the task issue. If a change breaks behavior that was correct before the change, put `!` in the subject and tell what breaks.
+- Use Conventional Commits: a subject of 72 characters or less (`ops/check_pr_body.py` examines the title of the PR, which becomes the subject). If the change has an issue, put `Refs #<issue>` in the body, and put `Fixes #<issue>` in the PR body and in the commit that completes the task: the merge then closes the issue. Do not refer to an issue that a public reader cannot open: write the reason in the PR. If a change breaks behavior that was correct before the change, put `!` in the subject and tell what breaks.
 - PR body: the sections `Why`, `What`, `Reproduction` (the command that shows the behavior, and its output before and after the change; or `Not applicable:` with the reason), `Verification` (the commands and their `SUMMARY` lines, with the failed run on the code before the change), and `Uncertainty`.
 - Each fact in a PR body or handover must refer to a line, a test or a command output. Do not write "all clean", and do not give a score to your work.
 - In `Verification`, list the suites that you ran with their `SUMMARY` lines, and the suites that you did not run. Do not write that a PR is ready. The maintainer decides the merge and the deploy.
@@ -183,7 +183,7 @@ Write each text as if the repository is public. A PR, a commit message and an is
 - Do not use filler: "This PR adds…", "comprehensive", "robust", "seamless", "leverage", "ensures that", "in summary". Write the thing itself.
 - Do not repeat the same text in the commit message, the PR body and the issue. The commit message has the reason and the change in a few lines. The PR body adds the evidence. The issue gets one line with the PR number.
 - In an issue, write one comment for each result or decision. Do not write a running log of the work. Change a label to show the state.
-- Write the rule and its reason, with the issue number. Do not attribute a rule to a person, and do not quote the maintainer. Personal preferences and private context stay out of the repository. `ops/check_pr_body.py` and test S46 of `test_suite_ops` refuse the common forms of an attribution.
+- Write the rule and its reason, with the issue number if there is one. Do not attribute a rule to a person, and do not quote the maintainer. Personal preferences and private context stay out of the repository. `ops/check_pr_body.py` and test S46 of `test_suite_ops` refuse the common forms of an attribution.
 - Keep the AI attribution: the `Co-Authored-By` line in each commit and the `Generated with` line at the end of each PR body.
 - Do not reformat files you did not change.
 
