@@ -158,9 +158,9 @@ def _one_directive(to_value: str, words: Iterable[str] = tuple(_DIRECTIVE_VALUES
 
 # A directive that the model wrote in another form: `[[link a5]]`, `[react:👍]`, `[[quote:5]`. With one bracket on each side it
 # needs the colon: `[felt hurt]` is a text. The word is in small letters, because `[[Reply 1988]]` is a title. Between backticks
-# and after one it is code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
+# and after one it is code, but a face such as (`^´) has backticks too: a text with other signs than ASCII is no code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
 _LOOSE_DIRECTIVE_RE = re.compile(
-    r"(?P<code>```[\s\S]*?```|`[^`\n]+`)|"
+    r"(?P<code>```[\s\S]*?```|`[ -_a-~]+`)|"
     rf"(?<![\[`])(?:\[\[{_one_directive('[ ]?[:：][ ]?|[ ]')}|(?<![A-Za-z0-9_])\[{_one_directive('[ ]?[:：][ ]?')}"
     rf"|\[{_one_directive('[ ]?[:：][ ]?', ['react|回应|反应'])})\]{{1,2}}(?!\]|\(\w*:?//)"
 )
@@ -170,14 +170,18 @@ def mend_directives(raw: str) -> str:
     """The answer of the model with each directive in the form that the parse and the readers know. In another form, nothing was
     done and members saw it as text. A text in brackets with no valid value is no directive and stays."""
 
-    raw = raw or ""
+    raw, done, open_brackets = raw or "", 0, 0
 
     def right_form(found: re.Match) -> str:
+        nonlocal done, open_brackets
+        # The brackets of the text that are open here, with no code and no directive in the count.
+        open_brackets = max(0, open_brackets + raw.count("[", done, found.start()) - raw.count("]", done, found.start()))
+        done = found.end()
         if found["code"]:
             return found[0]
         # `[look [react:👍]]`: the second bracket at the end closes the one before the directive.
-        inside = not found[0].startswith("[[") and raw.count("[", 0, found.start()) > raw.count("]", 0, found.start())
-        after = "]" if inside and found[0].endswith("]]") else ""
+        after = "]" if open_brackets and found[0].endswith("]]") and not found[0].startswith("[[") else ""
+        open_brackets -= len(after)
         word, value = re.split(r"[ ]?[:：][ ]?|[ ]", found[0].strip("[] "), maxsplit=1)
         return f"[[{'reply' if word == 'quote' else word}:{value}]]{after}"
 

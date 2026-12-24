@@ -208,7 +208,9 @@ def test_s2_a_directive_in_another_form() -> None:
         got = [text for text, _quote in read(raw)["text"]]
         check(f"s2_only_the_words_of_{raw}", got == [words], got, raise_on_fail=False)
     # Only its own brackets go, and code before it is no reason to leave it.
-    for raw, want in (("[看这个[react:👍]]", "[看这个[[react:👍]]]"), ("[1] 好呀[react:👍]]", "[1] 好呀[[react:👍]]"), ("用 `ls` 看[react:👍]", "用 `ls` 看[[react:👍]]")):
+    for raw, want in (("[看这个[react:👍]]", "[看这个[[react:👍]]]"), ("[1] 好呀[react:👍]]", "[1] 好呀[[react:👍]]"), ("用 `ls` 看[react:👍]", "用 `ls` 看[[react:👍]]"),
+                      ("[[quote:5] 好呀 [react:👍]]", "[[reply:5]] 好呀 [[react:👍]]"), ("[a [react:👍]] b [react:👍]]", "[a [[react:👍]]] b [[react:👍]]"),
+                      ("好耶(`・ω・´)[react:👍](`・ω・´)", "好耶(`・ω・´)[[react:👍]](`・ω・´)"), ("哼(`へ´) [react:👍] 才不是(´∀`)", "哼(`へ´) [[react:👍]] 才不是(´∀`)")):
         check(f"s2_the_brackets_of_{raw}", rp.mend_directives(raw) == want, rp.mend_directives(raw), raise_on_fail=False)
     check("s2_words_in_brackets_after_it", rp.mend_directives("好呀[react:👍](笑)") == "好呀[[react:👍]](笑)", rp.mend_directives("好呀[react:👍](笑)"), raise_on_fail=False)
     for words in (
