@@ -783,6 +783,7 @@
     "app_chat_reset_feeling": "重置",
     "app_chat_reset_ask": "把 {name} 恢复为中立（50）？",
     "app_chat_feeling_line": "{delta} → {affinity} · {ago}",
+    "app_room": "她的房间",
     "app_activity": "活动记录",
     "app_activity_reply": "回复",
     "app_activity_join": "插话",

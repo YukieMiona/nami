@@ -22,6 +22,10 @@ fun DiscoverTab(frame: Frame, page: String?) {
         ActivityPage(frame)
         return
     }
+    if (page == ROOM_PAGE) {
+        RoomPage(frame)
+        return
+    }
     val texts = frame.texts
     var facts by remember { mutableStateOf<JsonElement?>(null) }
     var problem by remember { mutableStateOf(0) }
@@ -39,7 +43,10 @@ fun DiscoverTab(frame: Frame, page: String?) {
     }
     val total = now.obj("total")
     PageColumn {
-        PageCard { ArrowRow(title = texts["activity"], onClick = { frame.open(ACTIVITY_PAGE) }) }
+        PageCard {
+            ArrowRow(title = texts["activity"], onClick = { frame.open(ACTIVITY_PAGE) })
+            if (now.flag("room")) ArrowRow(title = texts["room"], onClick = { frame.open(ROOM_PAGE) })
+        }
         SmallTitle(texts["today"])
         PageCard {
             ValueRow(texts["today_requests"], whole(total.number("requests")))

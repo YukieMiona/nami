@@ -413,7 +413,7 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     if ((await still()) !== rest) { problems.push("miuix activity: a tap over the sheet does not close it"); }
     console.log(`step miuix activity: asked=${JSON.stringify(asked)} turn=${one || ""} sheet=${shown !== rest}`);
   }
-  // 24. The memories of a chat, opened by their link. A typed word asks the server for the memories with it; the
+  // 25. The memories of a chat, opened by their link. A typed word asks the server for the memories with it; the
   // sign of the first row asks a question, and only its button deletes that memory.
   if (await open("miuix memories", "?chat=-100123/memories")) {
     const before = posts.length;
@@ -437,6 +437,16 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
       problems.push(`miuix memories: the button of the question sent ${JSON.stringify(deleted)}`);
     }
     console.log(`step miuix memories: search=${Boolean(search)} sent=${JSON.stringify(deleted)}`);
+  }
+  // 26. Her room, opened by its link: it asks for the room, and the page with the picture moves under a finger.
+  const roomMark = gets.length;
+  if (await open("miuix room", "?page=room")) {
+    const asked = gets.slice(roomMark).includes("/api/room");
+    if (!asked) { problems.push("miuix room: the page asks for no room"); }
+    const rest = await still();
+    await dragUp();
+    if ((await still()) === rest) { problems.push("miuix room: the page has no list of her things under the picture"); }
+    console.log(`step miuix room: asked=${asked}`);
   }
   // 22. The sheet that adds a provider, opened by its link. Step one is a grid of the presets of the
   // server in their order, 2 in a row (OpenCode Go: the second of the second row). Step two has the key, the
