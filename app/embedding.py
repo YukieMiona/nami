@@ -147,14 +147,14 @@ class EmbeddingBatch:
 
     An entry is None when the text was empty or the answer had no valid vector
     for it. `retry_after` has the seconds of a `Retry-After` header of an HTTP
-    429 answer, from RETRY_AFTER_MIN to RETRY_AFTER_MAX. `refused`: the endpoint
-    refused the request for what is in it (HTTP 400, 413 or 422), so the same
-    request fails again.
+    429 answer, from RETRY_AFTER_MIN to RETRY_AFTER_MAX. `answered`: the endpoint
+    read the texts (HTTP 200) or refused them (HTTP 400, 413 or 422), so an
+    entry with no vector is None again at the next request.
     """
 
     vectors: list[list[float] | None]
     retry_after: float | None = None
-    refused: bool = False
+    answered: bool = False
 
 
 def _api_url(base_url: str) -> str:
@@ -294,10 +294,10 @@ async def get_embeddings(
         log.warning("Embedding batch request failed texts=%d error=%s", len(sent), type(exc).__name__)
         return EmbeddingBatch(vectors)
     if data is None:
-        return EmbeddingBatch(vectors, retry_after=wait, refused=status in (400, 413, 422))
+        return EmbeddingBatch(vectors, retry_after=wait, answered=status in (400, 413, 422))
     for i, vec in zip(sent, _vectors_from_answer(data, len(sent), api_url), strict=True):
         vectors[i] = vec
-    return EmbeddingBatch(vectors)
+    return EmbeddingBatch(vectors, answered=True)
 
 
 async def get_embedding(

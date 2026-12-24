@@ -3512,11 +3512,17 @@ def test_s738_backfill_step_sends_one_request() -> None:
             return Answer(200, {"data": items})
 
     store = Store(":memory:")
-    worker = MemoryWorker(
-        store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0,
-        embedding_base_url="http://embed.invalid/v1", embedding_model="qwen3-embedding-8b", embedding_dims=4,
-        embedding_session=Session(),
-    )
+    worker = None
+
+    def step() -> int:
+        """One step of a new worker: what the step before learned about the endpoint (`_learn_from`) does not count here."""
+        nonlocal worker
+        worker = MemoryWorker(
+            store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0,
+            embedding_base_url="http://embed.invalid/v1", embedding_model="qwen3-embedding-8b", embedding_dims=4,
+            embedding_session=Session(),
+        )
+        return asyncio.run(worker.backfill_step())
 
     def first_values() -> dict[str, float | None]:
         with store._lock:
@@ -3544,7 +3550,7 @@ def test_s738_backfill_step_sends_one_request() -> None:
     logging.getLogger("app.embedding").addHandler(handler)
     try:
         add(10, "a")
-        done = asyncio.run(worker.backfill_step())
+        done = step()
         check("s738_one_request_for_the_step", len(seen) == 1, f"requests={len(seen)}")
         check("s738_step_embeds_all_rows", done == 10, f"done={done}")
         check("s738_request_has_a_list", isinstance(seen[0]["input"], list) and len(seen[0]["input"]) == 10, str(seen[:1]))
@@ -3552,7 +3558,7 @@ def test_s738_backfill_step_sends_one_request() -> None:
         # The `index` field, not the order of the items, gives the text of a vector.
         mode["answer"] = "reversed"
         add(3, "b")
-        asyncio.run(worker.backfill_step())
+        step()
         vals = first_values()
         check("s738_index_gives_the_row", [vals[texts[f"b{i}"]] for i in range(3)]
               == [1.0, 2.0, 3.0], str(vals))
@@ -3560,7 +3566,7 @@ def test_s738_backfill_step_sends_one_request() -> None:
         # Fewer items than texts, with no index: no row of the step is stored.
         mode["answer"] = "short"
         add(3, "c")
-        done = asyncio.run(worker.backfill_step())
+        done = step()
         check("s738_count_mismatch_stores_nothing", done == 0, f"done={done}")
         check("s738_count_mismatch_logged", any("reason=count_mismatch" in ln and "texts=3 items=2" in ln for ln in lines),
               str(lines))
@@ -3568,7 +3574,7 @@ def test_s738_backfill_step_sends_one_request() -> None:
 
         # A vector with NaN: only that row is skipped.
         mode["answer"] = "nan"
-        done = asyncio.run(worker.backfill_step())
+        done = step()
         check("s738_bad_vector_skips_its_row", done == 2, f"done={done}")
         check("s738_bad_vector_logged", any("not_finite=1" in ln for ln in lines), str(lines))
 
@@ -3581,7 +3587,7 @@ def test_s738_backfill_step_sends_one_request() -> None:
             add(3, how)
             pending = missing()
             try:
-                done = asyncio.run(worker.backfill_step())
+                done = step()
             except Exception as exc:  # the step must not raise; report the type as a failed check
                 done = f"raised {type(exc).__name__}"
             check(f"s738_{how}_skips_its_row", done == pending - 1, f"done={done} pending={pending}")
@@ -3591,11 +3597,11 @@ def test_s738_backfill_step_sends_one_request() -> None:
         for how in ("bool_index", "float_index", "dup_index"):
             mode["answer"] = how
             before = missing()
-            done = asyncio.run(worker.backfill_step())
+            done = step()
             check(f"s738_{how}_stores_nothing", done == 0 and missing() == before, f"done={done}")
         check("s738_dup_index_logged", any("reason=bad_index" in ln for ln in lines), str(lines))
         mode["answer"] = "ok"
-        asyncio.run(worker.backfill_step())
+        step()
         check("s738_queue_empty_after_ok", missing() == 0, f"missing={missing()}")
         add(1, "e")
 
@@ -3604,22 +3610,22 @@ def test_s738_backfill_step_sends_one_request() -> None:
 
         mode["answer"] = "429"
         mode["retry_after"] = "7"
-        done = asyncio.run(worker.backfill_step())
+        done = step()
         check("s738_429_keeps_retry_after", done == 0 and worker.backfill_retry_after == 7.0,
               f"done={done} wait={worker.backfill_retry_after}")
         check("s738_loop_waits_retry_after", _backfill_wait(0, 1.0, worker.backfill_retry_after) == 7.0)
         mode["retry_after"] = "0"
-        asyncio.run(worker.backfill_step())
+        step()
         check("s738_retry_after_floor_5_s", worker.backfill_retry_after == 5.0, str(worker.backfill_retry_after))
         mode["retry_after"] = "9999"
-        asyncio.run(worker.backfill_step())
+        step()
         check("s738_retry_after_capped", worker.backfill_retry_after == 120.0, str(worker.backfill_retry_after))
         mode["retry_after"] = "Wed, 21 Oct 2026 07:28:00 GMT"
-        asyncio.run(worker.backfill_step())
+        step()
         check("s738_http_date_uses_60_s", _backfill_wait(0, 1.0, worker.backfill_retry_after) == 60.0,
               str(worker.backfill_retry_after))
         mode["answer"] = "ok"
-        done = asyncio.run(worker.backfill_step())
+        done = step()
         check("s738_success_clears_retry_after", done > 0 and worker.backfill_retry_after is None
               and _backfill_wait(done, 1.0, None) == 1.0, f"done={done} wait={worker.backfill_retry_after}")
 
@@ -3688,9 +3694,28 @@ def test_b34_a_refused_memory_does_not_stop_the_vector_queue() -> None:
     poison = [f"a poison text {k}" for k in range(5)]
     _, left = run([*poison, *good], 24)
     check("b34_five_refused_rows_in_a_row", left == poison, (left, asked))
-    hollow = [f"a hollow text {k}" for k in range(15)]
-    _, left = run([*hollow, *good], 60)
-    check("b34_rows_with_no_vector_make_room", left == hollow, (left, asked))
+    # An answer with no vector for a text: some of the rows, all rows of a request, and next to a refused row.
+    hollow = [f"a hollow text {k}" for k in range(16)]
+    for name, bad, steps in (("15", hollow[:15], 60), ("16", hollow, 120), ("next_to_a_refused_one", [hollow[0], poison[0]], 40),
+                             ("before_a_refused_one", [hollow[0], good[0], poison[0]], 40)):
+        _, left = run([*bad, *good[1:]], steps)
+        want = [text for text in bad if text not in good]
+        check(f"b34_rows_with_no_vector_{name}", left == want, (left, asked))
+    # The backfill of one chat after an extraction does not change the requests of the steady one.
+    store = Store(":memory:")
+    try:
+        for n, text in enumerate([poison[0], *good]):
+            store.memories.add(-73900 - n, text)
+        worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0, embedding_base_url="http://embed.invalid/v1",
+                              embedding_model="m", embedding_dims=2, embedding_session=Session())
+        for n in range(20):
+            store.memories.add(-75000 - n, f"Member{n} writes the word {n * 7 + 3}")
+            asyncio.run(worker._backfill_embeddings(-75000 - n))
+            asyncio.run(worker.backfill_step())
+        left = [r["content"] for r in store.memories.unembedded(None, model="m", limit=100)]
+        check("b34_the_backfill_of_a_chat_next_to_it", left == [poison[0]], (left, asked))
+    finally:
+        store.close()
     mode["refuse"] = lambda text: True
     worker, left = run(good, 40)
     check("b34_an_endpoint_that_refuses_all_leaves_out_no_row", len(left) == 40 and not worker._vector_tries, worker._vector_tries)
