@@ -52,8 +52,8 @@ _EMBED_BACKFILL_BATCH = 10
 # in 2.7 s, 16 items with index 0-15, 256 values each. Half of the upper limit of
 # 32 rows keeps a margin to BACKFILL_EMBED_TIMEOUT.
 EMBED_BATCH_SIZE = 16
-# A memory with no vector after this many answers of a working endpoint is left out until the next start: the
-# backfill asks the oldest rows first, so 16 such rows would stop it for all others.
+# A memory that a working endpoint gives no vector for, alone in a request, this many times is left out until the next
+# start: the backfill asks the oldest rows first, so 16 such rows would stop it for all others.
 VECTOR_TRIES = 3
 # Seconds one steady-backfill embedding may take (a reply query keeps EMBEDDING_TIMEOUT_SECONDS).
 BACKFILL_EMBED_TIMEOUT = 20.0
@@ -640,21 +640,15 @@ class MemoryWorker:
         An answer with no vector at all (`EmbeddingBatch.answered`) does not tell which text is the reason: the next request
         has half of the rows, down to one row. Then a request with one plain word tells if that row is the reason, or if the
         endpoint has no vector for any text (a wrong model name): in that case all rows stay in the queue."""
-        without = [int(row["id"]) for row, vec in zip(rows, batch.vectors, strict=True) if vec is None]
-        if len(without) < len(rows):
+        if any(vec is not None for vec in batch.vectors):
             self._embed_rows[chat_id] = min(EMBED_BATCH_SIZE, self._embed_rows.get(chat_id, EMBED_BATCH_SIZE) * 2)
-            # With `embedding_func`, the rows after the first failure were not asked.
-            for row_id in without if self._embedding_func is None else ():
-                self._count_try(row_id)
         elif batch.answered and len(rows) > 1:
             self._embed_rows[chat_id] = len(rows) // 2
         elif batch.answered and rows and (await self._embed_many(["hello"], timeout=self._backfill_timeout())).vectors[0] is not None:
-            self._count_try(without[0])
-
-    def _count_try(self, row_id: int) -> None:
-        self._vector_tries[row_id] = self._vector_tries.get(row_id, 0) + 1
-        if self._vector_tries[row_id] == VECTOR_TRIES:
-            log.warning("Memory left out of the vector index until the next start id=%d; keyword search finds it", row_id)
+            row_id = int(rows[0]["id"])
+            self._vector_tries[row_id] = self._vector_tries.get(row_id, 0) + 1
+            if self._vector_tries[row_id] == VECTOR_TRIES:
+                log.warning("Memory left out of the vector index until the next start id=%d; keyword search finds it", row_id)
 
     async def _embed_many(self, texts: list[str], *, timeout: float) -> EmbeddingBatch:
         """Vectors for `texts` in order (None for a failed text), as `embedding.get_embeddings` gives them.

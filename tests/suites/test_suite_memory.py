@@ -3697,7 +3697,7 @@ def test_b34_a_refused_memory_does_not_stop_the_vector_queue() -> None:
     check("b34_five_refused_rows_in_a_row", left == poison, (left, asked))
     # An answer with no vector for a text: some of the rows, all rows of a request, and next to a refused row.
     hollow = [f"a hollow text {k}" for k in range(16)]
-    for name, bad, steps in (("15", hollow[:15], 60), ("16", hollow, 120), ("next_to_a_refused_one", [hollow[0], poison[0]], 40),
+    for name, bad, steps in (("15", hollow[:15], 120), ("16", hollow, 120), ("next_to_a_refused_one", [hollow[0], poison[0]], 40),
                              ("before_a_refused_one", [hollow[0], good[0], poison[0]], 40)):
         _, left = run([*bad, *good[1:]], steps)
         want = [text for text in bad if text not in good]
