@@ -52,7 +52,7 @@ KEEP_HOURS = 36
 SEEN_DAYS = 7
 # A page from longer ago is no news: the news engines gave pages of 2017 and 2023 too.
 PAGE_MAX_DAYS = 60
-_DATE_RE = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?$")
+_DATE_RE = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?(?!\d)")
 OBSERVED_MIN_CHARS = 10
 OBSERVED_CHARS = 400
 FELT_CHARS = 120
@@ -171,7 +171,7 @@ def hobby_prompt(what: str, locale: str, *, name: str = "", own: OwnState | None
     """The system prompt of one page: the "who she is" head of her own time (`own_view.own_head`: who she
     is, her clock, her mood), then the task, then the output-language line."""
     head = own_head(name, own or OwnState())
-    return build_task("hobby_page.txt", head=head, locale=locale, values="both values", what=what)
+    return build_task("hobby_page.txt", head=head, locale=locale, values='the values of "observed" and "felt"', what=what)
 
 
 def sentences(text: str) -> int:
@@ -348,8 +348,10 @@ class HobbyWorker:
                 thinking=False,
                 kind="hobby",
             )
-            record = clean_record(parse_object(raw), text, now=now)
+            data = parse_object(raw)
+            record = clean_record(data, text, now=now)
             if record is None:
+                log.info("Hobby page not kept kind=%s old=%s", activity.kind, isinstance(data, dict) and _is_old(data.get("date"), now))
                 continue
             observed, felt = record
             await store.run(

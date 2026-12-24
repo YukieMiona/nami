@@ -2064,7 +2064,7 @@ def _s19_her_day_and_the_record(j) -> None:
     check("s19_clean_record_cut", hobby.clean_record({"observed": "o" * 900, "felt": "f" * 900}, now=clock[0]) == ("o" * 400, "f" * 120)
           and hobby.clean_record(["x"], now=clock[0]) is None and hobby.clean_record(None, now=clock[0]) is None)
     # An old page is not kept (the day of the clock is 2026-11-21). A page with no date, or with a value that is not one, is.
-    kept = [date for date in ("2026-11-20", "2026-10", "2026-09-30", "2026-09-10", "2026-08", "2023-10-14", "", None, 7, "2026-13-40", "10月")
+    kept = [date for date in ("2026-11-20", "2026-10", "2026-09-30", "2026-09-10", "2026-08", "2023-10-14", "2023-10-14T12:00:00Z", "", None, 7, "2026-13-40", "10月")
             if hobby.clean_record({"observed": "Team Alpha won the last map.", "date": date}, now=clock[0])]
     check("s19_an_old_page_is_not_kept", kept == ["2026-11-20", "2026-10", "2026-09-30", "", None, 7, "2026-13-40", "10月"], kept)
     # A number that the page does not have is not kept as something she saw.
