@@ -216,6 +216,11 @@ class PendingTurn:
 
 # These change what she keeps about a member, so a restart must not lose them.
 _CATCHUP_COMMANDS = frozenset({"forgetme", "rememberme", "forget_id"})
+# A line older than this is backlog also while the process runs: after a network outage Telegram delivers all that
+# it held. An answer after 10 minutes still fits the chat, and most outages are some lost polls of 75 seconds each.
+BACKLOG_AGE_SECONDS = 600.0
+# In this time after the start, late lines are the usual backlog of the restart, and no WARN line tells them.
+START_BACKLOG_SECONDS = 60.0
 
 
 # She chose silence: same wait as when a member tells her to be quiet.
@@ -387,8 +392,10 @@ class AppContext:
     llm: LLMClient
     memory: MemoryWorker
     bot_id: int = 0
-    # Set again just before polling. Messages dated before this are backlog.
+    # Set again just before polling. Messages dated before this are backlog (`is_catchup_message`).
     started_at: float = field(default_factory=time.time)
+    # When a WARN line last told that messages come late (`_handle`).
+    late_warned_at: float = 0.0
     bot_name: str = "机器人"
     bot_username: str = ""
     can_read_all_group_messages: bool = True
@@ -2042,10 +2049,15 @@ async def _handle_direct_turn(
     await _flush_and_assess(ctx, bot, chat_id)
 
 
-def is_catchup_message(message: Any, started_at: float) -> bool:
-    """True if Telegram received this message before this process started."""
+def is_before(message: Any, moment: float) -> bool:
+    """Telegram got `message` before `moment`."""
     date = getattr(message, "date", None)
-    return date is not None and date.timestamp() < started_at
+    return date is not None and date.timestamp() < moment
+
+
+def is_catchup_message(message: Any, started_at: float) -> bool:
+    """True for backlog: Telegram got the message before this process started, or `BACKLOG_AGE_SECONDS` ago."""
+    return is_before(message, max(started_at, time.time() - BACKLOG_AGE_SECONDS))
 
 
 class CommandCatchupMiddleware(BaseMiddleware):
@@ -2232,7 +2244,9 @@ async def _read_line(
             stored = text or (i18n_t("quote_video_dur", dur=dur) if dur > 0 else i18n_t("quote_video"))
         kind = "video"
     elif voice_obj:
-        if not is_catchup:
+        # A voice message that only an outage held gets no answer (`is_catchup`), but it is new: its words go into the
+        # history and her memory. One from before the start can be a second delivery.
+        if not is_before(message, ctx.started_at):
             voice_transcription = await _transcribe_voice_attachment(
                 ctx, bot, message, voice_obj, chat_id, is_group
             )
@@ -2533,9 +2547,15 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
             continue
         store.profiles.touch(chat_id, member_id, member_name, getattr(member, "username", "") or "")
 
-    # The backlog is context. She answers nothing from before this process started.
+    # The backlog is context. She answers nothing from it.
     if is_catchup:
-        log_event(log, "Recorded catch-up message id=%s without reply", getattr(message, "message_id", 0))
+        now = time.time()
+        sent_at = message.date.timestamp()
+        log_event(log, "Recorded catch-up message id=%s age=%ds without reply", getattr(message, "message_id", 0), now - sent_at)
+        if now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
+            # With a clock that is ahead, each message is late and she answers nobody: the owner must see the reason.
+            ctx.late_warned_at = now
+            log.warning("Messages come late and get no reply age_seconds=%d reason=network_outage_or_host_clock_ahead", now - sent_at)
         # Pruning can drop a large backlog, so memory must still read it.
         if not is_anon and user_id:
             spawn_memory(ctx, chat_id, user_id, display, chat.title or "")
