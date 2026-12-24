@@ -1437,6 +1437,24 @@ def test_s18_only_bilibili_is_asked_for_a_video() -> None:
             check(f"s18_{name}_keeps_the_part", "p=2" in asked[0], asked, raise_on_fail=False)
 
 
+def test_s18_a_video_page_that_leads_to_a_series() -> None:
+    """The title of a link is there also when the video page has only the address of the page of a series."""
+    from unittest.mock import patch
+
+    import yt_dlp
+
+    from app.link_digest import _bilibili_metadata
+
+    pages = {
+        "https://www.bilibili.com/video/BV1xx411c7mD": {"_type": "url", "url": "https://www.bilibili.com/bangumi/play/ep21495"},
+        "https://www.bilibili.com/bangumi/play/ep21495": {"title": "a series"},
+    }
+    with patch.object(yt_dlp.YoutubeDL, "extract_info", lambda _self, url, **_options: pages[url]):
+        for url in pages:
+            got = _bilibili_metadata(url)
+            check(f"s18_the_title_of_{url[-10:]}", got.get("title") == "a series", got, raise_on_fail=False)
+
+
 def test_s18_a_server_that_wants_an_end() -> None:
     """One of the video servers of Bilibili answers 403 to a request that names no last byte. In its place: a program that
     gets the call of ffmpeg, refuses it with the words of ffmpeg, and else writes a file."""
@@ -2694,6 +2712,7 @@ def main() -> int:
     test_s17_video_message_description_and_cache()
     test_s17b_video_sound_caption_and_point()
     test_s18_only_bilibili_is_asked_for_a_video()
+    test_s18_a_video_page_that_leads_to_a_series()
     test_s18_a_server_that_wants_an_end()
     test_s18_watch_frames_and_sound()
     test_s18b_vision_and_sound_overlap()

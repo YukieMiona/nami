@@ -505,7 +505,10 @@ def _bilibili_metadata(url: str) -> dict:
     from .watch import YTDLP, video_page
 
     with yt_dlp.YoutubeDL(YTDLP) as ydl:
-        return ydl.extract_info(video_page(url), download=False, process=False) or {}
+        info = ydl.extract_info(video_page(url), download=False, process=False) or {}
+        if info.get("_type") == "url":  # a video page can lead to the page of a series, which has the title
+            info = ydl.extract_info(info["url"], download=False, process=False) or {}
+        return info
 
 
 def _clean_title(title: object) -> str:
