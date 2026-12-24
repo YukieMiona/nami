@@ -469,6 +469,7 @@
     "say_usage_ja": "日语文本可以选声音：<code>/say calm こんばんは</code>（cute 可爱，calm 平静）。",
     "say_too_long": "单次朗读长度不能超过 {limit} 字。",
     "say_cooldown": "语音合成调用太频繁啦，请等待 {seconds} 秒后再试。",
+    "say_day_limit": "这个聊天 24 小时内的 {limit} 条语音已经用完啦，晚点再来吧。",
     "say_failed": "语音合成失败，请稍后重试。",
     "say_ja_unavailable": "她的日语声音现在用不了，请稍后再试。",
     "say_send_failed": "语音发送失败。",
