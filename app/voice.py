@@ -27,7 +27,8 @@ from typing import Any
 
 from .config import JA_STYLES
 from .events import log_event
-from .i18n import her_name
+from .i18n import her_name, template_variants
+from .jev import VOICE_MIN, voice_score
 from .llm_types import LLMError
 from .prompt_files import with_output_language
 from .refusal import Refusal
@@ -96,9 +97,14 @@ SPOKEN_CHARS = 120
 # from the last one. After that time with no voice message the count starts again. A member who asks to hear her does not wait.
 VOICE_RUN = 2
 VOICE_GAP_SECONDS = 600
+# After this time with no voice message in the chat, and when a member speaks of her voice, Jev reads if the moment suits a
+# voice message (`VoiceBox.read_moment`). Then she gets VOICE_REMINDER, and she decides.
+VOICE_QUIET_SECONDS = 1800
 # After a request with no sound the tool is not offered for this time: the engine can be on a computer that is off.
+# Each next request with no sound doubles it, up to ENGINE_PAUSE_MAX_SECONDS: a try costs the member some seconds.
 # An engine that wakes up says how long that takes, and then that time counts when it is shorter.
 ENGINE_PAUSE_SECONDS = 600
+ENGINE_PAUSE_MAX_SECONDS = 7200
 # Less than `tools.TOOLS_DEADLINE`, so that she gets the reason and not a cut call.
 SPEAK_SECONDS = 15.0
 NOT_SPOKEN = "No voice message"
@@ -108,11 +114,16 @@ VOICE_CALL_TOKENS = 300
 # In her prompt while the tool is offered (`tools.Tool.note`). The description of the tool alone did not make her use it:
 # her prompt tells her how to write, and nothing else in it says that she has a voice.
 VOICE_NOTE = (
-    "You have a voice of your own, and the members like to hear it. When your answer is only a few warm or playful words "
-    "to a person (a greeting, a good night, a welcome home, comfort, a thank-you, congratulations, teasing), do not write "
-    "it: call `send_voice` and say it in Japanese. When your answer has information, an opinion, help, a plan or a link, "
-    "write it as always."
+    "You have a voice of your own, and the members like to hear it. Before you answer, choose: say it or write it. Say it "
+    "(call `send_voice`, in Japanese) when your answer is talk between friends: a greeting, a good night, comfort, a "
+    "thank-you, congratulations, teasing, a reaction, a mood or a short opinion, also when you join a talk in the group. "
+    "When someone asks to hear you or to talk by voice, one short thought about their topic is enough. It is your choice, and "
+    "you do not need a reason to write. Write your answer when it has facts, steps, a list, code, a plan or a link, or when "
+    "it needs more than 3 sentences."
 )
+# At the end of the turn that she answers, in the first round of the tools only. The note alone is not sufficient: with it a
+# model said 3 of 7 answers of small talk, and with this line 6 of 7 (2026-12-24, synthetic turns).
+VOICE_REMINDER = "(This moment suits your voice. If you answer with talk, you can say it with `send_voice`. It is your choice.)"
 
 SEND_VOICE = {
     "type": "function",
@@ -120,9 +131,9 @@ SEND_VOICE = {
         "name": "send_voice",
         "description": (
             "Answer with a voice message in your own voice. You speak Japanese in it, and the chat reads `caption` under "
-            "it. It is for a moment when hearing you says more than reading you: a greeting, a good night, comfort, a "
-            "thank-you, teasing, joy, or when someone wants to hear you. Most answers stay text: facts, help, links and "
-            "long answers always do. The voice message is your whole answer, so do not write the words again as text."
+            "it. It is for talk between friends: a greeting, a good night, comfort, a thank-you, teasing, joy, a reaction, "
+            "a short opinion, and always when someone wants to hear you. Facts, help, links and long answers stay text. "
+            "The voice message is your whole answer, so do not write the words again as text."
         ),
         "parameters": {
             "type": "object",
@@ -204,15 +215,29 @@ def _words(text: str) -> str:
 
 
 # For each chat: when she last sent a voice message that she chose (monotonic seconds), and how many followed each other.
+# A voice message that Telegram refused counts as VOICE_RUN of them: the next one would be refused too.
 _SENT: dict[int, tuple[float, int]] = {}
-# Until when the engine rests (monotonic seconds).
-_ENGINE_REST = {"until": 0.0}
+# Until when the engine rests (monotonic seconds), and how many requests in a row had no sound.
+_ENGINE_REST = {"until": 0.0, "failed": 0}
 
 
 def _voices_in_a_row(chat_id: int) -> int:
     """How many voice messages that she chose followed each other in this chat, up to now (VOICE_RUN)."""
     last, count = _SENT.get(chat_id, (0.0, 0))
     return count if time.monotonic() - last < VOICE_GAP_SECONDS else 0
+
+
+def _without_voice_label(text: str) -> str:
+    """`text` without the label that the code writes before the words of a member's own voice message (`[Voice: hello]`):
+    the label is not a word about her voice."""
+    for template in template_variants("tag_voice_transcript"):
+        text = text.replace(template.partition("{text}")[0], " ")
+    return text
+
+
+def _quiet(chat_id: int) -> bool:
+    """No voice message that she chose went to this chat in the last VOICE_QUIET_SECONDS, or since the start."""
+    return chat_id not in _SENT or time.monotonic() - _SENT[chat_id][0] >= VOICE_QUIET_SECONDS
 
 
 @dataclass
@@ -230,8 +255,14 @@ class VoiceNote:
 class VoiceBox:
     """One answer in which she can choose a voice message. `send_voice` fills it at most one time."""
 
-    def __init__(self, settings: Any, chat_id: int, *, llm: Any = None, locale: str = "", bot_name: str = "") -> None:
+    def __init__(
+        self, settings: Any, chat_id: int, *, llm: Any = None, locale: str = "", bot_name: str = "", asked: bool = False,
+    ) -> None:
         self.settings = settings
+        # A message that she answers is about her voice.
+        self.asked = asked
+        # The moment suits a voice message (`read_moment`).
+        self.moment = False
         self.chat_id = chat_id
         self.bot_name = bot_name
         # The model that translates what she says for the caption, and the language of the chat.
@@ -244,6 +275,36 @@ class VoiceBox:
         # Her words in this call, in both languages: her own caption, what she says aloud, and its translation.
         self._said = ""
         self._busy = False
+
+    async def read_moment(self, lines: Sequence[dict[str, Any]], store: Any) -> None:
+        """Set `moment`: Jev reads `lines` (the messages that she answers) when the chat did not hear her for some time or a
+        member speaks of her voice. With no Jev the time alone decides: with a question about facts she writes all the same.
+
+        `lines` are rows for `Forgetme.drop_lines` (`batching.own_lines`). When one of them is a line of, about or to a
+        /forgetme member, no line goes to Jev."""
+        if not (self.asked or _quiet(self.chat_id)):
+            return
+        kept = store.forgetme.drop_lines(list(lines), read="voice_moment", chat_id=self.chat_id)
+        texts = [line["text"] for line in kept] if len(kept) == len(lines) else []
+        score = await voice_score(texts, self.settings, self.chat_id, store=store) if texts else None
+        self.moment = score is None or score >= VOICE_MIN
+        trace("tools", "voice moment", chat=self.chat_id, asked=self.asked, score=score, suits=self.moment)
+
+    def reminded(self, messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`messages` for a round of the tools: with VOICE_REMINDER at the end when the moment suits and the last message is
+        the turn that she answers. A later round ends with the results of her calls, so it does not have the line. The caller
+        keeps `messages` for the call that writes the text: there the line would be wrong."""
+        out = list(messages)
+        if not self.moment or not out or out[-1].get("role") != "user":
+            return out
+        content = out[-1].get("content")
+        if isinstance(content, str):
+            content = f"{content}\n{VOICE_REMINDER}"
+        elif isinstance(content, list):
+            content = [*content, {"type": "text", "text": VOICE_REMINDER}]
+        else:
+            return out
+        return [*out[:-1], {**out[-1], "content": content}]
 
     async def speak(self, args: dict[str, Any]) -> str | Refusal:
         """Make the sound of `args` (the parameters of SEND_VOICE), which the model wrote. Never raises."""
@@ -294,7 +355,11 @@ class VoiceBox:
             self._busy = False
         took = time.monotonic() - started
         if not audio:
-            rest = min([ENGINE_PAUSE_SECONDS, *waits])
+            if waits:
+                rest = min([ENGINE_PAUSE_SECONDS, *waits])
+            else:
+                rest = min(ENGINE_PAUSE_MAX_SECONDS, ENGINE_PAUSE_SECONDS * 2 ** _ENGINE_REST["failed"])
+                _ENGINE_REST["failed"] += 1
             _ENGINE_REST["until"] = time.monotonic() + rest
             log.warning("Voice message not made chat=%s style=%s ms=%d rest_seconds=%d; she answers in text", self.chat_id,
                         style, took * 1000, rest)
@@ -302,6 +367,7 @@ class VoiceBox:
                 return Refusal(f"{NOT_SPOKEN}: your voice is still asleep and wakes up now. You can speak again in about "
                                f"{rest} seconds. Answer in text now.")
             return Refusal(f"{NOT_SPOKEN}: your voice does not work right now. Answer in text.")
+        _ENGINE_REST.update(until=0.0, failed=0)
         self.note = VoiceNote(audio, style)
         log_event(log, "Voice message made chat=%s style=%s chars=%d bytes=%d ms=%d", self.chat_id, style, len(text),
                   len(audio), took * 1000)
@@ -401,13 +467,16 @@ def voice_box(
     `llm` translates what she says into `locale`, the language of the chat, for the caption. For a member who writes to
     her in Japanese, the caption is what she says. `bot_name` is her Telegram name (`i18n.her_name`).
     """
-    texts = [text for text in texts if isinstance(text, str)]
+    texts = [_without_voice_label(text) for text in texts if isinstance(text, str)]
     if not getattr(settings, "voice_reply_enabled", False) or not getattr(settings, "tts_ja_base_url", ""):
         return None
     waits = time.monotonic() < _ENGINE_REST["until"] or _voices_in_a_row(chat_id) >= VOICE_RUN
-    if waits and not any(_VOICE_WORDS_RE.search(text) for text in texts):
+    asked = any(_VOICE_WORDS_RE.search(text) for text in texts)
+    if waits and not asked:
         return None
-    return VoiceBox(settings, chat_id, llm=llm, locale="ja" if any(map(is_japanese, texts)) else locale, bot_name=bot_name)
+    return VoiceBox(
+        settings, chat_id, llm=llm, locale="ja" if any(map(is_japanese, texts)) else locale, bot_name=bot_name, asked=asked,
+    )
 
 
 async def own_message(box: VoiceBox, content: str, calls: Sequence[Any]) -> str:
@@ -423,8 +492,8 @@ async def own_message(box: VoiceBox, content: str, calls: Sequence[Any]) -> str:
 
 async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str, **kwargs: Any) -> Any:
     """Send `caption` as the text of the voice message `voice`, or alone when Telegram does not take the voice message
-    (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts it
-    when Telegram took it. `kwargs`: the reply target, the thread and the notification flag, as for
+    (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts both
+    (`_SENT`). `kwargs`: the reply target, the thread and the notification flag, as for
     `send_message`. An error of the plain message goes to the caller."""
     from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
     from aiogram.types import BufferedInputFile
@@ -437,6 +506,7 @@ async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str
                 # It can be about the quote: the caller tries again with no quote.
                 raise
             voice.refused = True
+            _SENT[chat_id] = (time.monotonic(), VOICE_RUN)
             log.warning("Voice message refused chat=%s error=%s; the words go out as text", chat_id, type(exc).__name__)
         else:
             voice.sent = True

@@ -1823,6 +1823,7 @@ async def compose_reply(
     read: ReplyContext | None = None,
     took: dict[str, float] | None = None,
     topic_texts: Sequence[str] = (),
+    own_lines: Sequence[dict[str, Any]] = (),
     shown: set[int],
 ) -> Composed:
     """One reply from the model: the stages `context`, `prompt`, `model`, `guards` (the answer),
@@ -1837,6 +1838,7 @@ async def compose_reply(
 
     `topic_texts` is the text of each member message of the batch, as the members wrote it: the topic of
     the tools reads it. Empty: `incoming`.
+    `own_lines` is `batching.own_lines` of the batch: what a service outside the reply (Jev) can read of it.
     `shown` gets the ID of each note of hers in the prompt. The caller counts their passes after the reply.
     `said()` gives the text of each member message of the batch, for the echo guard. The guard
     calls it after the model call, and only when no bubble is on screen; None is no message.
@@ -1853,8 +1855,10 @@ async def compose_reply(
     if took is not None:
         took["context"] = read.took_ms.get("read", 0) / 1000.0
     voice = voice_box(
-        ctx.settings, chat_id, topic_texts or (incoming,), llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id), bot_name=bot_name,
+        ctx.settings, chat_id, topic_texts, llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id), bot_name=bot_name,
     )
+    if voice is not None:
+        await voice.read_moment(own_lines, ctx.store)
     prompt = _build_prompt(
         ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, photo_note=photo_note,
         incoming=incoming, user_line=user_line, self_title=self_title, say=say, voice=voice,

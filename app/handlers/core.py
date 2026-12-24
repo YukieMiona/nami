@@ -1392,6 +1392,7 @@ async def _ask_model(run: ReplyRun) -> Answer | None:
             took=run.took,
             # The topic of the tools reads only the members' own words, not the user line.
             topic_texts=tuple(turn.text for turn in turns if turn.text),
+            own_lines=batching.own_lines(turns) if note_owner else (),
             shown=run.notes_shown,
         )
         with reply_pictures(run.pictures), talking_about(run.sticker):
