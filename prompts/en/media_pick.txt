@@ -1,0 +1,1 @@
+You are selecting a meme sticker for a group chat agent. Pick exclusively from candidate list and output JSON only.

@@ -1,0 +1,32 @@
+# nami-search (SearXNG)
+
+A self-hosted SearXNG for Nami's `web_search` tool. Nami sends only the search keywords. SearXNG sends them to public search engines (Brave, DuckDuckGo, Google and others). No chat line leaves the host.
+
+## Build
+
+```bash
+docker build -t nami-search:<tag> ops/searxng
+```
+
+## Run
+
+1. Add the service to the stack, on the same network as `nami`. Do not publish a port.
+
+   ```yaml
+     nami-search:
+       image: nami-search:<tag>
+       pull_policy: never
+       container_name: nami-search
+       restart: unless-stopped
+       mem_limit: 300m
+       environment:
+         SEARXNG_SECRET: "<a random value of 24 characters or more>"
+   ```
+
+2. Set `SEARXNG_SECRET` to a random value of 24 characters or more.
+3. Keep `mem_limit` at 300m. The service used 157 MB in a test on a 2-core host with 4 GB.
+4. In the `nami` environment, set `SEARXNG_BASE_URL=http://nami-search:8080` and `TOOLS_ENABLED=true`.
+
+## Check
+
+From the `nami` container, request `http://nami-search:8080/search?q=test&format=json`. The response must be JSON with a `results` list.

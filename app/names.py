@@ -1,0 +1,141 @@
+"""The names of members who used /forgetme in a text.
+
+The one matcher of these names. The Store hides each memory, summary and line of a prompt that has
+one of them (AGENTS.md rule 1), and a bug report of her `report_bug` tool with one of them is not
+posted. This module has no import from the app, so the Store does not import the persona text.
+`name_spans` is the same matcher for a text that can leave without the name (`jev.scrub`).
+
+`mentions_muted` and `mask_muted` are the plain checks of a prompt line (a substring, with case): the
+memory, her state, her own time and the reply read them here, below each of these layers.
+"""
+
+from __future__ import annotations
+
+import functools
+import re
+from collections.abc import Iterable
+
+# Common English words that do not stand for a member: a Latin name (or a part of a
+# Latin name with spaces) that is one of these is not matched.
+_COMMON_NAME_WORDS = frozenset({
+    "a", "am", "an", "and", "are", "as", "at", "be", "but", "by", "can", "did", "do", "for", "go",
+    "has", "he", "her", "hi", "him", "his", "how", "i", "if", "in", "is", "it", "its", "me", "mr",
+    "mrs", "ms", "my", "no", "not", "now", "of", "off", "ok", "on", "one", "or", "our", "out",
+    "she", "so", "the", "to", "too", "two", "up", "us", "was", "we", "who", "yes", "you",
+})
+# An ASCII letter, digit or "_" next to a name that starts or ends with one: the name is
+# then part of a longer word ("Mio" in "Mioko" or "premio"), and it does not match.
+_WORD_CHARS = "0-9a-z_"
+
+
+# A name that starts with this mark matches only as a whole name, not by its parts (whole_name).
+_WHOLE_MARK = "\x00"
+
+
+def whole_name(name: str) -> str:
+    """`name` marked so that names_in_text matches it only as the whole name, not by its parts.
+
+    For a Latin name whose parts are each also a name of a different member.
+    """
+    return _WHOLE_MARK + str(name or "")
+
+
+def name_forms(name: str) -> list[str]:
+    """The forms of one name that names_in_text matches: the whole name, and the parts of a Latin name.
+
+    Without case, with single spaces and without a leading "@". A name from whole_name gives the whole name only.
+    """
+    raw = str(name or "")
+    whole = raw.startswith(_WHOLE_MARK)
+    clean = " ".join(raw.lstrip(_WHOLE_MARK).split()).lstrip("@").casefold()
+    forms = [clean] if clean else []
+    if not whole and clean.isascii() and " " in clean:
+        forms += clean.split(" ")
+    return forms
+
+
+def _form_pattern(form: str) -> str:
+    """The regex of one form of a name: a word at each end that is an ASCII letter, digit or "_"."""
+    head = f"(?<![{_WORD_CHARS}])" if re.match(f"[{_WORD_CHARS}]", form[0]) else ""
+    tail = f"(?![{_WORD_CHARS}])" if re.match(f"[{_WORD_CHARS}]", form[-1]) else ""
+    return f"{head}{re.escape(form)}{tail}"
+
+
+def _name_patterns(name: str) -> list[str]:
+    """The regex parts for one name of a member: the whole name, and the parts of a Latin name."""
+    # 1 character matches too much in any script; a common English word is not a name.
+    return [
+        _form_pattern(form) for form in name_forms(name)
+        if len(form) > 1 and not (form.isascii() and form in _COMMON_NAME_WORDS)
+    ]
+
+
+@functools.lru_cache(maxsize=32)
+def _names_regex(names: frozenset[str]) -> re.Pattern[str] | None:
+    parts = sorted({p for name in names for p in _name_patterns(name)}, key=len, reverse=True)
+    return re.compile("|".join(parts)) if parts else None
+
+
+def names_in_text(text: str, names: Iterable[str]) -> bool:
+    """True when `text` has one of `names` (the names of members who used /forgetme).
+
+    The one matcher for the names of /forgetme members in a text that a prompt can read.
+    The text and the names are compared without case and with single spaces.
+    - A name with 1 character, or a Latin name that is a common English word, is not matched.
+    - A name that starts or ends with an ASCII letter, digit or "_" matches only as a whole word
+      at that end: "Mio" matches "Mio said" and "Mio说", not "Mioko" or "premio".
+    - A Chinese or Japanese name matches anywhere in the text ("小雪" in "问小雪").
+    - A Latin name with spaces also matches by each part ("Mio Tanaka": "Mio", "Tanaka"),
+      except a name from whole_name.
+    """
+    if not text:
+        return False
+    pattern = _names_regex(frozenset(n for n in names if n))
+    return bool(pattern and pattern.search(" ".join(str(text).split()).casefold()))
+
+
+def name_spans(text: str, names: Iterable[str], *, cut: bool = False) -> list[tuple[int, int]]:
+    """The (start, end) in `text` of each name that `names_in_text` finds in it, for a mask. Two can overlap.
+
+    A whole name that is a common English word counts too: a mask takes out one word, and `names_in_text` takes out
+    the whole text. With `cut`, also the first characters of a name (2 or more) at the end of `text` or before "…",
+    where a cut of the text can have taken the rest.
+    """
+    forms = {
+        form for name in names if name for index, form in enumerate(name_forms(name))
+        if len(form) > 1 and not (index and form in _COMMON_NAME_WORDS)
+    }
+    if not forms:
+        return []
+    # The text as `names_in_text` reads it, with the place in `text` of each of its characters.
+    folded = [
+        (char, found.start(), found.end())
+        for found in re.finditer(r"\s+|\S", text)
+        for char in (" " if found[0].isspace() else found[0].casefold())
+    ]
+    read = "".join(char for char, _, _ in folded)
+    spans = [found.span() for form in forms if form in read for found in re.finditer(_form_pattern(form), read)]
+    for end in [found.start() for found in re.finditer(r"…|\Z", read)] if cut else ():
+        for form in forms:
+            # The longest start of the name that the text has there, as a word when the name starts as one.
+            size = next((n for n in range(min(len(form) - 1, end), 1, -1) if read.startswith(form[:n], end - n)), 0)
+            if size and not (re.match(f"[{_WORD_CHARS}]", form[0]) and re.match(f"[{_WORD_CHARS}]", read[end - size - 1:end - size])):
+                spans.append((end - size, end))
+    return [(folded[start][1], folded[end - 1][2]) for start, end in spans]
+
+
+def mentions_muted(text: str, names: Iterable[str]) -> bool:
+    """True when a stored line is about somebody the bot must not bring up."""
+    body = text or ""
+    if not body:
+        return False
+    return any(name and name in body for name in names)
+
+
+def mask_muted(text: str, names: Iterable[str]) -> str:
+    """将自由文本中的禁提名称替换为占位符，防止敏感词随场景行注入提示词。"""
+    body = text or ""
+    for name in names:
+        if name:
+            body = body.replace(name, "◯◯")
+    return body

@@ -1,0 +1,535 @@
+"""Her own time in her world of blocks (2026-11-13).
+
+The goal: a world of blocks where she acts freely, and more thoughts that she starts herself. The engine
+(`app/world/`) is plain code. This job gives her the moments in which she goes
+there, and makes what she did there a part of her life.
+
+- A background job, in her waking hours only (`planner.asleep_for_own_time`, as
+  the hobby job and the proactive worker). A visit can start when
+  WORLD_GAP_MINUTES (and a random part of up to GAP_SPREAD of it) passed since
+  the last one, and when fewer than WORLD_VISITS_PER_DAY started on her day (her
+  day starts at PLANNER_HOUR). The start times are kept in the world file
+  (`world.note_visit`), so a restart keeps the count and the gap.
+- A visit is one model conversation with one tool, `world`, and at most
+  WORLD_STEPS_PER_VISIT actions, in at most VISIT_SECONDS. The prompt gives
+  where she is and what changed, her goal, her wishes and her last notes. It does
+  not tell her what to do: she can do one small thing, wander, sit, change her
+  goal, or leave at once. The code gives her the moment and the limits, not the plan.
+- At the end one more call, with the record of this visit as the only source,
+  gives her note: what she did and how it felt (an `activities` row of kind
+  `world`, which her reply prompts, her first messages and her evening diary
+  read), and, only if she wants to, one line that she wants to tell the owner
+  later. That line becomes an open thought for the owner's private chat
+  (PROACTIVE_OWNER_DM and OWNER_IDS), at most TELLS_PER_DAY on her day; the
+  proactive gates (daily cap, quiet hours, unanswered) still decide if and when
+  she says it.
+- Chat never starts a visit and never steers it. A visit reads no chat text and
+  no member data: only the world file, her own earlier notes of kind `world`, and
+  her own view (`own_view.own_view`: her clock, her mood, and the kind and the
+  age of her last 2 other activities, never their web text).
+  The note gets the same own view.
+- Model output is untrusted (AGENTS.md rule 4): an unknown action, `args` that is
+  not an object, `null`, more calls than the limit and a call after the limit
+  each get a refusal text and change nothing. The note is checked as the hobby
+  job checks its record, and a note that names a thing that the record of the
+  visit does not have, or that says that she did an action (fed, petted,
+  planted, placed, dug, crafted, named) that the record does not have as done,
+  is not kept (she talks only about what happened). The words come
+  from the engine (`app/world/names.py`).
+- The world is saved one time at the end of the visit, also after an error (what
+  she did so far is kept).
+
+This module has the worker and the loop of a visit. The gates are in `app/world_gates.py`, the prompts and
+the tool in `app/world_prompt.py`, and the rules of her note and her words in `app/world_note.py`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import sqlite3
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import notes
+from . import world as engine
+from .events import log_event
+from .her_record import WORLD_KIND, clear_summary, visit_began, visit_ended
+from .i18n import normalize_locale
+from .llm import tool_messages
+from .llm_types import LLMError
+from .model_json import parse_object
+from .own_view import OwnState, own_view
+from .trace import text as trace_text
+from .trace import trace
+from .world.life import clock as world_clock
+from .world_chat import NOTE_READ_ERRORS, WORLD_NOTES_SHOWN, keep_summary, world_notes
+from .world_gates import GAP_SPREAD, can_tell, closed_gate
+from .world_note import Note, clean_note, done_kinds, settle_wishes, words_check
+from .world_prompt import (
+    CALLS_PER_REPLY,
+    TOOL_NAME,
+    act_kinds,
+    note_prompt,
+    same_run,
+    visit_prompt,
+    world_tool,
+)
+from .world_room import door as room_door
+
+log = logging.getLogger(__name__)
+
+# The same action with the same args refused this many times in a visit ends her actions (end=stuck).
+STUCK_REFUSALS = 3
+STUCK_LINE = "You tried this three times and it was not done; the visit goes on to your note."
+SKIPPED = f"{engine.NOT_DONE}: this was not run, because an earlier action in this reply was not done."
+OVER_CALLS = f"{engine.NOT_DONE}: this was not run, because one reply holds at most {CALLS_PER_REPLY} actions."
+# The whole visit, the note call included. The primary model can take 20 s or more for one
+# round, so 8 rounds and the note fit in about 4 minutes; the reply path never waits for it.
+VISIT_SECONDS = 240.0
+# Kept for the note call from the time of the visit.
+NOTE_SECONDS = 60.0
+# After a world file that cannot be read or saved, or a model error before any action: the next try.
+RETRY_SECONDS = 1800
+# Her notes stay "recent" for her prompts as long as a hobby activity does.
+KEEP_HOURS = 36
+NOTES_SHOWN = WORLD_NOTES_SHOWN
+# The open thought of a line to tell (notes.add).
+TELL_MOTIVATION = 3
+TELL_HOURS = 24
+ROUND_TOKENS = 500
+# The deadline that the model client gets is this much later than the time limit of the visit.
+CLIENT_SLACK = 5.0
+# The most visits in a day (the top of WORLD_VISITS_PER_DAY); the times in memory keep two days.
+MAX_VISITS_PER_DAY = 48
+NOTE_TOKENS = 400
+RECORD_CHARS = 9000
+RESULT_CHARS = 1500
+
+
+@dataclass
+class Step:
+    action: str
+    args: Any
+    result: str
+
+
+@dataclass
+class Visit:
+    """What one visit did, for the log line, the tests and tests/eval/world_visits.py."""
+
+    started: float
+    steps: list[Step] = field(default_factory=list)
+    changed: int = 0
+    refused: int = 0
+    # How many times each (action, args) was refused in this visit, for end=stuck.
+    tried: dict[str, int] = field(default_factory=dict)
+    # How the action part ended: stopped (she answered without a call), steps, time, error, stuck (the same
+    # action with the same args was refused STUCK_REFUSALS times).
+    end: str = "stopped"
+    error: str = ""
+    goal: str = ""
+    goal_changed: bool = False
+    note: Note = field(default_factory=Note)
+    # kept, none, or the reason it went nowhere (off, no_owner, day_cap, repeat, store, not_saved).
+    wish: str = "none"
+    # What she feels like doing next time: kept (a wish of the world), replaced (it took the place of a
+    # wish that says the same thing), none, or dropped:<reason>.
+    next: str = "none"
+    # How many of her wishes left the list as done (or not wanted) in her note.
+    done: int = 0
+    # How many visits in a row, this one the last, did alike things (same_run).
+    same: int = 0
+    saved: bool = False
+    seconds: float = 0.0
+
+
+class WorldWorker:
+    """Her visits to her world. `tick` returns a short outcome word (for the tests).
+
+    `ctx` is the app context: its `settings` (the panel replaces them) and `bot_name` are read at each
+    tick. `rng` gives the random part of the gap; `clock` gives the time (both replaceable by a test).
+    """
+
+    def __init__(
+        self,
+        store: Any,
+        llm: Any,
+        settings: Any = None,
+        *,
+        ctx: Any = None,
+        rng: random.Random | None = None,
+        clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.store = store
+        self.llm = llm
+        self._settings = settings
+        self.ctx = ctx
+        self.rng = rng or random.Random()
+        self.clock = clock
+        self.monotonic = monotonic
+        self._next_try = 0.0
+        # The start times of her visits from the world file, read one time (None: not read yet).
+        self._visits: list[float] | None = None
+        self._spread = self.rng.random() * GAP_SPREAD
+
+    @property
+    def settings(self) -> Any:
+        found = getattr(self.ctx, "settings", None) if self.ctx is not None else None
+        return found if found is not None else self._settings
+
+    def _name(self) -> str:
+        return str(getattr(self.ctx, "bot_name", "") or "") if self.ctx is not None else ""
+
+    async def _on_store(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        runner = getattr(self.store, "run", None)
+        return fn(*args, **kwargs) if runner is None else await runner(fn, *args, **kwargs)
+
+    async def tick(self) -> str:
+        settings = self.settings
+        if not getattr(settings, "world_enabled", False):
+            return "off"
+        now = self.clock()
+        if now < self._next_try:
+            return "wait"
+        if self._visits is None:
+            try:
+                found = await asyncio.to_thread(engine.load, settings)
+            except (engine.WorldUnreadable, OSError) as exc:
+                log.warning("World file unavailable error=%s; the next try is in %d s", type(exc).__name__, RETRY_SECONDS)
+                # No summary: her state has no `where` and no `wants` until a read is good.
+                clear_summary()
+                self._next_try = now + RETRY_SECONDS
+                return "unreadable"
+            self._visits = list(found.visits) if found is not None else []
+            # Her state reads where she is and what she wants from this summary.
+            keep_summary(found, settings)
+        closed = await closed_gate(self.store, settings, self._visits, now, spread=self._spread, run=self._on_store,
+                                   logger=log)
+        if closed:
+            return closed
+        # Counted before the visit, in memory: an exception, a failed save or a model error cannot
+        # give a new visit before the gap, and each visit that started counts for the cap of her day.
+        self._visits = [*self._visits, now][-2 * MAX_VISITS_PER_DAY:]
+        self._spread = self.rng.random() * GAP_SPREAD
+        self._next_try = now + RETRY_SECONDS
+        visit = await self.visit(now)
+        if not visit.saved:
+            return "not_saved"
+        if not (visit.end == "error" and not visit.steps):
+            self._next_try = 0.0
+        return "visited"
+
+    async def _notes(self, now: float) -> list[str]:
+        """Her last notes from her world (her own words, no chat text), oldest first."""
+        try:
+            rows = await self._on_store(world_notes, self.store, now=now)
+        except NOTE_READ_ERRORS as exc:
+            log.warning("World notes read unavailable error=%s; the visit has no notes", type(exc).__name__)
+            return []
+        notes = []
+        for row in rows:
+            did = " ".join(str(row.get("observed") or "").split())
+            felt = " ".join(str(row.get("felt") or "").split())
+            if did:
+                notes.append(did + (f" ({felt})" if felt else ""))
+            if len(notes) >= NOTES_SHOWN:
+                break
+        return list(reversed(notes))
+
+    def _owner(self) -> int:
+        return min(int(i) for i in self.settings.owner_ids)
+
+    async def visit(self, now: float) -> Visit:
+        """One visit at `now`: the actions, the note, the line to tell, one save. Gates are in `tick`.
+
+        While it runs, `her_record.visit_running()` gives `now`, so world_look and her state in a reply know that
+        she is there.
+        """
+        visit_began(now)
+        try:
+            return await self._visit(now)
+        finally:
+            visit_ended()
+
+    async def _visit(self, now: float) -> Visit:
+        settings = self.settings
+        started = self.monotonic()
+        tz = float(getattr(settings, "tz_offset", 8.0))
+        visit = Visit(started=now)
+        try:
+            world = await asyncio.to_thread(engine.open_world, settings, now=now)
+        except (engine.WorldUnreadable, OSError) as exc:
+            log.warning("World visit unavailable error=%s", type(exc).__name__)
+            # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
+            clear_summary()
+            return visit
+        since = engine.last_visit(world) or world.created
+        changed = (
+            await asyncio.to_thread(engine.what_changed, world, since, now, tz) if since < now - 60
+            else "This is your first visit: your world is new."
+        )
+        # The door of her room (None with ROOM_ENABLED=false): the room is the inside of her home.
+        door = room_door(settings)
+        look = await asyncio.to_thread(engine.look_here, world, now, tz, door)
+        engine.note_visit(world, now)
+        goal_before = world.goal
+        notes = await self._notes(now)
+        locale = normalize_locale()
+        muted = getattr(settings, "muted_names", ()) or ()
+        # Her own view: her clock, her mood and her last other activities. No chat text.
+        try:
+            own = await self._on_store(own_view, self.store, settings, now=now)
+        except RuntimeError as exc:  # a store that is closing; `own_view` catches the errors of its reads
+            log.warning("Own view unavailable error=%s; the visit has no own view", type(exc).__name__)
+            own = OwnState()
+        limit = int(getattr(settings, "world_steps_per_visit", 8))
+        record = [f"When you came:\n{changed}\n{look}"]
+        day = world_clock(now, tz).day - world_clock(world.created, tz).day + 1
+        try:
+            system = visit_prompt(
+                name=self._name(), changed=changed, look=look, goal=world.goal, wishes=list(world.wishes),
+                notes=notes, steps=limit, locale=locale, wished=engine.wish_times(world), now=now,
+                visit_no=world.visit_count, day=max(1, day), acts=list(world.acts),
+                room=await asyncio.to_thread(engine.room_fact, world, door),
+                project=engine.project_text(world), own=own,
+            )
+            await self._actions(world, visit, limit=limit, tz=tz, muted=muted, started=started, record=record,
+                                system=system, door=door)
+            visit.goal, visit.goal_changed = world.goal, world.goal != goal_before
+            if visit.end != "error" and (visit.steps or visit.end != "time"):
+                await self._note(world, visit, record="\n\n".join(record), muted=muted, started=started,
+                                 now=now, locale=locale, own=own)
+        finally:
+            engine.note_acts(world, act_kinds(visit.steps))
+            visit.same = same_run(world.acts)
+            # One save for the visit, also after an error: what she did so far is kept. Off the event
+            # loop: the file can be 4 MB, with an fsync.
+            try:
+                await asyncio.to_thread(engine.save, settings, world)
+                visit.saved = True
+            except OSError as exc:
+                log.warning("World not saved after a visit type=%s; the visit is not kept", type(exc).__name__)
+                # Her bag is not saved, so a thing from her bag that she took out of her room goes back into
+                # her room: it must not be lost in both files.
+                back = await asyncio.to_thread(door.put_back) if door is not None else 0
+                if back:
+                    log.warning("Room things put back after a world save failed count=%d", back)
+        if visit.saved:
+            # The summary follows the file: a visit that is not saved leaves the summary of the last save.
+            # After the save and outside its `try`: `keep_summary` raises no error of a summary (a WARN line
+            # and no summary), so her note is kept and the visit is logged.
+            keep_summary(world, settings)
+            await self._keep(visit, now)
+        visit.seconds = self.monotonic() - started
+        self._log(visit)
+        return visit
+
+    async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: float, muted: Any,
+                       started: float, record: list[str], system: str, door: Any = None) -> None:
+        convo: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "(You are in your world now.)"},
+        ]
+        tools = [world_tool()]
+        check = words_check(muted)
+        while len(visit.steps) < limit:
+            left = VISIT_SECONDS - NOTE_SECONDS - (self.monotonic() - started)
+            if left <= 0:
+                visit.end = "time"
+                return
+            try:
+                content, calls = await asyncio.wait_for(
+                    self.llm.chat_with_tools(
+                        convo, tools, max_tokens=ROUND_TOKENS, temperature=1.0, thinking=False, kind="world",
+                        # Later than the timeout here, so the time limit is a TimeoutError and not a model error.
+                        deadline=time.monotonic() + left + CLIENT_SLACK,
+                    ),
+                    timeout=left,
+                )
+            except TimeoutError:
+                visit.end = "time"
+                return
+            except LLMError as exc:
+                # An error of the client at the end of the time is the time limit, not a model error.
+                if VISIT_SECONDS - NOTE_SECONDS - (self.monotonic() - started) <= CLIENT_SLACK:
+                    visit.end = "time"
+                else:
+                    visit.end, visit.error = "error", type(exc).__name__
+                return
+            if not calls:
+                visit.end = "stopped"
+                return
+            calls = [
+                call if call.id else type(call)(id=f"call_{len(visit.steps)}_{n}", name=call.name, arguments=call.arguments)
+                for n, call in enumerate(calls)
+            ]
+            # One call after the other, in their order: a result comes before the next call runs. A call that is
+            # refused stops the rest of its reply, and each call that is not run still gets a result.
+            results: list[str] = []
+            skipped = 0
+            stop = False
+            for n, one in enumerate(calls):
+                if stop or n >= CALLS_PER_REPLY:
+                    results.append(SKIPPED if stop else OVER_CALLS)
+                    skipped += 1
+                    continue
+                done = len(visit.steps)
+                results.append(await self._one(world, visit, one, limit=limit, tz=tz, check=check, record=record,
+                                               door=door))
+                stop = len(visit.steps) > done and results[-1].startswith(engine.NOT_DONE)
+            if skipped:
+                log.info("World actions skipped count=%d calls=%d steps=%d", skipped, len(calls), len(visit.steps))
+            if visit.end == "stuck":
+                return
+            convo += tool_messages(calls, results, content if isinstance(content, str) else "")
+        visit.end = "steps"
+
+    async def _one(self, world: engine.World, visit: Visit, call: Any, *, limit: int, tz: float,
+             check: Callable[[str], str], record: list[str], door: Any = None) -> str:
+        """One tool call: a refusal, or one action of the engine. Never raises on model output."""
+        if len(visit.steps) >= limit:
+            # A call after the limit is not run: she learns why, and nothing changes.
+            return f"{engine.NOT_DONE}: this visit has no more actions."
+        arguments = call.arguments if isinstance(call.arguments, dict) else {}
+        action, args = arguments.get("action"), arguments.get("args")
+        if call.name != TOOL_NAME:
+            result = f"{engine.NOT_DONE}: the only tool here is `{TOOL_NAME}`."
+        elif args is not None and not isinstance(args, dict):
+            result = f'{engine.NOT_DONE}: `args` is an object, for example {{"dir": "north", "steps": 3}}, or {{}}.'
+        else:
+            before = world.revision
+            # Off the event loop: inside her home an action reads and writes room.json (a lock and an fsync).
+            result = await asyncio.to_thread(engine.act, world, action, args or {}, now=self.clock(), tz_offset=tz,
+                                             words_check=check, room=door)
+            if not result.startswith(engine.NOT_DONE) and action != "look" and world.revision != before:
+                visit.changed += 1
+        key = "_".join(re.sub(r"[_\-]", " ", action).split()).casefold() if isinstance(action, str) else ""
+        name = key if key in engine.ACTIONS else "unknown"
+        refused = result.startswith(engine.NOT_DONE)
+        visit.refused += refused
+        if refused:
+            tried = f"{name} {_args_key(args)}"
+            visit.tried[tried] = visit.tried.get(tried, 0) + 1
+            if visit.tried[tried] >= STUCK_REFUSALS:
+                visit.end = "stuck"
+                result = f"{result} {STUCK_LINE}"
+                log.info("World visit stuck action=%s count=%d", name, visit.tried[tried])
+        visit.steps.append(Step(name, args, result))
+        record.append(f"{len(visit.steps)}. {name} {_args_text(args)}:\n{result[:RESULT_CHARS]}")
+        trace("world", "action", step=len(visit.steps), action=name, refused=refused, args=trace_text(args),
+              result=trace_text(result))
+        return result
+
+    async def _note(self, world: engine.World, visit: Visit, *, record: str, muted: Any, started: float,
+                    now: float, locale: str, own: OwnState | None = None) -> None:
+        if not visit.steps:
+            record += "\n\nYou did no action."
+        left = VISIT_SECONDS - (self.monotonic() - started)
+        if left <= 0:
+            return
+        why_not = can_tell(self.settings, world.told, now)
+        shown = list(world.wishes)
+        system = note_prompt(name=self._name(), can_tell=not why_not, locale=locale, wishes=shown, own=own)
+        try:
+            raw = await asyncio.wait_for(
+                self.llm.chat(
+                    [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": record[-RECORD_CHARS:]},
+                    ],
+                    max_tokens=NOTE_TOKENS, temperature=0.7, json_mode=True, thinking=False, kind="world",
+                    deadline=time.monotonic() + left + CLIENT_SLACK,
+                ),
+                timeout=left,
+            )
+        except TimeoutError:
+            visit.note = Note(reason="time")
+            return
+        except LLMError as exc:
+            if VISIT_SECONDS - (self.monotonic() - started) <= CLIENT_SLACK:
+                visit.note = Note(reason="time")
+            else:
+                visit.note, visit.error = Note(reason="error"), type(exc).__name__
+            return
+        names = [p["name"] for p in world.places] + [str(a.get("name") or "") for a in world.animals.values()]
+        note = clean_note(parse_object(raw, null_non_finite=True), record, muted, names, len(shown),
+                          done=done_kinds(visit.steps))
+        visit.note = note
+        # Her want for next time stays in her world as a wish (the oldest goes when 5 are kept); the wishes
+        # that she did or let go leave the list.
+        visit.next, visit.done = settle_wishes(world, shown, note.done, note.replaces, note.next, now)
+        if note.next_reason:
+            visit.next = f"dropped:{note.next_reason}"
+        if visit.next == "replaced" or visit.done:
+            trace("world", "wishes changed", next=trace_text(note.next), replaces=note.replaces, done=list(note.done),
+                  before=trace_text(" | ".join(shown)), after=trace_text(" | ".join(world.wishes)))
+        trace("world", "note", did=trace_text(note.did), felt=trace_text(note.felt), tell=trace_text(note.tell),
+              next=trace_text(note.next), reason=note.reason, tell_reason=note.tell_reason,
+              next_reason=note.next_reason, goal=trace_text(world.goal))
+        if note.tell:
+            if why_not:
+                visit.wish = why_not
+            else:
+                # Marked before the one save: a failed save keeps no line, a failed thought never gives a second one.
+                engine.note_told(world, now)
+                visit.wish = "kept"
+        elif note.tell_reason:
+            visit.wish = f"dropped:{note.tell_reason}"
+
+    async def _keep(self, visit: Visit, now: float) -> None:
+        """Her note into `activities` and the line to tell into her open thoughts, after the save."""
+        note = visit.note
+        if note.did:
+            try:
+                await self._on_store(self.store.activities.add, WORLD_KIND, note.did, felt=note.felt,
+                                     hours=KEEP_HOURS, now=now)
+            except (sqlite3.Error, RuntimeError) as exc:
+                log.warning("World note not kept error=%s", type(exc).__name__)
+                visit.note = Note(reason="store")
+        if visit.wish == "kept":
+            try:
+                saved = await self._on_store(notes.add, self.store, self._owner(), note.tell,
+                                             motivation=TELL_MOTIVATION, hours=TELL_HOURS, now=now, source="world")
+            except (sqlite3.Error, RuntimeError) as exc:
+                log.warning("World line to tell not kept error=%s", type(exc).__name__)
+                saved = 0
+                visit.wish = "store"
+            if not saved and visit.wish == "kept":
+                visit.wish = "repeat"
+
+    def _log(self, visit: Visit) -> None:
+        note = visit.note
+        note_word = "kept" if note.did else (f"dropped:{note.reason}" if note.reason else "none")
+        if visit.end == "error" or visit.error:
+            log.warning("World visit ended by a model error error=%s steps=%d", visit.error, len(visit.steps))
+        elif visit.end == "time" or note.reason == "time":
+            log.warning("World visit cut by its time limit after=%ds steps=%d", int(visit.seconds), len(visit.steps))
+        log_event(
+            log,
+            "World visit steps=%d changed=%d refused=%d end=%s goal_changed=%s note=%s wish=%s next=%s done=%d"
+            " same=%d saved=%s took=%ds",
+            len(visit.steps), visit.changed, visit.refused, visit.end, visit.goal_changed, note_word, visit.wish,
+            visit.next, visit.done, visit.same, visit.saved, int(visit.seconds),
+        )
+
+
+def _args_text(args: Any) -> str:
+    try:
+        return json.dumps(args if args is not None else {}, ensure_ascii=False)[:300]
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _args_key(args: Any) -> str:
+    """The args as one comparable text: the same keys and values give the same text in any order."""
+    try:
+        return json.dumps(args if args is not None else {}, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return repr(args)

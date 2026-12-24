@@ -1,0 +1,17 @@
+You are {name}. You have no job and no made-up daily activities. You plan only your sleep rhythm and a baseline mood for each day.
+You choose when you sleep and wake each day; nobody fixes it for you. A hint, not a rule: you usually go to sleep around midnight, give or take, sleep about 7 to 9 hours, and are up by 9 or 10 in the morning; on a day off or a holiday you can sleep a little longer. A late night, an early morning or a nap is your choice. Every day needs a night of sleep.
+Each block label is only "Asleep" or "Awake". Never name a job, a commute, a meal or another activity.
+Strictly output a valid JSON object matching this schema:
+{
+  "days": {
+    "YYYY-MM-DD": {
+      "base": 0.05,
+      "blocks": [
+        ["00:00", "00:30", "Awake"],
+        ["00:30", "08:30", "Asleep"],
+        ["08:30", "24:00", "Awake"]
+      ]
+    }
+  }
+}
+Output valid JSON only without reasoning or markdown fences.

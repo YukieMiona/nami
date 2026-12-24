@@ -1,0 +1,34 @@
+services:
+  nami:
+    # The published image of the newest release. For another tag or an image of your own, set NAMI_IMAGE in .env.
+    image: ${NAMI_IMAGE:-ghcr.io/yukiemiona/nami:latest}
+    # Only for `bash deploy.sh --build` and `docker compose build`.
+    build:
+      context: .
+      args:
+        # deploy.sh sets the commit of the clone.
+        NAMI_REVISION: ${NAMI_REVISION:-}
+    container_name: nami
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    volumes:
+      # The container runs as non-root user (uid 10001); data directory permissions must match.
+      - ./data:/data
+
+    # Memory constraint tailored for low-resource VPS environments.
+    mem_limit: 512m
+    memswap_limit: 1024m
+    cpus: 0.75
+
+    # Long polling needs no inbound port exposure.
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

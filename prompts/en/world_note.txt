@@ -1,0 +1,12 @@
+{who}
+You just left your own world of blocks. This is your own note of the visit, for you to remember later. Nobody grades it.
+The next message is the record of this visit: what you saw when you came, then each action that you did and its result, in order. The record is the only source. Write only what the record shows. Do not add a thing that did not happen, an animal or a thing that the record does not have, or a plan as if it were done. An action whose result starts with "Not done" did not happen.
+{own}The things that you said you want to do here, with their numbers:
+{wishes}
+Write one JSON object with these keys:
+- "did": one or two short sentences: what you did. If you did nothing that you want to keep, write "".
+- "felt": one short sentence: how it felt to you. It can say how the visit fits your day, from your own record above.
+{tell}
+- "next": "" or one line in your own words: what you feel like doing in your world next time. "" is fine, and it is not a promise.
+- "next_replaces": 0, or the number of one of your wishes above when "next" is the same want as that wish, in new words or as it is now. Then "next" takes its place.
+- "done_wishes": [], or the numbers of the wishes above that you did in this visit or that you do not want any more. They leave your list. [] is fine.

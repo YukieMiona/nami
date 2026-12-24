@@ -1,0 +1,158 @@
+"""Typed readers for JSON that a model wrote (AGENTS.md rule 4: model output is untrusted input).
+
+A parser gives the value, or a `Refused` with the reason. It never raises. The reasons:
+
+- `empty`: no text, or a value that is not text;
+- `not_json`: no JSON in the text (also a number with more digits than Python reads, or a nesting
+  that is too deep);
+- `null`: the answer is only `null`;
+- `not_finite`: a number anywhere in the value is `NaN`, `Infinity` or outside the float range
+  (`1e999`);
+- `not_an_object`: an object was asked for, and the answer is a list, a string or a number.
+
+The readers `get_object` and `get_list` read one key of a parsed object. They give None
+when the key is absent, is `null` or has a different type, so `x or {}` is safe after them.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Refused:
+    """A model answer that a parser did not accept, and why (see the module docstring)."""
+
+    reason: str
+
+
+class _NotFinite(Exception):
+    """A number that is not finite; it stops `json.loads` at once."""
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise _NotFinite
+    return value
+
+
+def _no_constant(_name: str) -> float:
+    # `NaN`, `Infinity` and `-Infinity` are not JSON; Python reads them unless told not to.
+    raise _NotFinite
+
+
+def _null_float(text: str) -> float | None:
+    value = float(text)
+    return value if math.isfinite(value) else None
+
+
+def _loads(text: str, *, null_non_finite: bool = False) -> Any:
+    """json.loads that raises _NotFinite, or ValueError for text that is not JSON."""
+    if null_non_finite:
+        return json.loads(text, parse_float=_null_float, parse_constant=lambda _name: None)
+    return json.loads(text, parse_float=_finite_float, parse_constant=_no_constant)
+
+
+def _read(text: str, null_non_finite: bool) -> Any | Refused:
+    try:
+        return _loads(text, null_non_finite=null_non_finite)
+    except _NotFinite:
+        return Refused("not_finite")
+    except (ValueError, RecursionError):
+        # ValueError covers JSONDecodeError and an integer with more digits than Python reads.
+        return Refused("not_json")
+
+
+def parse_value(raw: Any, *, null_non_finite: bool = False) -> Any | Refused:
+    """The JSON value of a model answer.
+
+    A Markdown code fence is removed. When the whole text is not JSON, the outermost `{...}` or
+    `[...]` span is read, so JSON in prose is found. The span whose opening bracket comes first is
+    tried first: a list of objects in prose is read as the list, not as its first object.
+    With `null_non_finite`, a number that is not finite becomes None and the answer is not refused:
+    for a caller that checks each value and drops only the bad one (`world_time.clean_note`).
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return Refused("empty")
+    text = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    value = _read(text, null_non_finite)
+    if isinstance(value, Refused) and value.reason == "not_json":
+        spans = sorted(
+            (start, end)
+            for opener, closer in ("{}", "[]")
+            if (start := text.find(opener)) != -1 and (end := text.rfind(closer)) > start
+        )
+        for start, end in spans:
+            value = _read(text[start : end + 1], null_non_finite)
+            if not (isinstance(value, Refused) and value.reason == "not_json"):
+                break
+    if value is None:
+        return Refused("null")
+    return value
+
+
+def parse_object(raw: Any, *, null_non_finite: bool = False) -> dict[str, Any] | Refused:
+    """The JSON object of a model answer (as `parse_value`), or Refused."""
+    value = parse_value(raw, null_non_finite=null_non_finite)
+    if isinstance(value, (Refused, dict)):
+        return value
+    return Refused("not_an_object")
+
+
+def parse_arguments(raw: Any) -> dict[str, Any] | Refused:
+    """The arguments of a tool call: the whole text is one JSON object; an empty text or None is `{}`.
+
+    No fence and no prose are removed, so a tool never runs on arguments that the model did not
+    give. A number that is not finite becomes None: the tool sees a missing value and gives its own
+    refusal, and the call in the history can be written as JSON again (`Infinity` is not JSON).
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return {}
+    if isinstance(raw, dict):
+        return null_non_finite(raw)
+    if not isinstance(raw, str):
+        return Refused("not_an_object")
+    try:
+        value = _loads(raw, null_non_finite=True)
+    except (ValueError, RecursionError):
+        return Refused("not_json")
+    return value if isinstance(value, dict) else Refused("not_an_object")
+
+
+def null_non_finite(value: Any) -> Any:
+    """A parsed JSON value with None in the place of each number that is not finite."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: null_non_finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [null_non_finite(v) for v in value]
+    return value
+
+
+def whole_text(value: Any) -> Any:
+    """A parsed JSON value with `?` in the place of each half of a surrogate pair in its texts (`"\\ud800"` is JSON).
+    SQLite and an HTTP request cannot write such a half: they raise UnicodeEncodeError."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {whole_text(k): whole_text(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [whole_text(v) for v in value]
+    return value
+
+
+def get_object(data: Any, key: str) -> dict[str, Any] | None:
+    """`data[key]` when `data` is an object and the value is an object, else None."""
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def get_list(data: Any, key: str) -> list[Any] | None:
+    """`data[key]` when `data` is an object and the value is a list, else None."""
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, list) else None

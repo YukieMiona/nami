@@ -1,0 +1,67 @@
+name: Feature request
+description: Propose a new capability or a change to existing behaviour (problem first, then solution)
+title: "[Feature] "
+labels: ["type/feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe **the problem itself** first, then the approach you have in mind. Jumping straight to a solution tends to lock the discussion in.
+
+        If the request touches a module with an existing design, such as proactive messages or memory, read the matching entry of docs/FEATURES.md first and explain how your idea relates to that design.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: What is awkward today? Who runs into it, and in what situation? Give a concrete example rather than "improve the experience".
+      placeholder: |
+        Situation: ...
+        Today I can only ..., which means ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: How should it work? Which module, what trigger, what output?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs
+      description: What other approaches did you consider, and why do you prefer the one above? (optional)
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      description: You can pick more than one. If unsure, pick the closest.
+      multiple: true
+      options:
+        - chat (main conversation flow and commands)
+        - persona (personality and prompts)
+        - memory (long-term memory and retrieval)
+        - llm (model calls and fallback)
+        - db (SQLite schema, migrations, stats)
+        - proactive (proactive messages and timers)
+        - summary (conversation summaries)
+        - deploy (deployment, dependencies, containers)
+        - docs (documentation)
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and the README and this is not a duplicate
+          required: true
+        - label: This idea does not depend on a paid external service or a new heavy dependency
+          required: false

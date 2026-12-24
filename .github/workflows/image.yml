@@ -1,0 +1,79 @@
+name: Image
+
+# Builds the image for amd64 and arm64 and publishes it as ghcr.io/<owner>/<repository>.
+# A push to `main` gives the tag `edge`. A tag vX.Y.Z gives X.Y.Z, and `latest` when no higher version has a tag; a tag
+# with a hyphen (v0.2.0-rc1) gives only its own version. A manual run on another branch gives the name of the branch. In a fork, turn on Actions: the push to `main` of the fork then builds the image of the fork.
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # actions/checkout runs `git init` with the SHA-1 default; this repository is SHA-256 (actions/checkout#1843).
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Names of the image
+        id: names
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="${GITHUB_REF_NAME//[^A-Za-z0-9_.-]/-}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="${tag#v}"; elif [ "$tag" = main ]; then tag=edge; fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "revision=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.names.outputs.image }}:${{ steps.names.outputs.tag }}
+          build-args: NAMI_REVISION=${{ steps.names.outputs.revision }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # After the build, so that the build of an older version that ends later does not take `latest` back.
+      - name: The tag latest
+        if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        shell: bash   # with pipefail: a failed request ends the job, and does not look like "no newer version"
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          TAG: ${{ steps.names.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' | sed 's|refs/tags/v||' | grep -v '[-]' | sort -V | tail -n 1)
+          echo "newest=$newest tag=$TAG"
+          if [ "$TAG" = "$newest" ]; then docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$TAG"; fi

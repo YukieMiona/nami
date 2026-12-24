@@ -1,0 +1,1 @@
+You are tagging meme stickers for a group chat agent. Output only comma-separated keywords.

@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""Backup & Recovery domain test suite.
+
+Covers:
+1. Online hot backup creation, roundtrip integrity, and atomic .part renaming;
+2. Self-contained backup validation, delete journal mode, and zero sidecar invariants;
+3. Orphan sidecar pruning, cascade cleanup, and quarantine handling;
+4. Retention lifecycle limits (7 daily / 4 weekly) and disk capacity pre-flight guard;
+5. Database restoration integrity, snapshot consistency, schema validation, and collision defense.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    with contextlib.suppress(Exception):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+os.environ.pop("NO_PROXY", None)
+os.environ.pop("no_proxy", None)
+
+import _botroot
+
+ROOT = str(_botroot.code_root())
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from ops.backup_db import (
+    BACKUP_KEEP_DAILY,
+    BACKUP_KEEP_WEEKLY,
+    backup_database,
+    check_disk_capacity,
+    cleanup_parts,
+    prune_backups,
+    prune_sidecars,
+    remove_sidecars,
+    verify_backup,
+)
+import ops.restore_db as restore_db
+from ops.restore_db import (
+    restore_backup,
+    verify_restored,
+    verify_snapshot_match,
+)
+
+PASS = 0
+FAIL = 0
+FAIL_LIST: list[str] = []
+
+
+_CHECK_PASS_MARKER = "  [PASS]"
+try:
+    from ._fixtures import check
+except (ImportError, ValueError):
+    from tests.suites._fixtures import check
+
+
+def make_sample_db(path: str | Path, messages_count: int = 5, memories_count: int = 3) -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(p))
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute(
+        """
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            text TEXT NOT NULL,
+            ts INTEGER NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'text',
+            reply_to_id INTEGER,
+            reply_to_text TEXT,
+            reply_to_name TEXT
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            ts INTEGER NOT NULL,
+            weight REAL NOT NULL DEFAULT 1.0,
+            status TEXT NOT NULL DEFAULT 'active'
+        );
+        """
+    )
+    for i in range(messages_count):
+        conn.execute(
+            "INSERT INTO messages (chat_id, user_id, name, text, ts) VALUES (?, ?, ?, ?, ?)",
+            (-100, 1000 + i, f"User_{i}", f"Sample message text {i}", int(time.time()) + i),
+        )
+    for j in range(memories_count):
+        conn.execute(
+            "INSERT INTO memories (chat_id, content, ts) VALUES (?, ?, ?)",
+            (-100, f"Sample memory content {j}", int(time.time()) + j),
+        )
+    conn.commit()
+    conn.close()
+    return p
+
+
+def test_hot_backup_atomic_writing() -> None:
+    print("\n--- Section 1: Hot Backup Creation & Atomic Writes ---")
+    tmp = tempfile.mkdtemp(prefix="test_bk_atomic_")
+    con_src = None
+    con_dst = None
+    try:
+        src = make_sample_db(Path(tmp) / "source.db", messages_count=10, memories_count=5)
+        dest_dir = Path(tmp) / "backups"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Hot backup generation
+        target = backup_database(src, dest_dir)
+        check("backup_database generates valid target path", target is not None and target.is_file())
+        check("backup file naming follows convention", target.name.startswith("bot-") and target.suffix == ".db")
+
+        # 2. Schema and row parity
+        con_src = sqlite3.connect(str(src))
+        con_dst = sqlite3.connect(str(target))
+        src_msgs = con_src.execute("SELECT count(*) FROM messages").fetchone()[0]
+        dst_msgs = con_dst.execute("SELECT count(*) FROM messages").fetchone()[0]
+        src_mems = con_src.execute("SELECT count(*) FROM memories").fetchone()[0]
+        dst_mems = con_dst.execute("SELECT count(*) FROM memories").fetchone()[0]
+        check("message row counts match exactly", src_msgs == dst_msgs == 10)
+        check("memory row counts match exactly", src_mems == dst_mems == 5)
+        con_src.close()
+        con_src = None
+        con_dst.close()
+        con_dst = None
+
+        # 3. Leftover .part cleanup on crash simulation
+        orphan_part = dest_dir / "bot-20261001-0900.db.part"
+        orphan_part.write_bytes(b"corrupted partial backup")
+        old_time = time.time() - 8000
+        os.utime(str(orphan_part), (old_time, old_time))
+        check("old .part file created", orphan_part.is_file())
+
+        cleaned_parts = cleanup_parts(dest_dir, max_age_seconds=10.0)
+        check("stale .part file cleaned by cleanup_parts", orphan_part.name in cleaned_parts and not orphan_part.exists())
+
+    finally:
+        for c in (con_src, con_dst):
+            if c is not None:
+                with contextlib.suppress(Exception):
+                    c.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_backup_verification_and_self_contained() -> None:
+    print("\n--- Section 2: Self-Contained Backup & Verification Invariants ---")
+    tmp = tempfile.mkdtemp(prefix="test_bk_verify_")
+    con_empty = None
+    try:
+        src = make_sample_db(Path(tmp) / "source.db")
+        dest_dir = Path(tmp) / "backups"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        target = backup_database(src, dest_dir)
+        check("backup target exists", target is not None and target.is_file())
+
+        # 1. verify_backup invariants
+        ver = verify_backup(target)
+        check("verify_backup reports ok=True for valid backup", ver.get("ok") is True)
+        check("integrity check passes", ver.get("integrity_ok") is True)
+        check("journal_mode is self-contained delete mode", str(ver.get("journal_mode")).lower() == "delete")
+        check("sidecars list is empty", ver.get("sidecars") == [])
+
+        # 2. Corrupted file detection
+        corrupted = dest_dir / "corrupted.db"
+        corrupted.write_bytes(b"not a real sqlite database")
+        ver_bad = verify_backup(corrupted)
+        check("verify_backup reports ok=False for corrupted database", ver_bad.get("ok") is False)
+
+        # 3. Missing tables detection
+        empty_db = Path(tmp) / "empty.db"
+        con_empty = sqlite3.connect(str(empty_db))
+        con_empty.execute("CREATE TABLE dummy (id INT);")
+        con_empty.commit()
+        con_empty.close()
+        con_empty = None
+        ver_empty = verify_backup(empty_db)
+        check("verify_backup detects missing tg-bot core tables", ver_empty.get("ok") is False)
+
+    finally:
+        if con_empty is not None:
+            with contextlib.suppress(Exception):
+                con_empty.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_sidecar_governance_and_pruning() -> None:
+    print("\n--- Section 3: Sidecar Governance & Orphan Pruning ---")
+    tmp = tempfile.mkdtemp(prefix="test_bk_sidecar_")
+    try:
+        dest_dir = Path(tmp) / "backups"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        # Create active backup with legitimate sidecars (simulated)
+        active_db = dest_dir / "bot-20261001-1000.db"
+        active_db.write_bytes(b"active db")
+        active_wal = dest_dir / "bot-20261001-1000.db-wal"
+        active_wal.write_bytes(b"active wal")
+
+        # Create orphan sidecars without corresponding .db file
+        orphan_wal = dest_dir / "bot-20261001-0800.db-wal"
+        orphan_shm = dest_dir / "bot-20261001-0800.db-shm"
+        orphan_journal = dest_dir / "bot-20261001-0800.db-journal"
+        orphan_wal.write_bytes(b"orphan wal")
+        orphan_shm.write_bytes(b"orphan shm")
+        orphan_journal.write_bytes(b"orphan journal")
+
+        check("orphan sidecars created", orphan_wal.is_file() and orphan_shm.is_file())
+
+        pruned = prune_sidecars(dest_dir)
+        check("prune_sidecars returns list of removed filenames", len(pruned) == 3)
+        check("pruned names are sorted stably", pruned == sorted(pruned))
+        check("orphan wal unlinked", not orphan_wal.exists())
+        check("orphan shm unlinked", not orphan_shm.exists())
+        check("orphan journal unlinked", not orphan_journal.exists())
+        check("active sidecar retained when base db exists", active_wal.is_file())
+
+        # Test remove_sidecars helper
+        temp_wal = dest_dir / "bot-temp.db-wal"
+        temp_wal.write_bytes(b"temp wal")
+        cleaned = remove_sidecars(dest_dir / "bot-temp.db")
+        check("remove_sidecars removes specific sidecar files", len(cleaned) == 1 and not temp_wal.exists())
+
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_retention_lifecycle_and_disk_headroom() -> None:
+    print("\n--- Section 4: Retention Lifecycle (7 Daily / 4 Weekly) & Disk Headroom ---")
+    tmp = tempfile.mkdtemp(prefix="test_bk_retention_")
+    try:
+        check("BACKUP_KEEP_DAILY constant is 7", BACKUP_KEEP_DAILY == 7)
+        check("BACKUP_KEEP_WEEKLY constant is 4", BACKUP_KEEP_WEEKLY == 4)
+
+        dest_dir = Path(tmp) / "backups"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Disk capacity pre-flight guard
+        check("normal headroom passes check_disk_capacity", check_disk_capacity(dest_dir, required_bytes=1024))
+        check("negative capacity defensively clamped and accepted", check_disk_capacity(dest_dir, required_bytes=-100))
+        check(
+            "unreasonable capacity blocked safely",
+            not check_disk_capacity(dest_dir, required_bytes=1024, min_headroom_bytes=10**16),
+        )
+
+        src = make_sample_db(Path(tmp) / "source.db")
+        blocked = backup_database(src, dest_dir, min_headroom_bytes=10**16)
+        check("insufficient capacity blocks backup without side effects", blocked is None)
+
+        # 2. Retention policy across 20 synthetic backups spanning 3 weeks
+        base_time = datetime(2026, 9, 20, 10, 0, 0)
+        created_files: list[Path] = []
+        for day in range(20):
+            t = base_time + timedelta(days=day)
+            fname = t.strftime("bot-%Y%m%d-%H%M.db")
+            fpath = dest_dir / fname
+            fpath.write_bytes(b"synthetic backup data")
+            created_files.append(fpath)
+
+        check("20 synthetic backup files created", len(created_files) == 20)
+
+        # Run pruning
+        deleted = prune_backups(dest_dir, keep_daily=7, keep_weekly=4)
+        check("prune_backups deletes excess historical backups", len(deleted) > 0)
+
+        remaining = [p for p in dest_dir.iterdir() if p.suffix == ".db"]
+        check("remaining backups capped to <= 11 (7 daily + 4 weekly)", len(remaining) <= 11)
+
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_database_restore_integrity() -> None:
+    print("\n--- Section 5: Database Restore Integrity & Snapshot Invariants ---")
+    tmp = tempfile.mkdtemp(prefix="test_bk_restore_")
+    try:
+        src = make_sample_db(Path(tmp) / "source.db", messages_count=8, memories_count=4)
+        dest_dir = Path(tmp) / "backups"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        backup_file = backup_database(src, dest_dir)
+        check("backup file created for restore test", backup_file is not None and backup_file.is_file())
+
+        # 1. Structure verification
+        struct_res = verify_restored(backup_file)
+        check("verify_restored passes for valid backup", struct_res.get("ok") is True)
+        check("structure verification confirms table count > 0", struct_res.get("tables", 0) > 0)
+        check("structure verification validates messages count", struct_res.get("counts", {}).get("messages") == 8)
+        check("structure verification validates memories count", struct_res.get("counts", {}).get("memories") == 4)
+
+        # 2. Full restore roundtrip
+        restored_target = Path(tmp) / "restored.db"
+        res_dict = restore_backup(backup_file, restored_target, force=False)
+        check("restore_backup succeeds", res_dict.get("ok") is True and restored_target.is_file())
+
+        match_ok, match_reason = verify_snapshot_match(backup_file, restored_target)
+        check("restored database matches backup snapshot", match_ok is True, match_reason)
+
+        # 3. Collision protection: existing target requires force=True
+        collision_fail = restore_backup(backup_file, restored_target, force=False)
+        check("restoring to existing target without force fails safely", collision_fail.get("ok") is False)
+
+        collision_force = restore_backup(backup_file, restored_target, force=True)
+        check("restoring to existing target with force=True succeeds", collision_force.get("ok") is True)
+
+        # 4. Zero sidecar persistence after restore
+        sidecars_after = [p.name for p in restored_target.parent.glob("restored.db-*")]
+        check("zero persistent sidecars after restore operation", len(sidecars_after) == 0, f"sidecars={sidecars_after}")
+
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_restore_never_overwrites_a_target_created_mid_restore() -> None:
+    """The exists() check and the publish must not leave a race window."""
+    print("\n--- Section 6: Restore Publish Is Atomic And Non-Overwriting ---")
+    tmp = tempfile.mkdtemp(prefix="test_bk_restore_race_")
+    real_snapshot_match = restore_db.verify_snapshot_match
+    real_link = restore_db.os.link
+    try:
+        src = make_sample_db(Path(tmp) / "source.db", messages_count=3, memories_count=1)
+        dest_dir = Path(tmp) / "backups"
+        dest_dir.mkdir()
+        backup_file = backup_database(src, dest_dir)
+        sentinel = b"written by someone else"
+
+        def leftovers(target: Path) -> list[str]:
+            return [p.name for p in target.parent.glob(target.name + ".*.part")]
+
+        # Another writer creates the target after the exists() check passed.
+        for label, broken_link in (("link", False), ("O_EXCL fallback", True)):
+            target = Path(tmp) / f"race_{'fallback' if broken_link else 'link'}.db"
+
+            def create_target_late(backup, copy, _target=target):
+                _target.write_bytes(sentinel)
+                return real_snapshot_match(backup, copy)
+
+            def no_hardlinks(src_path, dst_path):
+                raise PermissionError("hard links not supported")
+
+            restore_db.verify_snapshot_match = create_target_late
+            if broken_link:
+                restore_db.os.link = no_hardlinks
+            try:
+                res = restore_backup(backup_file, target, force=False)
+            finally:
+                restore_db.verify_snapshot_match = real_snapshot_match
+                restore_db.os.link = real_link
+            check(f"{label}: late-created target is refused", res.get("ok") is False, str(res))
+            check(f"{label}: late-created target keeps its bytes", target.read_bytes() == sentinel)
+            check(f"{label}: no temp copy left behind", not leftovers(target), str(leftovers(target)))
+
+        # The fallback path still publishes when the name is free.
+        fresh = Path(tmp) / "fresh_fallback.db"
+        restore_db.os.link = no_hardlinks
+        try:
+            res = restore_backup(backup_file, fresh, force=False)
+        finally:
+            restore_db.os.link = real_link
+        check("O_EXCL fallback publishes a free target", res.get("ok") is True and fresh.is_file())
+        match_ok, _ = verify_snapshot_match(backup_file, fresh)
+        check("O_EXCL fallback publishes the verified bytes", match_ok)
+        check("O_EXCL fallback leaves no temp copy", not leftovers(fresh))
+
+        # A fallback publish that fails after claiming the name must not leave
+        # an empty target that blocks every later restore.
+        stuck = Path(tmp) / "stuck_fallback.db"
+        real_replace = restore_db.os.replace
+
+        def replace_fails_on_target(src_path, dst_path, _target=stuck):
+            if Path(dst_path) == _target:
+                raise OSError("disk full")
+            return real_replace(src_path, dst_path)
+
+        restore_db.os.link = no_hardlinks
+        restore_db.os.replace = replace_fails_on_target
+        try:
+            res = restore_backup(backup_file, stuck, force=False)
+        finally:
+            restore_db.os.link = real_link
+            restore_db.os.replace = real_replace
+        check("failed fallback publish reports failure", res.get("ok") is False, str(res))
+        check("failed fallback publish retires its empty reservation", not stuck.exists())
+        check("failed fallback publish leaves no temp copy", not leftovers(stuck), str(leftovers(stuck)))
+        retry = restore_backup(backup_file, stuck, force=False)
+        check("restore after a failed fallback publish succeeds", retry.get("ok") is True, str(retry))
+
+        # Two restores racing for one target: exactly one wins.
+        import threading
+
+        shared = Path(tmp) / "shared.db"
+        results: list[dict] = []
+        barrier = threading.Barrier(2)
+
+        def run() -> None:
+            barrier.wait()
+            results.append(restore_backup(backup_file, shared, force=False))
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        wins = sum(1 for r in results if r.get("ok"))
+        check("concurrent restores: exactly one publishes", wins == 1, str(results))
+        match_ok, _ = verify_snapshot_match(backup_file, shared)
+        check("concurrent restores: published file is intact", match_ok)
+        check("concurrent restores: no temp copies left", not leftovers(shared), str(leftovers(shared)))
+    finally:
+        restore_db.verify_snapshot_match = real_snapshot_match
+        restore_db.os.link = real_link
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main() -> None:
+    test_hot_backup_atomic_writing()
+    test_backup_verification_and_self_contained()
+    test_sidecar_governance_and_pruning()
+    test_retention_lifecycle_and_disk_headroom()
+    test_database_restore_integrity()
+    test_restore_never_overwrites_a_target_created_mid_restore()
+
+    print("\n==========================================")
+    print(f"BACKUP DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
+    print("==========================================")
+    if FAIL > 0:
+        for err in FAIL_LIST:
+            print(f"  [ERROR] {err}")
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

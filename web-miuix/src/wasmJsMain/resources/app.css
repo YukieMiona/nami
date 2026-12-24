@@ -1,0 +1,31 @@
+/* The canvas of Compose fills the page; the page color shows while the wasm loads.
+   touch-action none: Compose gets each touch move. With the default (auto), the browser takes a
+   vertical drag as a pan of the page, sends pointercancel after the first move, and the list does
+   not scroll. The page itself never scrolls (overflow hidden), so no browser pan is lost. */
+html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; touch-action: none; background: #f7f7f7; }
+@media (prefers-color-scheme: dark) { html, body { background: #000000; } }
+/* The loading screen (loading.js): the styles of the example app of miuix (github.com/compose-miuix-ui/miuix,
+   tag v0.9.5-rc02, example/web/src/webMain/resources/styles.css; Copyright 2025, compose-miuix-ui
+   contributors, Apache-2.0), with the names of this page and the page colors above. */
+:root { --wait-fg: #303030; --wait-sub: #8c93b0; --wait-track: rgba(0, 0, 0, 0.08); --wait-accent: #3482ff; }
+@media (prefers-color-scheme: dark) {
+  :root { --wait-fg: #e6e6e6; --wait-track: rgba(255, 255, 255, 0.14); --wait-accent: #277af7; }
+}
+.wait {
+  position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+  color: var(--wait-fg); opacity: 1; transition: opacity 0.3s ease;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.wait.hidden { opacity: 0; pointer-events: none; }
+.wait-card { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; }
+.wait-title { font-size: 20px; font-weight: 600; letter-spacing: 0.3px; }
+.wait-bar { width: 180px; height: 4px; border-radius: 2px; background-color: var(--wait-track); overflow: hidden; }
+.wait-fill { height: 100%; width: 0; border-radius: 2px; background-color: var(--wait-accent); }
+.wait-percent { min-height: 18px; color: var(--wait-sub); font-size: 13px; }
+.wait.indeterminate .wait-percent { visibility: hidden; }
+/* The notice of bridge.js when the app does not start: the bar and the percent go. */
+.wait-note { max-width: 280px; text-align: center; font-size: 14px; line-height: 1.4; }
+.wait.failed .wait-bar, .wait.failed .wait-percent { display: none; }
+.wait.indeterminate .wait-fill { width: 40%; transition: none; animation: wait-move 1.1s ease-in-out infinite; }
+@keyframes wait-move { 0% { transform: translateX(-120%); } 100% { transform: translateX(260%); } }
+@media (prefers-reduced-motion: reduce) { .wait.indeterminate .wait-fill { animation: none; } }

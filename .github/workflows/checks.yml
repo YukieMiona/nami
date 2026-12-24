@@ -1,0 +1,63 @@
+name: Checks
+
+# The light job: 4 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
+on:
+  pull_request:
+    branches: [ main ]
+    types: [ opened, edited, synchronize, reopened ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # actions/checkout runs `git init` with the SHA-1 default; this repository is SHA-256 (actions/checkout#1843).
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The CJK check reads the change since the merge base, so it needs the history.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ruff (the version of requirements-dev.txt)
+        run: |
+          python -m pip install --quiet "$(grep -i '^ruff==' requirements-dev.txt)"
+          ruff check .
+
+      - name: CJK text in comments and log text (ops/check_cjk_comments.py)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python ops/check_cjk_comments.py --base "origin/$BASE_REF"
+
+      - name: PR body (ops/check_pr_body.py)
+        # Dependabot writes its own body.
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          # The body goes through the environment, never into the script text.
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python ops/check_pr_body.py
+
+      - name: Open-source audit (ops/verify_open_source_clean.py)
+        env:
+          OPEN_SOURCE_HMAC_SALT: ${{ secrets.OPEN_SOURCE_HMAC_SALT }}
+          OPEN_SOURCE_DENYLIST_HASHES: ${{ secrets.OPEN_SOURCE_DENYLIST_HASHES }}
+        run: |
+          if [ -n "$OPEN_SOURCE_HMAC_SALT" ] && [ -n "$OPEN_SOURCE_DENYLIST_HASHES" ]; then
+            python ops/verify_open_source_clean.py --require-denylist
+          else
+            echo "The deny list of real IDs is not set (repository secrets): the base audit runs (files, key and token patterns)."
+            python ops/verify_open_source_clean.py
+          fi

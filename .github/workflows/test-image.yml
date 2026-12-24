@@ -1,0 +1,46 @@
+name: Test image
+
+# Builds the test image (the `test` target of the Dockerfile) when its inputs change,
+# and runs one reply of tests/eval/nami_cli.py in it. ci.yml runs the suites.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - Dockerfile
+      - requirements.txt
+      - requirements-dev.txt
+      - constraints.txt
+      - .github/workflows/test-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-image-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # actions/checkout runs `git init` with the SHA-1 default; this repository is SHA-256 (actions/checkout#1843).
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  test-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the test image
+        run: docker build --target test -t nami-dev:local .
+
+      - name: Tools of requirements-dev.txt and git
+        run: docker run --rm nami-dev:local sh -c "pytest --version && ruff --version && git --version"
+
+      - name: One reply through the reply path (no network)
+        run: |
+          docker run --rm --network none -v "$PWD:/app" -w /app nami-dev:local \
+            python tests/eval/nami_cli.py say "hello" --answer "hi" --json > say.json
+          python -c "import json; out = json.load(open('say.json')); assert out['bubbles'] == ['hi'], out['bubbles']"

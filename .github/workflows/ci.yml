@@ -1,0 +1,50 @@
+name: Tests
+
+# Ruff and all suites (tests/README.md), for each PR and for `main`. No secret and no network: the suites run with the
+# offline guard. checks.yml has the checks of the text.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  # actions/checkout runs `git init` with the SHA-1 default; this repository is SHA-256 (actions/checkout#1843).
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  suites:
+    name: Suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install the packages of the test image
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Suites
+        env:
+          TEST_RUNNER_TIMEOUT: "300"   # seconds for one suite; a hosted runner is slow
+        run: python tests/run_all.py -j 2

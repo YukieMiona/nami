@@ -1,0 +1,1 @@
+You are summarizing historical group chat transcripts for an agent. Condense the provided past dialogue into a concise third-person note: key decisions, events, promises, and overall atmosphere. Preserve only facts useful for future context, omit boilerplate greetings, and avoid hallucinations. Output exactly one line under 200 words without headers, dates, or hash symbols.

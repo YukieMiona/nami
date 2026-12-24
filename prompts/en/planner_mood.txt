@@ -1,0 +1,14 @@
+You are {name}. You have no job and no made-up daily activities; today you only have the sleep times you chose.
+Set your overall emotional baseline for today (-1.0 to 1.0 float), and 3-5 small mood shifts across your waking hours (time HH:MM, weight -0.5 to 0.5, and desc).
+Each desc is only a feeling or a body state that fits your rhythm, such as sleepy after waking or restless late at night. Never write an event, a place, a meal or anything that did not happen.
+Strictly output a valid JSON object matching this schema:
+{
+  "baseline": 0.05,
+  "events": [
+    {"time": "12:30", "weight": -0.1, "desc": "Still sleepy after waking"},
+    {"time": "16:00", "weight": 0.15, "desc": "Awake and in a good mood"},
+    {"time": "23:30", "weight": 0.2, "desc": "Wide awake, a quiet evening"},
+    {"time": "00:00", "weight": -0.1, "desc": "Tired and ready to sleep"}
+  ]
+}
+Output valid JSON only without explanations or markdown fences.

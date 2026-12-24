@@ -1,0 +1,134 @@
+[project]
+name = "nami"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["tests/suites", ".pytest_cache", ".ruff_cache", ".test-tmp"]
+
+[tool.ruff.lint]
+# TID251: the /forgetme name matcher is app/names.py, below the Store; the Store does not import persona.
+flake8-tidy-imports.banned-api."app.persona.names_in_text".msg = "Use app.names.names_in_text."
+flake8-tidy-imports.banned-api."app.persona.name_forms".msg = "Use app.names.name_forms."
+flake8-tidy-imports.banned-api."app.persona.whole_name".msg = "Use app.names.whole_name."
+# ASYNC2: no blocking call (time.sleep, a sync HTTP client, subprocess, open) inside async code; a blocked event
+# loop delays each reply. It replaced the AI rule "blocking-call-in-async" of alint.
+# SLF001: no access to a private name of another object. One module owns each state, and its private
+# names are only its own: her pacing record (`app/pacing.py`) is written only through its methods, and her
+# message rows only through `Store.add_her_message` (the insert `Store._add_message` is private), and her open notes
+# only through `app/notes.py` (the writes `Store.thoughts._add` and the others are private).
+select = ["F", "E9", "W6", "I", "UP", "B", "SIM", "C4", "RUF", "ASYNC2", "TID251", "SLF001"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+# TID251: each function lives in the module of its requirement. The settings of one chat are in
+# app/chat_settings.py; the reply and her own messages read them there.
+flake8-tidy-imports.banned-api."app.handlers.panel.get_chat_effective_tone".msg = "Use app.chat_settings.get_chat_effective_tone."
+flake8-tidy-imports.banned-api."app.proactive.set_paused".msg = "Use app.chat_settings.set_paused."
+flake8-tidy-imports.banned-api."app.proactive.is_paused".msg = "Use app.chat_settings.is_paused."
+flake8-tidy-imports.banned-api."app.proactive.panel_state".msg = "Use app.chat_settings.panel_state."
+flake8-tidy-imports.banned-api."app.proactive.chat_configured".msg = "Use app.chat_settings.chat_configured."
+# The room file has one write, `app.room._save`: it records the writer. Callers use `change_thing` or `put_back`.
+flake8-tidy-imports.banned-api."app.room._save".msg = "Write the room through app.room.change_thing or put_back."
+# Jev text checks are app/jev.py; app/closure.py keeps only the end of a talk.
+flake8-tidy-imports.banned-api."app.closure.is_sensitive_note".msg = "Use app.jev.is_sensitive_note."
+flake8-tidy-imports.banned-api."app.closure.looks_like_a_plan".msg = "Use app.jev.looks_like_a_plan."
+flake8-tidy-imports.banned-api."app.closure.jev_score".msg = "Use app.jev.jev_score."
+flake8-tidy-imports.banned-api."app.closure.may_send".msg = "Use app.jev.may_send."
+flake8-tidy-imports.banned-api."app.closure.get_jev_client".msg = "Use app.jev.get_jev_client."
+flake8-tidy-imports.banned-api."app.closure.close_jev_client".msg = "Use app.jev.close_jev_client."
+# Her chats (the allow list and the owners) are chat access, in app/access.py. The system prompt type is
+# app/system_prompt.py, so the tools do not import persona.
+flake8-tidy-imports.banned-api."app.across_chats.her_chats".msg = "Use app.access.her_chats."
+flake8-tidy-imports.banned-api."app.persona.SystemPrompt".msg = "Use app.system_prompt.SystemPrompt."
+flake8-tidy-imports.banned-api."app.persona.join_system_prompt".msg = "Use app.system_prompt.join_system_prompt."
+# The memory worker reads the messages table through public Store methods, not through store._conn.
+flake8-tidy-imports.banned-api."app.memory._messages_between".msg = "Use Store.messages_after (app/db/store.py)."
+flake8-tidy-imports.banned-api."app.memory._newest_message_ts".msg = "Use Store.message_ts (app/db/store.py)."
+# The task texts of her own messages are pure functions in app/own_prompts.py; ProactiveWorker reads the facts.
+flake8-tidy-imports.banned-api."app.proactive._human_span".msg = "Use app.own_prompts.human_span."
+flake8-tidy-imports.banned-api."app.proactive._group_template".msg = "Use app.own_prompts.group_template."
+# Her state for a prompt is app/her_state.py; app/decide.py keeps the speak score. The reads of her world notes are app/world_chat.py.
+flake8-tidy-imports.banned-api."app.decide.REPLY_NOTES_MAX".msg = "Use app.her_state.REPLY_NOTES_MAX."
+flake8-tidy-imports.banned-api."app.decide.notes_for_prompt".msg = "Use app.her_state.notes_for_prompt."
+flake8-tidy-imports.banned-api."app.decide.open_notes_block".msg = "Use app.her_state.open_notes_block."
+flake8-tidy-imports.banned-api."app.decide.RECENT_ACTIVITIES".msg = "Use app.her_record.RECENT_ACTIVITIES."
+flake8-tidy-imports.banned-api."app.decide.ACTIVITY_READ_ROWS".msg = "Use app.her_state.ACTIVITY_READ_ROWS."
+flake8-tidy-imports.banned-api."app.decide.WORLD_ROWS_SHOWN".msg = "Use app.her_state.WORLD_ROWS_SHOWN."
+flake8-tidy-imports.banned-api."app.decide.recent_activities".msg = "Use app.her_state.recent_activities."
+flake8-tidy-imports.banned-api."app.decide.activities_on".msg = "Use app.her_record.activities_on."
+flake8-tidy-imports.banned-api."app.decide.activity_source".msg = "Use app.her_state.activity_source."
+flake8-tidy-imports.banned-api."app.decide.pick_activities".msg = "Use app.her_state.pick_activities."
+flake8-tidy-imports.banned-api."app.decide.activities_block".msg = "Use app.her_state.activities_block."
+flake8-tidy-imports.banned-api."app.decide.MISS_CHAT_AFTER_SECONDS".msg = "Use app.her_state.MISS_CHAT_AFTER_SECONDS."
+flake8-tidy-imports.banned-api."app.decide.CURIOUS_AFTER_LINES".msg = "Use app.her_state.CURIOUS_AFTER_LINES."
+flake8-tidy-imports.banned-api."app.decide.drive_notes".msg = "Use app.her_state.drive_notes."
+flake8-tidy-imports.banned-api."app.decide.WORLD_KIND".msg = "Use app.her_record.WORLD_KIND."
+flake8-tidy-imports.banned-api."app.decide.WORLD_NOTES_SHOWN".msg = "Use app.world_chat.WORLD_NOTES_SHOWN."
+flake8-tidy-imports.banned-api."app.decide.NOTE_READ_ERRORS".msg = "Use app.world_chat.NOTE_READ_ERRORS."
+flake8-tidy-imports.banned-api."app.decide.world_notes".msg = "Use app.world_chat.world_notes."
+# The record of her own time is app/her_record.py: the world job writes the summary of her world and the
+# visit that runs now there, and her state reads them there, so her state imports no world job.
+flake8-tidy-imports.banned-api."app.world_chat.WORLD_KIND".msg = "Use app.her_record.WORLD_KIND."
+flake8-tidy-imports.banned-api."app.world_chat.Summary".msg = "Use app.her_record.Summary."
+flake8-tidy-imports.banned-api."app.world_chat.remember".msg = "Use app.her_record.remember."
+flake8-tidy-imports.banned-api."app.world_chat.clear_summary".msg = "Use app.her_record.clear_summary."
+flake8-tidy-imports.banned-api."app.world_chat.summary".msg = "Use app.her_record.summary."
+flake8-tidy-imports.banned-api."app.world_chat.where_line".msg = "Use app.her_record.where_line."
+flake8-tidy-imports.banned-api."app.world_chat.wants_block".msg = "Use app.her_record.wants_block."
+flake8-tidy-imports.banned-api."app.world_chat.WHERE_CHARS".msg = "Use app.her_record.WHERE_CHARS."
+flake8-tidy-imports.banned-api."app.world_chat.WANTS_CHARS".msg = "Use app.her_record.WANTS_CHARS."
+flake8-tidy-imports.banned-api."app.world.visit_began".msg = "Use app.her_record.visit_began."
+flake8-tidy-imports.banned-api."app.world.visit_ended".msg = "Use app.her_record.visit_ended."
+flake8-tidy-imports.banned-api."app.world.visit_running".msg = "Use app.her_record.visit_running."
+flake8-tidy-imports.banned-api."app.world.state.visit_began".msg = "Use app.her_record.visit_began."
+flake8-tidy-imports.banned-api."app.world.state.visit_ended".msg = "Use app.her_record.visit_ended."
+flake8-tidy-imports.banned-api."app.world.state.visit_running".msg = "Use app.her_record.visit_running."
+# Her own time reads her own view (app/own_view.py) and the record, not her state for a reply.
+flake8-tidy-imports.banned-api."app.her_state.own_view".msg = "Use app.own_view.own_view."
+flake8-tidy-imports.banned-api."app.her_state.OwnState".msg = "Use app.own_view.OwnState."
+flake8-tidy-imports.banned-api."app.her_state.own_head".msg = "Use app.own_view.own_head."
+flake8-tidy-imports.banned-api."app.her_state.who".msg = "Use app.own_view.who."
+flake8-tidy-imports.banned-api."app.her_state.OWN_DID_HEAD".msg = "Use app.own_view.OWN_DID_HEAD."
+flake8-tidy-imports.banned-api."app.her_state.OWN_KIND_WORDS".msg = "Use app.own_view.OWN_KIND_WORDS."
+flake8-tidy-imports.banned-api."app.her_state.HerState".msg = "Use app.her_snapshot.HerState."
+flake8-tidy-imports.banned-api."app.her_state.RECENT_ACTIVITIES".msg = "Use app.her_record.RECENT_ACTIVITIES."
+flake8-tidy-imports.banned-api."app.her_state.activities_on".msg = "Use app.her_record.activities_on."
+# The checks of a text before it is kept or said are app/input_checks.py; her day is in the planner.
+flake8-tidy-imports.banned-api."app.memory.is_injection_memory".msg = "Use app.input_checks.is_injection_memory."
+flake8-tidy-imports.banned-api."app.memory.thought_text_blocked".msg = "Use app.input_checks.thought_text_blocked."
+flake8-tidy-imports.banned-api."app.memory._SENSITIVE_WORDS".msg = "Use app.input_checks.SENSITIVE_WORDS."
+flake8-tidy-imports.banned-api."app.diary_evening.her_day".msg = "Use app.planner.her_day."
+# The format of a memory vector is app/db/vectors.py, below the Store; the recall ranking is app/recall.py.
+flake8-tidy-imports.banned-api."app.embedding.vector_to_bytes".msg = "Use app.db.vectors.vector_to_bytes."
+flake8-tidy-imports.banned-api."app.embedding.bytes_to_vector".msg = "Use app.db.vectors.bytes_to_vector."
+flake8-tidy-imports.banned-api."app.embedding.is_finite_vector".msg = "Use app.db.vectors.is_finite_vector."
+# Her world job has one module per job: the gates, the prompts and the rules of her note.
+flake8-tidy-imports.banned-api."app.world_time.GAP_SPREAD".msg = "Use app.world_gates.GAP_SPREAD."
+flake8-tidy-imports.banned-api."app.world_time.can_tell".msg = "Use app.world_gates.can_tell."
+flake8-tidy-imports.banned-api."app.world_time.closed_gate".msg = "Use app.world_gates.closed_gate."
+flake8-tidy-imports.banned-api."app.world_time.CALLS_PER_REPLY".msg = "Use app.world_prompt.CALLS_PER_REPLY."
+flake8-tidy-imports.banned-api."app.world_time.TOOL_NAME".msg = "Use app.world_prompt.TOOL_NAME."
+flake8-tidy-imports.banned-api."app.world_time.act_kinds".msg = "Use app.world_prompt.act_kinds."
+flake8-tidy-imports.banned-api."app.world_time.note_prompt".msg = "Use app.world_prompt.note_prompt."
+flake8-tidy-imports.banned-api."app.world_time.same_run".msg = "Use app.world_prompt.same_run."
+flake8-tidy-imports.banned-api."app.world_time.visit_prompt".msg = "Use app.world_prompt.visit_prompt."
+flake8-tidy-imports.banned-api."app.world_time.world_tool".msg = "Use app.world_prompt.world_tool."
+flake8-tidy-imports.banned-api."app.world_time.Note".msg = "Use app.world_note.Note."
+flake8-tidy-imports.banned-api."app.world_time.clean_note".msg = "Use app.world_note.clean_note."
+flake8-tidy-imports.banned-api."app.world_time.done_kinds".msg = "Use app.world_note.done_kinds."
+flake8-tidy-imports.banned-api."app.world_time.settle_wishes".msg = "Use app.world_note.settle_wishes."
+flake8-tidy-imports.banned-api."app.world_time.words_check".msg = "Use app.world_note.words_check."
+
+[tool.ruff.lint.per-file-ignores]
+# ASYNC2 guards her event loop in app/. The optional services in ops/ and the eval programs in tests/ run
+# their own loop, where a short file call does not delay a reply.
+"ops/**" = ["ASYNC2"]
+"tests/**" = ["ASYNC2", "SLF001"]
+# SLF001: the profiler wraps the sqlite3 classes with hooks of its own module.
+"app/db/profiler.py" = ["SLF001"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-q"

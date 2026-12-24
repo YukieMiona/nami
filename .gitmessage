@@ -1,0 +1,25 @@
+# <type>(<scope>): <English summary <= 72 chars, imperative verb, no trailing period>
+#
+# Allowed type : feat | fix | refactor | perf | test | docs | chore | build | ci | style
+# Allowed scope: chat | persona | memory | llm | db | deploy | tests | docs | config | proactive | summary
+# Forbidden in subject: "批次" or "batch" (internal sprint numbers stay out of commit titles)
+#
+# Why:
+# - <Root cause and context in English>
+#
+# What:
+# - <Changed files and key functions in English>
+#
+# Verification:
+# - <Test gate, static analysis, and deployment verification results>
+#
+# 变更背景：
+# - <问题背景与原因>
+#
+# 变更内容：
+# - <核心文件与关键逻辑改动>
+#
+# 验证结果：
+# - <测试套件、静态检查与部署验收结果>
+#
+# Refs #0

@@ -1,0 +1,141 @@
+#!/bin/sh
+# Git commit-msg hook: Enforce Conventional Commits format, length <= 72, and forbid '批次'/'batch' in subject.
+
+MSG_FILE="$1"
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+    echo "[commit-msg] ERROR: Commit message file not found: $MSG_FILE" >&2
+    exit 1
+fi
+
+SUBJECT=""
+CR=$(printf '\r')
+while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%"$CR"}"
+    case "$line" in
+        \#*) continue ;;
+        "") [ -z "$SUBJECT" ] && continue ;;
+    esac
+    if [ -z "$SUBJECT" ]; then
+        SUBJECT="$line"
+        break
+    fi
+done < "$MSG_FILE"
+
+if [ -z "$SUBJECT" ]; then
+    echo "[commit-msg] ERROR: Commit subject line is empty." >&2
+    exit 1
+fi
+
+SUBJECT_LEN=${#SUBJECT}
+if [ "$SUBJECT_LEN" -gt 72 ]; then
+    echo "[commit-msg] ERROR: Commit subject exceeds 72 characters (length: $SUBJECT_LEN)." >&2
+    echo "  Subject: $SUBJECT" >&2
+    exit 1
+fi
+
+case "$SUBJECT" in
+    *.)
+        echo "[commit-msg] ERROR: Commit subject must not end with a period." >&2
+        echo "  Subject: $SUBJECT" >&2
+        exit 1
+        ;;
+    *。)
+        echo "[commit-msg] ERROR: Commit subject must not end with a period." >&2
+        echo "  Subject: $SUBJECT" >&2
+        exit 1
+        ;;
+esac
+
+case "$SUBJECT" in
+    *"<type>"*|*"<scope>"*|*"<English summary"*|*"<summary>"*)
+        echo "[commit-msg] ERROR: Commit subject contains unfilled template placeholder." >&2
+        echo "  Subject: $SUBJECT" >&2
+        exit 1
+        ;;
+esac
+
+case "$SUBJECT" in
+    *[bB][aA][tT][cC][hH]*|*批次*)
+        echo "[commit-msg] ERROR: Commit subject contains forbidden term 'batch' or '批次'." >&2
+        echo "  Subject: $SUBJECT" >&2
+        exit 1
+        ;;
+esac
+
+case "$SUBJECT" in
+    *:*) ;;
+    *)
+        echo "[commit-msg] ERROR: Commit subject must follow '<type>(<scope>): <summary>' or '<type>: <summary>'." >&2
+        echo "  Subject: $SUBJECT" >&2
+        exit 1
+        ;;
+esac
+
+HEADER="${SUBJECT%%: *}"
+if [ "$HEADER" = "$SUBJECT" ]; then
+    echo "[commit-msg] ERROR: Colon must be followed by a space." >&2
+    echo "  Subject: $SUBJECT" >&2
+    exit 1
+fi
+
+SUMMARY="${SUBJECT#*: }"
+case "$SUMMARY" in
+    *[![:space:]]*) ;;
+    *)
+        echo "[commit-msg] ERROR: Summary description cannot be empty." >&2
+        echo "  Subject: $SUBJECT" >&2
+        exit 1
+        ;;
+esac
+
+HEADER="${HEADER%!}"
+
+case "$HEADER" in
+    *")")
+        case "$HEADER" in
+            *"("*)
+                TYPE="${HEADER%%(*}"
+                SCOPE="${HEADER#*(}"
+                SCOPE="${SCOPE%)}"
+                if [ -z "$SCOPE" ]; then
+                    echo "[commit-msg] ERROR: Empty scope '()' is not allowed." >&2
+                    exit 1
+                fi
+                ;;
+            *)
+                echo "[commit-msg] ERROR: Unmatched parenthesis in header." >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    *"("*|*")"*)
+        echo "[commit-msg] ERROR: Unmatched parenthesis in header." >&2
+        exit 1
+        ;;
+    *)
+        TYPE="$HEADER"
+        SCOPE=""
+        ;;
+esac
+
+case "$TYPE" in
+    feat|fix|refactor|perf|test|docs|chore|build|ci|style) ;;
+    *)
+        echo "[commit-msg] ERROR: Invalid commit type '$TYPE'." >&2
+        echo "  Allowed types: feat|fix|refactor|perf|test|docs|chore|build|ci|style" >&2
+        exit 1
+        ;;
+esac
+
+if [ -n "$SCOPE" ]; then
+    case "$SCOPE" in
+        chat|persona|memory|llm|db|deploy|tests|docs|config|proactive|summary) ;;
+        *)
+            echo "[commit-msg] ERROR: Invalid commit scope '$SCOPE'." >&2
+            echo "  Allowed scopes: chat|persona|memory|llm|db|deploy|tests|docs|config|proactive|summary" >&2
+            exit 1
+            ;;
+    esac
+fi
+
+exit 0

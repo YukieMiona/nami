@@ -1,0 +1,254 @@
+// The miuix app of the control app: the frame (the top bar with the big title, the tab bar, a card
+// for the result of a change) and its tabs. The two bars are glass: they blur the page that scrolls behind
+// them (Glass.kt). The data comes from the JSON API of app/control_api.py.
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.ComposeViewport
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.font.FontFamily
+import kotlinx.browser.document
+import nami.app.res.Res
+import nami.app.res.misans_regular
+import nami.app.res.nami_emoji
+import org.jetbrains.compose.resources.ExperimentalResourceApi
+import org.jetbrains.compose.resources.preloadFont
+import top.yukonga.miuix.kmp.theme.defaultTextStyles
+import kotlinx.serialization.json.JsonElement
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.Messages
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+
+@OptIn(ExperimentalComposeUiApi::class)
+fun main() {
+    namiReady()
+    ComposeViewport(document.body!!) {
+        Themed { App() }
+    }
+}
+
+/** The theme of miuix with the font MiSans for each text style. The canvas of Compose has no font of
+ * the device, so the text of the catalogs (Chinese, Japanese) needs this font. Until it is loaded, the
+ * text uses the font of Compose. */
+@OptIn(ExperimentalResourceApi::class)
+@Composable
+fun Themed(content: @Composable () -> Unit) {
+    val font by preloadFont(Res.font.misans_regular)
+    val family = font?.let { FontFamily(it) }
+    val resolver = LocalFontFamilyResolver.current
+    LaunchedEffect(family) { family?.let { resolver.preload(it) } }
+    // The emoji font (Fluent UI Emoji): a preloaded font is a fallback for each glyph that MiSans has not.
+    val emoji by preloadFont(Res.font.nami_emoji)
+    LaunchedEffect(emoji) {
+        emoji?.let {
+            resolver.preload(FontFamily(it))
+            emojiReady = true
+        }
+    }
+    val base = defaultTextStyles()
+    val styles = if (family == null) base else defaultTextStyles(
+        main = base.main.copy(fontFamily = family), paragraph = base.paragraph.copy(fontFamily = family),
+        body1 = base.body1.copy(fontFamily = family), body2 = base.body2.copy(fontFamily = family),
+        button = base.button.copy(fontFamily = family), footnote1 = base.footnote1.copy(fontFamily = family),
+        footnote2 = base.footnote2.copy(fontFamily = family), headline1 = base.headline1.copy(fontFamily = family),
+        headline2 = base.headline2.copy(fontFamily = family), subtitle = base.subtitle.copy(fontFamily = family),
+        title1 = base.title1.copy(fontFamily = family), title2 = base.title2.copy(fontFamily = family),
+        title3 = base.title3.copy(fontFamily = family), title4 = base.title4.copy(fontFamily = family),
+    )
+    // After the first composition is applied: the start check of bridge.js stops.
+    LaunchedEffect(Unit) { namiStarted() }
+    MiuixTheme(colors = if (namiDark()) darkColorScheme() else lightColorScheme(), textStyles = styles, content = content)
+}
+
+@Composable
+fun App() {
+    var settings by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf(0) }
+    // A link can open a tab or a page: ?tab=chats, ?chat=-100123, ?group=models, ?page=models;
+    // ?page=models&provider=new opens the sheet of a provider (Providers.kt); ?page=activity opens the page
+    // Activity of the tab Discover.
+    var tab by remember {
+        mutableStateOf(
+            when {
+                namiQuery("chat").isNotEmpty() -> 1
+                namiQuery("group").isNotEmpty() || namiQuery("page") == "models" -> 3
+                namiQuery("page") == ACTIVITY_PAGE -> 2
+                else -> listOf("status", "chats", "discover", "settings").indexOf(namiQuery("tab")).coerceAtLeast(0)
+            },
+        )
+    }
+    // The page inside a tab (the ID of a chat, or the name of a group), or null for the home of the tab.
+    var page by remember {
+        mutableStateOf(
+            namiQuery("chat").ifEmpty { namiQuery("group") }.ifEmpty {
+                when (namiQuery("page")) {
+                    "models" -> MODELS_PAGE
+                    ACTIVITY_PAGE -> ACTIVITY_PAGE
+                    else -> null
+                }
+            },
+        )
+    }
+    var message by remember { mutableStateOf("") }
+    var loads by remember { mutableStateOf(0) }
+    // The name of the open chat (the tab Chats gives it), for the top bar.
+    var chatName by remember { mutableStateOf("") }
+    // True when Telegram shows its back button; else the top bar has one.
+    var telegramBack by remember { mutableStateOf(true) }
+    // The open dialog with a question: its text, the text of its button, and what the button does.
+    var question by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    var pageNote by remember { mutableStateOf(false) }
+    LaunchedEffect(loads) {
+        call("GET", "/api/settings") { answer ->
+            when {
+                answer.status == 200 -> {
+                    settings = answer.body
+                    problem = 0
+                }
+                // A reload after a change failed: the data that is on the page stays.
+                settings != null -> message = "(${answer.status})"
+                else -> problem = answer.status
+            }
+        }
+    }
+    LaunchedEffect(page) { telegramBack = namiBack(page != null) { page = null } }
+    // The result of a change goes away after 4 seconds.
+    LaunchedEffect(message) {
+        if (message.isNotEmpty()) {
+            delay(4000)
+            message = ""
+        }
+    }
+    val texts = Texts(settings.obj("texts"))
+    val frame = Frame(
+        settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { chatName = it },
+        ask = { text, button, action -> question = Triple(text, button, action); asking = true },
+    )
+    val tabs = listOf(
+        texts["tab_status"] to MiuixIcons.Symbol.Info,
+        texts["tab_chats"] to MiuixIcons.Symbol.Messages,
+        texts["tab_discover"] to MiuixIcons.Symbol.Search,
+        texts["tab_settings"] to MiuixIcons.Symbol.Settings,
+    )
+    val title = when {
+        tab == 1 && page != null -> chatName.ifEmpty { null }
+        tab == 2 && page == ACTIVITY_PAGE -> texts["activity"]
+        tab == 3 && page == MODELS_PAGE -> texts["models_row"]
+        tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
+        tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
+        else -> null
+    } ?: tabs[tab].first
+    // The big title collapses into the top bar when the page scrolls (miuix), so the list gets the screen.
+    val scroll = MiuixScrollBehavior()
+    // The recording of the page content, for the blur of the glass layers. The bars, the dialogs and the
+    // popups are outside it (a layer that records itself draws nothing). Null while the blur is off: each
+    // glass component then has its opaque fill.
+    LaunchedEffect(Unit) { namiBlurWatch { blurOn = false } }
+    val backdrop = if (blurOn) rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface) else null
+    CompositionLocalProvider(LocalBackdrop provides backdrop) {
+        Scaffold(
+            topBar = {
+                GlassTopAppBar(
+                    title = title,
+                    backdrop = backdrop,
+                    progressiveBlur = backdrop != null,
+                    scrollBehavior = scroll,
+                    navigationIcon = {
+                        if (page != null && !telegramBack) {
+                            GlassIconButton(onClick = { page = null }) { Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Back), contentDescription = null, tint = MiuixTheme.colorScheme.onSurface) }
+                        }
+                    },
+                    actions = {
+                        // The note of the page Models: a long text, so the (i) button of the bar opens a sheet.
+                        if (page == MODELS_PAGE && settings != null) {
+                            GlassIconButton(onClick = { pageNote = true }) { Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Info), contentDescription = null, tint = MiuixTheme.colorScheme.onSurface) }
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                GlassNavigationBar(
+                    items = tabs.map { (label, icon) -> GlassNavigationItem(remember(icon) { icon.toImageVector() }, label = label) },
+                    selectedIndex = tab,
+                    onSelect = { index -> tab = index; page = null; message = ""; chatName = "" },
+                    backdrop = backdrop,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 12.dp),
+                )
+            },
+        ) { padding ->
+            // The page scrolls under the two bars (PageColumn has their heights as its padding and moves the big
+            // title), as the lists of the miuix example do. A change of the tab or of the page fades.
+            Box(Modifier.fillMaxSize()) {
+                // The recording is outside the spring of a page (PageColumn), so the picture that the bars blur
+                // does not move with the spring (KeiHome, playbook section 5).
+                Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)) {
+                    CompositionLocalProvider(LocalPagePadding provides padding, LocalPageScroll provides scroll) {
+                        AnimatedContent(
+                            targetState = tab to page,
+                            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
+                        ) { (shownTab, shownPage) ->
+                            when {
+                                problem != 0 -> PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
+                                settings == null -> Loading()
+                                shownTab == 0 -> StatusTab(texts)
+                                shownTab == 1 -> ChatsTab(frame, shownPage)
+                                shownTab == 2 -> DiscoverTab(frame, shownPage)
+                                else -> SettingsTab(frame, shownPage)
+                            }
+                        }
+                    }
+                }
+                // The result of a change: a card over the top of the page.
+                if (message.isNotEmpty()) Column(Modifier.padding(padding)) { PageCard { Text(message, Modifier.padding(16.dp)) } }
+                TextSheet(pageNote, title, texts["models_about"]) { pageNote = false }
+                // A question before a change that cannot be undone: a glass dialog, with its action in the error color.
+                PageDialog(show = asking, title = question?.first, onDismiss = { asking = false }) {
+                    DialogButtons(
+                        texts["back"], question?.second ?: "", risk = true, onBack = { asking = false },
+                        onDone = {
+                            asking = false
+                            question?.third?.invoke()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

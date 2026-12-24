@@ -1,0 +1,80 @@
+name: App page
+
+# Builds the control app (web-miuix/build.sh), loads it in headless Chrome with the synthetic data of
+# tests/eval/app_page.py, and fails on a signal of tests/eval/app_page_check.mjs.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - app/web/**
+      - web-miuix/**
+      - app/control_api.py
+      - app/settings_table.py
+      - locales/**
+      - tests/eval/app_page.py
+      - tests/eval/app_page_check.mjs
+      - tests/eval/nami_cli.py
+      - requirements.txt
+      - constraints.txt
+      - .github/workflows/app-page.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-page-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # actions/checkout runs `git init` with the SHA-1 default; this repository is SHA-256 (actions/checkout#1843).
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  app-page:
+    runs-on: ubuntu-latest
+    # The first build makes the emoji font (about 11 minutes with 8 cores); the cache keeps it.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: The cache of Gradle and the fonts
+        uses: actions/cache@v4
+        with:
+          path: .miuix-cache
+          key: miuix-${{ hashFiles('web-miuix/build.sh', 'web-miuix/emoji/make_font.py', 'web-miuix/*.kts') }}
+          restore-keys: miuix-
+
+      - name: The bundle of the app (web-miuix/build.sh)
+        run: |
+          bash web-miuix/build.sh "$PWD/.miuix-cache"
+          mkdir -p app/web/miuix
+          cp -r web-miuix/build/dist/wasmJs/productionExecutable/. app/web/miuix/
+          find app/web/miuix -name '*.map' -delete
+
+      - name: Packages of the server (requirements.txt under constraints.txt)
+        run: python -m pip install --quiet -r requirements.txt -c constraints.txt
+
+      - name: The app in headless Chrome (tests/eval/app_page_check.mjs)
+        env:
+          PYTHON: python
+          CHROME: google-chrome
+        run: |
+          google-chrome --version
+          node tests/eval/app_page_check.mjs

@@ -1,0 +1,11 @@
+# Issue template chooser configuration
+# blank_issues_enabled: false turns off blank issues so every report uses a structured template.
+# Set it to true to allow blank issues temporarily.
+blank_issues_enabled: false
+contact_links:
+  - name: Setup, tests and static checks (README)
+    url: https://github.com/YukieMiona/nami/blob/main/README.md
+    about: How to install dependencies, run the tests and ruff, and deploy with containers or a VPS. Start here.
+  - name: Test suite guide (tests/README.md)
+    url: https://github.com/YukieMiona/nami/blob/main/tests/README.md
+    about: How the tests are organized and how to run one suite.

@@ -1,0 +1,15 @@
+# SearXNG for Nami's web_search tool. Internal network only; no port is published.
+use_default_settings: true
+general:
+  instance_name: "nami-search"
+server:
+  # Set SEARXNG_SECRET in the environment; this value is replaced at start.
+  secret_key: "change-me-by-SEARXNG_SECRET"
+  limiter: false
+  image_proxy: false
+  public_instance: false
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json

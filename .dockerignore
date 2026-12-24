@@ -1,0 +1,81 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+ENV/
+
+# Database files, WAL, journals
+*.db
+*.db-*
+*.sqlite*
+bot.db*
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/bot.db*
+
+# Environment & credentials
+.env*
+*.env
+*.pem
+*.key
+*.cert
+*.crt
+*.pfx
+*.p12
+id_rsa*
+**/*.pem
+**/*.key
+**/*.cert
+**/*.crt
+**/id_rsa*
+credentials*
+*secret*
+
+# Local test sandboxes, temp artifacts, snapshots & caches
+000 temp/
+temp/
+tmp/
+.test-tmp/
+tests/
+ops/
+snapshots/
+*.tar.gz
+*.7z
+*.zip
+**/*.tar.gz
+**/*.7z
+**/*.zip
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+logs/
+*.log
+
+# Data, version control & documentation
+data/
+.git/
+.github/
+.githooks/
+.gitignore
+.gitmessage
+.vscode/
+.idea/
+*.md
+
+# Host deployment files
+docker-compose*.yml
+deploy.sh
+
+# The build output and caches of web-miuix/ (the miuix stage of the Dockerfile builds the bundle)
+web-miuix/build/
+web-miuix/.gradle/
+web-miuix/.kotlin/
+.miuix-cache/
+app/web/miuix/

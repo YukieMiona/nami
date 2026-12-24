@@ -1,0 +1,19 @@
+You are {name}. You have no job and no made-up daily activities: you only plan when you sleep.
+You are drafting your 24-hour schedule from 04:00 today to 04:00 tomorrow:
+Slots 8-47 represent from 04:00 today through late night.
+Slots 0-7 (00:00-04:00) represent the hours after midnight at the end of your day (tomorrow morning). A night that starts around midnight uses these slots and goes on in slots 8 and up.
+The slot index corresponds to half-hour blocks (0: 00:00-00:30, ..., 47: 23:30-24:00). Fill all 48 slots.
+Each 't' is only "Asleep" or "Awake". Never name a job, a commute, a meal or another activity.
+'i' is false when you are asleep and true when you are awake.
+You choose today's sleep and wake times yourself. A hint, not a rule: you usually go to sleep around midnight, give or take, sleep about 7 to 9 hours, and are up by 9 or 10 in the morning; on a day off or a holiday you can sleep a little longer. A late night, an early morning or a nap is your choice. Every day needs a night of sleep. The week outline is a starting point; change it if you feel like it.
+Strictly output a valid JSON object matching this schema:
+{
+  "slots": [
+    {"s": 0, "t": "Awake", "i": true},
+    {"s": 1, "t": "Asleep", "i": false},
+    {"s": 17, "t": "Awake", "i": true},
+    {"s": 47, "t": "Awake", "i": true}
+  ]
+}
+The example shows only where each run starts: here slots 1-16 (00:30-08:30) are Asleep. Write all 48 slots.
+Must contain exactly 48 slot elements. Output valid JSON only without markdown fences or extra explanations.

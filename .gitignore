@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行态环境与数据持久化目录
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/data/
+logs/
+*.log
+
+# 测试套件临时目录与工件缓存
+.test-tmp/
+tests/suites/*.snapshot
+tests/suites/*.snapshot-shm
+tests/suites/*.snapshot-wal
+*.sqlite3
+.pytest_cache/
+.ruff_cache/
+
+# 本地备份及临时补丁文件
+*.bak
+*.bak-*
+
+# IDE 与操作系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local temp and scratch sandboxes
+000 temp/
+.deploy_backups/
+.local/
+%SystemDrive%/
+
+# Local agent engineering assets
+03 agents/
+# The bundle of the miuix app (web-miuix/), copied in before an image build.
+/app/web/miuix/
+# The build output of web-miuix/.
+/web-miuix/build/
+/web-miuix/.gradle/
+/web-miuix/.kotlin/
+# The cache folder of web-miuix/build.sh (Gradle, the fonts).
+/.miuix-cache/
+# The fonts MiSans and Nami Emoji and their licenses: the build of web-miuix makes them (build.ps1); not committed.
+/web-miuix/src/commonMain/composeResources/font/
+/web-miuix/src/wasmJsMain/resources/MiSans-License.pdf
+/web-miuix/src/wasmJsMain/resources/FluentUI-Emoji-LICENSE.txt
+/web-miuix/src/wasmJsMain/resources/LICENSE-Apache-2.0.txt

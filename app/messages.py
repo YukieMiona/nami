@@ -1,0 +1,253 @@
+"""Message predicates and sender identification helpers extracted from handlers for independent testing."""
+
+from __future__ import annotations
+
+from aiogram.types import Message, MessageEntity
+
+from .i18n import t as i18n_t
+from .quotes import user_name
+
+ANONYMOUS_BOT_ID = 1087968824
+
+
+def is_anonymous_sender(message: Message) -> bool:
+    """True when message is sent by an anonymous admin or channel."""
+    if getattr(message, "sender_chat", None) is not None:
+        return True
+    user = getattr(message, "from_user", None)
+    return bool(user is not None and getattr(user, "id", 0) == ANONYMOUS_BOT_ID)
+
+
+def display_name(message: Message) -> str:
+    sender_chat = getattr(message, "sender_chat", None)
+    if sender_chat is not None and getattr(sender_chat, "title", None):
+        return str(sender_chat.title)
+    user = getattr(message, "from_user", None)
+    if user is None:
+        return i18n_t("quote_someone")
+    return user_name(user)
+
+
+def actor_id(message: Message) -> int:
+    """User id of the speaker; returns 0 for anonymous admins or channels.
+
+    Checking message.from_user.id directly raises AttributeError on such messages;
+    0 matches no owner and cleanly falls into the unauthorized branch.
+    """
+    user = getattr(message, "from_user", None)
+    return int(user.id) if user is not None and getattr(user, "id", None) is not None else 0
+
+
+def group_event(message: Message) -> str:
+    """Which kind of service message this is, or '' for a normal one.
+
+    Telegram ships joins, leaves, title changes and pins inside the ``message``
+    update, so they were always arriving — `describe_attachment` had no label
+    for them, which made the media branch drop them before they were stored.
+    """
+    if getattr(message, "new_chat_members", None):
+        return "join"
+    if getattr(message, "left_chat_member", None) is not None:
+        return "leave"
+    if (getattr(message, "new_chat_title", "") or "").strip():
+        return "title"
+    if getattr(message, "pinned_message", None) is not None:
+        return "pin"
+    return ""
+
+
+def is_channel_pin(pinned: Message) -> bool:
+    """Check whether the pinned message is an automatic forward from a channel to a discussion group.
+
+    Channel posts automatically forwarded to discussion groups are flagged with is_automatic_forward=True.
+    Note: this flag is associated with the message itself, so historical posts also carry it.
+    It indicates whether the message is a channel copy, not whether the pin event itself was automatic.
+    """
+    return bool(getattr(pinned, "is_automatic_forward", False))
+
+
+AUTO_PIN_MAX_AGE_SECONDS = 300.0
+"""Time window in seconds after post creation during which pinning is considered an automatic new post pin.
+
+When channel posts enter discussion groups, Telegram pins them within seconds; manual admin pins
+of older messages occur long after this window.
+"""
+
+TELEGRAM_SERVICE_USER_IDS = frozenset({777000, 136817688})
+"""Telegram official system service and channel bot IDs.
+
+- 777000: Telegram Service Notifications / default system identity when auto-forwarding channel posts.
+- 136817688: Channel_Bot, managed bot ID when operating anonymously on behalf of a channel.
+"""
+
+
+def chat_type_of(obj: object) -> str:
+    """String representation of Chat.type."""
+    ctype = getattr(obj, "type", "")
+    return str(getattr(ctype, "value", ctype) or "")
+
+
+def _pin_age_seconds(service: Message, pinned: Message) -> float:
+    """Seconds elapsed between post creation and current pin event.
+
+    Returns 0 when timestamps are unavailable (legacy data or test mocks) to preserve existing behavior.
+    """
+    newer = getattr(service, "date", None)
+    older = getattr(pinned, "date", None)
+    if newer is None or older is None:
+        return 0.0
+    try:
+        return max(0.0, (newer - older).total_seconds())
+    except (TypeError, AttributeError):
+        return 0.0
+
+
+def is_auto_channel_pin(
+    service: Message, pinned: Message, window: float = AUTO_PIN_MAX_AGE_SECONDS
+) -> bool:
+    """Check whether this pin event was automatically triggered by Telegram upon channel post publishing.
+
+    Only automatic channel pins should be auto-unpinned. Requires three conditions:
+    1. The pinned message is an automatic forward of a channel post (is_automatic_forward).
+    2. The actor initiating the pin is not a human operator: service message from_user is empty
+       or matches official Telegram system/channel bot accounts (777000, 136817688).
+    3. The pinned message is newly published: created within ``window`` seconds of the pin event.
+    """
+    if not is_channel_pin(pinned):
+        return False
+    from_user = getattr(service, "from_user", None)
+    if from_user is not None and getattr(from_user, "id", 0) not in TELEGRAM_SERVICE_USER_IDS:
+        return False
+    sender = getattr(service, "sender_chat", None)
+    if sender is not None and chat_type_of(sender) != "channel":
+        return False
+    return _pin_age_seconds(service, pinned) <= window
+
+
+def _extract_entity_text(entity: MessageEntity | object, text: str) -> str:
+    """Extract entity text respecting Telegram's UTF-16 code unit offset and length standard."""
+    if not text:
+        return ""
+    if hasattr(entity, "extract_from") and callable(entity.extract_from):
+        try:
+            return entity.extract_from(text)
+        except Exception:
+            pass
+    try:
+        encoded = text.encode("utf-16-le")
+        start = getattr(entity, "offset", 0) * 2
+        end = (getattr(entity, "offset", 0) + getattr(entity, "length", 0)) * 2
+        return encoded[start:end].decode("utf-16-le", errors="ignore")
+    except Exception:
+        off = getattr(entity, "offset", 0)
+        ln = getattr(entity, "length", 0)
+        return text[off : off + ln]
+
+
+def is_at_bot(message: Message, username: str, names: tuple[str, ...] = ()) -> bool:
+    """True when the line reaches the bot through a Telegram entity.
+
+    Either the text spells out its @handle, or the client attached a mention /
+    text_mention entity whose covered text carries the handle or a known name.
+    """
+    body = message.text or message.caption or ""
+    if not body:
+        return False
+    lowered = body.lower()
+    handle = (username or "").lstrip("@").lower()
+    if handle and f"@{handle}" in lowered:
+        return True
+
+    entities = list(message.entities or []) + list(message.caption_entities or [])
+    for entity in entities:
+        if entity.type not in ("mention", "text_mention"):
+            continue
+        fragment = _extract_entity_text(entity, body).lower()
+        if handle and handle in fragment:
+            return True
+        if any(len(n) >= 2 and n.lower() in fragment for n in names):
+            return True
+    return False
+
+
+def is_named_bot(
+    message: Message,
+    names: tuple[str, ...],
+    text_override: str | None = None,
+) -> bool:
+    """True when the bot is called by name without an @.
+
+    Chinese has no word boundaries, so a trailing-character guard would reject
+    the most common phrasing (「叫小鲸出来」). Plain containment is what the
+    group actually types; the length floor is what keeps a one-character name
+    from matching everything.
+    """
+    body = text_override if text_override is not None else (message.text or message.caption or "")
+    if not body:
+        return False
+    lowered = body.lower()
+    return any(len(name) >= 2 and name.lower() in lowered for name in names)
+
+
+# Separators that may follow her name in a bare call.
+_CALL_SEPARATORS = " \u3000,，。.!！?？~～:：;；、"
+
+
+def is_bare_call(
+    message: Message,
+    names: tuple[str, ...],
+    text_override: str | None = None,
+) -> bool:
+    """True when the whole line is just a name for her.
+
+    Only her own names count. A generic word such as "bot" is not a call: members
+    use it to talk about bots, and she answered those lines by mistake.
+    """
+    body = (text_override if text_override is not None else (message.text or message.caption or "")).strip()
+    if not body:
+        return False
+    stripped = body.strip(_CALL_SEPARATORS)
+    if not stripped:
+        return False
+    lowered = stripped.lower()
+    for word in (name.lower() for name in names):
+        if lowered == word:
+            return True
+        tail = lowered[len(word) : len(word) + 1]
+        if lowered.startswith(word) and tail in _CALL_SEPARATORS:
+            return True
+    return False
+
+
+def addressed_other_bot(message: Message, username: str, bot_id: int) -> bool:
+    """True when the line is aimed at a different bot.
+
+    MaiBot calls this OTHER_ASSISTANT_ADDRESSEE_PATTERN, and the point is to
+    keep out of a conversation between somebody and another bot. Telegram bot
+    usernames end in "bot" by convention, so an @-mention that ends that way
+    and is not ours counts; a text_mention carries the user object directly.
+    """
+    body = message.text or message.caption or ""
+    entities = list(message.entities or []) + list(message.caption_entities or [])
+    if not body or not entities:
+        return False
+    mine = (username or "").lstrip("@").lower()
+    for entity in entities:
+        if entity.type == "mention":
+            fragment = (
+                _extract_entity_text(entity, body).lstrip("@").lower()
+            )
+            if fragment and fragment != mine and fragment.endswith("bot"):
+                return True
+        elif entity.type == "text_mention":
+            user = getattr(entity, "user", None)
+            if user is None or int(getattr(user, "id", 0) or 0) == int(bot_id):
+                continue
+            if getattr(user, "is_bot", False):
+                return True
+    return False
+
+
+def is_reply_to_bot(message: Message, bot_id: int) -> bool:
+    origin = message.reply_to_message
+    return bool(origin and origin.from_user and origin.from_user.id == bot_id)

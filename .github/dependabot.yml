@@ -1,0 +1,41 @@
+version: 2
+updates:
+  # Maintain Docker base image dependencies
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    labels:
+      - "dependencies"
+      - "docker"
+
+  # Maintain Python dependencies defined in requirements.txt
+  # Note: When a pip dependency update lands, constraints.txt must be regenerated
+  # via 'docker run --rm <image> pip freeze > constraints.txt' to preserve exact byte reproducibility.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    labels:
+      - "dependencies"
+      - "python"
+    # constraints.txt also pins packages that only aiogram needs. aiogram caps
+    # their versions (e.g. aiohttp<3.11, pydantic<2.10), so a lone bump can't be
+    # installed. They move when aiogram itself is upgraded.
+    ignore:
+      - dependency-name: "aiofiles"
+      - dependency-name: "aiohttp"
+      - dependency-name: "aiohappyeyeballs"
+      - dependency-name: "aiosignal"
+      - dependency-name: "annotated-types"
+      - dependency-name: "attrs"
+      - dependency-name: "frozenlist"
+      - dependency-name: "magic-filter"
+      - dependency-name: "multidict"
+      - dependency-name: "propcache"
+      - dependency-name: "pydantic"
+      - dependency-name: "pydantic-core"
+      - dependency-name: "pydantic_core"
+      - dependency-name: "typing-extensions"
+      - dependency-name: "typing_extensions"
+      - dependency-name: "yarl"

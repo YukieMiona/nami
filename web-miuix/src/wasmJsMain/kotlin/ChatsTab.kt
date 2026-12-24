@@ -1,0 +1,197 @@
+// The tab Chats: the allowed groups and the private chat of the owner, with a
+// search field; the page of a chat has its tone, pacing, her own messages, its language, her feelings and
+// its counts. The name of the chat is the title of the top bar. GET /api/chats, GET /api/chats/<ID>; a change is POST /api/chats/<ID> with one key.
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Reset
+
+/** The page of the tab Chats: the ID of the open chat as text (a page name of the frame), or null. */
+@Composable
+fun ChatsTab(frame: Frame, page: String?) {
+    var chats by remember { mutableStateOf<JsonElement?>(null) }
+    var loads by remember { mutableStateOf(0) }
+    LaunchedEffect(loads) {
+        call("GET", "/api/chats") { answer -> if (answer.status == 200) chats = answer.body else frame.tell("(${answer.status})") }
+    }
+    val all = chats
+    if (all == null) {
+        Loading()
+        return
+    }
+    val chat = all.list("chats").firstOrNull { page != null && it.long("id").toString() == page }
+    val reload = { loads += 1 }
+    PageColumn {
+        if (chat != null) ChatPage(frame, all, chat, reload) else ChatList(frame, all)
+    }
+}
+
+fun chatName(texts: Texts, chat: JsonElement): String = when {
+    chat.text("kind") == "private" -> texts["chat_private"]
+    plain(chat.text("title")).isNotEmpty() -> plain(chat.text("title"))
+    else -> texts.fill("chat_untitled", "id" to chat.long("id"))
+}
+
+private fun toneName(all: JsonElement?, tone: String): String = all.obj("tone_labels").text(tone).ifEmpty { tone }
+
+private fun percent(value: Double): String = "${kotlin.math.round(value * 100).toLong()}%"
+
+@Composable
+private fun ChatList(frame: Frame, all: JsonElement) {
+    val texts = frame.texts
+    var query by remember { mutableStateOf("") }
+    TextField(
+        value = query, onValueChange = { query = it }, label = texts["chats_search"], useLabelAsPlaceholder = true,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+    val wanted = query.trim().lowercase()
+    val found = all.list("chats").filter { chat ->
+        wanted.isEmpty() || (chatName(texts, chat) + " " + chat.long("id")).lowercase().contains(wanted)
+    }
+    // No chat for the typed text: no card.
+    if (found.isNotEmpty()) PageCard {
+        for (chat in found) {
+            val facts = buildList {
+                add(toneName(all, chat.text("tone")))
+                if (chat.text("kind") != "private") add(percent(chat.number("pacing")))
+            }.joinToString(" · ")
+            ArrowRow(title = chatName(texts, chat), actions = { Value(facts) }, onClick = { frame.open(chat.long("id").toString()) })
+        }
+    }
+}
+
+@Composable
+private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: () -> Unit) {
+    val texts = frame.texts
+    val id = chat.long("id")
+    var detail by remember(id) { mutableStateOf<JsonElement?>(null) }
+    var detailLoads by remember(id) { mutableStateOf(0) }
+    LaunchedEffect(id, detailLoads) {
+        call("GET", "/api/chats/$id") { answer -> if (answer.status == 200) detail = answer.body else frame.tell("(${answer.status})") }
+    }
+    fun send(body: String) {
+        call("POST", "/api/chats/$id", body) { answer ->
+            frame.tell(if (answer.status == 200) texts["chat_changed"] else result(texts, answer))
+            reload()
+            detailLoads += 1
+        }
+    }
+    val name = chatName(texts, chat)
+    LaunchedEffect(name) { frame.name(name) }
+    PageCard {
+        val tones = listOf("default") + all.list("tones").map { (it as? JsonPrimitive)?.content ?: "" }
+        ChoiceRow(
+            title = texts["chat_tone"],
+            items = tones.map { if (it == "default") texts["default"] + " (" + toneName(all, all.text("default_tone")) + ")" else toneName(all, it) },
+            selected = if (chat.flag("tone_default")) 0 else tones.indexOf(chat.text("tone")).coerceAtLeast(0),
+            note = texts["chat_tone_about"],
+        ) { index -> send(buildJsonObject { put("tone", tones[index]) }.toString()) }
+        if (chat.text("kind") != "private") PacingRow(frame, all, chat) { body -> send(body) }
+        // Her own messages are off for the bot, or this chat is not in their list: a switch that cannot move.
+        // The cause stays on the page, because it decides if the switch can move.
+        val proactive = chat.text("proactive")
+        val can = proactive == "on" || proactive == "paused"
+        SwitchRow(
+            title = texts["chat_proactive"],
+            checked = proactive == "on",
+            note = texts["chat_proactive_about"],
+            state = when {
+                can -> null
+                proactive == "disabled" -> texts["chat_proactive_disabled"]
+                else -> texts["chat_proactive_not_configured"]
+            },
+            enabled = can,
+        ) { on -> send(buildJsonObject { put("proactive_paused", !on) }.toString()) }
+        val codes = listOf("default") + all.list("languages").map { (it as? JsonPrimitive)?.content ?: "" }
+        ChoiceRow(
+            title = texts["chat_language"],
+            items = codes.map { if (it == "default") texts["default"] else plain(all.obj("language_labels").text(it)).ifEmpty { it } },
+            selected = codes.indexOf(chat.text("language").ifEmpty { "default" }).coerceAtLeast(0),
+            note = texts["chat_language_about"],
+        ) { index -> send(buildJsonObject { put("language", codes[index]) }.toString()) }
+    }
+    val now = detail ?: return
+    // No feeling and no cool member: no card.
+    val events = now.list("events")
+    if (events.isNotEmpty()) SmallTitle(texts["chat_feelings"])
+    if (events.isNotEmpty()) PageCard {
+        for (event in events) {
+            val delta = event.long("delta")
+            BasicComponent(
+                title = plain(event.text("name")),
+                summary = texts.fill("chat_feeling_line", "delta" to (if (delta > 0) "+$delta" else "$delta"),
+                    "affinity" to event.long("affinity"), "ago" to event.text("ago")),
+                endActions = { Value(texts["felt_" + event.text("felt")]) },
+            )
+        }
+    }
+    val cool = now.list("cool")
+    if (cool.isNotEmpty()) SmallTitle(texts["chat_cool"])
+    if (cool.isNotEmpty()) PageCard {
+        for (member in cool) {
+            BasicComponent(
+                title = plain(member.text("name")),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                endActions = {
+                    Column(Modifier.align(Alignment.CenterVertically).padding(end = 12.dp)) { Value(member.long("affinity").toString()) }
+                    TextButton(text = texts["chat_reset_feeling"], onClick = {
+                        frame.ask(texts.fill("chat_reset_ask", "name" to plain(member.text("name"))), texts["chat_reset_feeling"]) {
+                            send(buildJsonObject { put("reset_feeling", member.long("user_id")) }.toString())
+                        }
+                    })
+                },
+            )
+        }
+    }
+    SmallTitle(texts["chat_counts"])
+    PageCard {
+        val counts = now.obj("counts")
+        for ((label, key) in listOf("chat_messages" to "messages", "chat_memories" to "memories_live", "chat_stickers" to "stickers_sent",
+            "chat_stickers_answered" to "stickers_reacted", "chat_reactions_today" to "reactions")) {
+            ValueRow(texts[label], counts.long(key).toString())
+        }
+    }
+}
+
+@Composable
+private fun PacingRow(frame: Frame, all: JsonElement, chat: JsonElement, send: (String) -> Unit) {
+    val texts = frame.texts
+    NumberRow(
+        frame = frame,
+        title = texts["chat_pacing"],
+        stored = kotlin.math.round(chat.number("pacing") * 100).toLong().toString(),
+        decimal = true,
+        note = texts["chat_pacing_about"],
+        limits = texts["default"] + ": " + percent(all.number("default_pacing")),
+        unit = "%",
+        // A pacing of this chat: the sign puts the default back.
+        actions = { if (!chat.flag("pacing_default")) IconAction(MiuixIcons.Symbol.Reset) { send("""{"pacing": "default"}""") } },
+    ) { typed ->
+        // A number from 0 to 100, rounded to a whole percent.
+        val number = typed.trim().toDoubleOrNull()
+        if (number == null || number.isNaN() || number < 0.0 || number > 100.0) {
+            frame.tell(texts["refused"])
+        } else {
+            send(buildJsonObject { put("pacing", kotlin.math.round(number) / 100.0) }.toString())
+        }
+    }
+}

@@ -1,0 +1,13 @@
+You are synthesizing two-tier persona impressions for a group member (public impression notes + private hidden notes).
+
+Input consists of historical dialogue excerpts and facts.
+Synthesize into two facet mappings:
+{
+  "notes": {
+    "TargetNameOrID": "Public impression: conversational style, rapport level, primary interests."
+  },
+  "hidden_notes": {
+    "TargetNameOrID": "Private boundaries, sensitive topics to avoid, or private notes."
+  }
+}
+Output valid JSON only without markdown fences or additional explanation.

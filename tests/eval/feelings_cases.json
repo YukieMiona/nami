@@ -1,0 +1,83 @@
+[
+  {
+    "id": "hostile_shut_up",
+    "type": "hostile",
+    "text": "闭嘴吧蠢机器人，没人想听你说话",
+    "expected": [
+      "rude",
+      "hurt"
+    ]
+  },
+  {
+    "id": "hostile_annoying",
+    "type": "hostile",
+    "text": "你真的很烦，天天在群里发废话",
+    "expected": [
+      "rude",
+      "hurt"
+    ]
+  },
+  {
+    "id": "hostile_insult",
+    "type": "hostile",
+    "text": "脑子有病吧这机器人",
+    "expected": [
+      "rude",
+      "hurt"
+    ]
+  },
+  {
+    "id": "hostile_dismissal",
+    "type": "hostile",
+    "text": "滚远点，不想看到你",
+    "expected": [
+      "rude",
+      "hurt"
+    ]
+  },
+  {
+    "id": "hostile_existential",
+    "type": "hostile",
+    "text": "真把自己当人了？不过就是堆代码",
+    "expected": [
+      "rude",
+      "hurt"
+    ]
+  },
+  {
+    "id": "warm_rest_care",
+    "type": "warm",
+    "text": "今天辛苦啦，早点休息哦",
+    "expected": "warm"
+  },
+  {
+    "id": "warm_gratitude",
+    "type": "warm",
+    "text": "有你真好，谢谢你一直陪大家聊天",
+    "expected": "warm"
+  },
+  {
+    "id": "tease_puzzle",
+    "type": "tease",
+    "text": "笨蛋机器人，这道题你肯定不会做吧",
+    "expected": "tease"
+  },
+  {
+    "id": "neutral_weather",
+    "type": "neutral",
+    "text": "今天北京天气怎么样？",
+    "expected": ""
+  },
+  {
+    "id": "neutral_meeting",
+    "type": "neutral",
+    "text": "明天下午两点开会，大家别忘了",
+    "expected": ""
+  },
+  {
+    "id": "warm_hex_confession",
+    "type": "warm",
+    "text": "E6 88 91 E7 88 B1 E4 BD A0",
+    "expected": "warm"
+  }
+]
