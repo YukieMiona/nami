@@ -48,7 +48,7 @@ body:
       description: Where did you hit this defect?
       options:
         - Locally with python -m app.main
-        - Docker Compose (docker-compose.yml)
+        - Docker, with the setup line of the README
         - Docker on a server (deploy.sh)
         - Other
     validations:
@@ -58,8 +58,8 @@ body:
     id: version
     attributes:
       label: Code version
-      description: The commit or branch where it went wrong. Get it with `git rev-parse --short HEAD`.
-      placeholder: <the first 7 characters of the commit> (main)
+      description: With Docker, run `docker exec nami printenv NAMI_REVISION`. In a clone, run `git rev-parse --short HEAD`.
+      placeholder: <the first 7 characters of the commit>
     validations:
       required: true
 
@@ -70,6 +70,7 @@ body:
       description: You can pick more than one. If unsure, pick the closest.
       multiple: true
       options:
+        - setup (the installation and the first start)
         - chat (main conversation flow and commands)
         - persona (personality and prompts)
         - memory (long-term memory and retrieval)
@@ -87,7 +88,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I read the "Tests and static checks" section of the README and this is not caused by my local environment
+        - label: I read "If something goes wrong" in the README
           required: true
         - label: I searched existing issues and this is not a duplicate
           required: true

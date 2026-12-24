@@ -15,7 +15,7 @@ This directory holds the test suites, the runner, and the offline guard.
 | `conftest.py` | pytest setup: the `--allow-empty` and `--allow-skips` options, `BOT_ROOT`, and the offline guard. |
 | `suites/` | The suites. |
 | `doubles/` | The test doubles that the suites and the tools of `eval/` share: `replykit.py` (one reply through the real reply path) and `fake_anthropic.py` (a fake `anthropic` SDK). Import them as `tests.doubles.<module>`. |
-| `eval/` | The tools for agents (`nami_cli.py`, `app_page.py`), the check of the page of the control app (`app_page_check.mjs`), the prompt comparison and the programs that call a real model. |
+| `eval/` | The tools for agents (`nami_cli.py`, `app_page.py`), the first page of the README on a clean host (`first_page.py`), the check of the page of the control app (`app_page_check.mjs`), the prompt comparison and the programs that call a real model. |
 
 ## Run the tests
 

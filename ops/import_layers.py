@@ -179,6 +179,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("app.control_api", "owner view"),
     ("app.game", "owner view"),
     ("app.main", "owner view"),
+    ("app.setup", "owner view"),
 )
 
 #: (importer pattern, imported module) -> (the names that the import can take, the reason).

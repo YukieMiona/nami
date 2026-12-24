@@ -6,16 +6,14 @@ To add lines to "Unreleased" from the merged PRs since the last tag, run `python
 
 ## Unreleased
 
-### Changed
-
-- Replies: the pause between two bubbles of one reply is longer. The defaults of `SEGMENT_DELAY_MIN` and `SEGMENT_DELAY_MAX` are 1.0 s and 2.5 s (before: 0.5 s and 1.5 s). A value in `.env` still wins.
-
 ## v0.1.0 (proposed)
 
-Changes up to 2026-11-27. Before you update to a version that changes the database schema, back up `data/bot.db`.
+The first version. Before you update to a version that changes the database schema, back up `data/bot.db`.
 
 ### Added
 
+- Setup: one line starts a program that asks for each setting, tests it, and writes the files. An image is published for each version.
+- Voice: she can choose a voice message herself, with the text under it.
 - Tools in a reply: web search, page reading, search of the earlier messages of the chat, reminders, bug reports to the owner, and her room.
 - Replies: an optional Anthropic model for replies, the reply model as second model, and a deadline for each model call.
 - Replies: she sees photos, video messages and shared Bilibili videos before she comments, and she reads polls and posts on X.
@@ -30,6 +28,9 @@ Changes up to 2026-11-27. Before you update to a version that changes the databa
 
 ### Changed
 
+- Replies: the pause between two bubbles of one reply is 1.0 to 2.5 seconds (`SEGMENT_DELAY_MIN`, `SEGMENT_DELAY_MAX`).
+- Privacy: `/rank`, the weekly report and the status page do not list a member who used `/forgetme`.
+- Server: `deploy.sh` starts the published image. `bash deploy.sh --build` builds one.
 - Schema (BREAKING): the tables for the source sender of a memory, felt events and thoughts are new. Back up the database first.
 - Replies: she quotes only when it is needed, and she does not send an automatic reaction unless `ACK_REACTION` is set.
 - Model calls: the primary model is first for each request, and a time-out or a 503 goes to the next model. `LLMError` is not a `RuntimeError`.
@@ -44,5 +45,5 @@ Changes up to 2026-11-27. Before you update to a version that changes the databa
 - Planner: mood values that are not finite, a night of less than 4 hours of sleep, and a night that ends after 10:00.
 - Media: long audio, video frames, and image answers that are not valid.
 - World: a loop of refusals in a visit, a missing material, and building from inside her home.
-- Panel: the layout of the app on a phone, and the language of the page.
+- Panel: the layout of the app on a phone, the language of the page, and the currency of the daily budget (CNY).
 - Memory: user IDs in the profile prompt; profile reads run on the store thread.

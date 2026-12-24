@@ -42,11 +42,12 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: python ops/check_cjk_comments.py --base "origin/$BASE_REF"
 
-      - name: PR body (ops/check_pr_body.py)
+      - name: PR title and body (ops/check_pr_body.py)
         # Dependabot writes its own body.
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
-          # The body goes through the environment, never into the script text.
+          # The texts go through the environment, never into the script text.
+          PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python ops/check_pr_body.py
 

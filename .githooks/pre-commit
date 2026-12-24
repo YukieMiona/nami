@@ -1,105 +1,13 @@
 #!/bin/sh
-# Git pre-commit hook: Run ops/verify_open_source_clean.py --staged before commit.
-
-REPO_ROOT=""
-if command -v git >/dev/null 2>&1; then
-    REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
-fi
-if [ -z "$REPO_ROOT" ]; then
-    HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
-    REPO_ROOT="$(cd "$HOOK_DIR/.." && pwd)"
-fi
-
-check_python() {
-    [ -n "$1" ] || return 1
-    case "$1" in
-        */Microsoft/WindowsApps/python.exe|*/Microsoft/WindowsApps/python3.exe|*\\Microsoft\\WindowsApps\\python.exe|*\\Microsoft\\WindowsApps\\python3.exe) return 1 ;;
-    esac
-    "$1" -c "import sys; sys.exit(0 if getattr(sys, 'version_info', [0])[0] >= 3 else 1)" >/dev/null 2>&1 || return 1
-    case "$("$1" -c "print(3)" 2>/dev/null)" in
-        3) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-ENV_PYTHON="${PYTHON:-}"
-PYTHON=""
-# 1. An interpreter given in the environment comes first.
-for cand in "${TEST_PYTHON:-}" "${PRE_COMMIT_PYTHON:-}" "${PYTHON_EXE:-}" "${ENV_PYTHON:-}"; do
-    [ -n "$cand" ] || continue
-    if check_python "$cand"; then
-        PYTHON="$cand"
-        break
-    fi
+# Two checks of the staged change that must run before a commit leaves the computer: private data and keys, and CJK
+# text in comments. The CI runs both again, and ruff and all suites. Turn it on: git config core.hooksPath .githooks
+set -e
+root=$(git rev-parse --show-toplevel)
+for python in "${PYTHON:-}" python3 python; do
+    # Python 2 cannot run the checks. The python.exe of the Microsoft Store starts the store and prints nothing.
+    [ -n "$python" ] && [ "$("$python" -c 'import sys; print(sys.version_info[0])' 2>/dev/null)" = 3 ] && break
+    python=
 done
-
-# 2. Interpreters on PATH.
-if [ -z "$PYTHON" ]; then
-    for cand in python3 python; do
-        if command -v "$cand" >/dev/null 2>&1; then
-            full="$(command -v "$cand")"
-            if check_python "$full"; then
-                PYTHON="$full"
-                break
-            fi
-        fi
-    done
-fi
-
-# 3. Portable and common install paths (from $USERPROFILE and $HOME).
-if [ -z "$PYTHON" ]; then
-    for cand in \
-        "$USERPROFILE/scoop/shims/python.exe" \
-        "$HOME/scoop/shims/python.exe" \
-        "$LOCALAPPDATA/Programs/Python/Python312/python.exe" \
-        "$LOCALAPPDATA/Programs/Python/Python311/python.exe" \
-        "/usr/bin/python3" \
-        "/usr/local/bin/python3"; do
-        if check_python "$cand"; then
-            PYTHON="$cand"
-            break
-        fi
-    done
-fi
-
-# 4. No working Python: fail closed (non-zero exit).
-if [ -z "$PYTHON" ]; then
-    echo "[pre-commit] ERROR: No working Python 3 interpreter found (fail closed)." >&2
-    exit 1
-fi
-
-VERIFY_SCRIPT="$REPO_ROOT/ops/verify_open_source_clean.py"
-
-if [ ! -f "$VERIFY_SCRIPT" ]; then
-    echo "[pre-commit] ERROR: Missing verification script ($VERIFY_SCRIPT)" >&2
-    exit 1
-fi
-
-"$PYTHON" "$VERIFY_SCRIPT" --staged
-RC=$?
-if [ $RC -ne 0 ]; then
-    echo "[pre-commit] ERROR: ops/verify_open_source_clean.py failed (exit $RC). Commit aborted." >&2
-    exit $RC
-fi
-
-"$PYTHON" "$REPO_ROOT/ops/check_cjk_comments.py" --staged
-CJK_RC=$?
-if [ $CJK_RC -ne 0 ]; then
-    echo "[pre-commit] ERROR: ops/check_cjk_comments.py found CJK text in comments or log text. Commit aborted." >&2
-    exit $CJK_RC
-fi
-
-# 5. Run the tiered test cadence (Tier 1 on each commit, Tier 2 and 3 by frequency).
-CADENCE_SCRIPT="$REPO_ROOT/ops/test_cadence.py"
-if [ ! -f "$CADENCE_SCRIPT" ]; then
-    echo "[pre-commit] ERROR: Missing test cadence script ($CADENCE_SCRIPT)" >&2
-    exit 1
-fi
-"$PYTHON" "$CADENCE_SCRIPT"
-CAD_RC=$?
-if [ $CAD_RC -ne 0 ]; then
-    echo "[pre-commit] ERROR: ops/test_cadence.py failed (exit $CAD_RC). Commit aborted." >&2
-    exit $CAD_RC
-fi
-
-exit 0
+[ -n "$python" ] || { echo "pre-commit: no Python 3 on PATH, so the checks did not run. Set PYTHON to its path." >&2; exit 1; }
+"$python" "$root/ops/verify_open_source_clean.py" --staged
+"$python" "$root/ops/check_cjk_comments.py" --staged

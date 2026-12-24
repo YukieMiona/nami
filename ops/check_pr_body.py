@@ -10,7 +10,7 @@ no `SUMMARY` line was taken for a pass).
     python ops/check_pr_body.py --pr 564        # reads the body with `gh pr view`
     python ops/check_pr_body.py < body.md       # reads the body from stdin
 
-With `PR_BODY` in the environment and no `--pr`, the program reads that variable.
+With `PR_BODY` in the environment and no `--pr`, the program reads that variable, and the title from `PR_TITLE`.
 It prints one line for each problem and ends with code 1. With no problem it prints
 `PR body: 5 sections present` and ends with code 0. Run it before each merge.
 
@@ -34,6 +34,10 @@ import re
 import subprocess
 import sys
 
+#: The types of a commit subject (Conventional Commits) and its longest text.
+TYPES = ("feat", "fix", "refactor", "perf", "test", "docs", "chore", "build", "ci")
+TITLE_CHARS = 72
+_TITLE = re.compile(rf"(?:{'|'.join(TYPES)})(?:\([a-z0-9_,/-]+\))?!?: \S.*[^.\s]")
 SECTIONS = ("Why", "What", "Reproduction", "Verification", "Uncertainty")
 #: The shortest reason that `Not applicable:` accepts, in characters.
 REASON_CHARS = 10
@@ -182,14 +186,26 @@ def closes(body: str) -> list[tuple[str, bool]]:
     return out
 
 
-def _body_of(pr: int) -> str:
+def title_problem(title: str) -> str:
+    """What is wrong with the title of a PR, which becomes the subject of the commit; "" for a good one.
+
+    `scripts/changelog.py` skips a subject with a different form, and no line tells it."""
+    if not _TITLE.fullmatch(title):
+        return f"the title must be <type>(<area>): <what changes>, with a type of {', '.join(TYPES)}: {title!r}"
+    if len(title) > TITLE_CHARS:
+        return f"the title has {len(title)} characters (at most {TITLE_CHARS})"
+    return ""
+
+
+def _title_and_body_of(pr: int) -> tuple[str, str]:
     done = subprocess.run(
-        ["gh", "pr", "view", str(pr), "--json", "body", "--jq", ".body"],
+        ["gh", "pr", "view", str(pr), "--json", "title,body", "--jq", ".title, .body"],
         capture_output=True, text=True, check=False,
     )
     if done.returncode != 0:
         raise SystemExit(f"cannot read PR {pr} with gh (code {done.returncode}); give the body on stdin")
-    return done.stdout
+    title, _, body = done.stdout.partition("\n")
+    return title, body
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -197,12 +213,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr", type=int, default=0, help="the number of the PR; the body comes from `gh pr view`")
     args = parser.parse_args(argv)
     if args.pr:
-        body = _body_of(args.pr)
+        title, body = _title_and_body_of(args.pr)
     elif "PR_BODY" in os.environ:
-        body = os.environ["PR_BODY"]
+        title, body = os.environ.get("PR_TITLE", ""), os.environ["PR_BODY"]
     else:
-        body = sys.stdin.read()
+        title, body = "", sys.stdin.read()
     found = problems(body)
+    if title and (wrong := title_problem(title)):
+        found.append(wrong)
     for issue, _ in closes(body):
         print(f"PR body: the merge closes {issue}")
     for line in found:

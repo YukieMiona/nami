@@ -1,0 +1,76 @@
+# Privacy
+
+[中文](PRIVACY_CN.md) · [Back to the start page](../README.md)
+
+This page tells which data goes where. It is for the owner, who runs the bot, and for each member of a group with her.
+
+## In short
+
+- She reads each message of her groups, unless privacy mode is on.
+- The recent messages go to the AI model in her settings. The model writes her answers.
+- What she remembers is in a database on the computer of the owner. The parts that fit a talk go to the model too. The project gets no data.
+- The owner can read all data on that computer.
+
+## What leaves the computer after the setup
+
+| To | What | When |
+|---|---|---|
+| Telegram | her messages | always |
+| The AI model (`LLM_BASE_URL`) | the recent messages with the names of the members, her memories and impressions of them, photos, stickers, and pictures from videos | when she reads, answers, remembers or plans |
+| The website of a link | a request for its title, as a browser sends | when a member posts a link |
+| Microsoft (the Edge voices) | the text after `/say` | when a member sends `/say`. With `TTS_BASE_URL`, the text goes to that service instead. |
+
+## What leaves it only if the owner turns a feature on
+
+| Feature | To | What |
+|---|---|---|
+| A second model (`LLM_FALLBACK_*`, `REPLY_PROVIDER`, `MODEL_PROVIDERS`) | that company | the same as for the first model |
+| Speech to text (`STT_*`) | the speech service | voice messages, audio files, and the sound of videos |
+| Her own voice (`TTS_JA_*`) | the speech service | the text that she says |
+| Memories by meaning (`EMBEDDING_BASE_URL`) | the embedding service | her memories, and the message that she compares with them |
+| Web search (`SEARXNG_BASE_URL`) | your SearXNG, the search engines behind it, and the websites that she opens | her search words. Email addresses, handles and most phone numbers are removed first. |
+| Posts on X (`TWEET_TEXT_ENABLED`) | X; with `TWEET_TEXT_FALLBACK_ENABLED` also api.fxtwitter.com | the address of the post |
+| Videos (`WATCH_LINKS_ENABLED`) | Bilibili, then the AI model and the speech service | a request for the video, then its pictures and its sound |
+| The control app (`PANEL_URL`) | the company of your tunnel | what the app shows: her chats, memories and settings |
+| Error reports (`ERROR_ISSUES_REPO`) | your repository on GitHub | the kind of each error, and the bug reports that she writes in her own words |
+| Checks by Jev (`JEV_API_KEY`) | TypeSafe | see the next section |
+
+### Jev
+
+With a key, Jev helps her to see when a talk has ended, and if one of her lines repeats an earlier one. It is a service of TypeSafe.
+
+- From a group, it gets the last 8 lines of the members. She sends them after she speaks, and before she joins with no invitation. With `PROACTIVE_JEV_GATE`, she also sends them before she writes first. It also gets drafts of her own lines and notes.
+- From the private chat of the owner, it gets only her own text. This is a line that is similar to one of her last 10 minutes, or two of her notes about the same topic.
+- With `PROACTIVE_DM_FOLLOW_UP`, it also gets the end of that private talk and her draft.
+- The name of each speaker becomes `Member1`, `Member2` and so on. Handles, emails and links are replaced. The words of a member who used `/forgetme` are left out. All other text goes as it is written, also a name that a member writes in a message.
+
+Before you set a key, make sure that this service can read the chats.
+
+## What stays on the computer
+
+| What | For how long |
+|---|---|
+| The newest messages of each chat | the last 400 for each chat (`MESSAGE_RETENTION`), and up to 10% more until the next cleaning |
+| Memories and impressions | until their end date, until the owner deletes them, or until a member uses `/forgetme` |
+| Summaries of talks | the newest 5,000 |
+| Her diary | until the owner deletes the files |
+| Logs | they rotate. They have IDs and no chat text, unless the owner turns on the debug log (`DEBUG_TOPICS` or `LOG_LEVEL=DEBUG`): it has chat text for at most 7 days. |
+| Backups | on a server with the backup job or `deploy.sh`: the newest 7 copies, and at most 4 older ones from Sundays. A backup can have data that `/forgetme` deleted later. |
+
+## What a member can do
+
+- `/whoami` shows what she thinks of you.
+- `/forgetme` deletes her notes about you in every chat, and she writes no new ones. She also hides the memories that came from your messages, and `/rank` and the weekly report do not show you. For 10 minutes, `/rememberme` brings them back.
+- `/forgetme` does not delete your messages from the recent chat that she reads. They leave it when newer messages replace them.
+- `/forgetme` does not delete a summary or a diary entry that has your name. She does not read it again, but it stays on the computer.
+
+## Between her chats
+
+What she remembers from one chat stays in that chat, with these exceptions:
+
+- **Her impression of you.** In a chat where she has none yet, she uses the one from a different chat. Her secret note about you stays in its chat.
+- **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list.
+- **Her room** (`ROOM_ENABLED`, off by default). All chats see the same room, with the names and notes that she gives to her things.
+- **What was said in her other chats** (`SELF_ACROSS_CHATS`, off by default). She then knows what was said in her other groups and in the private chat of the owner.
+
+She chooses what to bring up. No filter stops her from repeating it: only her instructions do.

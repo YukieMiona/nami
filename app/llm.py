@@ -1160,9 +1160,14 @@ class LLMClient:
         try:
             resp = await target_client.post("/chat/completions", json=payload)
             duration_ms = (time.monotonic() - started) * 1000.0
-            if resp.status_code == 200:
-                return True, duration_ms, ""
-            return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
+            if resp.status_code != 200:
+                return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
+            # A wrong address can answer 200 with a web page.
+            with contextlib.suppress(ValueError):
+                answer = resp.json()
+                if isinstance(answer, dict) and answer.get("choices"):
+                    return True, duration_ms, ""
+            return False, duration_ms, "HTTP 200, but not the answer of a model: examine the address"
         except Exception as exc:
             duration_ms = (time.monotonic() - started) * 1000.0
             return False, duration_ms, str(exc)[:150]

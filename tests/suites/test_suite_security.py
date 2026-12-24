@@ -209,22 +209,29 @@ def test_s4_stopword_and_punctuation_purification() -> None:
     check("s4_substantive_clauses_retained", any("北京" in c or "开会" in c for c in sub_clauses), sub_clauses)
 
 
-def test_s5_githooks_and_commit_template() -> None:
-    print("--- Section 5: Githooks and commit template verification ---")
-    gitmsg_path = Path(ROOT) / ".gitmessage"
-    check("s5_gitmessage_exists", gitmsg_path.is_file())
-    if gitmsg_path.is_file():
-        gitmsg_text = gitmsg_path.read_text(encoding="utf-8")
-        check("s5_gitmessage_has_english", "Verification" in gitmsg_text or "Why" in gitmsg_text)
-        check("s5_gitmessage_has_chinese", "验证" in gitmsg_text or "变更" in gitmsg_text)
+def test_s5_the_hook_stops_a_key() -> None:
+    """The git hook refuses a commit with a key or with CJK text in a comment, and lets a clean one pass."""
+    print("--- Section 5: the pre-commit hook ---")
+    import shutil
+    import subprocess
+    import tempfile
 
-    cmsg_hook = Path(ROOT) / ".githooks" / "commit-msg"
-    check("s5_commit_msg_hook_exists", cmsg_hook.is_file())
-    if cmsg_hook.is_file():
-        cmsg_text = cmsg_hook.read_text(encoding="utf-8", errors="replace")
-        check("s5_commit_msg_checks_len_72", "72" in cmsg_text)
-        check("s5_commit_msg_forbids_batch", "batch" in cmsg_text.lower())
-
+    if os.name != "posix" or not shutil.which("git"):
+        print("  s5 unavailable: it needs a POSIX shell and git")
+        return
+    cjk = "x = 1  # \u4e2d\u6587\n"
+    cases = {"clean": ("new.py", "x = 1  # one\n", 0), "key": ("new.py", "KEY = 'sk-" + "a1B2" * 12 + "'\n", 1), "cjk": ("new.py", cjk, 1),
+             "cjk_in_a_name_with_a_space": ("my file.py", cjk, 1), "cjk_in_a_name_with_an_accent": ("n\u00e9.py", cjk, 1)}
+    for name, (file, text, code) in cases.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            for part in ("ops", ".githooks"):
+                shutil.copytree(Path(ROOT) / part, Path(tmp) / part, ignore=shutil.ignore_patterns("__pycache__"))
+            (Path(tmp) / file).write_text(text, encoding="utf-8")
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+            for command in (["git", "init", "-q"], ["git", "add", file]):
+                subprocess.run(command, cwd=tmp, env=env, check=True, capture_output=True)
+            got = subprocess.run(["sh", ".githooks/pre-commit"], cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8")
+            check(f"s5_hook_{name}", min(got.returncode, 1) == code, (got.stdout + got.stderr)[-300:].replace("FAIL", "F-A-I-L").replace("ERROR", "E-R-R-O-R"))
 
 
 def test_s6_streaming_directive_leak() -> None:
@@ -584,7 +591,7 @@ def main() -> int:
     test_s2_a_copied_reaction_mark_stays_home()
     test_s3_html_and_think_tag_sanitization()
     test_s4_stopword_and_punctuation_purification()
-    test_s5_githooks_and_commit_template()
+    test_s5_the_hook_stops_a_key()
     test_s6_streaming_directive_leak()
     test_s6_stream_holds_a_directive_that_spans_a_separator()
     test_s6_stream_shows_only_the_start_of_the_sent_bubble()

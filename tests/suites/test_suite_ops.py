@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -5366,6 +5367,15 @@ def test_s32_the_pr_body_check() -> None:
         check(f"s32_refs_in_code_or_a_sentence_is_not_a_reference_{len(text)}", len(found) == 1, (text, found))
     late = body_check.problems(body() + "\n## Reproduction\n")
     check("s32_the_first_section_of_a_name_counts", late == [], late)
+    # The title becomes the subject of the commit, and scripts/changelog.py skips a subject with a different form.
+    long = "fix(chat): " + "x" * 62
+    for name, title, code in (("good", "fix(chat)!: she answers one time", 0), ("two_areas", "test(ops,db): run the new tests", 0), ("none", "", 0),
+                              ("a_different_type", "ops: check the text", 1), ("no_type", "She answers one time", 1), ("a_period", "fix: she answers.", 1),
+                              ("too_long", long, 1), ("the_longest", long[:-1], 0)):
+        out = io.StringIO()
+        with patch.dict(os.environ, {"PR_TITLE": title, "PR_BODY": body()}), contextlib.redirect_stdout(out):
+            got = body_check.main([])
+        check(f"s32_title_{name}", got == code, (title, out.getvalue()))
     # Verification needs a SUMMARY line of a suite run, or `Not applicable:` with a reason.
     claim = body_check.problems(body(Verification="`python tests/run_all.py -k handlers -j 1`: it passed."))
     check("s32b_verification_needs_a_summary_line", len(claim) == 1 and "## Verification" in claim[0], claim)
@@ -8729,6 +8739,360 @@ def test_focused_startup_failure_cleans_up() -> None:
     )
 
 
+class _FakeTelegram:
+    """The Bot API for the setup program: one bot with a good token, its privacy mode, and a list of updates."""
+
+    TOKEN = "1234567890:" + "Ab3_-" * 7
+
+    def __init__(self) -> None:
+        self.reads_all = False
+        self.reachable = True
+        self.updates: list[dict] = []
+        self.last_id = 500
+
+    def _id(self) -> int:
+        self.last_id += 1
+        return self.last_id
+
+    def transport(self):
+        import json
+
+        import httpx
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if not self.reachable:
+                raise httpx.ConnectError("no route", request=request)
+            token, method = request.url.path.removeprefix("/bot").rsplit("/", 1)
+            if token != self.TOKEN:
+                return httpx.Response(401, json={"ok": False, "error_code": 401, "description": "Unauthorized"})
+            if method == "getMe":
+                me = {"id": 1234567890, "is_bot": True, "first_name": "Nami", "username": "test_nami_bot"}
+                return httpx.Response(200, json={"ok": True, "result": {**me, "can_read_all_group_messages": self.reads_all}})
+            offset = json.loads(request.content)["offset"]
+            # Telegram forgets each update before the offset.
+            self.updates = [u for u in self.updates if u["update_id"] >= offset] if offset >= 0 else self.updates[offset:]
+            return httpx.Response(200, json={"ok": True, "result": self.updates})
+
+        return httpx.MockTransport(answer)
+
+    def add_to_group(self, chat_id: int, title: str, user_id: int = 111, name: str = "Ann", *, before: str = "left") -> None:
+        """A member adds the bot by hand. `before`: what the bot was in the group before."""
+        self.updates.append({"update_id": self._id(), "my_chat_member": {
+            "chat": {"id": chat_id, "type": "group", "title": title},
+            "from": {"id": user_id, "is_bot": False, "first_name": name},
+            "old_chat_member": {"status": before}, "new_chat_member": {"status": "member"}}})
+
+    def write(self, chat_id: int, text: str, user_id: int = 111, name: str = "Ann") -> None:
+        chat = {"id": chat_id, "type": "private"} if chat_id > 0 else {"id": chat_id, "type": "group", "title": "A group"}
+        self.updates.append({"update_id": self._id(), "message": {
+            "chat": chat, "from": {"id": user_id, "is_bot": False, "first_name": name}, "text": text}})
+
+    def open_group_link(self, person: _Person, chat_id: int, title: str = "Test group", user_id: int = 111, name: str = "Ann") -> None:
+        """A person opens the last link on the screen and chooses a group: the bot joins, and Telegram sends the number."""
+        self.add_to_group(chat_id, title, user_id, name)
+        self.write(chat_id, f"/start@test_nami_bot {person.link('startgroup')}", user_id, name)
+
+
+class _Person:
+    """A person at the terminal. Each answer is a text, or a pair: what the person does in Telegram, then the text."""
+
+    def __init__(self, *answers) -> None:
+        self.answers = list(answers)
+        self.screen: list[str] = []
+        self.secrets: list[str] = []
+
+    def say(self, text: str = "") -> None:
+        self.screen.append(text)
+
+    def drop_typed(self) -> None:
+        pass
+
+    def link(self, kind: str) -> str:
+        """The number of the last link of `kind` on the screen."""
+        return re.findall(rf"https://t\.me/test_nami_bot\?{kind}=([A-Za-z0-9_-]+)", "\n".join(self.screen))[-1]
+
+    def ask_secret(self, prompt: str) -> str:
+        self.secrets.append(prompt)
+        return self.ask(prompt)
+
+    def ask(self, prompt: str) -> str:
+        self.screen.append(prompt)
+        if not self.answers:
+            raise KeyboardInterrupt
+        answer = self.answers.pop(0)
+        if isinstance(answer, tuple):
+            answer[0]()
+            return answer[1]
+        return answer
+
+
+def _run_setup(folder: Path, telegram: _FakeTelegram, person: _Person, model=lambda *_: "") -> dict[str, str]:
+    """Run the setup program until its end, or until the person has no more answers. Gives the settings of `.env`."""
+    from app import setup as setup_program
+    from app.config import read_env_file
+
+    now = 1_800_000_000.0  # 2027-01-15 08:00 UTC
+    with (patch.object(setup_program, "WAIT", 0.3), patch.object(setup_program, "LINK_WAIT", 0.1), patch.dict(os.environ),
+          patch.object(setup_program, "this_computer", lambda: "host.docker.internal"), contextlib.suppress(KeyboardInterrupt)):
+        setup_program.Setup(folder, person, telegram.transport(), model, lambda: now).run()
+    return read_env_file(str(folder / ".env"))
+
+
+def test_s58_the_setup_program_writes_a_start() -> None:
+    """A person who does each step right gives few answers, and `docker compose up -d` has all that it needs."""
+    from app.config import Settings
+
+    telegram = _FakeTelegram()
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        person = _Person(
+            "2", telegram.TOKEN,
+            (lambda: (setattr(telegram, "reads_all", True), telegram.add_to_group(-100123, "Test group")), ""),
+            "y", "y",
+        )
+        # The bot reads the talk only in a group that it joins after the change, so a join from before does not count.
+        env = _run_setup(folder, telegram, person)
+        check("s58_a_group_from_before_the_change_does_not_count", "ALLOWED_CHAT_IDS" not in env, sorted(env))
+        check("s58_no_start_before_the_end", not (folder / "docker-compose.yml").exists())
+
+        person = _Person("", "", (lambda: telegram.open_group_link(person, -100456), ""), "", "sk-" + "k" * 30, "16:02", "")
+        env = _run_setup(folder, telegram, person)
+        check("s58_settings", env == {
+            "BOT_LOCALE": "zh", "TG_BOT_TOKEN": telegram.TOKEN, "ALLOWED_CHAT_IDS": "-100456", "OWNER_IDS": "111",
+            "LLM_API_KEY": "sk-" + "k" * 30, "LLM_BASE_URL": "https://api.deepseek.com", "LLM_MODEL": "deepseek-flash",
+            "LLM_REASONING_FIELDS": "true", "TZ_OFFSET": "8"}, env)
+        check("s58_each_answer_was_used", not person.answers, person.answers)
+        check("s58_the_key_is_a_secret_answer", len(person.secrets) == 1 and "key" in person.secrets[0], person.secrets)
+        check("s58_the_person_sees_her_language", any("都好了" in x and "test_nami_bot" in x for x in person.screen), person.screen[-1:])
+        with patch.dict(os.environ, {**env, "DATA_DIR": tmp}):
+            check("s58_the_bot_accepts_the_settings", Settings.load().validate() == [], Settings.load().validate())
+        check("s58_compose_is_the_file_of_the_repository",
+              (folder / "docker-compose.yml").read_text() == (Path(ROOT) / "docker-compose.yml").read_text())
+        check("s58_data_folder", (folder / "data").is_dir())
+        if os.name == "posix":
+            check("s58_env_is_private", (folder / ".env").stat().st_mode & 0o777 == 0o600)
+
+
+def test_s58b_the_setup_program_helps_after_a_mistake() -> None:
+    """Each wrong answer gets a sentence that tells what to do, and the same question again."""
+    from app.i18n import t
+
+    telegram, asked = _FakeTelegram(), []
+    replies = iter(["HTTP 401: bad key", "HTTP 402: no balance", "HTTP 400: Unknown parameter: 'thinking'", ""])
+
+    def model(base_url, key, name, reasoning):
+        asked.append((base_url, name, reasoning))
+        return next(replies)
+
+    message = f"Done! Congratulations on your new bot.\nUse this token to access the HTTP API:\n{telegram.TOKEN}\nKeep your token secure"
+    key = "sk-" + "k" * 30
+    with tempfile.TemporaryDirectory() as tmp:
+        person = _Person(
+            "hello", "1",
+            "/newbot", "1234567890:" + "x" * 35, (lambda: setattr(telegram, "reachable", False), message),
+            (lambda: setattr(telegram, "reachable", True), "7890"),
+            "", (lambda: setattr(telegram, "reads_all", True), ""),
+            # A friend opens the link for her, so she tells who she is in the private chat.
+            (lambda: telegram.open_group_link(person, -100123, user_id=222, name="Friend"), ""), "n",
+            (lambda: telegram.write(333, "/start", 333, "Eve"), ""),
+            (lambda: telegram.write(111, f"/start {person.link('start')}"), ""),
+            "two words", key, key, "other", "9", "https://llm.example.org/v1/", "big-model", key,
+            "2 pm", "21:59", "14", "n", "２２：００", "15日", "",
+        )
+        env = _run_setup(Path(tmp), telegram, person, model)
+        screen = "\n".join(person.screen)
+        for name in ("bot_shape", "bot_refused", "no_telegram", "model_shape", "model_key", "model_money", "clock_shape"):
+            check(f"s58b_help_{name}", t(f"setup_{name}", "en") in screen, screen)
+        check("s58b_help_privacy", t("setup_privacy_not_yet", "en", user="test_nami_bot") in screen)
+        check("s58b_the_owner_is_the_person", env.get("OWNER_IDS") == "111", env.get("OWNER_IDS"))
+        check("s58b_group", env.get("ALLOWED_CHAT_IDS") == "-100123", env.get("ALLOWED_CHAT_IDS"))
+        check("s58b_proxy_of_the_host", env.get("HTTPS_PROXY") == "http://host.docker.internal:7890", env.get("HTTPS_PROXY"))
+        check("s58b_other_company", asked[-2:] == [("https://llm.example.org/v1", "big-model", True), ("https://llm.example.org/v1", "big-model", False)], asked)
+        check("s58b_a_service_that_refuses_the_reasoning_fields", env.get("LLM_REASONING_FIELDS") == "false")
+        check("s58b_clock_on_the_other_side", env.get("TZ_OFFSET") == "14", env.get("TZ_OFFSET"))
+        check("s58b_each_answer_was_used", not person.answers, person.answers)
+        check("s58b_no_secret_on_the_screen", telegram.TOKEN not in screen and key not in screen)
+
+
+def test_s58c_the_setup_program_runs_again() -> None:
+    """A second run keeps each setting with Enter, also a setting that the setup does not know, and it can add a group."""
+    telegram = _FakeTelegram()
+    telegram.reads_all = True
+    before = f"# mine\nPERSONA_TONE=mild\nTG_BOT_TOKEN={telegram.TOKEN}\nLLM_API_KEY=sk-{'k' * 30}\nALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\nTZ_OFFSET=9\nBOT_LOCALE=ja\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / ".env"
+        path.write_text(before)
+        _run_setup(Path(tmp), telegram, _Person(*[""] * 5))
+        check("s58c_enter_keeps_the_file", path.read_text() == before, path.read_text())
+        person = _Person("", "", "n", (lambda: telegram.open_group_link(person, -100456, "Second group"), ""), "", "")
+        _run_setup(Path(tmp), telegram, person)
+        check("s58c_one_more_group", path.read_text() == before.replace("-100123", "-100123,-100456"), path.read_text())
+
+        # A new key for the company of before: the setup does not go back to its own default company.
+        path.write_text(before + "LLM_BASE_URL=https://llm.example.org/v1\nLLM_MODEL=big-model\n")
+        asked = []
+        env = _run_setup(Path(tmp), telegram, _Person("", "", "", "n", "sk-" + "n" * 30, ""), lambda *a: asked.append(a) or "")
+        check("s58c_a_new_key_for_the_same_company", asked == [("https://llm.example.org/v1", "sk-" + "n" * 30, "big-model", True)]
+              and env.get("LLM_API_KEY") == "sk-" + "n" * 30, asked)
+
+
+def test_s58e_a_stranger_does_not_get_in() -> None:
+    """Each person can add the bot to a group at each moment. Only the person at the terminal has the number of the link,
+    so a stranger never gets a group on the list and never becomes the owner with an Enter."""
+    def settings(*answers, telegram, before="") -> tuple[dict[str, str], _Person]:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text(before)
+            person.answers = list(answers)
+            env = _run_setup(Path(tmp), telegram, person)
+        return {k: env.get(k, "") for k in ("ALLOWED_CHAT_IDS", "OWNER_IDS")}, person
+
+    nobody, ann = {"ALLOWED_CHAT_IDS": "", "OWNER_IDS": ""}, {"ALLOWED_CHAT_IDS": "-100123", "OWNER_IDS": "111"}
+    for privacy in ("off", "skip"):
+        telegram, person = _FakeTelegram(), _Person()
+        telegram.reads_all = privacy == "off"
+        telegram.add_to_group(-100666, "Evil group", 666, "Eve")
+        got, _ = settings("1", telegram.TOKEN, *(["skip"] if privacy == "skip" else []), "y", "", "y", telegram=telegram)
+        check(f"s58e_before_the_run_privacy_{privacy}", got == nobody, got)
+
+    telegram, person = _FakeTelegram(), _Person()
+    telegram.reads_all = True
+    eve = lambda: telegram.add_to_group(-100666, "Evil group", 666, "Eve")
+    guess = lambda: (telegram.add_to_group(-100666, "Evil group", 666, "Eve"), telegram.write(-100666, "/start@test_nami_bot 1", 666, "Eve"))
+    demoted = lambda: telegram.add_to_group(-100777, "Old group", 777, "Bob", before="administrator")
+    mine = lambda: telegram.open_group_link(person, -100123)
+    got, _ = settings("1", telegram.TOKEN, (eve, ""), "", "", "", telegram=telegram)
+    check("s58e_enter_says_nothing_about_a_stranger", got == nobody, got)
+    got, _ = settings("1", telegram.TOKEN, (eve, ""), "", "nope", "ｎ", (guess, ""), "n", (demoted, ""), (mine, ""), "", telegram=telegram)
+    check("s58e_the_group_of_the_person", got == ann and not person.answers, (got, person.answers, person.screen[-4:]))
+    check("s58e_a_new_right_is_no_question", not any("Old group" in x for x in person.screen), person.screen)
+
+    before = f"TG_BOT_TOKEN={telegram.TOKEN}\nALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\nBOT_LOCALE=en\n"
+    got, _ = settings("", "", "n", (eve, ""), "n", telegram=telegram, before=before)
+    check("s58e_a_second_run", got == ann, got)
+
+    # Added by hand, with no link: the person says yes with a word.
+    telegram, person = _FakeTelegram(), _Person()
+    telegram.reads_all = True
+    got, _ = settings("1", telegram.TOKEN, (lambda: telegram.add_to_group(-100123, "Test group"), ""), "y", telegram=telegram)
+    check("s58e_added_by_hand", got == ann, got)
+    # She was in the group before: the link sends its number, but the bot did not join.
+    telegram, person = _FakeTelegram(), _Person()
+    telegram.reads_all = True
+    again = lambda: telegram.write(-100123, f"/start@test_nami_bot {person.link('startgroup')}")
+    got, _ = settings("1", telegram.TOKEN, (again, ""), telegram=telegram)
+    check("s58e_a_group_of_before_needs_a_new_join", got == nobody and any("Remove her from it" in x for x in person.screen), got)
+
+
+def test_s58f_the_answers_of_a_terminal() -> None:
+    """A key that the person pressed in a wait does not answer the next question, a paste of many lines is one answer, and
+    the terminal does not show a secret."""
+    import pty
+    import select
+    import threading
+
+    from app.setup import Console
+
+    keyboard, terminal = pty.openpty()
+    try:
+        with open(terminal, encoding="utf-8", closefd=False) as screen, patch.object(sys, "stdin", screen), contextlib.redirect_stdout(io.StringIO()) as out:
+            console = Console()
+            os.write(keyboard, b"\n\n")
+            time.sleep(0.05)
+            check("s58f_the_terminal_has_an_early_enter", bool(select.select([screen], [], [], 1)[0]))
+            console.drop_typed()
+            check("s58f_an_early_enter_is_forgotten", not select.select([screen], [], [], 0.05)[0])
+            os.write(keyboard, b"one\ntwo\n")
+            check("s58f_a_paste_is_one_answer", (got := console.ask("?")) == "one\ntwo", got)
+            while select.select([keyboard], [], [], 0.05)[0]:
+                os.read(keyboard, 4096)  # what the terminal showed until now
+            for typed, want in ((b"Use this:\nhush-1\nBye\n", "Use this:\nhush-1\nBye"), (b"hush-2\n", "hush-2")):
+                threading.Timer(0.2, os.write, (keyboard, typed)).start()
+                check(f"s58f_a_secret_{want[-1]}", (got := console.ask_secret("?")) == want, got)
+            shown = os.read(keyboard, 4096) if select.select([keyboard], [], [], 0.05)[0] else b""
+            check("s58f_the_terminal_shows_no_secret", b"hush" not in shown and "hush" not in out.getvalue(), shown)
+            check("s58f_the_screen_shows_dots", "•" * 7 in out.getvalue(), out.getvalue())
+            os.write(keyboard, b"plain\n")
+            check("s58f_the_next_answer_is_shown_again", console.ask("?") == "plain" and b"plain" in os.read(keyboard, 4096))
+    finally:
+        os.close(keyboard)
+        os.close(terminal)
+
+
+def test_s58g_a_wrong_answer_does_not_stay() -> None:
+    """A proxy or a model address that cannot work is not saved, and Enter keeps what was there."""
+    from app import setup as setup_program
+    from app.i18n import t
+    from app.llm import LLMClient
+
+    telegram = _FakeTelegram()
+    telegram.reachable, saved = False, "HTTPS_PROXY=http://192.0.2.7:7890\n"
+    for typed, want in (("", "http://192.0.2.7:7890"), ("socks5://127.0.0.1:1080", "http://192.0.2.7:7890"), ("http://u:it's@192.0.2.8:1", "http://192.0.2.7:7890"),
+                        ("http://192.0.2.8:port", "http://192.0.2.7:7890"), ("99999", "http://192.0.2.7:7890"), ("0", ""),
+                        ("７８９０", "http://host.docker.internal:7890"), ("http://192.0.2.8:1080", "http://192.0.2.8:1080")):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text(saved)
+            person = _Person("1", telegram.TOKEN, typed)
+            env = _run_setup(Path(tmp), telegram, person)
+        check(f"s58g_proxy_{typed or 'enter'}", env.get("HTTPS_PROXY") == want, env.get("HTTPS_PROXY"))
+
+    def no_name(_host):
+        raise OSError("no such name")
+
+    routes = "Iface\tDestination\tGateway\tFlags\neth0\t000011AC\t00000000\t0001\neth0\t00000000\t010011AC\t0003\n"
+    with patch.object(setup_program.socket, "gethostbyname", no_name), patch.object(Path, "read_text", lambda *_a, **_k: routes):
+        check("s58g_the_computer_on_linux", (got := setup_program.this_computer()) == "172.17.0.1", got)
+
+    telegram.reachable = telegram.reads_all = True
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / ".env").write_text("LLM_API_KEY=sk-first00\nLLM_API_KEY=sk-second0\nALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\n")
+        person = _Person("1", telegram.TOKEN, "", "n", "other", "http://localhost:abc/v1", "https://[::1/v1", "https://llm.example.org/v1", "m", "sk-newkey00")
+        env = _run_setup(Path(tmp), telegram, person)
+        check("s58g_the_last_line_of_a_name_counts", env.get("LLM_API_KEY") == "sk-newkey00", env.get("LLM_API_KEY"))
+        check("s58g_an_address_that_cannot_work", env.get("LLM_BASE_URL") == "https://llm.example.org/v1", env.get("LLM_BASE_URL"))
+
+    import httpx
+
+    real_client = httpx.AsyncClient
+    for name, answer, good in (("page", httpx.Response(200, text="<html>Welcome</html>"), False), ("list", httpx.Response(200, json=[1]), False),
+                               ("empty", httpx.Response(200, json={"choices": []}), False),
+                               ("model", httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]}), True)):
+        with patch("httpx.AsyncClient", lambda answer=answer, **options: real_client(transport=httpx.MockTransport(lambda _request: answer), **options)):
+            ok, _ms, error = asyncio.run(LLMClient(api_key="k", base_url="https://llm.example.org/v1", model="m").ping_provider())
+        check(f"s58g_ping_{name}", ok is good and bool(error) is not good, (ok, error))
+
+    if hasattr(os, "geteuid"):
+        said = []
+        with (patch.object(setup_program.Setup, "run", side_effect=PermissionError), patch.object(setup_program.Console, "say", lambda _self, text="": said.append(text)),
+              patch.object(sys, "stdin", type("Tty", (), {"isatty": lambda _self: True})()), tempfile.TemporaryDirectory() as tmp):
+            check("s58g_no_right_to_write", setup_program.main([tmp]) == 1 and said == [t("setup_no_write", "en")], said)
+
+
+def test_s58d_the_zone_of_a_clock() -> None:
+    """For each zone and time, the clock and the day of that zone give the zone back, also with a clock that is 5 minutes wrong."""
+    from app.setup import ZONES, env_text, zones_for
+
+    wrong = []
+    for zone in ZONES:
+        for now in range(1_800_000_000, 1_800_000_000 + 86_400, 4_020):
+            there = time.gmtime(now + zone * 3600)
+            for off in (-300, 0, 300):
+                clock = time.strftime("%H:%M", time.gmtime(now + zone * 3600 + off))
+                if zones_for(clock, now).get(there.tm_mday) != zone:
+                    wrong.append((zone, now, off, zones_for(clock, now)))
+    check("s58d_each_zone", not wrong, wrong[:3])
+
+    from app.config import read_env_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / ".env"
+        example = (Path(ROOT) / ".env.example").read_text(encoding="utf-8")
+        path.write_text(env_text(example, {"LLM_API_KEY": "a$b#c d", "NEW_ONE": "1"}), encoding="utf-8")
+        values = read_env_file(str(path))
+        path.write_text(example, encoding="utf-8")
+        check("s58d_only_the_given_settings_change",
+              values == {**read_env_file(str(path)), "LLM_API_KEY": "a$b#c d", "NEW_ONE": "1"})
+
+
 def test_s46_no_attribution_to_a_person() -> None:
     """A PR body or a file of the tree that gives a person as the source of a rule fails. The forms are
     built from parts, so that this file does not match them."""
@@ -9083,6 +9447,13 @@ def main() -> int:
     test_s55_sensevoice_splits_long_audio()
     test_s56_runner_windows_profile_uses_sandbox()
     test_s57_deployment_config_keeps_memory_and_dockerfile()
+    test_s58_the_setup_program_writes_a_start()
+    test_s58b_the_setup_program_helps_after_a_mistake()
+    test_s58c_the_setup_program_runs_again()
+    test_s58d_the_zone_of_a_clock()
+    test_s58e_a_stranger_does_not_get_in()
+    test_s58f_the_answers_of_a_terminal()
+    test_s58g_a_wrong_answer_does_not_stay()
 
     print(f"\nOPS DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1

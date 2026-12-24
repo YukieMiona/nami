@@ -55,7 +55,7 @@ def mostly_cjk(text: str) -> bool:
 
 
 def _git(args: list[str], cwd: Path) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+    return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=cwd, check=True, capture_output=True, text=True,
                           encoding="utf-8", errors="replace").stdout
 
 
@@ -65,7 +65,7 @@ def added_lines(diff: str) -> dict[str, set[int]]:
     path, line = None, 0
     for row in diff.splitlines():
         if row.startswith("+++ "):
-            name = row[4:]
+            name = row[4:].removesuffix("\t")  # git ends a name that has a space with a tab
             path = None if name == "/dev/null" else name[2:] if name.startswith("b/") else name
             continue
         if row.startswith("@@"):
@@ -139,7 +139,7 @@ def python_findings(source: str, lines: set[int]) -> list[tuple[int, str]]:
 
 def other_findings(path: str, source: str, lines: set[int]) -> list[tuple[int, str]]:
     found = []
-    hash_style = path.endswith(HASH_COMMENT) or Path(path).name in ("Dockerfile", "pre-commit", "commit-msg")
+    hash_style = path.endswith(HASH_COMMENT) or Path(path).name in ("Dockerfile", "pre-commit")
     in_block = False
     for n, row in enumerate(source.splitlines(), 1):
         part = ""

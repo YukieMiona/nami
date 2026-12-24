@@ -263,6 +263,11 @@ def _str(name: str, default: str = "", *, allow_empty: bool = False) -> str:
 log = logging.getLogger(__name__)
 
 
+#: The model of a bot with no LLM_BASE_URL and no LLM_MODEL.
+DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
+DEFAULT_LLM_MODEL = "deepseek-flash"
+
+
 class EnvFileNotRead(ValueError):
     """The env file cannot be read. The message has no value of the file."""
 
@@ -1035,7 +1040,7 @@ class Settings:
         with contextlib.suppress(model_settings.NotValid):  # `validate` tells a text that is not valid
             specs = model_settings.all_providers(
                 model_settings.parse_providers(_str("MODEL_PROVIDERS")), model_settings.parse_app_providers(app_providers)[0])
-        hosts_now = model_settings.hosts_of(_str("LLM_BASE_URL", "https://api.deepseek.com"), _str("LLM_FALLBACK_BASE_URL"), specs)
+        hosts_now = model_settings.hosts_of(_str("LLM_BASE_URL", DEFAULT_LLM_BASE_URL), _str("LLM_FALLBACK_BASE_URL"), specs)
         hosts = provider_keys.bound(stored_keys, stored_hosts, hosts_now)
         if from_file and hosts != stored_hosts:
             # Keys of before 2026-12-04: bind each to the host of its provider of now, one time.
@@ -1067,8 +1072,8 @@ class Settings:
         return cls(
             tg_bot_token=_str("TG_BOT_TOKEN"),
             llm_api_key=_key(model_settings.PRIMARY, "LLM_API_KEY"),
-            llm_base_url=_str("LLM_BASE_URL", "https://api.deepseek.com").rstrip("/"),
-            llm_model=_str("LLM_MODEL", "deepseek-flash"),
+            llm_base_url=_str("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).rstrip("/"),
+            llm_model=_str("LLM_MODEL", DEFAULT_LLM_MODEL),
             llm_effort=_str("LLM_EFFORT", "low"),
             llm_reasoning_fields=_bool("LLM_REASONING_FIELDS", True),
             llm_timeout=llm_timeout,

@@ -2,7 +2,7 @@ name: Image
 
 # Builds the image for amd64 and arm64 and publishes it as ghcr.io/<owner>/<repository>.
 # A push to `main` gives the tag `edge`. A tag vX.Y.Z gives X.Y.Z, and `latest` when no higher version has a tag; a tag
-# with a hyphen (v0.2.0-rc1) gives only its own version. A manual run on another branch gives the name of the branch. In a fork, turn on Actions: the push to `main` of the fork then builds the image of the fork.
+# with a hyphen (v0.2.0-rc1) gives only its own version. A manual run on another branch gives the name of the branch. In a fork, turn on Actions: the push to `main` of the fork then builds the image of the fork. Make its package public one time, or the job `first-page` fails.
 on:
   push:
     branches: [ main ]
@@ -25,6 +25,8 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      name: ${{ steps.names.outputs.image }}:${{ steps.names.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,3 +79,29 @@ jobs:
           newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' | sed 's|refs/tags/v||' | grep -v '[-]' | sort -V | tail -n 1)
           echo "newest=$newest tag=$TAG"
           if [ "$TAG" = "$newest" ]; then docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$TAG"; fi
+
+  # A new person has only the first page: paste its line in a clean host, answer the questions, and see that she answers.
+  first-page:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        page: [ README.md, README_CN.md ]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # A public repository gets no sign-in, as a new person has none: the job then fails while the package is private.
+      - name: Sign in, for a package that is not public
+        if: github.event.repository.private
+        run: echo "$TOKEN" | sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: sudo python3 tests/eval/first_page.py "$PAGE" "$IMAGE"
+        env:
+          PAGE: ${{ matrix.page }}
+          IMAGE: ${{ needs.image.outputs.name }}

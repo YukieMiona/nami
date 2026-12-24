@@ -4,6 +4,18 @@ This file has one entry for each area of the code. Each entry tells where the fe
 
 The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run" in `AGENTS.md`). Run them in the test image. A suite runs with `python tests/run_all.py -k <suite> -j 1`.
 
+## The parts and their order
+
+```
+Telegram ──► handlers ──► decide ──► compose ──► model ──► stream back
+                │           (reply?)    (memories, profile,
+                ▼                        schedule, mood)
+             SQLite ◄── background: memory, summaries, planner,
+                         her own messages, her world
+```
+
+All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives the layer of each module.
+
 ## area/reply — the reply path
 
 - **Starts at:** `app/handlers/core.py` `_flush()` (one turn for each chat, in `trace.turn("reply")`). The prompt: `app/prompt_builder.py` and `app/persona.py`. The bubbles and the quote: `app/handlers/compose.py`. The model call: `app/llm.py` and `app/reply_model.py`; the models of each use and their providers: `app/providers.py` and `app/model_settings.py` (the page Models of the control app).
@@ -14,6 +26,15 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
   - `render_state` and `render_status` in `app/planner.py` must not raise: `compose.py` calls `render_state` for each reply.
   - A bubble that the code drops or cuts needs a log line (2026-11-11: 3 of 4 bubbles were lost with no line).
   - The second model (`REPLY_MODEL_ORDER=second`) gets the reply only when the first fails; the `reply model fallbacks` count tells how often.
+  - Find a construct that can hold a separator (a directive, a note in brackets) before the split, with one function for the sent text, the stream and the plan filter. Count nested brackets: a pattern cannot find the pair.
+  - Split a text with her words and her directives one time, before any clean-up. A clean-up of the whole text changes the directives too.
+  - Check a name or a word in the text that the parse sends, and not only in the text that the model wrote.
+  - A rule that compares characters names the forms that it does not fit, for example the rows of a table.
+  - A guard that searches the full prompt for a marker can match chat text. Search only the part that the code wrote.
+  - Compare a change of the parse with `main` on random answers in which each word is marked as hers or not hers. Hand-made cases missed 4 defects that this comparison found.
+  - When a prompt asks for a new form of text, send that form through `parse_reply` first.
+  - A check that guards a write sits after the last `await` before that write.
+  - A call to Telegram before the model call has a time limit, or runs beside the pause.
 
 ## area/chat — messages and access
 
@@ -37,7 +58,7 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **A user causes it:** nobody: she starts a talk when a chat of `PROACTIVE_CHAT_IDS` is quiet. An owner pauses it for one chat (`chat_settings.set_paused`) in `/panel` or in the control app.
 - **Operate:** the counts of today: `nami_cli.py api "GET /api/discover"` (`own_messages`). The decisions: the `DEBUG` topic `proactive`.
 - **Suites:** `proactive`.
-- **Pitfalls:** the outcomes are `sent`, `passed` (she chose not to speak), `dropped` (ready, then not sent: the chat moved on, or the send failed) and `failed` (no answer of the model). A note of her thoughts that a member removed with `/forgetme` must stop a message that was built on it.
+- **Pitfalls:** the outcomes are `sent`, `passed` (she chose not to speak), `dropped` (ready, then not sent: the chat moved on, or the send failed) and `failed` (no answer of the model). A note of her thoughts that a member removed with `/forgetme` must stop a message that was built on it. A note that is read in another chat takes the lock and the gates of its home chat.
 
 ## area/memory — long-term memory
 
@@ -45,7 +66,7 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **A user causes it:** her talk in a chat; `/memories`, `/forget_id`, `/forgetme`, `/rememberme`.
 - **Operate:** `nami_cli.py say` (the memory lines are in the prompt of the output).
 - **Suites:** `memory`, `db`.
-- **Pitfalls:** rule 1 of `AGENTS.md`: each `Store` read that can send data to a prompt or a user hides the members who used `/forgetme` (`not_opted_out()`); `test_s565_each_store_method_hides_an_opted_out_member` in `test_suite_db.py` tests each public method of `Store` and of its table groups. A backup keeps data that `/forgetme` deleted.
+- **Pitfalls:** rule 1 of `AGENTS.md`: each `Store` read that can send data to a prompt or a user hides the members who used `/forgetme` (`not_opted_out()`); `test_s565_each_store_method_hides_an_opted_out_member` in `test_suite_db.py` tests each public method of `Store` and of its table groups. A backup keeps data that `/forgetme` deleted. A text of one member that is copied into the row of another member needs a row that names its source, or `/forgetme` cannot find the copy. A read of chat lines for a prompt goes through `Messages.visible` or `Forgetme.drop_lines`; the only exception is the history of the chat itself (`_S565_CHAT_HISTORY` in `test_suite_db.py`). What a filter hides must not depend on how many rows were read. For a new outside service, put the check of who can be read into the function that sends, and not into its callers. A queue that takes the same first rows again needs a skip or a wait for each row.
 
 ## area/summary — summaries
 
@@ -70,7 +91,7 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **A user causes it:** each reply, picture, memory, world visit and other kind.
 - **Operate:** the use of today by kind and by model: `nami_cli.py api "GET /api/discover"`; the models: `nami_cli.py api "GET /api/status"`.
 - **Suites:** `ops`, `config`.
-- **Pitfalls:** rule 4 of `AGENTS.md`: model output is untrusted (`null`, wrong types, `1e999`). A model endpoint can have a request limit. A bench must stay below the limit of your endpoint. The `error` field of a call row can hold a part of a provider message: do not show it.
+- **Pitfalls:** rule 4 of `AGENTS.md`: model output is untrusted (`null`, wrong types, `1e999`). A model endpoint can have a request limit. A bench must stay below the limit of your endpoint. The `error` field of a call row can hold a part of a provider message: do not show it. A measurement of what the model chooses must use the model that makes this choice in production. A key and a header with a credential stay with the host that they were given for. `LLMError` is a `RuntimeError`, so `except RuntimeError` also catches an error of the model. A copy of a `SystemPrompt` with `str` loses `stable_chars`, and no error tells it.
 
 ## area/world — her world and her room
 
@@ -78,7 +99,7 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **A user causes it:** nobody for a visit (her own time); `/world` shows it; a member can ask about it in a talk.
 - **Operate:** the `DEBUG` topic `world` (each action, her note and her goal), and the `DEBUG` topic `phone` (each screen and each action of a phone turn). `tests/eval/nami_cli.py visit` and `phone` run one visit or one phone turn with a fake model.
 - **Suites:** `planner`, `handlers`, `world_time` (also the phone).
-- **Pitfalls:** a visit can stop with no build. A maintainer reads her own world notes of production only with approval. A reply offers `room_look` and `room_change` only in a turn about her room: a room word of `app/room.py` (`mentions_room`) in the members' own words of the turn (not the chat title or an image description), in the quoted message, or in the last 4 history rows of the last 10 minutes. The `DEBUG` topic `tools` has a line when the topic leaves them out.
+- **Pitfalls:** a visit can stop with no build. A maintainer reads her own world notes of production only with approval. A reply offers `room_look` and `room_change` only in a turn about her room: a room word of `app/room.py` (`mentions_room`) in the members' own words of the turn (not the chat title or an image description), in the quoted message, or in the last 4 history rows of the last 10 minutes. The `DEBUG` topic `tools` has a line when the topic leaves them out. Test a line that tells her an action: do that action in a world like hers. Three lines that were each correct alone kept her 2 days from one block.
 
 ## area/config — settings
 
@@ -86,7 +107,7 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **A user causes it:** an owner in `/panel` → "All settings", or in the control app (tab Settings).
 - **Operate:** `nami_cli.py tap pnl:tb:111 ...` (the inline pages); `nami_cli.py api "GET /api/settings" 'POST /api/settings/COCOA_ENABLED {"value": true}'`.
 - **Suites:** `config`.
-- **Pitfalls:** one store for one setting; a setting that waits for a restart is shown as waiting. A new setting of a chat (tone, pacing, pause, language) is a `plans` row: use `app/chat_settings.py`.
+- **Pitfalls:** one store for one setting; a setting that waits for a restart is shown as waiting. A new setting of a chat (tone, pacing, pause, language) is a `plans` row: use `app/chat_settings.py`. The callback data of a button names its target with a stable name, and not with a position in a list: a page from before a deploy can come back and change a different setting.
 
 ## area/db — database and storage
 
@@ -94,7 +115,7 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **A user causes it:** each feature.
 - **Operate:** a `Store` in a temporary folder (`nami_cli.py api` makes one for each run).
 - **Suites:** `db`, `backup`, `test_q2_restore_integrity`.
-- **Pitfalls:** rule 7: migrations are additive and need an approved RFC (`BREAKING: schema`). Catch `sqlite3.Error` only (rule 3). Several writes that belong together go in one `Store.transaction()`.
+- **Pitfalls:** rule 7: migrations are additive and need an approved RFC (`BREAKING: schema`). Catch `sqlite3.Error` only (rule 3). Several writes that belong together go in one `Store.transaction()`. A background task reads the store through `Store.run`. The `/forgetme` test sees only plain public methods of a table group, and not a property or a classmethod.
 
 ## area/ops and area/deploy — the host, the control app, logs
 
@@ -103,15 +124,23 @@ The commands use `tests/eval/nami_cli.py` ("See what she does, with no suite run
 - **The page Activity:** `app/activity.py` keeps the last 200 turns and their steps in memory. A restart empties it.
 - **Operate:** `nami_cli.py api "GET /api/status"`; the page: `python tests/eval/app_page.py serve --theme light|dark`, then a picture with headless Chrome. The log lines of one turn: `nami_cli.py logs --turn <id>`.
 - **Suites:** `ops`, `config` (the control API: `test_s14` to `test_s17`), `security`.
-- **Pitfalls:** each API request needs a valid `initData` of an owner (401 for each failure). No suite runs the app: after each change of `web-miuix/`, run `node tests/eval/app_page_check.mjs` and look at the app. A log line of the level `INFO`, `WARN` or `ERROR` has no chat text and no name.
+- **Pitfalls:** each API request needs a valid `initData` of an owner (401 for each failure). No suite runs the app: after each change of `web-miuix/`, run `node tests/eval/app_page_check.mjs` and look at the app. A log line of the level `INFO`, `WARN` or `ERROR` has no chat text and no name. A limit of a host or a container is checked by its value in `/sys/fs/cgroup`, and not by the file that sets it.
+
+## area/setup — the setup program
+
+- **Starts at:** `app/setup.py` `Setup.run()`. Its texts are the keys `setup_*` in `locales/`. The image has `docker-compose.yml`, which the program copies as its last step.
+- **A user causes it:** the line of the README (`python -m app.setup` in the published image). Each good answer goes to `.env` at once, so a second run keeps it.
+- **Operate:** `python -m app.setup <folder>` in a terminal. It needs a bot token and a model key.
+- **Suites:** `ops` (`test_s58*`: a fake Telegram and a person with a list of answers). `tests/eval/first_page.py` pastes the line of the README in a clean Linux host and does each step; `image.yml` runs it for each new image.
+- **Pitfalls:** each person can add a bot to a group at each moment, so an update proves nothing about the person at the terminal. Each link has a new number, and only a message with that number counts; without it the person must type yes. A key that was pressed in a wait must not answer the next question. Telegram applies a change of the privacy mode only to a group that the bot joins after it, so the group step comes after the privacy step and drops older updates. A running bot takes the updates (HTTP 409): stop it before a second run. Docker Compose expands `$` in a value of `.env` with no single quotes, and the bot does not.
 
 ## area/tests — the test runner
 
 - **Starts at:** `tests/run_all.py`, `tests/manifest.py`, `tests/offline_guard.py` (no network, no listening socket).
 - **Operate:** `python tests/run_all.py -j 1` (25 suites; expect `SUMMARY pass=25 fail=0`).
-- **Pitfalls:** a printed `FAIL` or `ERROR` fails a suite also with exit code 0. A test examines behavior, not source text. On a host with a small memory the handlers suite can go over the 90 s limit of the runner.
+- **Pitfalls:** a printed `FAIL` or `ERROR` fails a suite also with exit code 0. A test examines behavior, not source text. On a host with a small memory the handlers suite can go over the 90 s limit of the runner. A test must not depend on the clock of the wall: she sleeps. A test double raises the exception type of the library that it replaces; after you narrow a catch, run all suites. A check of the event-loop lag starts its probe before the call that it measures. A test opens no listening socket. A setting that an eval program and `main.py` both use goes through one function.
 
 ## area/docs — documents
 
-- **Starts at:** `README.md`, `README_CN.md`, `AGENTS.md`, `CHANGELOG.md`, this file.
+- **Starts at:** `README.md` (the setup, for a person with no knowledge of servers), `docs/HOWTO.md` (one task in each section), `docs/PRIVACY.md` (which data goes where), and a `_CN.md` of each. `.env.example` is the only list of the settings. `AGENTS.md`, `CHANGELOG.md` and this file are for the people who change the code.
 - **Pitfalls:** English documents follow ASD-STE100, Chinese documents follow [Simplified Technical Chinese](https://github.com/mzopedia/simplified-technical-chinese) (its `tools/check.py` must give 0 results at the 必须 level). Change the English and Chinese versions of a document in the same PR.

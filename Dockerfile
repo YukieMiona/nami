@@ -77,6 +77,7 @@ COPY app ./app
 COPY --from=miuix /bundle ./app/web/miuix
 COPY locales ./locales
 COPY prompts ./prompts
+COPY docker-compose.yml ./
 
 RUN useradd --create-home --uid 10001 bot \
     && mkdir -p /data \

@@ -16,23 +16,28 @@ This file is for all persons and coding agents that change the code. `CLAUDE.md`
 
 ## The flow of one task
 
-Do these steps in this order for each task.
+The flow has two purposes. A person who talks to her meets as few defects as possible. No private word goes where it does not belong. A step that serves neither one does not belong here.
 
-1. **Understand.** Read the issue. Before you change code that looks wrong, find its reason: `git log -S`, the PR of the commit, and the issue.
-2. **Reproduce.** Before you change code, show the behavior of the code with a command. For a reply, use `tests/eval/nami_cli.py say` ("See what she does, with no suite run"). Keep the command and its output.
-3. **Measure.** If the task has a design decision, make 2 or 3 variants and measure them with the same command, `tests/eval/prompt_compare.py` or `tests/eval/talk_bench.py`. Before you make a `needs-owner` issue, examine if a run can answer the question. If it can, run it, and give the result with the question.
-   - Run a control on `main` on the same day. Treat a difference between two runs as noise. Do not generalize from a small or changed sample. Judge a bench before you trust its baseline.
-   - If you made no real-model run before and after the change, say so in `Uncertainty`.
-4. **Change.** Then run the command of step 2 again, and compare the output. Then run the suites that the change touches.
-5. **Write the PR.** The section `Reproduction` has the command of step 2 and its output before and after the change.
-6. **Close the loop.** For each review finding and each defect, decide if the same class of defect can occur again in other code. If it can, write a line that starts with `rule:` in the `tracking` issue of the area. When 2 lines are about the same class, make the rule.
-7. **Put a rule at the highest level that is possible:**
-   1. the architecture or a data type makes the mistake impossible;
+1. **Understand.** Read the issue, and the entry of the area in `docs/FEATURES.md`. Before you change code that looks wrong, find its reason: `git log -S`, the PR of the commit, and the issue.
+2. **Reproduce.** Before you change code, show the behavior with a command. For a reply, use `tests/eval/nami_cli.py say` ("See what she does, with no suite run"). Keep the command and its output. If no command can show it, make the command first, and do not give the task to a second agent before.
+3. **Change,** with a test that fails on the code before the change. Run the command of step 2 again, then the suites that the change touches.
+4. **Try the real thing one time** when the change touches something that a fake cannot show: a model, a voice, a Telegram client, a web page, a new computer. A voice engine on a slow line, a model over many turns, a phone and a clean installation each had defects while the tests passed. Use synthetic texts, and do the same on `main` as the control. If you did not do it, say so in `Uncertainty`.
+5. **Get a review** when "Review and merge" asks for one: most of all, when the change decides who can read, send, delete or enter something. No member reported one of the 9 privacy defects of the first 3 months: reading the code, reviews and property tests found 8 of them.
+6. **Stop the class in the same PR.** If the same defect can occur in other code, use the first of these that is possible:
+   1. the architecture or a data type makes the mistake impossible, for example one function that each caller must use;
    2. a test or a lint rule stops it;
-   3. a rule in this file tells the agent;
-   4. a reviewer finds it.
+   3. a line under **Pitfalls** of its area in `docs/FEATURES.md` tells the next person, who reads it in step 1.
 
-If no command can examine a task, make the command first. Do not start a second agent on such a task.
+   Do not keep a list of lessons in an issue: the next person does not read it.
+7. **Look again after the deploy.** Do the thing that was wrong, in the real chat or on the real page. Read the log lines of that turn.
+
+A design decision needs a measurement and not an opinion: make 2 or 3 variants, and run them with the same command on the same day, with `main` as the control (`tests/eval/prompt_compare.py`, `tests/eval/talk_bench.py`). A difference between two runs of the same variant is noise. Do not generalize from a small or changed sample, and judge a bench before you trust its baseline. Before you make a `needs-owner` issue, examine if a run can answer the question. If it can, run it, and give the result with the question.
+
+### Find defects that nobody reports
+
+- **Read what she said.** One time a week, read all that she sent in 7 days, as a member of the group. Look for a repeat, a wrong time, a question about a thing that just ended, and a reply that does not fit. Read the `WARN` and `ERROR` lines of the same days.
+- **Read who can reach what.** Before a release, and after each new tool, command or service: list what a member can cause, what leaves the computer, and what `/forgetme` must hide.
+- **Do not audit without a question.** An analysis of the code that starts from no symptom and no such list frequently finds defects that no person met. Put such a finding in the `tracking` issue of its area, and fix it when you change that code.
 
 ## Run the checks
 
@@ -76,7 +81,7 @@ python tests/eval/nami_cli.py tap pnl:tb:111 pnl:tv:111:58818:true pnl:tb:111
 ## Tests we accept
 
 - **A test must examine behavior, not source text.** Do not read a `.py` file in a test and search it. Do not assert only that there is a name, or that the name is `callable`.
-- **Each new test must fail on the code before your change.** Remove your change, run the test, and make sure that it fails. Then put your change back. Write in the PR that you did this.
+- **Each new test must fail on the code before your change.** Remove your change, run the test, and make sure that it fails. Read the failure: it counts only when it shows the behavior that you change. Then put your change back. Write in the PR that you did this.
 - **Each mutation check must print the focused assertion names and the final exit status.** A suite failure without a focused assertion is inconclusive.
 - **If a historical target module no longer exists, map its behavior to the current module before mutation.** Do not mutate a nearby symbol instead.
 - **If a guard is in more than one location, make a test for each location.** Remove the guard from one location at a time, and make sure that a test fails each time. Example: the `/forgetme` filter `not_opted_out()` on each memory read path in `app/db/memories.py`.
@@ -150,6 +155,8 @@ Lines from before 2026-11-11 do not obey all of these rules (some are in Chinese
 - Write Chinese docs to the rules of [Simplified Technical Chinese](https://github.com/mzopedia/simplified-technical-chinese). Its `tools/check.py` must give 0 results at the 必须 level.
 - If the code has a value, write the value. For example, write "27 seconds with the defaults", not "a short time".
 - Change the English and Chinese versions of a document in the same PR.
+- `README.md` is for a person who has no knowledge of servers: a line to copy, what the person sees, and what to do when it fails. Each other task goes to `docs/HOWTO.md`. A setting is explained in `.env.example` only.
+- When you change the setup or the README, test it as a new person: give an agent only the README and the screen of the setup program, and find the first line where it stops.
 - Technical terms: the English docs use these words with their software meaning, as STE technical nouns (TN) and technical verbs (TV). They are not in the STE dictionary, or the dictionary gives them a different meaning.
   - TN: alert, allow list, backup, bot, branch, call, case (test case), catalog, chat, coding agent, commit, container, critical suite, cron job, database, deploy root, exception, file, folder, hook, image, impression, job, label, link, log, member, mention, memory, option, plan, process, profile, program, project, prompt, release, request, review, rule, sandbox, schema, secret, service, setting, suite, summary, token, variable, watchdog. The feeling names warm, teasing, rude and hurt are also TN.
   - `label` and `project` are the GitHub features of the same names. The task board uses them (the labels `status/now` and `needs-owner`). The STE dictionary has no word for them.
@@ -159,7 +166,7 @@ Lines from before 2026-11-11 do not obey all of these rules (some are in Chinese
 
 ## Commits and pull requests
 
-- Use Conventional Commits: a subject of 72 characters or less, and `Refs #<issue>` in the body. Put `Fixes #<issue>` in the PR body and in the commit that completes the task: the merge then closes the task issue. If a change breaks behavior that was correct before the change, put `!` in the subject and tell what breaks.
+- Use Conventional Commits: a subject of 72 characters or less (`ops/check_pr_body.py` examines the title of the PR, which becomes the subject), and `Refs #<issue>` in the body. Put `Fixes #<issue>` in the PR body and in the commit that completes the task: the merge then closes the task issue. If a change breaks behavior that was correct before the change, put `!` in the subject and tell what breaks.
 - PR body: the sections `Why`, `What`, `Reproduction` (the command that shows the behavior, and its output before and after the change; or `Not applicable:` with the reason), `Verification` (the commands and their `SUMMARY` lines, with the failed run on the code before the change), and `Uncertainty`.
 - Each fact in a PR body or handover must refer to a line, a test or a command output. Do not write "all clean", and do not give a score to your work.
 - In `Verification`, list the suites that you ran with their `SUMMARY` lines, and the suites that you did not run. Do not write that a PR is ready. The maintainer decides the merge and the deploy.
@@ -183,13 +190,13 @@ Write each text as if the repository is public. A PR, a commit message and an is
 ## Review and merge
 
 A PR merges only when all of these conditions are correct:
-1. If the PR changes privacy, sending, data deletion or sign-in, an independent review covers **the last commit of the PR**. The reviewer is a model other than the model of the author. After a new push, get a new review. Other PRs need no review.
+1. If the PR changes privacy, sending (also the parse of a reply, which decides what goes out), data deletion, sign-in, the schema, a secret or the CI, an independent review covers **the last commit of the PR**. The reviewer is a model other than the model of the author. After a new push, get a new review. Other PRs need no review.
 2. ruff passes, and each suite that the PR changes or that tests the changed code passes on the PR merged into the last commit of `main`. List the suites and their `SUMMARY` lines in the PR body. If the merge has a conflict, resolve it first: a run on `main` alone does not count.
 3. `python ops/check_pr_body.py --pr <number>` gives `PR body: 5 sections present`.
 
-Before each deploy, run the full suite once on the `main` commit that you deploy (`SUMMARY pass=25 fail=0`). If a suite fails, do not deploy. Fix the failure or revert the PR that caused it, then run the full suite again. (A full run takes about 15 minutes on a host with 2 cores, so it runs once for each deploy, not for each PR.)
+Before each deploy, run the full suite once on the `main` commit that you deploy (`SUMMARY pass=25 fail=0`). If a suite fails, do not deploy. Fix the failure or revert the PR that caused it, then run the full suite again. The workflow `Tests` also runs all suites for each PR.
 
-Answer each review comment on a PR before the merge, and resolve it. Use one of these answers: "Done in <commit>", "Accepted: <reason>", or "On #<issue>". If a finding does not block the merge, write one line with the PR number in the `tracking` issue of its area, and answer "On #<tracking issue>". If the same class of defect can occur again in other code, start that line with `rule:` ("The flow of one task", step 6). When someone starts an item of a `tracking` issue, that item gets its own issue.
+Answer each review comment on a PR before the merge, and resolve it. Use one of these answers: "Done in <commit>", "Accepted: <reason>", or "On #<issue>". If a finding does not block the merge, write one line with the PR number in the `tracking` issue of its area, and answer "On #<tracking issue>". When someone starts an item of a `tracking` issue, that item gets its own issue.
 
 Keep the progress of a backlog issue in one status comment that you edit. Add a separate comment only for a result or a decision.
 
@@ -205,13 +212,13 @@ Put a new file only in a folder that this section gives. If a new file has no fo
 |---|---|
 | `app/` | The bot. `app/db/` has the store and the schema. `app/handlers/` has the Telegram handlers. `app/data/` has the data files that the bot reads (the holiday calendars). `app/web/miuix/` gets the bundle of the control app at an image build (not committed). |
 | `locales/` | The text that users read: one catalog for each locale. |
-| `docs/` | `FEATURES.md`: the feature map, one entry for each area of the code. |
+| `docs/` | `HOWTO.md` and `PRIVACY.md` for the owner of a bot, each with a `_CN.md`. `FEATURES.md`: the feature map, one entry for each area of the code. |
 | `web-miuix/` | The control app with the miuix library (Kotlin, Compose Multiplatform, `wasmJs`). The `miuix` stage of the `Dockerfile` builds it with `build.sh` into `app/web/miuix/`; the output is not committed. |
 | `prompts/` | The persona files and the prompt files. |
 | `ops/` | The watchdog, backup and restore programs, and the other programs for operation and maintenance. One folder for each optional service: `faster_whisper`, `qwen-embed`, `searxng`, `sensevoice`. |
 | `scripts/` | Programs that the maintainer runs by hand. |
 | `tests/` | The test runner. `tests/suites/` has the suites. `tests/manifest.py` lists them. `tests/eval/` has the evaluation programs that call a real model, the prompt comparison (`prompt_compare.py`) and the tools for agents (`nami_cli.py`, and `app_page.py` for the page of the control app). |
-| `.github/`, `.githooks/` | The workflows (`ci.yml` runs ruff and all suites for each PR and for `main`; `checks.yml` examines the text of a PR), the issue and PR templates, and the git hooks. Run `git config core.hooksPath .githooks` one time to turn the hooks on. |
+| `.github/`, `.githooks/` | The workflows (`ci.yml` runs ruff and all suites for each PR and for `main`; `checks.yml` examines the text of a PR), the issue and PR templates, and the git hook that looks for private data and keys before a commit. Run `git config core.hooksPath .githooks` one time to turn it on. |
 | Files at the top level | The build and deploy files (`Dockerfile`, `docker-compose.yml`, `deploy.sh`, the requirements files), the project settings, and the documents (`README.md`, `README_CN.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md`, `LICENSE`). |
 
 - If a change needs a new file or folder at the top level, give the reason in the PR. The maintainer decides before the merge.
@@ -222,7 +229,7 @@ Put a new file only in a folder that this section gives. If a new file has no fo
 
 The deploy root is the folder on the production host that has `.env` and `data/`. There are two types:
 
-- A clone: the deploy root is a clone of this repository, and `deploy.sh` gets the published image or builds one there (`README.md`, "Install and start").
+- A clone: the deploy root is a clone of this repository, and `deploy.sh` gets the published image or builds one there (`docs/HOWTO.md`, "Run her on a server with the code").
 - Image only: the image is built in a different location. Then the deploy root has no source code. `ops/` is the only exception, because the cron jobs run from it.
 
 Apart from the files of the repository, the deploy root has only these entries:
