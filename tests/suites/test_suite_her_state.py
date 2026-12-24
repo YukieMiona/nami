@@ -709,7 +709,7 @@ def test_h14_task_text_from_a_prompt_file() -> None:
     check("h14_hobby_task_has_the_subject", "to look at the patch notes of a game h14." in page, page)
     check("h14_hobby_braces_of_the_file", 'write {"observed": ""}.' in page, page)
     check("h14_hobby_ends_with_the_language", page.splitlines()[-2:][0] == "Output language:"
-          and page.splitlines()[-1].startswith("Write both values in "), page[-200:])
+          and page.splitlines()[-1].startswith('Write the values of "observed" and "felt" in '), page[-200:])
     diary = evening_prompt("zh", "Nami", own=own)
     check("h14_diary_head_then_task", (head + "\n\nThis is your own time in the evening.") in diary, diary[:600])
     check("h14_diary_braces_of_the_file", '{"write": true, "text": "your entry"} or {"write": false}.' in diary, diary)
