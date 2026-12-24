@@ -39,4 +39,4 @@ The repository is public. Write for a reader who does not know this project: AGE
 
 Fixes #
 
-<!-- `Fixes #<issue>` closes the task issue at the merge. Use `Refs #<issue>` if the task continues. -->
+<!-- `Fixes #<issue>` closes the issue at the merge. Use `Refs #<issue>` if the task continues. Delete the line if there is no issue. -->

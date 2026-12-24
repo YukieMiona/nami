@@ -5355,16 +5355,11 @@ def test_s32_the_pr_body_check() -> None:
     check("s32_not_applicable_with_a_reason_passes", reason == [], reason)
     bare = body_check.problems(body(Reproduction="Not applicable: docs"))
     check("s32_not_applicable_needs_a_reason", len(bare) == 1 and "reason" in bare[0], bare)
-    check("s32_an_empty_body", len(body_check.problems("")) == len(body_check.SECTIONS) + 1, body_check.problems(""))
-    # A body with no `Fixes` and no `Refs` line: its merge closes no issue.
-    no_issue = body_check.problems(body().replace("Fixes #1\n", ""))
-    check("s32_a_body_with_no_issue_is_refused", len(no_issue) == 1 and "Refs #<n>" in no_issue[0], no_issue)
-    for text in ("Refs #1", "- Refs #1", "Refs: YukieMiona/nami#1"):
+    check("s32_an_empty_body", len(body_check.problems("")) == len(body_check.SECTIONS), body_check.problems(""))
+    # A change needs no issue. The line of the template with no number stays when nobody deletes it.
+    for text in ("", "Fixes #", "Refs #1"):
         found = body_check.problems(body().replace("Fixes #1", text))
-        check(f"s32_refs_names_the_issue_{len(text)}", found == [], (text, found))
-    for text in ("`Refs #1`", "<!-- Refs #1 -->", "It refs #1 in a sentence."):
-        found = body_check.problems(body().replace("Fixes #1", text))
-        check(f"s32_refs_in_code_or_a_sentence_is_not_a_reference_{len(text)}", len(found) == 1, (text, found))
+        check(f"s32_a_body_needs_no_issue_{text or 'none'}", found == [], (text, found))
     late = body_check.problems(body() + "\n## Reproduction\n")
     check("s32_the_first_section_of_a_name_counts", late == [], late)
     # The title becomes the subject of the commit, and scripts/changelog.py skips a subject with a different form.
