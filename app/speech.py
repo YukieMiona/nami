@@ -19,7 +19,7 @@ from collections.abc import Callable
 import aiohttp
 
 from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT
-from .config import JA_STYLES
+from .config import JA_STYLES, default_stt_model
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ async def transcribe_voice(
     content_type: str = "audio/ogg",
     base_url: str | None = None,
     api_key: str | None = None,
-    model: str = "whisper-large-v3",
+    model: str | None = None,
     fallback_base_url: str | None = None,
     fallback_api_key: str | None = None,
     fallback_model: str | None = None,
@@ -98,10 +98,10 @@ async def transcribe_voice(
 
     endpoints = []
     if base_url:
-        endpoints.append((base_url.rstrip("/"), api_key, model))
+        endpoints.append((base_url.rstrip("/"), api_key, model or default_stt_model(base_url)))
     if fallback_base_url:
         # The fallback is a different provider, so the primary model name must not leak into it.
-        target_fallback = (fallback_model or "").strip() or "whisper-large-v3"
+        target_fallback = (fallback_model or "").strip() or default_stt_model(fallback_base_url)
         endpoints.append((fallback_base_url.rstrip("/"), fallback_api_key, target_fallback))
 
     if not endpoints:
@@ -125,7 +125,8 @@ async def transcribe_voice(
         form.add_field("file", io.BytesIO(audio_bytes), filename=filename, content_type=content_type)
         form.add_field("model", target_model)
         if language and language.strip().lower() not in ("auto", "none"):
-            form.add_field("language", language.strip())
+            # This model of OpenAI takes a list of languages, and no field `language`.
+            form.add_field("languages[]" if target_model == "gpt-transcribe" else "language", language.strip())
         if prompt and prompt.strip():
             form.add_field("prompt", prompt.strip())
 

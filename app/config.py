@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import model_settings, provider_keys
 from .cost import COST_ALERT_WINDOW_SECONDS, COST_REPLY_RESERVE_MAX, REPLY_KINDS, parse_prices
@@ -263,6 +264,16 @@ def _str(name: str, default: str = "", *, allow_empty: bool = False) -> str:
 log = logging.getLogger(__name__)
 
 
+def default_stt_model(base_url: str) -> str:
+    """The speech-to-text model for an endpoint when the owner set none. OpenAI itself has no `whisper-large-v3`, and it
+    stops `whisper-1` on 2027-02-26."""
+    try:
+        host = urlsplit(base_url.strip()).hostname
+    except ValueError:
+        host = None
+    return "gpt-transcribe" if host == "api.openai.com" else "whisper-large-v3"
+
+
 #: The model of a bot with no LLM_BASE_URL and no LLM_MODEL.
 DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 DEFAULT_LLM_MODEL = "deepseek-flash"
@@ -479,6 +490,8 @@ ACK_USER_DEDUP_SECONDS_MAX = 3600
 LLM_MAX_TOKENS_DEFAULT = 1024
 LLM_MAX_TOKENS_MIN = 64
 LLM_MAX_TOKENS_MAX = 16384
+LLM_EFFORT_DEFAULT = "low"
+LLM_PENALTY_DEFAULT = 0.4
 
 # The values of REPLY_MODEL_STYLE. "off" (also an empty value): no style prompt. Each other
 # name is the file prompts/en/reply_style_<name>.txt.
@@ -1076,7 +1089,7 @@ class Settings:
             llm_api_key=_key(model_settings.PRIMARY, "LLM_API_KEY"),
             llm_base_url=_str("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).rstrip("/"),
             llm_model=_str("LLM_MODEL", DEFAULT_LLM_MODEL),
-            llm_effort=_str("LLM_EFFORT", "low"),
+            llm_effort=_str("LLM_EFFORT", LLM_EFFORT_DEFAULT),
             llm_reasoning_fields=_bool("LLM_REASONING_FIELDS", True),
             llm_timeout=llm_timeout,
             llm_primary_wait=_float(
@@ -1088,7 +1101,7 @@ class Settings:
             llm_total_timeout=_float("LLM_TOTAL_TIMEOUT", 90.0, min_val=5.0, max_val=300.0),
             llm_image_timeout=_float("LLM_IMAGE_TIMEOUT", 60.0, min_val=5.0, max_val=300.0),
             llm_max_tokens=_int("LLM_MAX_TOKENS", LLM_MAX_TOKENS_DEFAULT),
-            llm_penalty=_float("LLM_PENALTY", 0.4),
+            llm_penalty=_float("LLM_PENALTY", LLM_PENALTY_DEFAULT),
             llm_thinking_cooldown=_int("LLM_THINKING_COOLDOWN", 600),
             llm_fallback_base_url=_str("LLM_FALLBACK_BASE_URL").rstrip("/"),
             llm_fallback_model=_str("LLM_FALLBACK_MODEL"),
@@ -1232,7 +1245,7 @@ class Settings:
             fortune_seed_version=_str("FORTUNE_SEED_VERSION", "fortune_v1"),
             stt_base_url=_str("STT_BASE_URL"),
             stt_api_key=_str("STT_API_KEY"),
-            stt_model=_str("STT_MODEL", "whisper-large-v3"),
+            stt_model=_str("STT_MODEL") or default_stt_model(_str("STT_BASE_URL")),
             stt_fallback_base_url=_str("STT_FALLBACK_BASE_URL"),
             stt_fallback_api_key=_str("STT_FALLBACK_API_KEY"),
             stt_fallback_model=_str("STT_FALLBACK_MODEL", ""),

@@ -24,7 +24,7 @@ Each section does one task. The commands start in the folder of your bot (`cd ~/
 2. Change the line of the setting, or add it. If the value has a `$`, a `#`, a space or a quote, put it in single quotes. Save the file as UTF-8.
 3. Run `docker compose up -d`.
 
-`/panel` changes the usual settings in Telegram, with no file. A setting that you changed in `/panel` or in the control app wins over `.env`: it is in `data/env_override.json`.
+`/panel` changes the usual settings in Telegram, with no file. A setting that you changed in `/panel` or in the control app wins over `.env`: it is in `data/env_override.json`. If you run the setup again and give a new answer, that answer wins.
 
 To remove a group or an owner, delete its ID from `ALLOWED_CHAT_IDS` or `OWNER_IDS`. When Telegram turns a group into a supergroup, its ID changes: she goes on in the new chat, and `.env` keeps the old ID. To remove such a group, delete its old ID.
 

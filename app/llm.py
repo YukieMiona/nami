@@ -517,6 +517,9 @@ USE_GROUPS: dict[str, str] = {
 }
 KEY_GROUPS: tuple[str, ...] = tuple(dict.fromkeys(USE_GROUPS.values()))
 
+# The temperature of her replies.
+REPLY_TEMPERATURE = 1.15
+
 
 def _is_header_value(value: str) -> bool:
     """True if `value` can be an HTTP header value: printable ASCII, no line break."""
@@ -1166,7 +1169,6 @@ class LLMClient:
 
     async def ping_provider(self, *, use_fallback: bool = False) -> tuple[bool, float, str]:
         """Probe provider endpoint connectivity, returning (success, duration_ms, error)."""
-        started = time.monotonic()
         target_client = self._get_fallback_client() if use_fallback else self._client
         target_model = self._fallback_model if use_fallback else self._model
         payload: dict[str, Any] = {
@@ -1176,16 +1178,39 @@ class LLMClient:
             "stream": False,
         }
         self._add_reasoning_fields(payload, target_client, thinking=False)
+        return await self._ping(target_client, payload)
 
+    async def ping_reply(
+        self, *, stream: bool = True, thinking: bool = True, tools: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Ask the primary one short question with the fields of a reply of hers, and no other field. Gives "" for an
+        answer, else the error. For the setup: a provider can answer `ping_provider` and refuse one of these fields.
+
+        `stream` as a reply with no tools, `stream=False` with `tools` as a tool round, and `stream=False` with
+        `thinking=False` as a background call. A model can refuse the 5 tokens of `ping_provider` as too few."""
+        messages = [
+            {"role": "system", "content": "You are a member of a chat."},
+            {"role": "user", "content": "Say hi, with one word."},
+        ]
+        payload = self._payload(
+            self._client, self._model, messages, stream=stream, max_tokens=None, temperature=REPLY_TEMPERATURE,
+            thinking=thinking, tools=tools,
+        )
+        ok, _ms, error = await self._ping(self._client, payload)
+        return "" if ok else error or "no answer"
+
+    async def _ping(self, client: httpx.AsyncClient, payload: dict[str, Any]) -> tuple[bool, float, str]:
+        """Send one request one time. Gives (success, duration_ms, error)."""
+        started = time.monotonic()
         try:
-            resp = await target_client.post("/chat/completions", json=payload)
+            resp = await client.post("/chat/completions", json=payload)
             duration_ms = (time.monotonic() - started) * 1000.0
             if resp.status_code != 200:
                 return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
             # A wrong address can answer 200 with a web page.
             with contextlib.suppress(ValueError):
-                answer = resp.json()
-                if isinstance(answer, dict) and answer.get("choices"):
+                answers = map(sse_payload, resp.text.splitlines()) if payload["stream"] else [resp.json()]
+                if any(isinstance(answer, dict) and answer.get("choices") for answer in answers):
                     return True, duration_ms, ""
             return False, duration_ms, "HTTP 200, but not the answer of a model: examine the address"
         except Exception as exc:
@@ -1205,6 +1230,38 @@ class LLMClient:
                 if id(model) not in closed and callable(close):
                     closed.add(id(model))
                     await close()
+
+    def _payload(
+        self,
+        client: httpx.AsyncClient,
+        model: str,
+        messages: list[dict],
+        *,
+        stream: bool,
+        max_tokens: int | None,
+        temperature: float,
+        thinking: bool,
+        json_mode: bool = False,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """The body of a chat request. A stream has a penalty only with `thinking`."""
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens or self.max_tokens,
+            "temperature": temperature,
+            "stream": stream,
+        }
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
+        self._add_reasoning_fields(payload, client, thinking=thinking)
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        elif self._penalty and (thinking or not stream):
+            payload["frequency_penalty"] = self._penalty
+        if tools:
+            payload["tools"] = tools
+        return payload
 
     # ------------------------------------------------------------------ reasoning
 
@@ -2004,20 +2061,10 @@ class LLMClient:
         Returns (content, usage, retry_without_thinking). With `tools`, any
         function calls the model makes are appended to `tool_calls_out`.
         """
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens or self.max_tokens,
-            "temperature": temperature,
-            "stream": False,
-        }
-        self._add_reasoning_fields(payload, client, thinking=thinking)
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        elif self._penalty:
-            payload["frequency_penalty"] = self._penalty
-        if tools:
-            payload["tools"] = tools
+        payload = self._payload(
+            client, model, messages, stream=False, max_tokens=max_tokens, temperature=temperature, thinking=thinking,
+            json_mode=json_mode, tools=tools,
+        )
 
         data, target_model, used_attempt, success_reason, attempt_started = await self._post(
             payload,
@@ -2118,7 +2165,7 @@ class LLMClient:
         messages: list[dict],
         *,
         max_tokens: int | None = None,
-        temperature: float = 1.15,
+        temperature: float = REPLY_TEMPERATURE,
         json_mode: bool = False,
         thinking: bool = True,
         kind: str = "chat",
@@ -2249,17 +2296,9 @@ class LLMClient:
         `interactive`: send the deadline headers of a reply (`_deadline_call`).
         `last_model`: no model comes after this one, so an answer that ended early is kept when no retry is left.
         """
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens or self.max_tokens,
-            "temperature": temperature,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        self._add_reasoning_fields(payload, client, thinking=thinking)
-        if thinking and self._penalty:
-            payload["frequency_penalty"] = self._penalty
+        payload = self._payload(
+            client, model, messages, stream=True, max_tokens=max_tokens, temperature=temperature, thinking=thinking,
+        )
 
         last: Exception | None = None
         quick_retry_left = [True]
@@ -2640,7 +2679,7 @@ class LLMClient:
         *,
         on_text: OnText | None = None,
         max_tokens: int | None = None,
-        temperature: float = 1.15,
+        temperature: float = REPLY_TEMPERATURE,
         thinking: bool = True,
         kind: str = "chat",
         request_id: str | None = None,

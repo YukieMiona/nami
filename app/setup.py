@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 import re
 import secrets
@@ -36,8 +37,16 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import model_settings
-from .config import DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL, EnvFileNotRead, read_env_file
+from . import model_settings, provider_keys, settings_table
+from .config import (
+    DEFAULT_LLM_BASE_URL,
+    DEFAULT_LLM_MODEL,
+    LLM_EFFORT_DEFAULT,
+    LLM_MAX_TOKENS_DEFAULT,
+    LLM_PENALTY_DEFAULT,
+    EnvFileNotRead,
+    read_env_file,
+)
 from .i18n import t
 from .llm import LLMClient
 
@@ -161,16 +170,37 @@ class Telegram:
                 yield {}
 
 
-def ask_model(base_url: str, key: str, model: str, reasoning_fields: bool) -> str:
-    """Send one short request as the bot does. Gives "" when the model answered, else the error."""
+#: The start of the error of a service that refuses a field of a request.
+_REFUSED = ("HTTP 400", "HTTP 422")
+#: The tool of the question to the model. Nothing runs it.
+_TOOL = {"type": "function", "function": {
+    "name": "look_up", "description": "Look up one word.",
+    "parameters": {"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]},
+}}
+
+
+def ask_model(settings: Mapping[str, str], call: str) -> str:
+    """Send one short request as the bot with `settings` does. `call`: `reply`, `tools` (a reply that offers tools) or
+    `background` (a call with the switch that turns thinking off). Gives "" when the model answered, else the error."""
+    def number(name: str, default: float) -> float:
+        # As at the start of the bot, a text that is no number counts as not set.
+        with contextlib.suppress(ValueError):
+            if math.isfinite(value := float(settings.get(name) or default)):
+                return value
+        return default
+
+    stream = call == "reply" and settings.get("STREAM_ENABLED", "").lower() not in ("0", "false", "no", "off")
 
     async def ping() -> str:
-        client = LLMClient(api_key=key, base_url=base_url, model=model, reasoning_fields=reasoning_fields)
+        client = LLMClient(
+            api_key=settings["LLM_API_KEY"], base_url=settings["LLM_BASE_URL"], model=settings["LLM_MODEL"],
+            reasoning_fields=settings["LLM_REASONING_FIELDS"] == "true", effort=settings.get("LLM_EFFORT") or LLM_EFFORT_DEFAULT,
+            max_tokens=int(number("LLM_MAX_TOKENS", LLM_MAX_TOKENS_DEFAULT)), penalty=number("LLM_PENALTY", LLM_PENALTY_DEFAULT),
+        )
         try:
-            ok, _ms, error = await client.ping_provider()
+            return await client.ping_reply(stream=stream, thinking=call != "background", tools=[_TOOL] if call == "tools" else None)
         finally:
             await client.aclose()
-        return "" if ok else error or "no answer"
 
     return asyncio.run(ping())
 
@@ -246,13 +276,20 @@ class Setup:
     folder: Path
     console: Any = field(default_factory=Console)
     transport: httpx.BaseTransport | None = None
-    check_model: Callable[[str, str, str, bool], str] = ask_model
+    check_model: Callable[[Mapping[str, str], str], str] = ask_model
     now: Callable[[], float] = time.time
     locale: str = "en"
 
     def __post_init__(self) -> None:
         self.env_path = self.folder / ".env"
+        self.data = self.folder / "data"
         self.env = read_env_file(str(self.env_path))
+        # What the owner changed in /panel wins over `.env`: the setup shows, keeps and tests the settings that she uses.
+        self.panel_read = True
+        try:
+            self.env.update(settings_table.overrides(str(self.data)))
+        except (OSError, ValueError, RecursionError):
+            self.panel_read = False
         self._step = 0
 
     # ---- talk --------------------------------------------------------------
@@ -288,7 +325,8 @@ class Setup:
     # ---- files -------------------------------------------------------------
 
     def save(self, **values: str) -> None:
-        """Write the settings to `.env` now (mode 600, the owner of the folder)."""
+        """Write the settings to `.env` now (mode 600, the owner of the folder). A new answer also ends the change of
+        that setting in /panel, which would win over it."""
         self.env.update(values)
         try:
             old = self.env_path.read_text(encoding="utf-8-sig")
@@ -299,6 +337,8 @@ class Setup:
         part.write_text(env_text(old, values), encoding="utf-8", newline="\n")
         self._give_to_person(part)
         part.replace(self.env_path)
+        if self.panel_read:
+            settings_table.drop_overrides(str(self.data), values)
 
     def _give_to_person(self, path: Path) -> None:
         """The program runs as root in the container. On Linux, the files go to the owner of the folder. Docker Desktop
@@ -315,6 +355,8 @@ class Setup:
             os.environ["HTTPS_PROXY"] = proxy
         self.language()
         self.say("welcome")
+        if not self.panel_read:
+            self.say("panel_unread", file=settings_table.OVERRIDE_FILE)
         telegram, me = self.bot()
         self.privacy(telegram, me)
         group = self.group(telegram, me)
@@ -465,6 +507,7 @@ class Setup:
             return
         base_url = self.env.get("LLM_BASE_URL") or DEFAULT_LLM_BASE_URL
         model = self.env.get("LLM_MODEL") or DEFAULT_LLM_MODEL
+        before = base_url, model
         if base_url == DEFAULT_LLM_BASE_URL:
             self.say("model_steps", url=model_settings.PRESETS_BY_ID["deepseek"].keys_url)
         else:
@@ -478,21 +521,42 @@ class Setup:
                 self.say("model_shape")
                 continue
             self.say("model_testing")
-            reasoning = True
-            error = self.check_model(base_url, key, model, reasoning)
-            if error.startswith("HTTP 400"):
-                # Some services refuse the fields `effort` and `thinking`.
-                reasoning = False
-                error = self.check_model(base_url, key, model, reasoning)
+            answers = {"LLM_API_KEY": key, "LLM_BASE_URL": base_url, "LLM_MODEL": model, "LLM_REASONING_FIELDS": "true"}
+            if (base_url, model) != before and self.env.get("LLM_PENALTY") == "0":
+                # Off for the model of before (`try_model`).
+                answers["LLM_PENALTY"] = str(LLM_PENALTY_DEFAULT)
+            error, answers = self.try_model(answers)
             if not error:
                 break
             code = re.match(r"HTTP (\d+)", error)
-            why = {"401": "model_key", "403": "model_key", "402": "model_money", "404": "model_name"}.get(code.group(1) if code else "")
+            why = {"400": "model_refused", "422": "model_refused", "401": "model_key", "403": "model_key", "402": "model_money",
+                   "404": "model_name"}.get(code.group(1) if code else "")
             self.say(why or "model_error", error=error, url=base_url, model=model)
             if why == "model_name":
                 base_url, model = self.other_model()
-        self.save(LLM_API_KEY=key, LLM_BASE_URL=base_url, LLM_MODEL=model, LLM_REASONING_FIELDS=str(reasoning).lower())
+        self.save(**answers)
+        if self.panel_read and (base_url, model) != before:
+            settings_table.follow_primary(str(self.data))
+        try:
+            settings_table.drop_key(str(self.data), model_settings.PRIMARY)
+        except (OSError, ValueError, RecursionError):
+            self.say("panel_unread", file=provider_keys.FILE)
         self.say("model_ok")
+        # A tool round that fails gives a reply with no tools (`tools.ask_with_tools`), so such a model is good enough.
+        if self.check_model({**self.env, **answers}, "tools").startswith((*_REFUSED, "HTTP 404")):
+            self.say("model_no_tools")
+
+    def try_model(self, answers: dict[str, str]) -> tuple[str, dict[str, str]]:
+        """Ask the model as a reply does, and as a background call does. Some services refuse the fields `effort` and
+        `thinking`, or the penalty for a word that comes again: a setting turns each one off. Gives the error ("" for an
+        answer) and the settings."""
+        for more in ({}, {"LLM_REASONING_FIELDS": "false"}, {"LLM_PENALTY": "0"}, {"LLM_REASONING_FIELDS": "false", "LLM_PENALTY": "0"}):
+            tried = {**answers, **more}
+            now = {**self.env, **tried}
+            error = self.check_model(now, "reply") or self.check_model(now, "background")
+            if not error.startswith(_REFUSED):
+                break
+        return error, tried
 
     def other_model(self) -> tuple[str, str]:
         """The address and the model name of another company. Gives the pair."""
@@ -529,11 +593,10 @@ class Setup:
                 return
 
     def finish(self, me: dict[str, Any], group: str) -> None:
-        data = self.folder / "data"
-        data.mkdir(exist_ok=True)
+        self.data.mkdir(exist_ok=True)
         if hasattr(os, "chown"):
             with contextlib.suppress(OSError):
-                os.chown(data, BOT_UID, BOT_UID)
+                os.chown(self.data, BOT_UID, BOT_UID)
         compose = self.folder / "docker-compose.yml"
         if not compose.exists():
             shutil.copyfile(Path(__file__).resolve().parent.parent / "docker-compose.yml", compose)
