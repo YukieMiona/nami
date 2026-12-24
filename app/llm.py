@@ -1523,8 +1523,8 @@ class LLMClient:
         primary_model = route.model or self._model
         fallback_model = route.fallback_model or self._fallback_model
         other = self._other_model(route.use) if route.has_next else ""
-        # An image goes to the primary also in a cooldown: the colour probe examines the primary, and its result holds for
-        # each next image.
+        # An image goes to the primary also in a cooldown: the result of the colour probe holds for each next image, and
+        # most of them go to the primary.
         if cooldown.active(route.has_next and route.use != "vision"):
             # REPLY_MODEL_ORDER=second: the reply model comes before the fallback.
             second = await ask_second("primary_in_cooldown")
@@ -2805,9 +2805,9 @@ class LLMClient:
         # wait raises PrimaryUnavailable, so the caller does not keep the empty result.
         deadline = None
         # A failure of each lane counts: the primary is the same model for replies and background work.
-        other_writer = self._has_fallback or bool(self._plan("reply").models)
-        # With a model of its own for images, the primary is not the only one that can describe it.
-        short = other_writer and not self._plan("vision").models and any(cd.unreachable_now() for cd in self._cooldowns.values())
+        # With no fallback and a model of its own for images, that model keeps its usual time.
+        other_writer = self._has_fallback or bool(self._plan("reply").models and not self._plan("vision").models)
+        short = other_writer and any(cd.unreachable_now() for cd in self._cooldowns.values())
         if short:
             deadline = time.monotonic() + self._primary_wait
             log.warning(
