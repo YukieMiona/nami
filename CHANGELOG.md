@@ -17,8 +17,8 @@ The first version. Before you update to a version that changes the database sche
 - Tools in a reply: web search, page reading, search of the earlier messages of the chat, reminders, bug reports to the owner, and her room.
 - Replies: an optional Anthropic model for replies, the reply model as second model, and a deadline for each model call.
 - Replies: she sees photos, video messages and shared Bilibili videos before she comments, and she reads polls and posts on X.
-- Privacy: a member who uses `/forgetme` is not in her prompts, in `/rank` and in the weekly report. `docs/PRIVACY.md` lists what leaves the computer.
-- Memory: `/forgetme` with a 10-minute undo; memory recall with embeddings; notes for a later time.
+- Privacy: `/forgetme` deletes her notes about a member and writes no new ones, with a 10-minute undo. `/rank` and the weekly report do not list that member. `docs/PRIVACY.md` tells what stays and what leaves the computer.
+- Memory: memory recall with embeddings; notes for a later time.
 - Persona: feelings, a day plan with her own sleep rhythm, public holidays, a diary, a free-time activity record, and a room.
 - Her world: a block world that she visits on her own.
 - Proactive: she can write first in the private chat of the owner and choose silence. A Jev gate decides when she joins a group chat.
