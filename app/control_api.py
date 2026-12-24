@@ -198,7 +198,7 @@ PAGE_TEXTS = {
     "models_model_typed": "app_models_model_typed", "models_add": "app_models_add", "models_remove": "app_models_remove",
     "models_up": "app_models_up", "models_down": "app_models_down", "models_load_names": "app_models_load_names",
     "models_names_failed": "app_models_names_failed", "models_key_set": "app_models_key_set",
-    "models_key_missing": "app_models_key_missing", "models_key_remove": "app_models_key_remove",
+    "models_key_missing": "app_models_key_missing", "models_key_here": "app_models_key_here", "models_key_remove": "app_models_key_remove",
     "models_key_remove_ask": "app_models_key_remove_ask",
     "models_refused": "app_models_refused", "replaced": "panel_table_replaced",
     "models_providers_note": "app_models_providers_note", "models_provider_add": "app_models_provider_add",
@@ -475,8 +475,8 @@ def presets_view() -> dict[str, Any]:
 def provider_rows(settings: Any) -> list[dict[str, Any]]:
     """The providers of `settings` for an answer: name, format, `source` (`built_in`: the old settings;
     `environment`: MODEL_PROVIDERS; `app`: the control app), base URL and headers (not for a built-in
-    provider; header values are not secret), the NAME of the key variable, and where the key comes from
-    (`key_view`). No key."""
+    provider; header values are not secret), the NAME of the key variable, if it has a value (`key_env_set`: with no
+    stored key, that key is used), and where the key comes from (`key_view`). No key."""
     from_env, from_app, _problems = model_settings.provider_lists(settings)
     env_names = {spec.name for spec in from_env}
     specs = {spec.name: spec for spec in model_settings.all_providers(from_env, from_app)}
@@ -485,11 +485,12 @@ def provider_rows(settings: Any) -> list[dict[str, Any]]:
     for name, provider in known.items():
         spec = specs.get(name)
         source = "built_in" if spec is None else "environment" if name in env_names else "app"
+        key_env = spec.key_env if spec is not None else OLD_KEY_ENV.get(name, "")
         rows.append({
             "name": name, "format": provider.format, "built_in": spec is None, "source": source,
             "base_url": spec.base_url if spec is not None else "",
             "headers": dict(spec.headers) if spec is not None else {},
-            "key_env": spec.key_env if spec is not None else OLD_KEY_ENV.get(name, ""),
+            "key_env": key_env, "key_env_set": bool(key_env and os.environ.get(key_env, "").strip()),
             "model": provider.model, **key_view(settings, name, known),
         })
     return rows

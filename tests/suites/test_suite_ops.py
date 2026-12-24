@@ -7674,6 +7674,13 @@ def test_s44b_a_plan_gives_the_models_of_a_use() -> None:
 
     got = asyncio.run(two_changes())
     check("s44b_a_model_of_a_later_change_stays_open", got == (True, False, True), got)
+    again, other = http_model(prov.OPENAI_CHAT), http_model(prov.OPENAI_CHAT)
+    left = []
+    for model in (again, other, again, other):  # The first model leaves, comes back (an undone change), and leaves again.
+        client.set_plans({"reply": UsePlan(first=(model,))})
+        left.append(list(client._retired))
+    asyncio.run(client.close_retired(left[1]))
+    check("s44b_a_model_that_left_again_stays_open", not again._client.is_closed and len(client._retired) == 1, client._retired)
     asyncio.run(client.aclose())
 
 

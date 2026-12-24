@@ -1683,6 +1683,7 @@ def test_s14_the_key_routes() -> None:
             view = providers()
             check("s862_the_view_tells_the_source_and_the_end_only", view["primary"]["key_set"] is True and view["primary"]["key_source"] == "environment"
                   and view["primary"]["key_end"] == "0001" and view["open"]["key_set"] is False and view["open"]["key_source"] == "none"
+                  and (view["primary"]["key_env_set"], view["open"]["key_env_set"]) == (True, False)
                   and view["open"]["key_end"] == "", view)
 
             nobody = [ask("POST", "/api/models/key/nobody", {"key": key_one}), ask("DELETE", "/api/models/key/nobody"),

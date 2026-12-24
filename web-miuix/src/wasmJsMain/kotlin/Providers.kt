@@ -206,7 +206,11 @@ internal fun ProvidersCard(page: ModelsFrame) {
 
 /** The note of a provider that the control app did not add: its format, base URL, model and the variable of its key. */
 private fun facts(texts: Texts, item: JsonElement): String {
-    val key = texts.fill(if (item.flag("key_set")) "models_key_set" else "models_key_missing", "env" to item.text("key_env"))
+    val key = when (item.text("key_source")) {
+        "stored" -> texts.fill("models_key_here", "end" to item.text("key_end"))
+        "environment" -> texts.fill("models_key_set", "env" to item.text("key_env"))
+        else -> texts.fill("models_key_missing", "env" to item.text("key_env"))
+    }
     return listOf(item.text("format"), item.text("base_url"), item.text("model"), key).filter { it.isNotEmpty() }.joinToString("\n")
 }
 
@@ -275,7 +279,8 @@ private fun KeySheet(page: ModelsFrame, show: Boolean, provider: JsonElement, on
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
             }
-            if (now.text("key_source") == "stored") {
+            // Only with a key in the environment: with none, a removal leaves the provider with no key.
+            if (now.text("key_source") == "stored" && provider.flag("key_env_set")) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     TextButton(text = texts["models_key_remove"], enabled = !busy, onClick = { asking = true }, modifier = Modifier.fillMaxWidth().padding(12.dp))
                 }
