@@ -3941,6 +3941,57 @@ def test_s844_she_does_not_tell_her_topic_again() -> None:
         check(f"s844_repeats_topic_pair_{i}", repeats_topic(new, old) is repeat, f"{new!r} {old!r}")
 
 
+def test_a_page_told_in_a_group_is_not_told_to_the_owner_again() -> None:
+    """The told list was per chat, so an owner heard about one page two times from her first messages: in a
+    group, and again in the private chat. A page that she told in a group is not offered to the owner's private
+    chat. A group, and the private chat of another owner, do not lose it. (Synthetic IDs and text.)"""
+    print("\n--- A page that she told in a group is not told to the owner again ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from app import notes
+    from app.db import Store
+
+    owner, other_owner, group, other_group = 111, 333, -100123, -100456
+    observed = "IEM科隆站决赛，Spirit以三比一击败Vitality夺冠，donk在最后一张图打出了关键残局。"
+    untold = "一款新手机突然在晚上发布，屏幕和电池都升级了，价格比上一代便宜两百元。"
+    told = "刚刷到消息，IEM科隆决赛Spirit三比一拿下了Vitality|||donk最后那个残局太离谱了"
+    any_chat = {"allow_any_chat": True, "allowed_chat_ids": frozenset()}
+    for name, tells_in, changes, not_offered, offered in (
+        ("group", group, {}, (owner, other_owner), (other_group,)),
+        ("any_chat", group, any_chat, (owner,), ()),
+        ("private", other_owner, {}, (other_owner,), (owner, group)),
+    ):
+        store = Store(":memory:")
+        try:
+            now = time.time()
+            worker = _private_rules_worker(
+                store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
+                proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20,
+            )
+            worker.settings = dataclasses.replace(
+                worker.settings, owner_ids=frozenset({owner, other_owner}), **changes
+            )
+            worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=9440 + i) for i in range(4)])
+            worker.bot.send_chat_action = AsyncMock(return_value=True)
+            store.activities.add("cs_news", observed, felt="好燃", now=now - 8 * 3600)
+            store.activities.add("tech_news", untold, felt="有点心动", now=now - 2 * 3600)
+            store.messages._add(tells_in, 222, "Lin", "synthetic line, an hour ago", message_id=9430, ts=int(now - 3600))
+            notes.add(store, tells_in, "想问问阿杰的新键盘到了没有", motivation=4, now=now - 3600)
+            worker.llm.complete = AsyncMock(return_value=told)
+            sent = asyncio.run(worker._tick_chat(tells_in, now))
+            check(f"page_{name}_told", sent is True, f"sent={sent}")
+            for chat, has in [(c, False) for c in not_offered] + [(c, True) for c in offered]:
+                worker.llm.complete = AsyncMock(return_value="[[pass]]")
+                asyncio.run(worker._compose(chat, now + 3600))
+                prompt = worker.llm.complete.call_args.args[1]
+                check(f"page_{name}_offered_{has}_in_{chat}", (observed in prompt) is has and untold in prompt,
+                      prompt[-400:])
+        finally:
+            store.close()
+
+
 def _s681_gate_lines(run) -> list[dict]:
     """The `Gate stopped` and `Gate open` lines that `run()` puts in the flight recorder, as dicts."""
     from app import trace
@@ -4603,6 +4654,7 @@ def main() -> int:
     test_s74_her_own_message_and_the_lines_about_a_forgotten_member()
     test_s838_a_note_waits_while_its_member_talks_about_another_topic()
     test_s844_she_does_not_tell_her_topic_again()
+    test_a_page_told_in_a_group_is_not_told_to_the_owner_again()
     test_s681_each_gate_stop_writes_one_line()
     test_s915_the_owner_private_chat_opens_with_a_group_note()
     test_s921_her_first_message_links_the_page()

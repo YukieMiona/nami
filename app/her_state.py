@@ -425,7 +425,7 @@ async def build(
     raises `ValueError`: it is a mistake of the caller, and a silent empty part would hide it.
     `owner_private` is true only for the owner in a private chat: without it the part `wants` stays empty.
     `hide_activities` are the IDs of activities that the part `did` leaves out: her first messages leave out the
-    activities that she already told in the chat.
+    activities that she already told the reader of the chat.
     """
     unknown = set(parts) - ALL_PARTS
     if unknown:

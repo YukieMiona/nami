@@ -263,6 +263,10 @@ class OwnMessages:
         """Whether this chat lets her speak unprompted (config, then the panel pause)."""
         return chat_configured(self.settings, chat_id) and not is_paused(self.store, chat_id)
 
+    def _owner_private(self, chat_id: int) -> bool:
+        """Whether `chat_id` is the private chat of an owner (OWNER_IDS)."""
+        return is_private_chat(chat_id) and int(chat_id) in self.settings.owner_ids
+
     def _thoughts(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
         """What is on her mind. Unreadable means nothing, so she stays quiet."""
         try:
@@ -326,9 +330,15 @@ class OwnMessages:
         return [int(p) for p in parts if p.strip().isdigit()]
 
     def _told_activities(self, chat_id: int) -> list[int]:
-        """`_told_ids`, or none when they cannot be read: then the guard of `_speak` stops a repeat."""
+        """`_told_ids`, or none when they cannot be read: then the guard of `_speak` stops a repeat.
+
+        In an owner's private chat, also those of the groups that she opens talks in: the owner reads them there.
+        """
+        chats = [chat_id]
+        if self._owner_private(chat_id):
+            chats += [c for c in self.chat_ids() if is_group_chat(c)]
         try:
-            return self._told_ids(chat_id)
+            return [i for c in chats for i in self._told_ids(c)]
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Proactive told activities read unavailable chat=%s error=%s", chat_id, type(exc).__name__)
             return []
@@ -396,7 +406,8 @@ class OwnMessages:
         local_now = datetime.fromtimestamp(now, local_zone(settings))
         # `build` raises no error of its sources: a part that fails is empty and has its own log line.
         # What she did goes only into her own prompt; a given `prompt` (the follow-up) has no activities.
-        # An activity that she told in this chat is not offered to her first message again.
+        # An activity that the reader of this chat heard from her first message (`_told_activities`) is not
+        # offered to her next one.
         told: frozenset[int] = frozenset()
         if not prompt and activities_on(settings):
             told = frozenset(await self.store.run(self._told_activities, chat_id))
@@ -939,10 +950,6 @@ class ProactiveWorker(OwnMessages):
         rows = self._open_notes(chat_id, now, limit=self.store.thoughts.OPEN_MAX, group_max=GROUP_NOTES_MAX)
         # A note of a group waits on the lines of its member in that group (`home`).
         return [t for t in rows if not self._note_waits(int(t.get("home") or chat_id), t, now)][:limit]
-
-    def _owner_private(self, chat_id: int) -> bool:
-        """Whether `chat_id` is the private chat of an owner (OWNER_IDS)."""
-        return is_private_chat(chat_id) and int(chat_id) in self.settings.owner_ids
 
     def _open_notes(self, chat_id: int, now: float, limit: int = 3, group_max: int = GROUP_NOTES_MAX) -> list[dict]:
         """`_thoughts` of the chat. In an owner's private chat, then at most `group_max` open notes of her groups.
