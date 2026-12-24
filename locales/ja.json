@@ -806,7 +806,7 @@
     "app_chat_memories": "記憶",
     "app_memory_search": "記憶を検索",
     "app_memory_delete": "削除",
-    "app_memory_delete_ask": "この記憶を削除しますか？今後は使われません。",
+    "app_memory_delete_ask": "「{text}」を削除しますか？",
     "app_memory_deleted": "削除しました。",
     "app_more": "もっと見る",
     "app_chat_stickers": "彼女が送ったスタンプ",

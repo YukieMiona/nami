@@ -806,7 +806,7 @@
     "app_chat_memories": "記憶",
     "app_memory_search": "搜尋記憶",
     "app_memory_delete": "刪除",
-    "app_memory_delete_ask": "刪除這條記憶？她不會再用到它。",
+    "app_memory_delete_ask": "刪除「{text}」？",
     "app_memory_deleted": "已刪除。",
     "app_more": "更多",
     "app_chat_stickers": "她傳的貼圖",

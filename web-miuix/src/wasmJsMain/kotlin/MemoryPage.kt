@@ -68,7 +68,7 @@ fun MemoryPage(frame: Frame, chat: String) {
             for (row in rows) {
                 BasicComponent(endActions = {
                     IconAction(MiuixIcons.Symbol.Close1) {
-                        frame.ask(texts["memory_delete_ask"], texts["memory_delete"]) {
+                        frame.ask(texts.fill("memory_delete_ask", "text" to plain(row.text("text"))), texts["memory_delete"]) {
                             call("DELETE", "$path/${row.long("id")}") { answer ->
                                 frame.tell(if (answer.status == 200) texts["memory_deleted"] else result(texts, answer))
                                 loads += 1

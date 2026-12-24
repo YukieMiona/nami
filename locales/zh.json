@@ -806,7 +806,7 @@
     "app_chat_memories": "记忆",
     "app_memory_search": "搜索记忆",
     "app_memory_delete": "删除",
-    "app_memory_delete_ask": "删除这条记忆？她不会再用到它。",
+    "app_memory_delete_ask": "删除“{text}”？",
     "app_memory_deleted": "已删除。",
     "app_more": "更多",
     "app_chat_stickers": "她发的贴纸",

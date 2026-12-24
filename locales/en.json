@@ -806,7 +806,7 @@
     "app_chat_memories": "Memories",
     "app_memory_search": "Search the memories",
     "app_memory_delete": "Delete",
-    "app_memory_delete_ask": "Delete this memory? She does not use it again.",
+    "app_memory_delete_ask": "Delete \"{text}\"?",
     "app_memory_deleted": "Deleted.",
     "app_more": "More",
     "app_chat_stickers": "Stickers she sent",
