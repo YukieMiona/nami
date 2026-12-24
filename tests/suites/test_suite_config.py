@@ -3244,7 +3244,7 @@ def test_s16_the_turns_of_the_page_activity() -> None:
 
 def test_s16_her_room_for_the_picture() -> None:
     """`GET /api/room` gives the things of her room with their place, for an owner only. Her words from an answer
-    to a member who used /forgetme are not in it (rule 1), and a file that is not a room gives 503."""
+    to a member who used /forgetme are not in it (rule 1), nor words with a muted name, and a file that is not a room gives 503."""
     import json
     import os
     import tempfile
@@ -3266,7 +3266,8 @@ def test_s16_her_room_for_the_picture() -> None:
             os.environ["DATA_DIR"] = tmp
             os.environ["TG_BOT_TOKEN"] = nami_cli.API_TOKEN
             store = Store(str(Path(tmp) / "room.db"))
-            settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner}), tz_offset=8.0, room_enabled=True)
+            settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner}), tz_offset=8.0, room_enabled=True,
+                                           muted_names=frozenset({"Vanish"}))
             ctx = SimpleNamespace(settings=settings, store=store, llm=SimpleNamespace(max_tokens=0), proactive=None, follow_up=None)
             now = 1_800_000_000.0  # 08:00 UTC, 16:00 on her clock
             api = control_api.Api(ctx, clock=lambda: now, ticks=lambda: 0.0)
@@ -3276,23 +3277,28 @@ def test_s16_her_room_for_the_picture() -> None:
             for user, thing in (
                 (kai, {"kind": "desk", "name": "oak desk", "x": 5, "y": 3, "turn": 90, "colour": "wood", "note": "by the window"}),
                 (gone, {"kind": "cup", "name": "cup of Gone", "on": "1", "colour": "red", "note": "a present"}),
+                (kai, {"kind": "book", "name": "poems", "on": "1", "colour": "blue", "note": "from Vanish"}),
             ):
-                done = room.change(settings, {"action": "place", **thing}, user_id=user)
+                # The name became a muted one after she wrote the note.
+                done = room.change(dataclasses.replace(settings, muted_names=frozenset()), {"action": "place", **thing}, user_id=user)
                 assert done.startswith("Done"), done
             store.forgetme.set(gone, True)
             status, body = api.answer("GET", "/api/room", head)
             check("s16_her_things_with_their_place_and_no_word_from_an_opted_out_member", status == 200 and body["things"] == [
                 {"id": 1, "kind": "desk", "name": "oak desk", "note": "by the window", "colour": "wood", "x": 5.0, "y": 3.0, "turn": 90,
                  "on": "floor", "item": ""},
-                {"id": 2, "kind": "cup", "name": "cup", "note": "", "colour": "red", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""}], body)
+                {"id": 2, "kind": "cup", "name": "cup", "note": "", "colour": "red", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""},
+                {"id": 3, "kind": "book", "name": "book", "note": "", "colour": "blue", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""}], body)
             check("s16_a_member_gets_no_room", api.answer("GET", "/api/room", f"tma {nami_cli.init_data(222, now=now)}")
                   == (401, {"error": "unauthorized"}), "")
             told = api.answer("GET", "/api/discover", head)[1].get("room")
-            (Path(tmp) / "room" / "room.json").write_text(json.dumps({"things": [{"kind": "sofa"}]}), encoding="utf-8")
-            broken = api.answer("GET", "/api/room", head)
+            broken = []
+            for kind in ("sofa", ["bed"], {"bed": 1}):
+                (Path(tmp) / "room" / "room.json").write_text(json.dumps({"things": [{"kind": kind}]}), encoding="utf-8")
+                broken.append(api.answer("GET", "/api/room", head))
             ctx.settings = dataclasses.replace(settings, room_enabled=False)
             off = [api.answer("GET", "/api/room", head), api.answer("GET", "/api/discover", head)[1].get("room")]
-            check("s16_a_broken_file_and_a_room_that_is_off", told is True and broken == (503, {"error": "not_read"})
+            check("s16_a_broken_file_and_a_room_that_is_off", told is True and broken == [(503, {"error": "not_read"})] * 3
                   and off == [(404, {"error": "no_room"}), False], [told, broken, off])
             store.close()
     finally:

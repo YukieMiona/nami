@@ -227,7 +227,7 @@ def _box(thing: dict) -> tuple[float, float, float, float]:
 
 def _valid(thing: Any) -> bool:
     """A thing as this code writes it. A file from a different source can hold anything."""
-    if not isinstance(thing, dict) or thing.get("kind") not in KINDS:
+    if not isinstance(thing, dict) or not isinstance(thing.get("kind"), str) or thing["kind"] not in KINDS:
         return False
     if not all(_number(thing.get(key)) for key in ("x", "y", "turn")) or not _number(thing.get("id"), ID_LIMIT):
         return False

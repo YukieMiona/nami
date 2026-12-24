@@ -24,14 +24,15 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 const val ROOM_PAGE = "room"
 
 @Composable
-fun RoomPage(frame: Frame) {
+fun RoomPage() {
     var room by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(Unit) {
-        call("GET", "/api/room") { answer -> if (answer.status == 200) room = answer.body else frame.tell("(${answer.status})") }
+        call("GET", "/api/room") { answer -> if (answer.status == 200) room = answer.body else problem = answer.status }
     }
     val now = room
     if (now == null) {
-        Loading()
+        Waiting(problem)
         return
     }
     val things = now.list("things")
@@ -52,6 +53,8 @@ private fun isNight(room: JsonElement): Boolean = room.long("hour") !in 6L..18L
 private class Block(val x0: Double, val s0: Double, val z0: Double, val x1: Double, val s1: Double, val z1: Double, val color: Color, val lit: Boolean = false) {
     /** True when this block is farther from the viewer (south-east, above) than `other`, so it is drawn first. */
     fun behind(other: Block): Boolean = x1 <= other.x0 + EDGE || s1 <= other.s0 + EDGE || z1 <= other.z0 + EDGE
+    /** True when the two take a part of the same floor. */
+    fun covers(other: Block): Boolean = x0 < other.x1 && other.x0 < x1 && s0 < other.s1 && other.s0 < s1
     fun moved(x: Double, s: Double, z: Double) = Block(x0 + x, s0 + s, z0 + z, x1 + x, s1 + s, z1 + z, color, lit)
 }
 
@@ -141,24 +144,34 @@ private fun blocksOf(room: JsonElement): List<Block> {
     val deep = room.number("y")
     val all = room.list("things")
     fun shapeOf(thing: JsonElement) = shape(thing.text("kind"), thing.text("item"), Colours[thing.text("colour")] ?: Wood).turned(thing.long("turn"))
-    fun ordered(blocks: List<Block>) = backToFront(blocks) { a, b -> a.behind(b) }
-    val placed = all.filter { it.text("on") == "floor" }.map { thing ->
+    /** A thing on the floor with its blocks: its own, those of the things under it and those of the things on its top. */
+    fun place(thing: JsonElement, under: List<Placed> = emptyList()): Placed {
         val form = shapeOf(thing)
         val x = thing.number("x") - form.width / 2
         val s = deep - thing.number("y") - form.depth / 2
         // What lies on it: side by side along the middle of its top.
-        val small = all.filter { it.text("on") == thing.text("id") }
-        val above = small.flatMapIndexed { index, one ->
-            val part = (index + 0.5) / small.size
+        val onTop = all.filter { it.text("on") == thing.text("id") }
+        val above = onTop.flatMapIndexed { index, one ->
+            val part = (index + 0.5) / onTop.size
             val own = shapeOf(one)
             val (dx, ds) = if (form.width >= form.depth) form.width * part to form.depth / 2 else form.width / 2 to form.depth * part
-            ordered(own.blocks.map { it.moved(x + dx - own.width / 2, s + ds - own.depth / 2, form.top) })
+            own.blocks.map { it.moved(x + dx - own.width / 2, s + ds - own.depth / 2, form.top) }
         }
-        Placed(
-            Block(x, s, if (thing.text("kind") == "rug") -1.0 else 0.0, x + form.width, s + form.depth, if (thing.text("kind") == "rug") 0.0 else 3.0, Wood),
-            ordered(form.blocks.map { it.moved(x, s, 0.0) }) + above,
+        val rug = thing.text("kind") == "rug"
+        return Placed(
+            Block(x, s, if (rug) -1.0 else 0.0, x + form.width, s + form.depth, if (rug) 0.0 else 3.0, Wood),
+            backToFront(form.blocks.map { it.moved(x, s, 0.0) } + under.flatMap { it.blocks } + above) { a, b -> a.behind(b) },
         )
     }
+    // A small thing can lie on the floor under a desk: then it is a part of the desk, so that the top hides it.
+    val (small, large) = all.filter { it.text("on") == "floor" }.partition { it.text("kind") in setOf("cup", "book", "thing") }
+    val loose = small.map { place(it) }.toMutableList()
+    val placed = large.map { thing ->
+        val space = place(thing).space
+        val under = if (thing.text("kind") == "rug") emptyList() else loose.filter { it.space.covers(space) }
+        loose.removeAll(under)
+        place(thing, under)
+    } + loose
     // The posters of the two walls that the picture shows, side by side. She gives a wall, and no place on it.
     val posters = listOf("north", "west").flatMap { wall ->
         val here = all.filter { it.text("on") == wall }

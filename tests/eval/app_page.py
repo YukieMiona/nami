@@ -114,11 +114,12 @@ def synthetic_turns() -> None:
 
 
 def synthetic_room(settings: object) -> None:
-    """Things for her room through the code of production: each kind one time, two on the desk, and a turned bed."""
+    """Things for her room through the code of production: each kind, two on the desk and one under it, and two on a
+    bed that is turned with its head to the viewer."""
     from app import room
 
     for thing in (
-        {"kind": "bed", "x": 1, "y": 3.5, "colour": "blue"}, {"kind": "desk", "x": 5, "y": 3, "turn": 90, "colour": "wood"},
+        {"kind": "bed", "x": 1, "y": 3.5, "turn": 180, "colour": "blue"}, {"kind": "desk", "x": 5, "y": 3, "turn": 90, "colour": "wood"},
         {"kind": "chair", "x": 4.25, "y": 3, "colour": "wood"}, {"kind": "shelf", "x": 0.25, "y": 1.5, "turn": 270, "colour": "beige"},
         {"kind": "rug", "x": 3, "y": 1.25, "colour": "teal"}, {"kind": "plant", "name": "pink flower", "x": 5.5, "y": 0.5, "colour": "pink"},
         {"kind": "plant", "x": 0.25, "y": 0.5, "colour": "green"}, {"kind": "lamp", "x": 2.5, "y": 3.5, "colour": "yellow"},
@@ -126,6 +127,8 @@ def synthetic_room(settings: object) -> None:
         {"kind": "book", "name": "my diary", "on": "2", "colour": "red", "note": "nobody else reads it"},
         {"kind": "poster", "name": "a whale at night", "on": "north", "colour": "navy"}, {"kind": "poster", "name": "map", "on": "west", "colour": "beige"},
         {"kind": "thing", "name": "music box", "x": 3, "y": 1.25, "colour": "purple"},
+        {"kind": "thing", "name": "secret box", "x": 5, "y": 3, "colour": "orange", "note": "under the desk"},
+        {"kind": "book", "name": "poems", "on": "1", "colour": "green"}, {"kind": "thing", "name": "toy whale", "on": "1", "colour": "navy"},
     ):
         done = room.change(settings, {"action": "place", "name": thing["kind"], **thing})
         if not done.startswith("Done"):

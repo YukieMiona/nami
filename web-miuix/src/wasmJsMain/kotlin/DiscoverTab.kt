@@ -1,20 +1,15 @@
 // The tab Discover: the model use of today, by model and by kind, her own
 // messages, and the newest failed attempts. Counts and model names only (GET /api/discover). Its first row
 // opens the page Activity (ActivityPage.kt).
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
 fun DiscoverTab(frame: Frame, page: String?) {
@@ -23,22 +18,18 @@ fun DiscoverTab(frame: Frame, page: String?) {
         return
     }
     if (page == ROOM_PAGE) {
-        RoomPage(frame)
+        RoomPage()
         return
     }
     val texts = frame.texts
     var facts by remember { mutableStateOf<JsonElement?>(null) }
-    var problem by remember { mutableStateOf(0) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(Unit) {
         call("GET", "/api/discover") { answer -> if (answer.status == 200) facts = answer.body else problem = answer.status }
     }
-    if (problem != 0) {
-        PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
-        return
-    }
     val now = facts
     if (now == null) {
-        Loading()
+        Waiting(problem)
         return
     }
     val total = now.obj("total")
