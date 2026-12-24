@@ -2443,6 +2443,38 @@ def test_m752_profile_prompt_leaves_out_replies_to_a_forgotten_member() -> None:
         store.close()
 
 
+def test_m2e_profile_prompt_leaves_out_polls() -> None:
+    """The options of a poll are not words of the member who sent it: they are not in the profile prompt, also when
+    the refresh reads the older messages of the member."""
+    import asyncio
+
+    from app.db import Store
+    from app.memory import MemoryWorker
+
+    prompts: list[str] = []
+
+    class CaptureLLM:
+        async def complete(self, system, prompt, **kwargs):
+            prompts.append(str(prompt))
+            return '{"note": "likes tea", "hidden_note": ""}'
+
+    chat_id, alpha = -100940, 111
+    for words in (6, 2):  # with fewer than 5 lines, the refresh reads the older messages of the member
+        store = Store(":memory:")
+        try:
+            for i in range(words):
+                store.messages._add(chat_id, alpha, "Alpha", f"word {i} of hers", message_id=1000 + i)
+                store.messages._add(chat_id, alpha, "Alpha", f"[poll] I hate cats {i} / I hate dogs {i}", kind="poll", message_id=2000 + i)
+            store.profiles.touch(chat_id, alpha, "Alpha", "")
+            worker = MemoryWorker(store=store, llm=CaptureLLM(), extract_every=10, profile_every=1)
+            prompts.clear()
+            asyncio.run(worker._refresh_from_rows(chat_id, alpha, "Alpha", store.messages.recent(chat_id, 60)))
+            text = "\n".join(prompts)
+            check(f"m2e_no_poll_with_{words}_lines", "word 1 of hers" in text and "I hate" not in text, text[:300], raise_on_fail=False)
+        finally:
+            store.close()
+
+
 def test_m2d_profile_refresh_filters_before_the_fallback() -> None:
     """The name filter runs before the fallback to older messages, writes one debug line, and
     a remold of a /forgetme member writes one INFO line."""
@@ -3984,6 +4016,7 @@ def main() -> None:
     test_m2b_profile_prompt_leaves_out_note_with_forgotten_name()
     test_m2c_profile_prompt_leaves_out_messages_with_forgotten_name()
     test_m2d_profile_refresh_filters_before_the_fallback()
+    test_m2e_profile_prompt_leaves_out_polls()
     test_m752_profile_prompt_leaves_out_replies_to_a_forgotten_member()
     test_m750_extraction_prompt_leaves_out_lines_about_a_forgotten_member()
     test_m750_reply_is_matched_by_the_sender_of_the_answered_message()
