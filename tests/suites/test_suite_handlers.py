@@ -13693,6 +13693,9 @@ def _voice_what_jev_reads(use) -> None:
             ("a_forwarded_message", [ann("好累"), ann("我离职了", forward_origin=SimpleNamespace(sender_user=bo))], None),
             ("a_forward_of_a_hidden_user", [ann("我离职了", forward_origin=SimpleNamespace(sender_user_name="B"))], None),
             ("an_answer_to_another_chat", [ann("抱抱", external_reply=SimpleNamespace(origin=None))], None),
+            ("an_answer_to_a_story", [ann("好惨", reply_to_story=SimpleNamespace(id=1))], None),
+            ("a_text_of_an_inline_bot", [ann("他说离职了", via_bot=SimpleNamespace(id=9))], None),
+            ("a_recording", [ann("[语音: 他说离职了]", audio=SimpleNamespace(duration=5))], None),
             ("a_label_of_the_code", [ann("", stored="[贴纸: 离职后哭]")], None),
             ("two_members", [ann("我回来啦"), kit.turn("好累", 444, "Cy")], None),
         ):
