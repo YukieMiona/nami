@@ -93,7 +93,7 @@ COST_GATE=on
 
 - `LLM_FALLBACK_BASE_URL`、`LLM_FALLBACK_MODEL` 和 `LLM_FALLBACK_API_KEY` 设置第二个模型。第一个模型出错或不回答时，由它回答。
 - 设置 `REPLY_PROVIDER=anthropic` 和 `ANTHROPIC_API_KEY` 后，别人直接跟她说话时，由 Claude 模型写回复。
-- `MODEL_PROVIDERS` 和 `MODEL_USE_REPLY`、`MODEL_USE_BACKGROUND`、`MODEL_USE_WORLD`、`MODEL_USE_VISION` 为每类工作分别设置模型的顺序。控制应用里有一个页面可以修改它们。
+- `MODEL_PROVIDERS` 和 `MODEL_USE_REPLY`、`MODEL_USE_BACKGROUND`、`MODEL_USE_WORLD`、`MODEL_USE_VISION` 为每类工作分别设置模型的顺序。控制应用里有一个页面可以修改它们，也可以修改每个服务商的密钥，包括第一个。
 
 每个写回答的模型都会收到聊天文字。
 

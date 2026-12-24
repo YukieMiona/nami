@@ -93,7 +93,7 @@ More than one model:
 
 - `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_MODEL` and `LLM_FALLBACK_API_KEY` give a second model. It answers when the first one gives an error or no answer.
 - `REPLY_PROVIDER=anthropic` with `ANTHROPIC_API_KEY` lets a Claude model write her direct replies.
-- `MODEL_PROVIDERS` and `MODEL_USE_REPLY`, `MODEL_USE_BACKGROUND`, `MODEL_USE_WORLD`, `MODEL_USE_VISION` give each kind of work its own list of models. The control app changes them on a page.
+- `MODEL_PROVIDERS` and `MODEL_USE_REPLY`, `MODEL_USE_BACKGROUND`, `MODEL_USE_WORLD`, `MODEL_USE_VISION` give each kind of work its own list of models. The control app changes them on a page, and also the key of each provider, the first one too.
 
 The chat text goes to each model that writes an answer.
 

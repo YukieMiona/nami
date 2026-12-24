@@ -198,7 +198,8 @@ PAGE_TEXTS = {
     "models_model_typed": "app_models_model_typed", "models_add": "app_models_add", "models_remove": "app_models_remove",
     "models_up": "app_models_up", "models_down": "app_models_down", "models_load_names": "app_models_load_names",
     "models_names_failed": "app_models_names_failed", "models_key_set": "app_models_key_set",
-    "models_key_missing": "app_models_key_missing", "models_key_note": "app_models_key_note",
+    "models_key_missing": "app_models_key_missing", "models_key_remove": "app_models_key_remove",
+    "models_key_remove_ask": "app_models_key_remove_ask",
     "models_refused": "app_models_refused", "replaced": "panel_table_replaced",
     "models_providers_note": "app_models_providers_note", "models_provider_add": "app_models_provider_add",
     "models_name": "app_models_name",
@@ -496,8 +497,8 @@ def provider_rows(settings: Any) -> list[dict[str, Any]]:
 
 def models_view(ctx: Any, locale: str) -> dict[str, Any]:
     """`GET /api/models`: the providers (`provider_rows`) and the models of each use, as plain data.
-    No key is in the answer. The providers of the environment cannot be changed in the page;
-the providers of the control app can."""
+    No key is in the answer. Of a provider of the environment, the page can change only the key;
+    a provider of the control app can change in full."""
     settings = ctx.settings
     providers = provider_rows(settings)
     uses = []
