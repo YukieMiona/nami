@@ -41,6 +41,7 @@ fun MemoryPage(frame: Frame, chat: String) {
     var limit by remember { mutableStateOf(STEP) }
     var loads by remember { mutableStateOf(0) }
     var found by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     val path = "/api/chats/$chat$MEMORIES"
     // The server searches for at most 100 characters, and a longer line of a request is refused.
     val address = "$path?limit=$limit&q=${escaped(start(query.trim()))}"
@@ -54,13 +55,15 @@ fun MemoryPage(frame: Frame, chat: String) {
         call("GET", address) { answer ->
             // An answer for the text of before, or from before a delete, does not take the place of a newer one.
             if (asked == wanted) {
-                if (answer.status == 200) found = answer.body else frame.tell(result(texts, answer))
+                if (answer.status == 200) found = answer.body
+                else if (found == null) problem = answer.status
+                else frame.tell(result(texts, answer))
             }
         }
     }
     val page = found
     if (page == null) {
-        Loading()
+        Waiting(problem)
         return
     }
     PageColumn {

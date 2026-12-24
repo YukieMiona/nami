@@ -336,6 +336,12 @@ fun NumberRow(
     }
 }
 
+/** A page with no data yet: the sign that it waits, or `problem`, the status of the answer that failed (0: no answer came). */
+@Composable
+fun Waiting(problem: Int?) {
+    if (problem == null) Loading() else PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
+}
+
 /** The sign of a page that waits for its data. */
 @Composable
 fun Loading() {
