@@ -8873,10 +8873,10 @@ def test_s58b_the_setup_program_helps_after_a_mistake() -> None:
     from app.i18n import t
 
     telegram, asked = _FakeTelegram(), []
-    replies = iter(["HTTP 401: bad key", "HTTP 402: no balance", "HTTP 400: Unknown parameter: 'thinking'", ""])
+    replies = iter(["HTTP 401: bad key", "HTTP 402: no balance", "HTTP 400: Unknown parameter: 'effort'", "", "", ""])
 
-    def model(base_url, key, name, reasoning):
-        asked.append((base_url, name, reasoning))
+    def model(settings, call):
+        asked.append((settings["LLM_BASE_URL"], settings["LLM_MODEL"], settings["LLM_REASONING_FIELDS"], call))
         return next(replies)
 
     message = f"Done! Congratulations on your new bot.\nUse this token to access the HTTP API:\n{telegram.TOKEN}\nKeep your token secure"
@@ -8902,7 +8902,8 @@ def test_s58b_the_setup_program_helps_after_a_mistake() -> None:
         check("s58b_the_owner_is_the_person", env.get("OWNER_IDS") == "111", env.get("OWNER_IDS"))
         check("s58b_group", env.get("ALLOWED_CHAT_IDS") == "-100123", env.get("ALLOWED_CHAT_IDS"))
         check("s58b_proxy_of_the_host", env.get("HTTPS_PROXY") == "http://host.docker.internal:7890", env.get("HTTPS_PROXY"))
-        check("s58b_other_company", asked[-2:] == [("https://llm.example.org/v1", "big-model", True), ("https://llm.example.org/v1", "big-model", False)], asked)
+        check("s58b_other_company", asked[-4:] == [("https://llm.example.org/v1", "big-model", *more)
+              for more in (("true", "reply"), ("false", "reply"), ("false", "background"), ("false", "tools"))], asked)
         check("s58b_a_service_that_refuses_the_reasoning_fields", env.get("LLM_REASONING_FIELDS") == "false")
         check("s58b_clock_on_the_other_side", env.get("TZ_OFFSET") == "14", env.get("TZ_OFFSET"))
         check("s58b_each_answer_was_used", not person.answers, person.answers)
@@ -8926,8 +8927,8 @@ def test_s58c_the_setup_program_runs_again() -> None:
         # A new key for the company of before: the setup does not go back to its own default company.
         path.write_text(before + "LLM_BASE_URL=https://llm.example.org/v1\nLLM_MODEL=big-model\n")
         asked = []
-        env = _run_setup(Path(tmp), telegram, _Person("", "", "", "n", "sk-" + "n" * 30, ""), lambda *a: asked.append(a) or "")
-        check("s58c_a_new_key_for_the_same_company", asked == [("https://llm.example.org/v1", "sk-" + "n" * 30, "big-model", True)]
+        env = _run_setup(Path(tmp), telegram, _Person("", "", "", "n", "sk-" + "n" * 30, ""), lambda settings, _call: asked.append(settings) or "")
+        check("s58c_a_new_key_for_the_same_company", {(a["LLM_BASE_URL"], a["LLM_API_KEY"], a["LLM_MODEL"]) for a in asked} == {("https://llm.example.org/v1", "sk-" + "n" * 30, "big-model")}
               and env.get("LLM_API_KEY") == "sk-" + "n" * 30, asked)
 
 
@@ -9060,6 +9061,164 @@ def test_s58g_a_wrong_answer_does_not_stay() -> None:
         with (patch.object(setup_program.Setup, "run", side_effect=PermissionError), patch.object(setup_program.Console, "say", lambda _self, text="": said.append(text)),
               patch.object(sys, "stdin", type("Tty", (), {"isatty": lambda _self: True})()), tempfile.TemporaryDirectory() as tmp):
             check("s58g_no_right_to_write", setup_program.main([tmp]) == 1 and said == [t("setup_no_write", "en")], said)
+
+
+def _model_company(bodies: list[dict], refuses: tuple[str, ...] = (), status: int = 400):
+    """An `httpx.AsyncClient` whose server is a model that refuses the fields `refuses` with `status`, takes no request
+    "without_switch" (the field `thinking`), takes no "few_tokens", or gives no "answer"."""
+    import json
+
+    import httpx
+
+    real_client = httpx.AsyncClient
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "answer" in refuses:
+            raise httpx.ReadTimeout("", request=request)
+        if refused := [name for name in refuses if name in body or (name == "without_switch" and "thinking" not in body)
+                       or (name == "few_tokens" and body["max_tokens"] < 16)]:
+            return httpx.Response(status, json={"error": {"message": f"Unsupported parameter: {refused[0]}"}})
+        if body["stream"]:
+            return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+
+    return lambda **options: real_client(transport=httpx.MockTransport(answer), **options)
+
+
+def test_s58h_the_model_gets_the_request_of_a_reply() -> None:
+    """The setup asks the model with each field of a reply. A field that a setting can turn off goes off, a model with no
+    tools is good enough, and a model that refuses a field of each reply is not saved."""
+    from app import setup as setup_program
+    from app.config import Settings
+    from app.i18n import t
+    from app.llm import LLMClient
+
+    key, bodies = "sk-" + "k" * 30, []
+
+    usual = {"LLM_REASONING_FIELDS": "true", "LLM_PENALTY": None}
+    for name, refuses, status, want, line in (
+        ("takes_all", (), 400, usual, "model_ok"),
+        ("temperature", ("temperature",), 400, None, "model_refused"),
+        ("max_tokens", ("max_tokens",), 422, None, "model_refused"),
+        ("reasoning", ("effort", "thinking"), 400, {**usual, "LLM_REASONING_FIELDS": "false"}, "model_ok"),
+        ("penalty", ("frequency_penalty",), 400, {**usual, "LLM_PENALTY": "0"}, "model_ok"),
+        ("reasoning_and_penalty", ("thinking", "frequency_penalty"), 422, {"LLM_REASONING_FIELDS": "false", "LLM_PENALTY": "0"}, "model_ok"),
+        ("thinking_on", ("without_switch",), 400, None, "model_refused"),
+        ("few_tokens", ("few_tokens",), 400, usual, "model_ok"),
+        ("tools", ("tools",), 400, usual, "model_no_tools"),
+        ("tools_not_found", ("tools",), 404, usual, "model_no_tools"),
+        ("silent", ("answer",), 0, None, "model_error"),
+    ):
+        bodies.clear()
+        with tempfile.TemporaryDirectory() as tmp, patch("httpx.AsyncClient", _model_company(bodies, refuses, status)):
+            person = _Person(key)
+            with contextlib.suppress(KeyboardInterrupt):
+                setup_program.Setup(Path(tmp), person).model()
+            env = setup_program.read_env_file(str(Path(tmp) / ".env"))
+        got = {k: env.get(k) for k in usual} if env.get("LLM_API_KEY") == key else None
+        check(f"s58h_saved_{name}", got == want, got)
+        told = [k for k in ("model_ok", "model_refused", "model_no_tools", "model_error") if any(t(f"setup_{k}", "en").split("{")[0] in x for x in person.screen)]
+        check(f"s58h_told_{name}", told[-1:] == [line], (told, person.screen[-2:]))
+        if name == "takes_all":
+            asked = list(bodies)
+
+    # The first question against a reply of the bot that starts with these settings.
+    bodies.clear()
+    with tempfile.TemporaryDirectory() as tmp, patch("httpx.AsyncClient", _model_company(bodies)), patch.dict(os.environ, {"DATA_DIR": tmp}, clear=True):
+        s = Settings.load()
+        llm = LLMClient(api_key="k", base_url=s.llm_base_url, model=s.llm_model, effort=s.llm_effort, reasoning_fields=s.llm_reasoning_fields,
+                        max_tokens=s.llm_max_tokens, penalty=s.llm_penalty)
+        asyncio.run(llm.stream([{"role": "user", "content": "x"}]))
+    reply = {k: v for k, v in bodies[0].items() if k != "messages"}
+    check("s58h_the_fields_of_a_reply", reply == {k: v for k, v in asked[0].items() if k != "messages"} and "temperature" in reply, (reply, asked[0]))
+    check("s58h_a_background_call_and_one_small_tool", [(len(b.get("tools", ())), b.get("thinking")) for b in asked[1:]]
+          == [(0, {"type": "disabled"}), (1, None)], asked)
+
+    # The setting that was off for one model is on again for the model of another company.
+    with tempfile.TemporaryDirectory() as tmp:
+        for refuses, answers, want in ((("frequency_penalty",), (key,), "0"), ((), ("n", "other", "https://llm.example.org/v1", "new-model", key), "0.4")):
+            with patch("httpx.AsyncClient", _model_company(bodies, refuses)):
+                setup_program.Setup(Path(tmp), _Person(*answers)).model()
+            got = setup_program.read_env_file(str(Path(tmp) / ".env")).get("LLM_PENALTY")
+            check(f"s58h_the_penalty_is_for_the_model_{want}", got == want, got)
+
+
+def test_s58i_a_new_answer_wins_over_the_panel() -> None:
+    """A setting that the owner changed in /panel is in `data/env_override.json` and wins over `.env`. The setup starts from it,
+    and a new answer removes it from that file. Nothing else in the file changes, and a broken file stays as it is.
+    The same for a key of the control app (`data/provider_keys.json`) and for the model that it chose for the replies."""
+    import json
+
+    from app.config import Settings
+    from app.i18n import t
+    from app.setup import ask_model
+
+    telegram = _FakeTelegram()
+    telegram.reads_all = True
+    before = (f"TG_BOT_TOKEN={telegram.TOKEN}\nLLM_API_KEY=sk-{'k' * 30}\nLLM_BASE_URL=https://llm.example.org/v1\nLLM_MODEL=first-model\n"
+              "ALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\nTZ_OFFSET=8\nBOT_LOCALE=en\n")
+    panel = {"LLM_MODEL": "panel-model", "TZ_OFFSET": 9, "ALLOWED_CHAT_IDS": "-100123,-100789", "PERSONA_TONE": "mild", "MODEL_PROVIDERS_APP": "[]",
+             "MODEL_USE_REPLY": '[{"provider":"primary","model":"app-model"},{"provider":"fallback","model":"spare"}]'}
+    old_key, other_key = {"host": "llm.example.org", "key": "sk-" + "o" * 30}, {"host": "api.openai.com", "key": "sk-" + "p" * 30}
+    keys = []
+
+    def run(text: str, *answers, person=None) -> tuple[Settings, _Person, str, os.stat_result, list]:
+        """One run of the setup, and then the settings of a start of the bot."""
+        asked, person = [], person or _Person()
+        person.answers = list(answers)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / ".env").write_text(before)
+            (folder / "data").mkdir()
+            file = folder / "data" / "env_override.json"
+            file.write_text(text)
+            file.chmod(0o640)
+            stored = folder / "data" / "provider_keys.json"
+            stored.write_text(json.dumps({"primary": old_key, "openai": other_key}))
+            stored.chmod(0o600)
+            root = hasattr(os, "geteuid") and os.geteuid() == 0
+            if root:
+                os.chown(file, 10001, 10001)
+                os.chown(stored, 10001, 10001)
+            with patch("httpx.AsyncClient", _model_company(asked)):
+                env = _run_setup(folder, telegram, person, ask_model)
+            keys[:] = [json.loads(stored.read_text()), stored.stat()]
+            if root:  # the bot reads only a key file of its own user
+                os.chown(stored, 0, 0)
+            with patch.dict(os.environ, {**env, "DATA_DIR": str(folder / "data"), "LOG_DIR": ""}, clear=True):
+                return Settings.load(), person, file.read_text(), file.stat(), asked
+
+    text, key = json.dumps(panel), "sk-" + "n" * 30
+    got, person, after, _info, _asked = run(text, "", "", "", "", "")
+    check("s58i_enter_keeps_the_panel", after == text and got.llm_model == "panel-model" and not person.answers, after)
+    check("s58i_enter_keeps_the_key_of_the_app", got.llm_api_key == old_key["key"] and set(keys[0]) == {"primary", "openai"}, keys[0])
+
+    got, person, after, info, asked = run(text, "", "", "", "n", "other", "https://llm.example.org/v1", "new-model", key, "")
+    check("s58i_the_new_model_is_in_effect", got.llm_model == "new-model" and got.llm_api_key == key and not person.answers, (got.llm_model, person.answers))
+    check("s58i_only_that_setting_goes", json.loads(after) == {**{k: v for k, v in panel.items() if k != "LLM_MODEL"}, "MODEL_USE_REPLY":
+          '[{"provider":"primary","model":""},{"provider":"fallback","model":"spare"}]'}, after)
+    check("s58i_only_that_key_goes", keys[0] == {"openai": other_key}, keys[0])
+    if os.name == "posix":
+        check("s58i_the_bot_can_still_read_the_file", info.st_mode & 0o777 == 0o640, oct(info.st_mode))
+        if os.geteuid() == 0:
+            check("s58i_the_owner_of_the_file_stays", (info.st_uid, info.st_gid) == (10001, 10001), (info.st_uid, info.st_gid))
+            check("s58i_the_bot_can_still_read_its_keys", (keys[1].st_uid, keys[1].st_mode & 0o777) == (10001, 0o600), keys[1])
+
+    got, _person, after, _info, asked = run(text, "", "", "", "n", key, "")
+    check("s58i_a_new_key_is_for_the_model_of_the_panel", {body["model"] for body in asked} == {"panel-model"} and got.llm_model == "panel-model", (asked, got.llm_model))
+    check("s58i_a_new_key_keeps_the_model_of_the_app", json.loads(after) == panel and got.llm_api_key == key, after)
+
+    # The panel has one group more than `.env`: a new group joins both.
+    person = _Person()
+    got, *_ = run(text, "", "", "n", (lambda: telegram.open_group_link(person, -100456), ""), "", "", "", person=person)
+    check("s58i_no_group_of_the_panel_is_lost", set(got.allowed_chat_ids) == {-100123, -100789, -100456}, got.allowed_chat_ids)
+
+    for name, broken in (("text", '{"LLM_MODEL": "panel-model",'), ("list", "[1]")):
+        got, person, after, _info, _asked = run(broken, "", "", "", "n", key, "")
+        check(f"s58i_a_broken_file_stays_{name}", after == broken and got.llm_api_key == key and not person.answers, (after, person.answers))
+        check(f"s58i_a_broken_file_has_one_line_{name}", person.screen.count(t("setup_panel_unread", "en", file="env_override.json")) == 1, person.screen)
 
 
 def test_s58d_the_zone_of_a_clock() -> None:
@@ -9449,6 +9608,8 @@ def main() -> int:
     test_s58e_a_stranger_does_not_get_in()
     test_s58f_the_answers_of_a_terminal()
     test_s58g_a_wrong_answer_does_not_stay()
+    test_s58h_the_model_gets_the_request_of_a_reply()
+    test_s58i_a_new_answer_wins_over_the_panel()
 
     print(f"\nOPS DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1

@@ -7,8 +7,9 @@ app) draws its controls from this list and changes a setting only with `change()
 
 - A change is stored in `env_override.json` in the data folder, the file that `Settings.load()`
   reads at each start. So a change stays after a restart. The file is the one store of a setting,
-and this module is its one writer. The old config page of `/panel` kept 4 values as
-  `config_override` rows of the database: `move_old_rows()` moves them into the file one time.
+  and this module is its one writer (the setup program calls `drop_overrides()`). The old config page of
+  `/panel` kept 4 values as `config_override` rows of the database: `move_old_rows()` moves them into the
+  file one time.
 - The new value goes through `Settings.load()` and `Settings.validate()`, the same code as the
   start of the bot. A value that they refuse changes nothing: the file gets its old content again.
 - A live setting also changes the running settings (`ctx.settings`) at once. A setting that is not
@@ -32,6 +33,7 @@ import math
 import os
 import sqlite3
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -242,14 +244,15 @@ def _read(path: str) -> dict[str, Any]:
 def _write(path: str, data: dict[str, Any]) -> None:
     """Write the file through a temporary file in the same folder, so that a reader never gets a part.
 
-    A file that exists keeps its mode (a maintainer can edit it as a different user). A new file
+    A file that exists keeps its mode (a maintainer can edit it as a different user), and its owner when root
+    writes it (the setup program): the bot has another user and must read it. A new file
     has the mode 600: the file can also hold a key that the maintainer put there.
     """
     folder = os.path.dirname(path) or "."
     os.makedirs(folder, exist_ok=True)
-    mode = None
+    old = None
     with contextlib.suppress(OSError):
-        mode = os.stat(path).st_mode & 0o777
+        old = os.stat(path)
     handle, temp = tempfile.mkstemp(prefix=".env_override.", dir=folder)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
@@ -257,13 +260,63 @@ def _write(path: str, data: dict[str, Any]) -> None:
             out.write("\n")
             out.flush()
             os.fsync(out.fileno())
-        if mode is not None:
-            os.chmod(temp, mode)
+        if old is not None:
+            if hasattr(os, "chown"):
+                with contextlib.suppress(OSError):
+                    os.chown(temp, old.st_uid, old.st_gid)
+            os.chmod(temp, old.st_mode & 0o777)
         os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise
+
+
+def overrides(data_dir: str) -> dict[str, str]:
+    """The settings that the override file in `data_dir` gives the bot (`Settings.load`), as texts. Raises OSError,
+    ValueError or RecursionError for a file that is no JSON object: the bot does not use such a file."""
+    return {
+        name: text
+        for name, value in _read(os.path.join(data_dir, OVERRIDE_FILE)).items()
+        if name in ALLOWED_CONFIG_KEYS and value is not None and not isinstance(value, (dict, list)) and (text := str(value).strip())
+    }
+
+
+def drop_overrides(data_dir: str, values: Mapping[str, str]) -> None:
+    """Remove each setting of `values` that the override file has with another value, so that the value in the
+    environment is in effect. For the setup program, which runs while the bot does not. Raises as `overrides()`."""
+    stored = overrides(data_dir)
+    old = {name for name, value in values.items() if stored.get(name, value) != value}
+    if old:
+        path = os.path.join(data_dir, OVERRIDE_FILE)
+        _write(path, {name: value for name, value in _read(path).items() if name not in old})
+
+
+def follow_primary(data_dir: str) -> None:
+    """In each order of models of the override file (MODEL_USE_*), the entry `primary` uses LLM_MODEL again, with no
+    model name of its own. For the setup program: such a name is a model of the company that the owner had before."""
+    path = os.path.join(data_dir, OVERRIDE_FILE)
+    stored, changed = overrides(data_dir), {}
+    for use in model_settings.USES:
+        name = model_settings.use_key(use)
+        with contextlib.suppress(model_settings.NotValid):
+            order = model_settings.parse_order(stored.get(name, ""), use)
+            text = model_settings.order_text([replace(e, model="") if e.provider == model_settings.PRIMARY else e for e in order])
+            if text != model_settings.order_text(order):
+                changed[name] = text
+    if changed:
+        _write(path, {**_read(path), **changed})
+
+
+def drop_key(data_dir: str, provider: str) -> None:
+    """Remove the stored key of `provider`, so that the key in the environment is in effect. For the setup program:
+    root cannot read the file through `provider_keys`, which refuses the file of another user. Raises as `overrides()`."""
+    path = provider_keys.path(data_dir)
+    if os.path.islink(path):
+        return  # the bot does not use a link
+    stored = _read(path)
+    if provider in stored:
+        _write(path, {name: entry for name, entry in stored.items() if name != provider})
 
 
 def _undo(path: str, existed: bool, before: dict[str, Any]) -> bool:

@@ -128,12 +128,13 @@ def test_stt_fallback_on_primary_error() -> None:
         mock_session.post = MagicMock(side_effect=[mock_resp_fail, mock_resp_ok])
         return mock_session
 
+    def posted(mock_session: MagicMock) -> list[dict[str, str]]:
+        """The text fields of each request."""
+        return [{part[0].get("name"): part[2] for part in getattr(call.kwargs.get("data"), "_fields", []) if isinstance(part[2], str)}
+                for call in mock_session.post.call_args_list]
+
     def posted_models(mock_session: MagicMock) -> list[str]:
-        models = []
-        for call in mock_session.post.call_args_list:
-            form = call.kwargs.get("data")
-            models += [part[2] for part in getattr(form, "_fields", []) if part[0].get("name") == "model"]
-        return models
+        return [fields["model"] for fields in posted(mock_session)]
 
     mock_session = failing_then_ok()
     with patch("aiohttp.ClientSession", return_value=mock_session):
@@ -167,6 +168,28 @@ def test_stt_fallback_on_primary_error() -> None:
             posted_models(mock_session) == ["Systran/faster-whisper-small", "whisper-large-v3"],
             str(posted_models(mock_session)),
         )
+
+    # With no model set, OpenAI itself gets the name that it knows. A model that the owner set never changes.
+    openai, other = "https://api.openai.com/v1", "https://api.openai.com.example.org/v1"
+    keys = ("STT_MODEL", "STT_BASE_URL", "STT_FALLBACK_MODEL")
+    for name, env, urls, want in (
+        ("openai_first", {"STT_BASE_URL": openai}, (openai, other), ["gpt-transcribe", "whisper-large-v3"]),
+        ("openai_second", {"STT_BASE_URL": other, "STT_MODEL": ""}, (other, openai), ["whisper-large-v3", "gpt-transcribe"]),
+        ("set_by_the_owner", {"STT_BASE_URL": openai, "STT_MODEL": "mine", "STT_FALLBACK_MODEL": "mine-2"}, (openai, openai), ["mine", "mine-2"]),
+    ):
+        mock_session = failing_then_ok()
+        with tempfile.TemporaryDirectory() as tmp, patch("aiohttp.ClientSession", return_value=mock_session):
+            with patch.dict(os.environ, {**{k: "" for k in keys}, **env, "DATA_DIR": tmp}):
+                s = Settings.load()
+            asyncio.run(transcribe_voice(b"audio_bytes", base_url=urls[0], model=s.stt_model, fallback_base_url=urls[1], fallback_model=s.stt_fallback_model))
+        check(f"stt_default_model_{name}", posted_models(mock_session) == want, str(posted_models(mock_session)))
+        # The default language `zh`, in the one field that the model takes.
+        fields = [{k: v for k, v in one.items() if k != "model"} for one in posted(mock_session)]
+        check(f"stt_language_field_{name}", fields == [{"languages[]" if m == "gpt-transcribe" else "language": "zh"} for m in want], str(fields))
+    mock_session = failing_then_ok()
+    with patch("aiohttp.ClientSession", return_value=mock_session):
+        asyncio.run(transcribe_voice(b"audio_bytes", base_url=openai, fallback_base_url=other))
+    check("stt_default_model_of_a_call_with_none", posted_models(mock_session) == ["gpt-transcribe", "whisper-large-v3"], str(posted_models(mock_session)))
     speech_logger.setLevel(prev_level)
 
 

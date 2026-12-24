@@ -24,7 +24,7 @@
 2. 修改这个设置的那一行，没有就加一行。值里有 `$`、`#`、空格或引号时，用单引号括起来。用 UTF-8 编码保存文件。
 3. 运行 `docker compose up -d`。
 
-常用的设置可以在 Telegram 里用 `/panel` 修改，不需要文件。在 `/panel` 或控制应用里改过的设置优先于 `.env`，它保存在 `data/env_override.json` 里。
+常用的设置可以在 Telegram 里用 `/panel` 修改，不需要文件。在 `/panel` 或控制应用里改过的设置优先于 `.env`，它保存在 `data/env_override.json` 里。如果再运行一次安装程序并给出新的回答，以新的回答为准。
 
 要移除一个群或一个主人，从 `ALLOWED_CHAT_IDS` 或 `OWNER_IDS` 里删除对应的 ID。
 
