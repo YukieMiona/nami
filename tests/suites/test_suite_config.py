@@ -1507,7 +1507,7 @@ def test_s14_the_model_routes() -> None:
             check("s14m_the_providers_of_the_environment", sorted(names) == ["fallback", "open", "primary"] and names["primary"]["key_env"] == "LLM_API_KEY"
                   and names["primary"]["key_set"] is True and names["primary"]["built_in"] is True and names["primary"]["base_url"] == ""
                   and names["open"] == {"name": "open", "format": "openai-responses", "built_in": False, "source": "environment",
-                                        "base_url": "https://o.mock/v1", "headers": {}, "key_env": "SYNTH_API_KEY", "key_set": True,
+                                        "base_url": "https://o.mock/v1", "headers": {}, "key_env": "SYNTH_API_KEY", "key_env_set": True, "key_set": True,
                                         "key_source": "environment", "key_end": "", "model": ""}
                   and view["formats"] == ["openai-chat", "openai-responses", "anthropic-messages", "gemini-generate"], names)
             check("s14m_a_member_gets_no_data", ask("GET", "/api/models", head=member) == (401, {"error": "unauthorized"})
