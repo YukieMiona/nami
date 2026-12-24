@@ -176,6 +176,7 @@ async function main() {
         problems.push(`${where()}: ${p.request.method} ${path} has no initData`);
       }
       if (p.request.method === "POST" && path.startsWith("/api/")) { posts.push(`${path} ${p.request.postData || ""}`); }
+      if (p.request.method === "DELETE" && path.startsWith("/api/")) { posts.push(`DELETE ${path}`); }
       if (p.request.method === "GET" && path.startsWith("/api/")) { gets.push(path + new URL(p.request.url).search); }
       open.set(p.requestId, p.request.url.slice(0, 120));
       lastNetwork = Date.now();
@@ -400,6 +401,31 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     await touch([{ x: 200, y: 120 }]);
     if ((await still()) !== rest) { problems.push("miuix activity: a tap over the sheet does not close it"); }
     console.log(`step miuix activity: asked=${JSON.stringify(asked)} turn=${one || ""} sheet=${shown !== rest}`);
+  }
+  // 24. The memories of a chat, opened by their link. A typed word asks the server for the memories with it; the
+  // sign of the first row asks a question, and only its button deletes that memory.
+  if (await open("miuix memories", "?chat=-100123/memories")) {
+    const before = posts.length;
+    await still();
+    await touch([{ x: 200, y: 125 }]);
+    await send("Input.insertText", { text: "Kai" });
+    await sleep(1000);
+    await settle();
+    const search = gets.find((path) => path.startsWith("/api/chats/-100123/memories?") && /[?&]q=(Kai|%4b%61%69)$/i.test(path));
+    if (!search) { problems.push("miuix memories: a typed word asks for no memories"); }
+    await still();
+    await touch([{ x: 352, y: 200 }]);
+    await still();
+    if (posts.length !== before) { problems.push("miuix memories: the sign of a row deletes with no question"); }
+    await touch([{ x: 284, y: 799 }]);
+    await sleep(1000);
+    await settle();
+    const deleted = posts.slice(before);
+    // The first row of the search is the second synthetic memory.
+    if (deleted.length !== 1 || deleted[0] !== "DELETE /api/chats/-100123/memories/2") {
+      problems.push(`miuix memories: the button of the question sent ${JSON.stringify(deleted)}`);
+    }
+    console.log(`step miuix memories: search=${Boolean(search)} sent=${JSON.stringify(deleted)}`);
   }
   // 22. The sheet that adds a provider, opened by its link. Step one is a grid of the presets of the
   // server in their order, 2 in a row (OpenCode Go: the second of the second row). Step two has the key, the
