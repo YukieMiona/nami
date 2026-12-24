@@ -157,9 +157,10 @@ def _one_directive(to_value: str, words: Iterable[str] = tuple(_DIRECTIVE_VALUES
 
 
 # A directive that the model wrote in another form: `[[link a5]]`, `[react:👍]`, `[[quote:5]`. With one bracket on each side it
-# needs the colon: `[felt hurt]` is a text. The word is in small letters, because `[[Reply 1988]]` is a title. After a backtick
-# it is code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
+# needs the colon: `[felt hurt]` is a text. The word is in small letters, because `[[Reply 1988]]` is a title. Between backticks
+# and after one it is code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
 _LOOSE_DIRECTIVE_RE = re.compile(
+    r"(?P<code>```[\s\S]*?```|`[^`\n]+`)|"
     rf"(?<![\[`])(?:\[\[{_one_directive('[ ]?[:：][ ]?|[ ]')}|(?<![A-Za-z0-9_])\[{_one_directive('[ ]?[:：][ ]?')}"
     rf"|\[{_one_directive('[ ]?[:：][ ]?', ['react|回应|反应'])})\]{{1,2}}(?!\]|\(\w*:?//)"
 )
@@ -169,11 +170,18 @@ def mend_directives(raw: str) -> str:
     """The answer of the model with each directive in the form that the parse and the readers know. In another form, nothing was
     done and members saw it as text. A text in brackets with no valid value is no directive and stays."""
 
-    def right_form(found: re.Match) -> str:
-        word, value = re.split(r"[ ]?[:：][ ]?|[ ]", found[0].strip("[] "), maxsplit=1)
-        return f"[[{'reply' if word == 'quote' else word}:{value}]]"
+    raw = raw or ""
 
-    return _LOOSE_DIRECTIVE_RE.sub(right_form, raw or "")
+    def right_form(found: re.Match) -> str:
+        if found["code"]:
+            return found[0]
+        # `[look [react:👍]]`: the second bracket at the end closes the one before the directive.
+        inside = not found[0].startswith("[[") and raw.count("[", 0, found.start()) > raw.count("]", 0, found.start())
+        after = "]" if inside and found[0].endswith("]]") else ""
+        word, value = re.split(r"[ ]?[:：][ ]?|[ ]", found[0].strip("[] "), maxsplit=1)
+        return f"[[{'reply' if word == 'quote' else word}:{value}]]{after}"
+
+    return _LOOSE_DIRECTIVE_RE.sub(right_form, raw)
 
 
 # The start of a note of the model to itself, after the bracket: [心理活动：…], 【思考：…】, [23:50 …].

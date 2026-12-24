@@ -207,11 +207,15 @@ def test_s2_a_directive_in_another_form() -> None:
     ):
         got = [text for text, _quote in read(raw)["text"]]
         check(f"s2_only_the_words_of_{raw}", got == [words], got, raise_on_fail=False)
+    # Only its own brackets go, and code before it is no reason to leave it.
+    for raw, want in (("[看这个[react:👍]]", "[看这个[[react:👍]]]"), ("[1] 好呀[react:👍]]", "[1] 好呀[[react:👍]]"), ("用 `ls` 看[react:👍]", "用 `ls` 看[[react:👍]]")):
+        check(f"s2_the_brackets_of_{raw}", rp.mend_directives(raw) == want, rp.mend_directives(raw), raise_on_fail=False)
     check("s2_words_in_brackets_after_it", rp.mend_directives("好呀[react:👍](笑)") == "好呀[[react:👍]](笑)", rp.mend_directives("好呀[react:👍](笑)"), raise_on_fail=False)
     for words in (
         "[link:官网](https://www.example.org/a)", "写成 [[Page name]] 就行", "把 [reply] 改掉", "推荐你看[[Reply 1988]]，超好看", "搜 [[sticker shock]] 就有", "[[react native]] 我不熟",
         "data[link:a5] 这样写", "切片 s[quote:5] 这样", "[link: https://www.example.org/a]", "[反应: 放热]", "[quiet: please] is on the door", "[reply:5](https://www.example.org/a)",
         "He [felt hurt] by that", "开头写 [quiet 30] 就行", "见 [quote 1]", "`[react:👍]` 这样写", "[回应：……]让人难受", "[反应：？]", "[反应：★★★]", "她[回应：！！]",
+        "写 `return [quiet:30]` 就行", "写 `foo()[quiet:10]`", "```\nx = [link:a5]\n[[quote 5]]\n```", "用 `items[i][reply:1]` 切片",
     ):
         got = rp.mend_directives(words)
         check(f"s2_no_directive_{words}", got == words, got, raise_on_fail=False)
