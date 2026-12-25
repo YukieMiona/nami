@@ -1,9 +1,9 @@
 #!/bin/sh
 # Two checks of the staged change that must run before a commit leaves the computer: private data and keys, and CJK
-# text in comments. The CI runs both again, and ruff and all suites. Turn it on: git config core.hooksPath .githooks
+# text in comments. The CI runs both again, and ruff and all suites. Turn it on: see pre-push.
 # The programs are the ones next to this hook. With an absolute hooksPath, a worktree of an old branch gets them too.
 set -e
-hooks=$(dirname "$0")
+hooks=$(dirname "$(readlink -f "$0")")
 . "$hooks/find-python.sh"
 "$python" "$hooks/../ops/verify_open_source_clean.py" --staged
 "$python" "$hooks/../ops/check_cjk_comments.py" --staged

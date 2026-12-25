@@ -5,7 +5,7 @@ Capabilities:
 1. Default mode: scans repository directory tree to block database files (.db/.sqlite/.sqlite3/.snapshot),
    private key archives (.pem/.key/.7z), and real .env files;
 2. Staged mode (--staged): scans staged git index blobs without walking the working tree;
-3. Push mode (--push REMOTE, the pre-push hook) and range mode (--commits RANGE, the CI): scan each commit and tag
+3. Push mode (--push REMOTE URL, the pre-push hook) and range mode (--commits RANGE, the CI): scan each commit and tag
    object, each blob and the file names of each commit, also when a later commit removes the data again;
 4. Scans text for key and token forms and, with a deny list, for private names, IDs and addresses;
 5. Outputs structured compliance reports without disclosing credential values.
@@ -19,13 +19,14 @@ the two lines `NAME=value` from the file that `git config nami.denylist` names.
 Usage:
     python ops/verify_open_source_clean.py                      # Full repository scan
     python ops/verify_open_source_clean.py --staged             # Staged index scan only
-    python ops/verify_open_source_clean.py --push REMOTE        # What a push sends; reads the pre-push lines from stdin
+    python ops/verify_open_source_clean.py --push REMOTE URL    # What a push sends; reads the pre-push lines from stdin
     python ops/verify_open_source_clean.py --commits RANGE      # All objects of `git rev-list --objects RANGE`
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import hmac
 import os
@@ -123,6 +124,8 @@ def _read_denylist_file() -> tuple[str, str] | None:
         values[key.strip()] = value.strip()
     if not all(values.get(key) for key in keys):
         raise ValueError(f"the nami.denylist file must give a value for {keys[0]} and for {keys[1]}")
+    if re.search(r"[\s\"'#]", values[keys[0]]):  # a quoted salt matches nothing, and nobody sees it
+        raise ValueError(f"the {keys[0]} of the nami.denylist file has a quote, a space or a #")
     return values[keys[0]], values[keys[1]]
 
 
@@ -153,34 +156,27 @@ def _resolve_scan_context(
     return denylist_hmacs, hmac_salt
 
 
+# re.ASCII: a CJK letter next to a key is a word border, as a space is. In the URL of the Bot API, the word `bot` is before
+# the token.
 # Match live OpenAI/DeepSeek 32+ char alphanumeric keys (excluding mock placeholders like sk-mock-key)
-_REAL_API_KEY_RE = re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b")
+_REAL_API_KEY_RE = re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b", re.ASCII)
 # Match live Telegram Bot Tokens (9-10 digits + 35 base64url characters)
-_REAL_TG_TOKEN_RE = re.compile(r"\b\d{9,10}:[A-Za-z0-9_-]{35}\b")
+_REAL_TG_TOKEN_RE = re.compile(r"(?<![0-9])[0-9]{9,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")
 # Other common key forms. A PGP or SSH signature block is not a private key. A header that a quote closes at once is
 # a mention: a key has a line break or `\n` after it.
 _KEY_FORMS = (
     ("leaked_private_key", re.compile(r"""-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?!["'`])""")),
-    ("leaked_github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
-    ("leaked_aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("leaked_google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
-    ("leaked_slack_token", re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}")),
-    ("leaked_tailscale_key", re.compile(r"\btskey-[A-Za-z0-9]+-[A-Za-z0-9_-]{10,}")),
+    ("leaked_github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})", re.ASCII)),
+    ("leaked_aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", re.ASCII)),
+    ("leaked_google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}", re.ASCII)),
+    ("leaked_slack_token", re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}", re.ASCII)),
+    ("leaked_tailscale_key", re.compile(r"\btskey-[A-Za-z0-9]+-[A-Za-z0-9_-]{10,}", re.ASCII)),
 )
-_IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+_IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", re.ASCII)
 
 
-def _extract_scannable_text(raw_bytes: bytes, lower_name: str) -> str:
-    """Extract printable text content suitable for credential scanning.
-
-    Extracts printable ASCII sequences from media files to detect embedded tokens;
-    replaces null bytes and decodes standard text files with UTF-8 replacement.
-    """
-    media_exts = (".png", ".jpg", ".jpeg", ".zip", ".gz", ".tar.gz", ".ico", ".webp")
-    if any(lower_name.endswith(ext) for ext in media_exts):
-        # Extract printable ASCII sequences (len >= 8) from media metadata containers
-        printable_tokens = re.findall(rb"[\x20-\x7e]{8,}", raw_bytes)
-        return "\n".join(t.decode("ascii", errors="replace") for t in printable_tokens)
+def _text_of(raw_bytes: bytes) -> str:
+    """The text of a file of any kind. The printable parts of a picture or an archive stay readable in it."""
     return raw_bytes.replace(b"\x00", b" ").decode("utf-8", errors="replace")
 
 
@@ -207,6 +203,17 @@ def _name_violation(rel: str) -> str | None:
     if any(lower_name.endswith(ext) or f"{ext}-" in lower_name for ext in FORBIDDEN_EXTENSIONS):
         return "forbidden_artifact"
     return None
+
+
+@functools.lru_cache(maxsize=200_000)
+def _digest(salt: bytes, value: str) -> str:
+    """The deny list digest of a value. The same words come back in each version of a file, so the cache saves most of a scan."""
+    return hmac.new(salt, value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _shown(path: str, denylist_hmacs: frozenset[str], hmac_salt: bytes | None) -> str:
+    """A path for the report, or a placeholder when the path itself has a private value: the log of the CI is public."""
+    return "<name withheld>" if scan_text_content(path, "", denylist_hmacs, hmac_salt or b"") else path
 
 
 def scan_text_content(
@@ -239,25 +246,24 @@ def scan_text_content(
         # If HMAC salt and blacklist digests are configured, verify fingerprints (UIDs, handles, names)
         if active_salt and active_denylist:
             # Candidate 1: Private chat IDs (-100...) and user numeric UIDs
-            for num_m in re.finditer(r"(?:-100\d{9,12}|\b\d{8,10}\b)", line):
+            for num_m in re.finditer(r"(?:-100\d{9,12}|\b\d{8,10}\b)", line, re.ASCII):
                 cand_val = num_m.group(0)
-                cand_mac = hmac.new(active_salt, cand_val.encode(), hashlib.sha256).hexdigest()
-                if cand_mac in active_denylist:
+                if _digest(active_salt, cand_val) in active_denylist:
                     kind = "leaked_private_chat_id" if cand_val.startswith("-100") else "leaked_private_uid"
                     violations.append(f"{kind}:{rel_path}:{line_no}")
                     break
 
             # IPv4 addresses
             for ip in _IPV4_RE.findall(line):
-                if hmac.new(active_salt, ip.encode(), hashlib.sha256).hexdigest() in active_denylist:
+                if _digest(active_salt, ip) in active_denylist:
                     violations.append(f"leaked_private_ip:{rel_path}:{line_no}")
                     break
 
             # Candidate 2: Full names, handles, and CJK text sequences
             cands: set[str] = set()
-            for m in re.finditer(r"\b[A-Za-z0-9_-]{2,32}\b", line):
+            for m in re.finditer(r"\b[A-Za-z0-9_-]{2,32}\b", line, re.ASCII):
                 cands.add(m.group(0))
-            for m in re.finditer(r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b", line):
+            for m in re.finditer(r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b", line, re.ASCII):
                 phrase = m.group(0)
                 cands.add(phrase)
                 cands.update(phrase.split())
@@ -276,8 +282,7 @@ def scan_text_content(
                     all_cands.add(norm)
 
             for cand in all_cands:
-                cand_mac = hmac.new(active_salt, cand.encode("utf-8"), hashlib.sha256).hexdigest()
-                if cand_mac in active_denylist:
+                if _digest(active_salt, cand) in active_denylist:
                     violations.append(f"leaked_real_name:{rel_path}:{line_no}")
                     break
     return violations
@@ -309,8 +314,8 @@ def audit_repository(
                 continue
 
             # 1. and 2. Block real .env files, database snapshots and private key extensions
-            lower_name = fname.lower()
             kind = _name_violation(rel)
+            shown = _shown(rel, resolved_denylist, resolved_salt)
             if kind:
                 # Skip empty untracked local placeholders, block tracked files
                 try:
@@ -318,7 +323,7 @@ def audit_repository(
                         continue
                 except OSError:
                     pass
-                violations.append(f"{kind}:{rel}")
+                violations.append(f"{kind}:{shown}")
                 continue
 
             # 3. Scan text files: check binary magic numbers, sanitize isolated null bytes
@@ -326,15 +331,14 @@ def audit_repository(
                 raw_bytes = fpath.read_bytes()
             except OSError:
                 continue
-            # Extract printable strings across all files for credential and blacklist audit
-            content = _extract_scannable_text(raw_bytes, lower_name)
+            content = _text_of(raw_bytes)
 
             checked_files += 1
             violations.extend(scan_text_content(rel, "tree:file-name", denylist_hmacs=resolved_denylist, hmac_salt=resolved_salt))
             violations.extend(
                 scan_text_content(
                     content,
-                    rel,
+                    shown,
                     denylist_hmacs=resolved_denylist,
                     hmac_salt=resolved_salt,
                 )
@@ -382,12 +386,12 @@ def audit_staged(
     checked_files = 0
 
     for rel in staged_paths:
-        lower_name = Path(rel).name.lower()
+        shown = _shown(rel, resolved_denylist, resolved_salt)
 
         # 1. and 2. Block .env files, sensitive file extensions and database artifacts
         kind = _name_violation(rel)
         if kind:
-            violations.append(f"{kind}:{rel}")
+            violations.append(f"{kind}:{shown}")
             continue
         violations.extend(scan_text_content(rel, "staged:file-name", denylist_hmacs=resolved_denylist, hmac_salt=resolved_salt))
 
@@ -399,17 +403,16 @@ def audit_staged(
                 stderr=subprocess.PIPE,
             )
         except (subprocess.CalledProcessError, FileNotFoundError):
-            violations.append(f"blob_read_error:{rel}")
+            violations.append(f"blob_read_error:{shown}")
             continue
 
-        # Extract printable strings across all files for credential and blacklist audit
-        content = _extract_scannable_text(blob_bytes, lower_name)
+        content = _text_of(blob_bytes)
 
         checked_files += 1
         violations.extend(
             scan_text_content(
                 content,
-                rel,
+                shown,
                 denylist_hmacs=resolved_denylist,
                 hmac_salt=resolved_salt,
             )
@@ -436,6 +439,7 @@ def audit_objects(
     data = _git("cat-file", "--batch", stdin=b"".join(oid + b"\n" for oid in listed)).stdout
 
     violations: list[str] = []
+    named: set[str] = set()  # the file names of the commits; rev-list gives the commits first
     checked = at = 0
     for oid, path in listed.items():
         # `<id> <type> <size>`, the object and a line end. Another answer raises ValueError, which refuses.
@@ -448,7 +452,10 @@ def audit_objects(
         checked += 1
         short = oid[:12].decode()
         if kind == b"blob":
-            label, text = f"{short}:{path}", _extract_scannable_text(body, path.lower())
+            label, text = f"{short}:{_shown(path, denylist_hmacs, hmac_salt)}", _text_of(body)
+            found = _name_violation(path)
+            if found and path not in named:  # a tag of a tree has no commit
+                violations.append(f"{found}:{label}")
         else:
             label, text = f"{short}:message", body.decode("utf-8", errors="replace")
         violations.extend(scan_text_content(text, label, denylist_hmacs=denylist_hmacs, hmac_salt=hmac_salt))
@@ -456,17 +463,25 @@ def audit_objects(
             names = _git("diff-tree", "-r", "-m", "--root", "--no-commit-id", "--name-only", "-z",
                          "--diff-filter=ACMRT", oid.decode()).stdout.decode("utf-8", errors="replace")
             for name in dict.fromkeys(filter(None, names.split("\0"))):
+                named.add(name)
                 found = _name_violation(name)
                 if found:
-                    violations.append(f"{found}:{short}:{name}")
+                    violations.append(f"{found}:{short}:{_shown(name, denylist_hmacs, hmac_salt)}")
                 # The label has no name: it can be the private value.
                 violations.extend(scan_text_content(name, f"{short}:file-name", denylist_hmacs=denylist_hmacs, hmac_salt=hmac_salt))
 
     return {"ok": len(violations) == 0, "checked_files": checked, "violations": violations}
 
 
+def _is_url_of(remote: str, url: str) -> bool:
+    """True when the remote reads from the place that this push writes to. Then its tracking refs tell what is there."""
+    found = _git("remote", "get-url", "--", remote, ok=(0, 2, 128))
+    return found.returncode == 0 and os.fsdecode(found.stdout.rstrip(b"\n")) == url
+
+
 def audit_push(
     remote: str,
+    url: str,
     lines: str,
     denylist_hmacs: frozenset[str],
     hmac_salt: bytes | None,
@@ -489,7 +504,9 @@ def audit_push(
 
     checked = 0
     if tips:
-        report = audit_objects([*tips, "--not", f"--remotes={remote}"], denylist_hmacs, hmac_salt)
+        # With another push URL, or a push to a URL, nothing tells what is there: scan the whole history.
+        known = ["--not", f"--remotes={remote}"] if _is_url_of(remote, url) else []
+        report = audit_objects([*tips, *known], denylist_hmacs, hmac_salt)
         checked = report["checked_files"]
         violations.extend(report["violations"])
     return {"ok": len(violations) == 0, "checked_files": checked, "violations": violations}
@@ -499,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Open-Source Release Readiness Guard.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", action="store_true", help="Audit only staged changes in git index.")
-    mode.add_argument("--push", metavar="REMOTE", help="Audit what a push to REMOTE sends; reads the pre-push lines from stdin.")
+    mode.add_argument("--push", nargs=2, metavar=("REMOTE", "URL"), help="Audit what a push to URL sends; reads the pre-push lines from stdin.")
     mode.add_argument("--commits", metavar="RANGE", help="Audit all objects of `git rev-list --objects RANGE`.")
     parser.add_argument("--require-denylist", action="store_true", help="Fail closed if OPEN_SOURCE_HMAC_SALT or OPEN_SOURCE_DENYLIST_HASHES is missing.")
     args = parser.parse_args(argv)
@@ -525,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
             report = audit_staged(denylist_hmacs=denylist_hmacs, hmac_salt=active_salt)
         elif args.push is not None:
             mode_label = "Push"
-            report = audit_push(args.push, sys.stdin.buffer.read().decode("utf-8", errors="replace"), denylist_hmacs, active_salt)
+            report = audit_push(*args.push, sys.stdin.buffer.read().decode("utf-8", errors="replace"), denylist_hmacs, active_salt)
         elif args.commits is not None:
             mode_label = "Commits"
             report = audit_objects(["--end-of-options", args.commits], denylist_hmacs, active_salt)

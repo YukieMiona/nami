@@ -443,8 +443,37 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
         r.commit(f"{_DENY_NAME}/a.txt", "a\n")
         return "main"
 
+    def in_the_name_of_a_database(r: _PushRepo) -> str:
+        r.commit(f"{_DENY_NAME}.db", "a\n")
+        return "main"
+
+    def in_a_file_and_its_name(r: _PushRepo) -> str:
+        r.commit(f"{_DENY_NAME}.md", f"{_DENY_NAME}\n")
+        return "main"
+
+    def in_a_picture_and_a_text(r: _PushRepo) -> str:
+        (r.work / "a.png").write_text("\u738b\u5c0f\u660e\n", encoding="utf-8")
+        r.ok("add", "a.png")
+        r.commit("z.txt", "\u738b\u5c0f\u660e\n")
+        return "main"
+
+    def env_file_in_a_tagged_tree(r: _PushRepo) -> str:
+        (r.work / ".env").write_text("A=1\n", encoding="utf-8")
+        r.ok("add", "-f", ".env")
+        r.ok("tag", "tree", r.ok("write-tree"))
+        r.ok("reset", "-q", "--hard")
+        return "refs/tags/tree"
+
+    def to_another_place_than_the_fetch(r: _PushRepo) -> str:
+        r.ok("init", "-q", "--bare", "--object-format=sha256", str(r.tmp / "private.git"))
+        r.commit("a.txt", f"{_FAKE_KEY}\n")
+        r.ok("remote", "set-url", "origin", str(r.tmp / "private.git"))
+        r.ok("push", "-q", "--no-verify", "origin", "main")
+        r.ok("remote", "set-url", "--push", "origin", str(r.bare))
+        return "main"
+
     def an_address(r: _PushRepo) -> str:
-        r.commit("hosts.txt", f"host = {_DENY_IP}\n")
+        r.commit("hosts.txt", f"\u5730\u5740{_DENY_IP}\u7684\n")
         return "main"
 
     def env_file(r: _PushRepo) -> str:
@@ -481,6 +510,11 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
         ("a_name_in_a_tag_message", in_a_tag, "leaked_real_name:", ":message:"),
         ("a_name_in_a_branch_name", in_a_branch_name, "leaked_real_name:", ":ref:1"),
         ("a_name_in_a_file_name", in_a_file_name, "leaked_real_name:", ":file-name:1"),
+        ("a_name_in_the_name_of_a_database", in_the_name_of_a_database, "forbidden_artifact:", ":<name withheld>"),
+        ("a_name_in_a_file_and_its_name", in_a_file_and_its_name, "leaked_real_name:", ":<name withheld>:1"),
+        ("a_name_in_a_picture_and_a_text", in_a_picture_and_a_text, "leaked_real_name:", ":a.png:1"),
+        ("an_env_file_in_a_tagged_tree", env_file_in_a_tagged_tree, "forbidden_env_file:", ":.env"),
+        ("a_key_to_another_place_than_the_fetch", to_another_place_than_the_fetch, "leaked_api_key:", ":a.txt:1"),
         ("an_ip_address", an_address, "leaked_private_ip:", ":hosts.txt:1"),
         ("an_env_file", env_file, "forbidden_env_file:", ":.env"),
         ("an_env_file_in_a_first_commit", env_file_in_a_first_commit, "forbidden_env_file:", ":.env"),
@@ -490,7 +524,7 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
     for name, make, kind, where in cases:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _PushRepo(tmp)
-            repo.deny(_DENY_NAME, _DENY_IP)
+            repo.deny(_DENY_NAME, _DENY_IP, "\u738b\u5c0f\u660e")
             ref = make(repo)
             source = ref.split(":")[0]
             listed = repo.ok("--no-replace-objects", "rev-list", "--objects", source, "--not", "--remotes=origin").splitlines()
@@ -556,6 +590,7 @@ def test_s5_a_push_is_refused_when_the_check_cannot_run() -> None:
         "a_missing_file": None,
         "a_bad_digest": f"OPEN_SOURCE_HMAC_SALT={_DENY_SALT}\nOPEN_SOURCE_DENYLIST_HASHES=abc\n",
         "one_line_only": f"OPEN_SOURCE_HMAC_SALT={_DENY_SALT}\n",
+        "a_quoted_salt": f"OPEN_SOURCE_HMAC_SALT='{_DENY_SALT}'\nOPEN_SOURCE_DENYLIST_HASHES={'0' * 64}\n",
         "another_line": f"OPEN_SOURCE_HMAC_SALT={_DENY_SALT}\nOPEN_SOURCE_DENYLIST_HASHES={'0' * 64}\nSALT=x\n",
     }
     for name, text in bad_lists.items():
@@ -579,9 +614,9 @@ def test_s5_a_push_is_refused_when_the_check_cannot_run() -> None:
         broken.unlink()
 
         line = f"refs/heads/main {head} refs/heads/main {'0' * 64}\n"
-        code, out = repo.script("--push", "origin", stdin=line)
+        code, out = repo.script("--push", "origin", str(repo.bare), stdin=line)
         check("s5_script_passes_the_same_line", code == 0, _quiet(out))
-        code, out = repo.script("--push", "origin", stdin="refs/heads/main\n")
+        code, out = repo.script("--push", "origin", str(repo.bare), stdin="refs/heads/main\n")
         check("s5_script_refuses_another_form_of_input", code == 1 and "another form" in out, _quiet(out))
 
 
@@ -623,6 +658,15 @@ def test_s5_the_commit_hook_and_the_ci_scan_use_the_same_rules() -> None:
 
         import hashlib
         import hmac
+
+        # A link to the hook in .git/hooks, in place of core.hooksPath.
+        repo.ok("config", "--unset", "core.hooksPath")
+        (repo.work / ".git" / "hooks").mkdir(exist_ok=True)
+        (repo.work / ".git" / "hooks" / "pre-commit").symlink_to(Path(ROOT) / ".githooks" / "pre-commit")
+        (repo.work / "ok.txt").write_text("ok\n", encoding="utf-8")
+        repo.ok("add", "ok.txt")
+        code, out = repo.run(["git", "commit", "-m", "add"])
+        check("s5_commit_hook_works_as_a_link", code == 0 and "PASSED" in out, _quiet(out))
 
         named = repo.work / f"{_DENY_NAME}.txt"
         named.write_text("a\n", encoding="utf-8")
@@ -667,6 +711,11 @@ def test_s5_the_scan_knows_the_common_key_forms() -> None:
         ("leaked_aws_key_id", "AK" + "IA" + "ABCD1234" * 2),
         ("leaked_google_api_key", "AI" + "za" + "aB-_1" * 7),
         ("leaked_slack_token", "xo" + "xb-1234567890-synthetic"),
+        ("leaked_tg_token", "https://api.telegram.org/bot123456789" + ":" + "aB-_1" * 7 + "/getMe"),
+        ("leaked_tg_token", "T=123456789" + ":" + "aB1_-" * 7),
+        ("leaked_api_key", "\u5bc6\u94a5" + _FAKE_KEY),
+        ("leaked_github_token", "\u5bc6\u94a5gh" + "p_" + "a1B2" * 9 + "\u3002"),
+        ("leaked_aws_key_id", "\u5bc6\u94a5AK" + "IA" + "ABCD1234" * 2 + "\u7684"),
         ("leaked_tailscale_key", "ts" + "key-auth-kSynthetic1CNTRL-" + "a1B2" * 6),
     )
     for n, (kind, text) in enumerate(cases):
