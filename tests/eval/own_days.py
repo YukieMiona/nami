@@ -695,6 +695,8 @@ def counts(days: list[dict[str, Any]]) -> dict[str, Any]:
         run = run + 1 if n and flat[n - 1]["kind"] == one["kind"] else 1
         longest = max(longest, (run, one["kind"]), key=lambda pair: pair[0])
     late, last, before_sleep, to_sleep = 0, [], [], []
+    asleep = Counter(one["kind"] for day, events in zip(days, did, strict=True) for one in events
+                     if not day["wake"] <= one["start"] < day["sleep"])
     after: Counter = Counter()
     evenings = 0
     for day, events in zip(days, did, strict=True):
@@ -714,6 +716,7 @@ def counts(days: list[dict[str, Any]]) -> dict[str, Any]:
         "days": len(days),
         "activities": {kind: sum(1 for one in flat if one["kind"] == kind) for kind in ACTIVITIES},
         "overlaps": {"total": sum(pairs.values()), **dict(sorted(pairs.items()))},
+        "while_she_sleeps": {kind: asleep[kind] for kind in ACTIVITIES},
         "calls_a_day": {"mean": round(sum(calls) / total, 1), "max": max(calls, default=0)},
         "calls_a_day_by_kind": {
             kind: {"mean": round(sum(day["calls"].get(kind, 0) for day in days) / total, 1),

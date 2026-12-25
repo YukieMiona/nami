@@ -3125,7 +3125,10 @@ def test_o3_the_counts_of_a_made_day() -> None:
     check("o3_the_most_frequent", found["most_frequent"] == {"activity": "world", "percent": 54}, str(found["most_frequent"]))
     # The visits of the second day, then the visit of the third.
     check("o3_the_longest_run", found["longest_run"] == {"activity": "world", "length": 4}, str(found["longest_run"]))
-    apart = od.counts([_made_day(0), _made_day(1, ("read", 9, 1)), _made_day(2)])["days_in_a_row"]
+    other = od.counts([_made_day(0), _made_day(1, ("read", 9, 1)), _made_day(2, ("world", 4, 2), ("world", 8, 2), ("owner", 24, 1))])
+    check("o3_while_she_sleeps", other["while_she_sleeps"] == {"world": 1, "read": 0, "rest": 0, "diary": 0, "owner": 1},
+          str(other["while_she_sleeps"]))
+    apart = other["days_in_a_row"]
     check("o3_days_in_a_row", found["days_in_a_row"] == {"no_read": 1, "no_diary": 2}
           and apart == {"no_read": 1, "no_diary": 3}, f"{found['days_in_a_row']} {apart}")
     check("o3_the_last_visit", found["last_visit_hours_after_she_wakes"] == {"median": 7.0, "min": 6.0, "max": 13.5}
