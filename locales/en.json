@@ -932,7 +932,7 @@
     "set_DIARY_ENABLED": "Diary",
     "set_DIARY_ENABLED_about": "She can write and read her diary.",
     "set_DIARY_EVENING_ENABLED": "Evening diary",
-    "set_DIARY_EVENING_ENABLED_about": "She writes one diary entry about her day each evening.",
+    "set_DIARY_EVENING_ENABLED_about": "Before she sleeps, she can write in her diary, or write nothing.",
     "set_REMINDERS_ENABLED": "Reminders",
     "set_REMINDERS_ENABLED_about": "She can set a reminder for herself.",
     "set_HOBBY_ENABLED": "Reading in her own time",

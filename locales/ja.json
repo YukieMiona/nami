@@ -932,7 +932,7 @@
     "set_DIARY_ENABLED": "日記",
     "set_DIARY_ENABLED_about": "自分の日記を書いたり読んだりできます。",
     "set_DIARY_EVENING_ENABLED": "夜の日記",
-    "set_DIARY_EVENING_ENABLED_about": "毎晩その日の日記を 1 つ書きます。",
+    "set_DIARY_EVENING_ENABLED_about": "寝る前に日記を書けます。書かない日もあります。",
     "set_REMINDERS_ENABLED": "リマインダー",
     "set_REMINDERS_ENABLED_about": "自分用のリマインダーを設定できます。",
     "set_HOBBY_ENABLED": "自分の時間の読書",

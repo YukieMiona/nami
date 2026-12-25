@@ -594,7 +594,7 @@ def test_h12_the_wall() -> None:
     from app.world_time import WorldWorker
 
     markers = ("WALL-CHAT-5521", "WALL-MEM-5522", "WALL-NOTE-5523", "WALL-THOUGHT-5524", "WallAnn", "WALL-OWNER-5525")
-    night = datetime(2026, 11, 10, 22, 30, tzinfo=TZ8).timestamp()
+    night = datetime(2026, 11, 10, 23, 30, tzinfo=TZ8).timestamp()
     page = "A patch came out today with many fixes. " * 20
     with tempfile.TemporaryDirectory() as folder:
         s = own_settings(world_enabled=True, world_dir=os.path.join(folder, "world"), data_dir=folder,

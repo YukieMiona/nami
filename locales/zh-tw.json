@@ -932,7 +932,7 @@
     "set_DIARY_ENABLED": "日記",
     "set_DIARY_ENABLED_about": "她可以寫和讀自己的日記。",
     "set_DIARY_EVENING_ENABLED": "晚間日記",
-    "set_DIARY_EVENING_ENABLED_about": "她每天晚上寫一篇當天的日記。",
+    "set_DIARY_EVENING_ENABLED_about": "睡前她可以寫日記，也可以不寫。",
     "set_REMINDERS_ENABLED": "提醒",
     "set_REMINDERS_ENABLED_about": "她可以給自己設提醒。",
     "set_HOBBY_ENABLED": "閒時閱讀",

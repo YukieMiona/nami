@@ -30,7 +30,7 @@ import os
 import sqlite3
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -675,7 +675,7 @@ def test_w9_readers() -> None:
     check("w9_setting_world_alone", her_record.activities_on(SimpleNamespace(world_enabled=True)) is True
           and her_record.activities_on(SimpleNamespace(hobby_enabled=False, world_enabled=False)) is False)
     tz = timezone(timedelta(hours=8))
-    diary = diary_evening._activity_lines([world_row], tz, ("湖边",))
+    diary = diary_evening._activity_lines([world_row], tz, date(2026, 11, 10), ("湖边",))
     check("w9_diary_world_line", diary == ["15:50 in your world of blocks: 我在◯◯坐了一会儿。 (you felt: 很安静。)"], repr(diary))
     store = Store(":memory:")
     try:
@@ -936,7 +936,7 @@ def test_w14_review_fixes() -> None:
     day = [{"kind": "world", "observed": f"visit {i}", "started_at": AFTERNOON - 60 * i} for i in range(6)]
     day += [{"kind": "cs_news", "observed": "a page", "started_at": AFTERNOON - 7200}, {"kind": "rest", "observed": "", "started_at": AFTERNOON - 7300}]
     day.sort(key=lambda r: r["started_at"], reverse=True)
-    got = diary_evening._activity_lines(day, tz, ())
+    got = diary_evening._activity_lines(day, tz, date(2026, 11, 10), ())
     check("w14_diary_two_world_lines", len(got) == 4 and sum("world of blocks" in x for x in got) == 2
           and any("a page" in x for x in got) and any("you rested" in x for x in got), repr(got))
     store = Store(":memory:")
@@ -3139,6 +3139,18 @@ def test_o3_the_counts_of_a_made_day() -> None:
     check("o3_no_day_and_no_event", od.counts([])["days"] == 0 and od.counts([_made_day(0)])["most_frequent"] is None)
 
 
+def test_o5_the_diary_is_in_the_last_hour() -> None:
+    print("\n--- Section O5: the diary moment on the days of own_days.py ---")
+    od = _own_days()
+    # Seed 2 has late nights, and talks with the owner after 21:00.
+    result = od.simulate(od.Options(days=7, seed=2, rounds=(1, 1)))
+    found = result["counts"]["diary_hours_before_she_sleeps"]
+    check("o5_no_problem", result["problems"] == [], str(result["problems"]))
+    check("o5_in_the_last_hour", found is not None and found["min"] >= 0 and found["max"] <= 1.0, str(found))
+    asked = [day["calls"].get("diary", 0) for day in result["days"]]
+    check("o5_asked_one_time_on_each_day", asked == [1] * 7 and any(day["late"] for day in result["days"]), str(asked))
+
+
 def test_o4_the_command() -> None:
     print("\n--- Section O4: the command of own_days.py ---")
     od = _own_days()
@@ -3218,6 +3230,7 @@ def main() -> int:
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()
     test_o4_the_command()
+    test_o5_the_diary_is_in_the_last_hour()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 

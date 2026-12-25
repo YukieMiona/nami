@@ -372,6 +372,7 @@ class Messages(TableGroup):
         bot_id: int = 0,
         anchor_user: int = 0,
         anchor_rows: int = 0,
+        before_ts: float = 0,
     ) -> list[tuple[int, list[dict], list[dict]]]:
         """Her other chats, for the note about them (app/across_chats.py).
 
@@ -379,7 +380,7 @@ class Messages(TableGroup):
         chat first, at most `max_chats` of them (0: all): (chat ID, earlier rows, rows).
         `rows` are its last `per_chat` messages since then, oldest first. `earlier` is
         for `anchor_user`: when that member's newest message there is older than `rows`,
-        the last `anchor_rows` messages up to it.
+        the last `anchor_rows` messages up to it. With `before_ts`, `rows` has no message of that time or later.
 
         This read sends chat text to a prompt, so:
         - the lines that `visible` hides for /forgetme are hidden, with her own lines
@@ -404,9 +405,17 @@ class Messages(TableGroup):
                 if max_chats and len(found) >= int(max_chats):
                     break
                 boundary = self.context_reset_boundary(chat_id)
+                upto = 0
+                if before_ts:
+                    mark = self._conn.execute(
+                        "SELECT MAX(id) AS last FROM messages WHERE chat_id = ? AND ts < ?", (chat_id, float(before_ts))
+                    ).fetchone()
+                    upto = int(mark["last"] or 0)
+                    if not upto:
+                        continue
                 rows = [
                     r
-                    for r in self.visible(chat_id, want, read="other_chats", bot_id=bot_id)
+                    for r in self.visible(chat_id, want, read="other_chats", upto_id=upto, bot_id=bot_id)
                     if float(r["ts"] or 0) >= float(since_ts) and not boundary.hides(r)
                 ]
                 earlier: list[dict] = []
