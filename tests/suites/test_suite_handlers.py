@@ -533,7 +533,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
                     turn = PendingTurn(message=msg, row_id=1, direct=True, quote=None, media_kind="", text=text, stored=text, at=_time.time())
                     await _core._handle_direct_turn(
                         ctx, None, turn, state,
-                        chat_id=chat_id, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(),
+                        chat_id=chat_id, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(), waited=False,
                     )
                 await _asyncio.sleep(0)  # a cancelled timer is done only after the loop runs once
                 waiting = state.flush_task is not None and not state.flush_task.done()
@@ -564,7 +564,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
         turn = PendingTurn(message=msg, row_id=2, direct=True, quote=None, media_kind="", text="然后", stored="然后", at=_time.time())
         seen: list[float] = []
         with _patch.object(_core, "_schedule_flush", lambda c, b, cid, delay=None: seen.append(delay)):
-            _asyncio.run(_core._handle_direct_turn(ctx, None, turn, state, chat_id=4242, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time()))
+            _asyncio.run(_core._handle_direct_turn(ctx, None, turn, state, chat_id=4242, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(), waited=False))
         return seen[0]
 
     check("s3_private_hold_capped_by_max_wait", held_delay(18.0) < 2.5 and abs(held_delay(1.0) - 8.0) < 0.1, f"{held_delay(18.0)} {held_delay(1.0)}")
@@ -9918,7 +9918,7 @@ def _s41_entry(settings, chat_id, lines, *, llm=None, bot=None, patches=(), stor
             await core._flush_and_assess(ctx, bot, chat_id)
             return
         await core._handle_direct_turn(ctx, bot, turn, ctx.state(chat_id), chat_id=chat_id, user_id=_S41_OWNER,
-                                       user=message.from_user, is_anon=False, now=time.time())
+                                       user=message.from_user, is_anon=False, now=time.time(), waited=False)
 
     async def go() -> None:
         await asyncio.gather(*(arrive(*line[:2], 700 + i, *line[2:]) for i, line in enumerate(lines)))
@@ -15923,7 +15923,7 @@ def test_focused_ack_reaction_is_small() -> None:
         with patch.object(core_mod, "_flush_and_assess", no_flush):
             asyncio.run(core_mod._handle_direct_turn(
                 ctx, bot, turn, state, chat_id=chat_id, user_id=222, user=msg.from_user,
-                is_anon=False, now=time.time(),
+                is_anon=False, now=time.time(), waited=False,
             ))
         check(
             "focused_ack_reaction_sent",
