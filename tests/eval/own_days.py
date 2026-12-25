@@ -417,7 +417,7 @@ class _Watch:
                 self.add("rest", start, "", did=True)
             elif word == "saved":
                 rows = self.store.activities.since(int(start))
-                self.add("read", start, next((str(r["kind"]) for r in rows if r["kind"] != "world"), ""), did=True)
+                self.add("read", start, next((f"{r['kind']} {r['source_url']}" for r in rows if r["source_url"]), ""), did=True)
             elif self.model.made("hobby") > before:
                 self.add("read", start, word)
             else:

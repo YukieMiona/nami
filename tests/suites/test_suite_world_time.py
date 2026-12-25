@@ -3028,7 +3028,8 @@ def test_o1_a_synthetic_day() -> None:
     did = {e["kind"] for e in events if e["did"]}
     check("o1_each_activity_is_in_the_day", did == set(od.ACTIVITIES), str(did))
     check("o1_no_problem", result["problems"] == [], str(result["problems"]))
-    check("o1_a_page_has_its_kind", all(e["what"] for e in events if e["kind"] == "read" and e["did"]))
+    pages = [e["what"].split() for e in events if e["kind"] == "read" and e["did"]]
+    check("o1_a_page_has_its_kind_and_address", all(len(p) == 2 and p[1].startswith("https://") for p in pages), str(pages))
     visits = [e for e in events if e["kind"] == "world"]
     check("o1_a_visit_takes_1_to_4_minutes", bool(visits) and all(59 < e["end"] - e["start"] < 241 for e in visits))
     day = result["days"][0]
@@ -3051,7 +3052,8 @@ def test_o1_a_synthetic_day() -> None:
     check("o1_a_setting_reaches_the_gate", len(thoughts[0]) > 1 and len(thoughts[1]) == 1
           and capped["stopped"]["owner"].get("think_cap", 0) > 0, f"{thoughts} {capped['stopped']['owner']}")
     other = od.simulate(od.Options(days=1, seed=2))
-    check("o1_another_seed_gives_another_day", other["days"][0]["events"] != result["days"][0]["events"])
+    check("o1_another_seed_gives_another_day", other["days"][0]["events"] != result["days"][0]["events"]
+          and od.make_facts(1, 3, 0.0) == od.make_facts(1, 3, 0.0) != od.make_facts(2, 3, 0.0))
 
 
 def test_o2_a_planted_fault_is_seen() -> None:
@@ -3105,18 +3107,21 @@ def test_o3_the_counts_of_a_made_day() -> None:
                       ("diary", 21, 1), ("world", 21.5, 3), calls={"world": 20, "hobby": 2})
     first["events"].append({"kind": "chat", "start": 22 * 3600, "end": 22 * 3600 + 20, "did": False, "what": ""})
     first["events"].append({"kind": "read", "start": 22 * 3600, "end": 22 * 3600 + 60, "did": False, "what": "nothing"})
-    second = _made_day(1, ("world", 12, 2), ("world", 13, 2), ("world", 14, 2), calls={"world": 40})
+    second = _made_day(1, ("rest", 12, 0), ("world", 12, 2), ("world", 13, 2), ("world", 14, 2), calls={"world": 40})
     third = _made_day(2, ("world", 15, 2), ("read", 20, 1), calls={"world": 6})
     found = od.counts([first, second, third])
     # At 9:00 a visit and a page start together, and the rest is in the visit. The message starts when the visit ends.
-    check("o3_overlaps", found["overlaps"] == {"total": 2, "world+read": 1, "world+rest": 1}, str(found["overlaps"]))
+    # On the second day a rest and a visit start together.
+    check("o3_overlaps", found["overlaps"] == {"total": 3, "world+read": 1, "world+rest": 2}, str(found["overlaps"]))
     check("o3_calls", found["calls_a_day"] == {"mean": 22.7, "max": 40}
           and found["calls_a_day_by_kind"]["hobby"] == {"mean": 0.7, "max": 2}, str(found["calls_a_day_by_kind"]))
     check("o3_the_last_4_hours", found["days_with_a_visit_or_page_in_the_last_4_h_awake"] == 2)
-    check("o3_the_most_frequent", found["most_frequent"] == {"activity": "world", "percent": 58}, str(found["most_frequent"]))
-    # The visit after the diary entry, then the visits of the next two days.
-    check("o3_the_longest_run", found["longest_run"] == {"activity": "world", "length": 5}, str(found["longest_run"]))
-    check("o3_days_in_a_row", found["days_in_a_row"] == {"no_read": 1, "no_diary": 2}, str(found["days_in_a_row"]))
+    check("o3_the_most_frequent", found["most_frequent"] == {"activity": "world", "percent": 54}, str(found["most_frequent"]))
+    # The visits of the second day, then the visit of the third.
+    check("o3_the_longest_run", found["longest_run"] == {"activity": "world", "length": 4}, str(found["longest_run"]))
+    apart = od.counts([_made_day(0), _made_day(1, ("read", 9, 1)), _made_day(2)])["days_in_a_row"]
+    check("o3_days_in_a_row", found["days_in_a_row"] == {"no_read": 1, "no_diary": 2}
+          and apart == {"no_read": 1, "no_diary": 3}, f"{found['days_in_a_row']} {apart}")
     check("o3_the_last_visit", found["last_visit_hours_after_she_wakes"] == {"median": 7.0, "min": 6.0, "max": 13.5}
           and found["last_visit_hours_before_she_sleeps"] == {"median": 9.0, "min": 2.5, "max": 10.0})
     check("o3_the_diary_and_her_sleep", found["diary_hours_before_she_sleeps"] == {"median": 3.0, "min": 3.0, "max": 3.0})
