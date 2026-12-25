@@ -1258,6 +1258,66 @@ def test_s14_set_reminder() -> None:
         store.close()
 
 
+def test_s13_a_whole_long_post() -> None:
+    """X's endpoint cuts a long post and gives only a link for an article: the fallback gives the rest."""
+    print("--- Section 13: the whole text of a long post on X ---")
+    import json
+    from unittest.mock import patch
+
+    import app.link_digest as ld
+
+    ld._tweet_misses.clear()
+    store = Store(":memory:")
+    asked: list[str] = []
+    ids = iter(range(100, 200))
+
+    def read(x_text: str, status: object, *, fallback: bool = True) -> str:
+        """The digest of a new post: X's endpoint gives `x_text`, the fallback gives `status` (None: no answer)."""
+        asked.clear()
+
+        async def fetch(url, **kwargs):
+            asked.append(url)
+            if url.startswith("https://publish.x.com/"):
+                return json.dumps({"html": f"<blockquote><p>{x_text}</p></blockquote>"})
+            return "" if status is None else json.dumps({"code": 200, "status": status})
+
+        said = f"Look https://x.com/jack/status/{next(ids)} now"
+        with patch.object(ld, "fetch_public_html", fetch):
+            got = asyncio.run(ld.digest_urls_cached(store, said, locale="en", tweet_text=True, tweet_fallback=fallback))
+            # What the next reply gets is the same, from the cache.
+            again = asyncio.run(ld.digest_urls_cached(store, said, locale="en", tweet_text=True, tweet_fallback=fallback))
+        check("s13_the_cache_keeps_the_whole_digest", again == got and got.endswith(")"), f"{len(got)} {len(again)} {again[-40:]}")
+        return got
+
+    whole = {"text": "The start of it.\n" + "word " * 200 + "the last words.", "media": {}}
+    photo = '<a href="https://t.co/p">pic.twitter.com/AbC</a>'
+    link = '<a href="https://t.co/q">https://t.co/q</a>'
+    try:
+        for name, end in (("", ""), ("_with_a_picture", " " + photo), ("_that_quotes", " " + link)):
+            got = read("The start of…" + end, whole)
+            check(f"s13_a_cut_post{name}_is_read_whole", "the last words." in got and len(asked) == 2, got[-80:])
+            check(f"s13_a_picture_is_still_told{name}", ("did not see" in got) == (name == "_with_a_picture"), got[-80:])
+        got = read("The start of…", None)
+        check("s13_with_no_answer_the_part_stays", "The start of…" in got and len(asked) == 2, got)
+        got = read("The start of…", whole, fallback=False)
+        check("s13_without_the_setting_the_part_stays", "The start of…" in got and len(asked) == 1, repr(asked))
+        for name, text in (("a_short_post", "good morning"), ("a_post_with_a_link", "good morning " + link), ("only_a_picture", photo)):
+            read(text, whole)
+            check(f"s13_{name}_needs_no_other_request", len(asked) == 1, repr(asked))
+        got = read("The start of…", {"text": "x" * 9000})
+        check("s13_a_whole_post_has_a_limit", got.count("x") > 1400 and len(got) < 2000 and "…" in got, len(got))
+        # Of an article X gives a link and no word. Its paragraphs are blocks, and a picture is a block with no text.
+        blocks = [{"text": "First\nparagraph."}, {"text": " "}, {"text": None}, "text", {"text": "Second one."}]
+        article = {"text": "https://x.com/i/article/1", "article": {"title": "A title", "content": {"blocks": blocks}}}
+        got = read(link, article)
+        check("s13_an_article_is_read", '"A title First paragraph. Second one."' in got, got)
+        for name, broken in (("text", "x"), ("no_title", {"content": None}), ("blocks", {"title": 5, "content": {"blocks": "x"}})):
+            got = read(link, {"text": "https://x.com/i/article/1", "article": broken})
+            check(f"s13_a_broken_article_gives_the_link_{name}", "https://x.com/i/article/1" in got, got)
+    finally:
+        store.close()
+
+
 def test_s13_tweet_text() -> None:
     """She reads the text of a shared post on X from X's own embed endpoint (2026-11-10)."""
     print("--- Section 13: the text of a post on X ---")
@@ -1276,7 +1336,7 @@ def test_s13_tweet_text() -> None:
     with_pic = ld.parse_tweet_oembed(oembed('The team <a href="https://t.co/x">pic.twitter.com/AbC123</a>'))
     check("s13_media_flag_and_link_removed", with_pic == ("The team", True), repr(with_pic))
     check("s13_only_media", ld.parse_tweet_oembed(oembed('<a href="https://t.co/x">pic.x.com/AbC123</a>')) == ("", True))
-    check("s13_long_text_cut", len(ld.parse_tweet_oembed(oembed("x" * 2000))[0]) == 400)
+    check("s13_long_text_cut", len(ld.parse_tweet_oembed(oembed("x" * 2000))[0]) == 1500)
     bad = ["", "not json", "[1, 2]", '{"html": 5}', '{"html": null}', '{"html": "<div>no paragraph</div>"}', '{"html": {"p": 1}}']
     check("s13_unexpected_answers_give_nothing", all(ld.parse_tweet_oembed(b) == ("", False) for b in bad))
 
@@ -1319,7 +1379,7 @@ def test_s13_tweet_text() -> None:
             later = asyncio.run(ld.digest_urls_cached(store, other, locale="en", tweet_text=True))
             check("s13_label_only_is_tried_again", "later" in later and "did not see" in later, later)
         # The fallback (2026-11-10): api.fxtwitter.com, only when X gave nothing.
-        fx = json.dumps({"code": 200, "tweet": {"text": "from the\nfallback", "media": {"photos": [{"url": "https://example.com/p.jpg"}]}}})
+        fx = json.dumps({"code": 200, "status": {"text": "from the\nfallback", "media": {"photos": [{"url": "https://example.com/p.jpg"}]}}})
         asked = []
 
         def answers(x_answer: str):
@@ -1333,7 +1393,7 @@ def test_s13_tweet_text() -> None:
                 store, "Look https://x.com/jack/status/23 now", locale="en", tweet_text=True, tweet_fallback=True))
         check("s13_fallback_text_when_x_gives_nothing", "from the fallback" in got and "did not see" in got, got)
         check("s13_fallback_asked_after_x", len(asked) == 2 and asked[0].startswith("https://publish.x.com/")
-              and asked[1] == "https://api.fxtwitter.com/jack/status/23", repr(asked))
+              and asked[1] == "https://api.fxtwitter.com/2/status/23", repr(asked))
         asked.clear()
         with patch.object(ld, "fetch_public_html", answers(oembed("read from X"))):
             got = asyncio.run(ld.digest_urls_cached(
@@ -1354,10 +1414,10 @@ def test_s13_tweet_text() -> None:
         store.close()
 
     check("s13_fx_text_and_media", ld.parse_fxtwitter(fx) == ("from the fallback", True))
-    check("s13_fx_no_media", ld.parse_fxtwitter('{"tweet": {"text": "plain", "media": null}}') == ("plain", False))
-    check("s13_fx_long_text_cut", len(ld.parse_fxtwitter(json.dumps({"tweet": {"text": "x" * 2000}}))[0]) == 400)
-    fx_bad = ["", "not json", "[1]", '{"tweet": null}', '{"tweet": [1]}', '{"tweet": {"text": 5}}', '{"tweet": {"text": null, "media": 3}}',
-              '{"tweet": {"media": {"photos": "x"}}}', "[" * 5000]
+    check("s13_fx_no_media", ld.parse_fxtwitter('{"status": {"text": "plain", "media": null}}') == ("plain", False))
+    check("s13_fx_long_text_cut", len(ld.parse_fxtwitter(json.dumps({"status": {"text": "x" * 2000}}))[0]) == 1500)
+    fx_bad = ["", "not json", "[1]", '{"status": null}', '{"status": [1]}', '{"status": {"text": 5}}', '{"status": {"text": null, "media": 3}}',
+              '{"status": {"media": {"photos": "x"}}}', "[" * 5000]
     check("s13_fx_unexpected_answers_give_nothing", all(ld.parse_fxtwitter(b) == ("", False) for b in fx_bad))
     check("s13_deep_json_gives_nothing", ld.parse_tweet_oembed("[" * 5000) == ("", False))
 
@@ -2672,6 +2732,7 @@ def main() -> int:
     test_s11_search_chat()
     test_s12_tool_registry()
     test_s13_tweet_text()
+    test_s13_a_whole_long_post()
     test_s13b_post_link_forms_and_paragraphs()
     test_s14_set_reminder()
     test_s15_her_room()
