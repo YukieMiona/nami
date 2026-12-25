@@ -14977,7 +14977,7 @@ def test_voice_stays_away_when_the_talk_moved_on() -> None:
     out = reply(line=asks, earlier=two_before)
     check("late_voice_stopped_by_voice_run", not out.bot.voices and out.reasons == ["voice_run"], (out.bot.voices, out.reasons))
     with patch("app.handlers.stream.SEND_RETRY_WAIT", 0.0):
-        out = reply(text_script=[TelegramNetworkError] * 9)
+        out = reply(line=asks, text_script=[TelegramNetworkError] * 9)
     check("late_voice_not_when_her_text_did_not_go_out", not out.bot.voices and not out.bot.sends and len(out.asked) == 1, (out.bot.voices, out.asked))
 
     # What does not stop it: a member asked for her voice, a message in another topic, a /forgetme of an earlier time.
@@ -14997,6 +14997,12 @@ def test_voice_stays_away_when_the_talk_moved_on() -> None:
         out = reply(thread=7, between=in_topic)
         check(f"late_voice_after_a_message_in_topic_{thread}", bool(out.bot.voices) == sends and all(v.kwargs["message_thread_id"] == 7 for v in out.bot.voices),
               (out.bot.voices, out.reasons))
+
+    async def in_a_thread(out) -> None:
+        await says(out, message_thread_id=55)
+
+    out = reply(between=in_a_thread)
+    check("late_voice_stopped_by_an_answer_in_a_group_with_no_topics", not out.bot.voices and out.reasons == ["moved_on"], (out.bot.voices, out.reasons))
     out = reply(earlier=lambda out: out.store.forgetme.set(222, True))
     check("late_voice_for_a_member_who_used_forgetme_before", len(out.bot.voices) == 1, out.reasons)
     _late_reset()
