@@ -287,9 +287,9 @@ def _is_standalone_bracket_block(chunk: str) -> bool:
     if (stripped.startswith("(") and stripped.endswith(")")) or (
         stripped.startswith("（") and stripped.endswith("）")
     ):
-        # Asides around plain words, as in （笑）好（逃）, do not make the bubble a block.
+        # Asides around plain words, as in （笑）好（逃） or （笑）一共 120（每人 40）, do not make the bubble a block.
         # Any other bracket, such as a monologue or an unclosed note, keeps it a block, and so does a note between them.
-        rest = _ASIDE_RE.sub("", full)
+        rest = _DETAIL_RE.sub("", _ASIDE_RE.sub("", full))
         had_aside = rest != full
         return not had_aside or bool(_ANY_BRACKET_RE.search(rest)) or _NOTE_SLOT in rest
     if (stripped.startswith("[") and stripped.endswith("]")) or (
@@ -923,6 +923,29 @@ def _full_width_asides(text: str) -> str:
     return _HALF_ASIDE_RE.sub(_convert, text)
 
 
+# A price, a date or a time of hers in round brackets, right after a word: `一共 120(每人 40)`, `明天（周六）`, `See you (6 pm)`.
+# The whole inside has one of these forms, so no plan or note of the model can be in it: a list of what must go never had all
+# of them. A number alone is no detail, because a counter or an ID of the prompt looks the same.
+_AMOUNT = r"(?:[¥￥$€£] ?)?\d{1,7}(?:[.,]\d{1,3}){0,2} ?(?:[万千kK])?"
+_PRICE = (
+    rf"(?:每人|人均|一人|一個人|一个人|每个|每個|单价|單價|总共|總共|一共|原价|原價|现价|現價|折后|折後|税込|税抜|ひとり|1人) ?{_AMOUNT} ?(?:元|块钱?|塊錢?|刀|円|日元|日圓|美元|欧元|歐元|港币|港幣)?"
+    rf"|{_AMOUNT} ?(?:元|块钱?|塊錢?|刀|円|日元|日圓|美元|欧元|歐元|港币|港幣|USD|EUR|JPY|CNY|RMB|dollars?|euros?|yen)(?: ?(?:each|per person|一人|每人|/人))?"
+    rf"|[¥￥$€£] ?\d{{1,7}}(?:[.,]\d{{1,3}}){{0,2}}(?: ?(?:each|per person))?|\d{{1,7}} (?:each|per person)"
+)
+_DAY = (
+    r"(?:\d{4} ?年 ?)?\d{1,2} ?月 ?\d{1,2} ?[日号號]|\d{1,2} ?[日号號]|(?:这|這|下|上|本)?(?:周|週|星期|礼拜|禮拜)[一二三四五六日天末]|[月火水木金土日]曜日?|(?<=日[(（])[月火水木金土日]"
+    r"|(?:this |next |last )?(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]{0,6}\.? \d{1,2}(?:st|nd|rd|th)?"
+)
+_CLOCK = (
+    r"(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明晚|午前|午後|朝|夜|at |after |before |around |by )? ?"
+    r"(?:\d{1,2}[:：]\d{2}|\d{1,2} ?(?:[点點]半?|時半?)|\d{1,2}(?:[:.]\d{2})? ?[ap]\.?m\.?)(?: ?(?:前|后|後|以后|以後|左右|开始|開始|起|まで|から|頃|ごろ|くらい|ぐらい))?"
+)
+_DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
+_DETAIL_RE = re.compile(
+    rf"(?<=[\w」”》%\ue001]) ?[(（] ?(?:大概|大约|大約|约|約|about |たぶん)? ?{_DETAIL_PART}(?: ?[,，~～—–-]? ?{_DETAIL_PART}){{0,2}} ?[)）]", re.IGNORECASE,
+)
+
 _ASIDE_SLOT = "\ue000{}\ue001"
 
 
@@ -967,12 +990,16 @@ def _clean_segment(
     # A face keeps its own brackets; it is taken out before the half-width asides become full-width.
     text = _FACE_RE.sub(_keep_aside, text)
     text = _ASIDE_RE.sub(_keep_aside, _full_width_asides(text))
+    # A slot has no bracket, so a plan around a detail still goes as a whole.
+    text = _DETAIL_RE.sub(_keep_aside, text)
     for _ in range(3):
         prev = text
         text = _BRACKET_ACTION_RE.sub("", text)
         text = re.sub(r"[（(\[【]\s*[）)\]】]", "", text)
         if text == prev:
             break
+        if changes is not None and "bracket" not in changes:
+            changes.append("bracket")
     for index, aside in enumerate(asides):
         text = text.replace(_ASIDE_SLOT.format(index), aside)
     cut = _DANGLING_BRACKET_RE.sub("", text)
@@ -1006,7 +1033,9 @@ def _bigrams(text: str) -> set[str]:
     """Character bigrams, ignoring punctuation, for a cheap similarity test."""
     # An aside counts by its words, not its brackets, so 嗯（笑） and 对（笑） are
     # not alike, while （气鼓鼓） and （气鼓鼓） still are.
-    compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], text))
+    # A detail in brackets does not count: the bubble after it can say the same price, and it goes out as before.
+    words = _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], _DETAIL_RE.sub("", text))
+    compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", words)
     if len(compact) < 2:
         return {compact} if compact else set()
     return {compact[i : i + 2] for i in range(len(compact) - 1)}

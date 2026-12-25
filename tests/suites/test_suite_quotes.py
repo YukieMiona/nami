@@ -327,6 +327,39 @@ def test_s3_streamer_preflight_calibration_with_recent_messages() -> None:
     check("s3_streamer_calibrated_quote", "4090" in (streamer._quote or ""), f"quote={streamer._quote}")
 
 
+def test_s4_a_price_or_a_day_in_brackets() -> None:
+    """A price, a date or a time that she puts in brackets after a word goes out. A gesture, a note of the prompt and a plan
+    of the model do not, also with a number or a day in them."""
+    print("--- Section 4: a price or a day in brackets ---")
+    from app.reply_parse import parse_reply, stream_text
+
+    for raw in (
+        "三个人一共 120(每人 40)", "三个人一共 120 (每人 40)", "票价（1,200 元）好贵", "打折了（折后 59 块）", "Tickets are cheap ($12.50 each)", "It is far (40 dollars per person)", "映画（1,800 円）行こ",
+        "明天(周六)去不去", "生日（3 月 5 日 周四）记得", "Dinner on the 24th (Thursday)", "See you soon (Jan 5th)", "12 月 27 日(土)に行く", "今度の土曜（日曜日）に行く",
+        "晚上见（大概 20:30 左右）", "明天（晚上 8 点）开黑", "开会（21:30-22:00）去了", "下次（下周三 19:30）见", "Call me later (after 6 pm)", "今度の土曜（たぶん 3 時くらい）に行く",
+        "太贵了（笑）(每人 40)", "（笑）一共 120（每人 40）", "一共 120(每人 40)吧（笑）",
+    ):
+        changes: list[str] = []
+        got = parse_reply(f"嗯嗯|||{raw}", changes=changes)[0]
+        check(f"s4_a_detail_stays_{raw}", got == ["嗯嗯", raw] and changes == [], (got, changes), raise_on_fail=False)
+        shown = stream_text(raw + "|||")
+        check(f"s4_a_detail_shows_in_the_stream_{raw}", shown == raw, shown, raise_on_fail=False)
+    for note in (
+        "(盯着你看了3秒)", "(歪头想了 3 秒钟)", "（这张图里一共有 3 只猫猫）", "（他今天已经问了 3 次了）", "（对方刚刚发了 2 条消息）", "（先安慰一下，再分 3 步岔开）", "（分 3 步糊弄过去：先笑）", "（对方已经等了 3 天）", "（用户第 3 遍问）",
+        "（群友点了 3）", "(from the group 3)", "(the user sent 3 photos)", "(reply in 2 short lines)", "(I waited 3 hours)", "（ユーザーは 3 回も聞いた）", "(大概就这样糊弄过去)", "（现在已经是周六的凌晨了所以要用困倦的语气来说这句话才行）",
+        "（周六再说吧）", "（周六要哄她）", "（现在 21:30）", "(it is 6 pm so she is tired)", "（第 3 点）", "（3 次）", "(3)", "（12345）",
+        "（她说（周六）再糊弄一下）", "（想起（每人 40）这件事就算了）",
+    ):
+        changes = []
+        got = parse_reply(f"嗯嗯|||好呀{note}", changes=changes)[0]
+        check(f"s4_a_note_goes_{note}", got == ["嗯嗯", "好呀"] and changes == ["bracket"], (got, changes), raise_on_fail=False)
+    for alone in ("(每人 40)", "（现在已经是周六凌晨 3 点）", "（笑）（每人 40）"):
+        got = parse_reply(f"嗯嗯|||{alone}")[0]
+        check(f"s4_a_bubble_of_only_brackets_goes_{alone}", got == ["嗯嗯"], got, raise_on_fail=False)
+    got = parse_reply("一共 120(每人 40)|||每人 40")[0]
+    check("s4_the_next_bubble_can_say_it_again", got == ["一共 120(每人 40)", "每人 40"], got, raise_on_fail=False)
+
+
 def test_s4_media_tags_recognised_in_every_locale() -> None:
     print("--- Section 4: Media tags and reply prefixes across locales ---")
     from app import i18n
@@ -895,6 +928,7 @@ def main() -> int:
     test_s3_self_reply_prevention()
     test_stream_keeps_the_first_spaced_bubble()
     test_s3_streamer_preflight_calibration_with_recent_messages()
+    test_s4_a_price_or_a_day_in_brackets()
     test_s4_media_tags_recognised_in_every_locale()
     test_s5_old_message_is_never_a_segment_target()
     test_s6_a_poll_reads_as_one_line()
