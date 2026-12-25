@@ -1848,6 +1848,15 @@ def test_s733_model_json_parsers() -> None:
     for options in ({}, {"null_non_finite": True}):
         got = parse_object('{"a\\ud800": ["b\\udfff", {"c": "\\ud83d\\ude00"}]}', **options)
         check(f"s733_half_a_pair_is_replaced_{len(options)}", got == {"a?": ["b?", {"c": "\U0001f600"}]}, ascii(got))
+        # A text that is too deep is refused as a whole: its inner list is not the answer.
+        got = parse_value('{"k": 1, "x": ' + "[" * 100 + "]" * 100 + "}", **options)
+        check(f"s733_too_deep_gives_no_inner_list_{len(options)}", got == Refused("not_json"), repr(got)[:80])
+    check("s733_half_a_pair_in_a_list", parse_value('["a\\ud800"]') == ["a?"])
+    # The arguments of a visit and of a phone turn do not go through `tools.run_tool`.
+    for form in ("dict", "text"):
+        raw = '{"goal": "build\\ud800"}'
+        got = parse_arguments(json.loads(raw) if form == "dict" else raw)
+        check(f"s733_args_half_a_pair_{form}", got == {"goal": "build?"}, ascii(got))
     # A value inside an object keeps its JSON type: true stays a bool, 1.5 a float, a big integer an int.
     check("s733_types_kept", parse_object('{"b": true, "f": 1.5, "i": 123456789012345678901234567890, "n": null}')
           == {"b": True, "f": 1.5, "i": 123456789012345678901234567890, "n": None})
