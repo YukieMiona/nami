@@ -39,6 +39,13 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: "pydantic_core"
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      # aiogram (also 3.34.0) accepts magic-filter below 1.1 only. Remove this entry when a newer aiogram accepts 2.
+      - dependency-name: "magic-filter"
+        update-types: ["version-update:semver-major"]
+      # anthropic 2 sends the key as `Authorization: Bearer` and not as `x-api-key`, and a newer `anthropic-version`. A
+      # server of MODEL_PROVIDERS with the Messages format can refuse both: change it by hand, with a test of each server.
+      - dependency-name: "anthropic"
+        update-types: ["version-update:semver-major"]
       # holidays 0.108 accepts python-dateutil 2 only. Remove this entry when a newer holidays is in.
       - dependency-name: "python-dateutil"
         update-types: ["version-update:semver-major"]
