@@ -148,28 +148,22 @@ def make_facts(seed: int, days: int, first: float) -> list[dict[str, Any]]:
     return found
 
 
-def _seed_plans(store: Any, facts: list[dict[str, Any]], seed: int, first: datetime) -> None:
-    """The day plan, the week plan and the mood of each day, as the planner keeps them: it then asks no model."""
+def _plan_day(store: Any, day: dict[str, Any], seed: int, when: datetime) -> None:
+    """The day plan, the week plan and the mood of the day `when`, as the planner keeps them: it then asks no model."""
     from app.planner import expand_blocks_to_slots
 
-    def clock(at: float) -> str:
-        return f"{datetime.fromtimestamp(at, first.tzinfo):%H:%M}"
-
-    # One day more: the last tick is at the start of the next day.
-    for number, day in enumerate([*facts, facts[-1]]):
-        when = first.date() + timedelta(days=number)
-        key = when.isoformat()
-        wake, sleep = clock(day["wake"]), clock(day["sleep"])
-        if sleep > wake:
-            blocks = [["00:00", wake, "Asleep"], [wake, sleep, "Awake"], [sleep, "24:00", "Asleep"]]
-        else:  # she sleeps after midnight
-            blocks = [["00:00", sleep, "Awake"], [sleep, wake, "Asleep"], [wake, "24:00", "Awake"]]
-        store.plans.put("day", key, status="done", payload=json.dumps({"slots": expand_blocks_to_slots(blocks)}))
-        level = random.Random(f"{seed}:mood:{number}").uniform(-0.3, 0.6)
-        store.moods.put(key, status="done", curve=json.dumps([round(level, 2)] * 48))
-        for ahead in (0, 7):
-            year, week, _ = (when + timedelta(days=ahead)).isocalendar()
-            store.plans.put("week", f"{year}-W{week:02d}", status="done", payload="{}")
+    wake, sleep = (f"{datetime.fromtimestamp(day[key], when.tzinfo):%H:%M}" for key in ("wake", "sleep"))
+    if sleep > wake:
+        blocks = [["00:00", wake, "Asleep"], [wake, sleep, "Awake"], [sleep, "24:00", "Asleep"]]
+    else:  # she sleeps after midnight
+        blocks = [["00:00", sleep, "Awake"], [sleep, wake, "Asleep"], [wake, "24:00", "Awake"]]
+    key = f"{when:%Y-%m-%d}"
+    store.plans.put("day", key, status="done", payload=json.dumps({"slots": expand_blocks_to_slots(blocks)}))
+    level = random.Random(f"{seed}:mood:{key}").uniform(-0.3, 0.6)
+    store.moods.put(key, status="done", curve=json.dumps([round(level, 2)] * 48))
+    for ahead in (0, 7):
+        year, week, _ = (when + timedelta(days=ahead)).isocalendar()
+        store.plans.put("week", f"{year}-W{week:02d}", status="done", payload="{}")
 
 
 # ---------------------------------------------------------------- the model and the web
@@ -518,11 +512,14 @@ async def _owner_writes(store: Any, facts: list[dict[str, Any]], loop: SimLoop, 
 async def _run(options: Options, settings: Any, facts: list[dict[str, Any]], loop: SimLoop, store: Any) -> dict[str, Any]:
     """The loops of `app/main.py` with the workers that `main` makes, until the end of the last day."""
     from app import hobby, main, proactive
+    from app.config import local_zone
     from app.diary_evening import DiaryEvening
     from app.handlers.core import AppContext
     from app.planner import PlannerWorker
     from app.world_time import WorldWorker
 
+    begin = loop.wall()
+    first_day = datetime.fromtimestamp(begin, local_zone(settings))
     stop = asyncio.Event()
     sent: list[str] = []
     gates: list[str] = []
@@ -544,8 +541,20 @@ async def _run(options: Options, settings: Any, facts: list[dict[str, Any]], loo
 
     planner = PlannerWorker(store=store, llm=model, tz=settings.tz_offset, hour=settings.planner_hour)
     planner_tick = planner.tick
-    # The one read of the clock that `time.time` does not reach.
-    planner.tick = lambda: planner_tick(datetime.fromtimestamp(loop.wall(), UTC))
+    planned: set[int] = set()
+
+    async def plan_then_tick() -> None:
+        """The plan of a day comes at the first tick of that day, as in production, and not before: her hours after
+        midnight are in the plan of the day before."""
+        number = int((loop.wall() - begin) // (24 * HOUR))
+        if number not in planned:
+            planned.add(number)
+            # The last tick can be at the start of the day after the run.
+            _plan_day(store, facts[min(number, len(facts) - 1)], options.seed, first_day + timedelta(days=number))
+        # The one read of the clock that `time.time` does not reach.
+        await planner_tick(datetime.fromtimestamp(loop.wall(), UTC))
+
+    planner.tick = plan_then_tick
     evening = watch.diary(DiaryEvening(store, model, ctx, bot_id=BOT_ID, clock=loop.wall))
     pages = watch.hobby(hobby.HobbyWorker(store, model, settings, ctx=ctx, clock=loop.wall,
                                           rng=random.Random(f"{options.seed}:choice")))
@@ -556,7 +565,6 @@ async def _run(options: Options, settings: Any, facts: list[dict[str, Any]], loo
         bot=SimpleNamespace(send_message=send_message, send_chat_action=send_chat_action),
     ), gates)
     search_items, page_text = _web(options.seed)
-    begin = loop.wall()
     with (
         patch.object(hobby, "search_items", search_items), patch.object(hobby, "page_text", page_text),
         patch.object(proactive, "trace_change", gate_stopped),
@@ -608,7 +616,6 @@ def simulate(options: Options) -> dict[str, Any]:
             with patch("time.time", loop.wall), asyncio.Runner(loop_factory=lambda: loop) as runner:
                 store = Store(":memory:")
                 try:
-                    _seed_plans(store, facts, options.seed, first)
                     # One old talk: with no line of a person she never writes first.
                     store.messages._add(OWNER, OWNER, "Mio", "good night", ts=int(loop.wall() - 6 * HOUR))
                     ran = runner.run(_run(options, settings, facts, loop, store))

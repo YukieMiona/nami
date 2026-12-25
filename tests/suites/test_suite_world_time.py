@@ -3078,6 +3078,12 @@ def test_o2_a_planted_fault_is_seen() -> None:
     check("o2_the_comparison_marks_it", any("overlaps.total" in line for line in changed)
           and not any(line.split()[1] == "days" for line in changed), str(changed))
 
+    # A plan of a day that exists before that day has the wrong hours after midnight.
+    two_days = od.simulate(od.Options(days=2, seed=1, rounds=(1, 1), sets=("world_visits_per_day=48",)))["days"]
+    late = [e["clock"] for e in two_days[0]["events"] if e["kind"] == "world" and e["start"] >= two_days[0]["sleep"]]
+    check("o2_her_sleep_after_midnight_is_in_the_plan_of_the_day_before", late == [] and two_days[1]["sleep"]
+          - two_days[0]["sleep"] > 25 * 3600, f"{late} {[one['awake'] for one in two_days]}")
+
     async def broken(*_args, **_kwargs):
         raise KeyError("synthetic")
 
