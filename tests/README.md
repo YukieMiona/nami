@@ -56,6 +56,21 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli
 - The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `constraints.txt`.
 - `docker build .` with no target builds the production image (the last stage).
 
+## The conversation bench
+
+`tests/eval/talk_bench.py` puts each case of `tests/eval/talk_cases.json` through the real reply path with the real reply model. Code checks what it can (language, bubbles, tool calls, numbers that must be there, words that must not be there), and a judge model reads the rubric of the case. Run it in the test image, with the model settings of a deploy in the environment:
+
+```bash
+python tests/eval/talk_bench.py --runs 2 --judge anthropic:claude-opus-5-5 --votes 3 --out /tmp/bench/main.json
+python tests/eval/talk_bench.py --compare /tmp/bench/main.json /tmp/bench/branch.json
+python tests/eval/talk_bench.py --dry-run    # fake models: no network, no key, no score
+```
+
+- `--judge <provider>:<model>` gives the judge. The providers are `primary`, `fallback`, `anthropic` and each name of `MODEL_PROVIDERS`. With no `--judge`, the judge is the primary model, which favours its own answers when it is also the model under test.
+- `--votes N` asks the judge N times. A rubric line passes by majority, so use an odd N.
+- The result file keeps the judge and each vote. `--compare` prints the judge of each file and the share of lines with a split vote.
+- A photo, the text of a post and the voice engine come from the case or from a fake. The docstring of the program gives the form of a case.
+
 ## The page of the control app
 
 `tests/eval/app_page_check.mjs` loads the control app in headless Chrome, with the synthetic data of `tests/eval/app_page.py`. The app is the bundle of `web-miuix/` in `app/web/miuix/`: build it first with `bash web-miuix/build.sh`, and copy `web-miuix/build/dist/wasmJs/productionExecutable/` to `app/web/miuix/`. The check uses the size of a phone (400 x 860) and touch input. It needs Node 22 or newer, Chrome and the packages of `requirements.txt`. It uses no npm package.
