@@ -13,9 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ..access import chat_allowed, is_private_chat
 from ..events import log_event
+from ..messages import actor_id, topic_of
 from ..reply_parse import Fitted
-from ..voice import VoiceNote, for_first_bubble
+from ..voice import VoiceNote, for_first_bubble, late_voice
 from . import record
 from .anchors import (
     Anchor,
@@ -24,6 +26,7 @@ from .anchors import (
     fit_before_stream,
     limit_bubbles,
 )
+from .bg import keep_task
 from .stream import Streamer, send_segments
 
 if TYPE_CHECKING:
@@ -197,6 +200,12 @@ async def send_reply(
         if accepted:
             after_delivery(accepted)
         raise
+    if voice is not None and voice.waking is not None:
+        keep_task(asyncio.create_task(late_voice(
+            bot, ctx.store, settings, state, chat_id, voice, topic=topic_of(primary.message),
+            allowed=lambda: chat_allowed(ctx.settings, chat_id, is_private_chat(chat_id)),
+            members=[actor_id(turn.message) for turn in turns], thread_id=getattr(primary.message, "message_thread_id", None),
+        )))
     # A bubble streamed earlier stays visible even if finishing it failed,
     # and a reaction that landed is a visible answer too.
     # "Reply sent" has the count from the model, before the send. This line has what went out.
@@ -204,8 +213,8 @@ async def send_reply(
     log_event(
         log, "Reply delivered chat=%s bubbles=%d of=%d sticker=%s%s",
         chat_id, went_out, kept, "yes" if sent_report.get("sticker") else "no",
-        # Only for an answer with a voice message: "no" when Telegram did not take it.
-        "" if reply.voice is None else f" voice={'yes' if reply.voice.sent else 'no'}",
+        # Only for an answer with a voice message: "no" when Telegram did not take it, "later" when the engine wakes up.
+        "" if reply.voice is None else f" voice={'yes' if reply.voice.sent else 'later' if reply.voice.waking and reply.voice.waking.text_id else 'no'}",
     )
     if went_out < kept:
         log.warning("Reply delivered in part chat=%s bubbles=%d of=%d", chat_id, went_out, kept)

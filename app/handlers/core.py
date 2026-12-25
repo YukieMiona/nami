@@ -82,6 +82,7 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
+    topic_of,
     without_forgotten_answered,
     without_forgotten_forward,
     without_forgotten_pin,
@@ -314,6 +315,8 @@ class ChatState:
     # The ID and the text of the newest message of a member, "" for a message with no text (a photo, a sticker, a
     # poll). An echo goes out only while this is its line.
     newest: tuple[int, str] = (0, "")
+    # The ID of the newest message of a member in each forum topic (`topic_of`): a late voice message reads it.
+    newest_in: dict[int, int] = field(default_factory=dict)
     # Real-time emotional arousal and group vibe tracker measuring excitation levels.
     arousal_tracker: ArousalTracker = field(default_factory=ArousalTracker)
     # Timestamp of latest human message used for icebreaker silence detection.
@@ -416,6 +419,8 @@ class AppContext:
     embedding_session: Any = None
     # The address of the control app (PANEL_URL) when its server runs; else "". `control_api.start()` sets it.
     panel_app_url: str = ""
+    # The registry of the background tasks, for a worker in a layer below this package (`proactive`).
+    keep_task = staticmethod(keep_task)
 
     def state(self, chat_id: int) -> ChatState:
         state = self.states.get(chat_id)
@@ -1763,6 +1768,8 @@ def _note_newest(state: ChatState, message: Message, *, edited: bool = False) ->
     if getattr(message.from_user, "is_bot", False) and not is_anonymous_sender(message):
         return
     message_id = int(getattr(message, "message_id", 0) or 0)
+    if not edited:
+        state.newest_in[topic_of(message)] = message_id
     if not edited or state.newest[0] == message_id:
         state.newest = (message_id, _written(message))
 

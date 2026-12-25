@@ -13,6 +13,8 @@ the Japanese words, the caption and the style of her voice (JA_STYLES). The tool
   is the one place that puts them together, with a sound and without one.
 - If the sound cannot be made, she reads that in the result and answers in text. If Telegram refuses the voice message,
   the bubble goes out as text. No other voice reads her words.
+- An engine that wakes up says how long that takes. Nobody waits for it: the caption goes out as text, and the voice message
+  comes after it (`late_voice`), when the talk did not move on.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -105,6 +107,8 @@ VOICE_QUIET_SECONDS = 1800
 # An engine that wakes up says how long that takes, and then that time counts when it is shorter.
 ENGINE_PAUSE_SECONDS = 600
 ENGINE_PAUSE_MAX_SECONDS = 7200
+# The sound that comes after her text is given up at this time after the first request.
+WAKE_SECONDS = 150.0
 # Less than `tools.TOOLS_DEADLINE`, so that she gets the reason and not a cut call.
 SPEAK_SECONDS = 15.0
 NOT_SPOKEN = "No voice message"
@@ -221,6 +225,21 @@ _SENT: dict[int, tuple[float, int]] = {}
 _ENGINE_REST = {"until": 0.0, "failed": 0}
 
 
+def _book_engine(audio: bytes | None, waits: Sequence[int]) -> int:
+    """Book the answer of the engine in `_ENGINE_REST`, and return the seconds that it rests now. `waits`: the seconds that an
+    engine asked for because it wakes up. That is no failure."""
+    if audio:
+        _ENGINE_REST.update(until=0.0, failed=0)
+        return 0
+    if waits:
+        rest = min([ENGINE_PAUSE_SECONDS, *waits])
+    else:
+        rest = min(ENGINE_PAUSE_MAX_SECONDS, ENGINE_PAUSE_SECONDS * 2 ** _ENGINE_REST["failed"])
+        _ENGINE_REST["failed"] += 1
+    _ENGINE_REST["until"] = time.monotonic() + rest
+    return rest
+
+
 def _voices_in_a_row(chat_id: int) -> int:
     """How many voice messages that she chose followed each other in this chat, up to now (VOICE_RUN)."""
     last, count = _SENT.get(chat_id, (0.0, 0))
@@ -241,8 +260,24 @@ def _quiet(chat_id: int) -> bool:
 
 
 @dataclass
+class Waking:
+    """What she says in a voice message whose engine wakes up now: the request that `late_voice` makes again."""
+
+    text: str
+    # The seconds that the engine asked for, and the time of the first request (monotonic seconds).
+    wait: int
+    started: float
+    # A message that she answers is about her voice (`VoiceBox.asked`).
+    asked: bool
+    # The message that has her words as text (0: they did not go out), and the entry of the chat in `_SENT` at that time.
+    text_id: int = 0
+    sent_before: tuple[float, int] | None = None
+
+
+@dataclass
 class VoiceNote:
-    """The sound of one voice message. The send step sets `sent` or `refused` (Telegram did not take it)."""
+    """The sound of one voice message. The send step sets `sent` or `refused` (Telegram did not take it). With `waking` there
+    is no sound yet: the send step sends the words as text."""
 
     audio: bytes
     style: str
@@ -250,6 +285,7 @@ class VoiceNote:
     line: str = ""
     sent: bool = False
     refused: bool = False
+    waking: Waking | None = None
 
 
 class VoiceBox:
@@ -354,20 +390,16 @@ class VoiceBox:
         finally:
             self._busy = False
         took = time.monotonic() - started
+        rest = _book_engine(audio, waits)
         if not audio:
             if waits:
-                rest = min([ENGINE_PAUSE_SECONDS, *waits])
-            else:
-                rest = min(ENGINE_PAUSE_MAX_SECONDS, ENGINE_PAUSE_SECONDS * 2 ** _ENGINE_REST["failed"])
-                _ENGINE_REST["failed"] += 1
-            _ENGINE_REST["until"] = time.monotonic() + rest
+                self.note = VoiceNote(b"", style, waking=Waking(text, waits[0], started, self.asked))
+                log_event(log, "Voice message waits for the engine chat=%s style=%s wait_seconds=%d; her words go out as text",
+                          self.chat_id, style, waits[0])
+                return "Your voice wakes up now. Your words go out as text, and the voice message comes after them."
             log.warning("Voice message not made chat=%s style=%s ms=%d rest_seconds=%d; she answers in text", self.chat_id,
                         style, took * 1000, rest)
-            if waits:
-                return Refusal(f"{NOT_SPOKEN}: your voice is still asleep and wakes up now. You can speak again in about "
-                               f"{rest} seconds. Answer in text now.")
             return Refusal(f"{NOT_SPOKEN}: your voice does not work right now. Answer in text.")
-        _ENGINE_REST.update(until=0.0, failed=0)
         self.note = VoiceNote(audio, style)
         log_event(log, "Voice message made chat=%s style=%s chars=%d bytes=%d ms=%d", self.chat_id, style, len(text),
                   len(audio), took * 1000)
@@ -495,21 +527,114 @@ async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str
     (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts both
     (`_SENT`). `kwargs`: the reply target, the thread and the notification flag, as for
     `send_message`. An error of the plain message goes to the caller."""
+    if voice.waking is None and not voice.refused and (sent := await _send_sound(bot, chat_id, voice, caption=caption, **kwargs)):
+        return sent
+    sent = await bot.send_message(chat_id, caption, **kwargs)
+    if voice.waking is not None:
+        voice.waking.text_id = int(getattr(sent, "message_id", 0) or 0)
+        voice.waking.sent_before = _SENT.get(chat_id)
+    return sent
+
+
+async def _send_sound(bot: Any, chat_id: int, voice: VoiceNote, **kwargs: Any) -> Any:
+    """Send the sound of `voice` and count it (`_SENT`). None: Telegram does not take a voice message in this chat."""
     from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
     from aiogram.types import BufferedInputFile
 
-    if not voice.refused:
-        try:
-            sent = await bot.send_voice(chat_id, BufferedInputFile(voice.audio, filename="voice.ogg"), caption=caption, **kwargs)
-        except (TelegramBadRequest, TelegramForbiddenError) as exc:
-            if "reply_parameters" in kwargs and "voice" not in str(exc).lower():
-                # It can be about the quote: the caller tries again with no quote.
-                raise
-            voice.refused = True
-            _SENT[chat_id] = (time.monotonic(), VOICE_RUN)
-            log.warning("Voice message refused chat=%s error=%s; the words go out as text", chat_id, type(exc).__name__)
-        else:
-            voice.sent = True
-            _SENT[chat_id] = (time.monotonic(), _voices_in_a_row(chat_id) + 1)
-            return sent
-    return await bot.send_message(chat_id, caption, **kwargs)
+    try:
+        sent = await bot.send_voice(chat_id, BufferedInputFile(voice.audio, filename="voice.ogg"), **kwargs)
+    except (TelegramBadRequest, TelegramForbiddenError) as exc:
+        if "reply_parameters" in kwargs and "voice" not in str(exc).lower():
+            # It can be about the quote: the caller tries again with no quote.
+            raise
+        voice.refused = True
+        _SENT[chat_id] = (time.monotonic(), VOICE_RUN)
+        log.warning("Voice message refused chat=%s error=%s; her words are text only", chat_id, type(exc).__name__)
+        return None
+    voice.sent = True
+    _SENT[chat_id] = (time.monotonic(), _voices_in_a_row(chat_id) + 1)
+    return sent
+
+
+async def late_voice(
+    bot: Any, store: Any, settings: Any, state: Any, chat_id: int, note: VoiceNote, *, allowed: Callable[[], bool],
+    members: Iterable[int] = (), topic: int = 0, thread_id: int | None = None,
+) -> None:
+    """Wait for the engine that wakes up, then send the sound of `note` after her text: a background task. It never raises.
+
+    The voice message has no caption, because her words are in the chat. It goes out only when the talk is still at her text
+    (`stopped`). `allowed` tells if she can speak in the chat, `members` are the members whom she answers, and `topic` is the
+    topic of her text (`messages.topic_of`). A restart loses the sound."""
+    from .tg_errors import TELEGRAM_ERRORS
+
+    waking = note.waking
+    if waking is None or not waking.text_id:
+        return
+    generation, tries = state.topic_gen, 0
+
+    def in_store() -> str:
+        if not allowed():
+            return "chat_off"
+        return "forgetme" if any(store.forgetme.opted_out(member) for member in answered) else ""
+
+    async def stopped() -> str:
+        """Why the sound must not go out now, or "". No wait comes between the last checks and the send."""
+        if reason := await store.run(in_store):
+            return reason
+        if state.topic_gen != generation:
+            return "topic_reset"
+        if state.newest_in.get(topic, 0) > waking.text_id and not waking.asked:
+            return "moved_on"
+        if time.time() < state.told_quiet_until:
+            return "silence"
+        if _SENT.get(chat_id) != waking.sent_before:
+            return "another_voice_message"
+        return "voice_run" if _voices_in_a_row(chat_id) >= VOICE_RUN else ""
+
+    try:
+        # A member who used /forgetme before still gets answers, so only a /forgetme from now on counts.
+        answered = await store.run(lambda: [member for member in members if not store.forgetme.opted_out(member)])
+        wait, reason = waking.wait, ""
+        while not note.audio:
+            left = waking.started + WAKE_SECONDS - time.monotonic()
+            if wait >= left:
+                reason = "engine_still_asleep"
+                _book_engine(None, ())
+                break
+            await asyncio.sleep(wait)
+            if reason := await stopped():
+                break
+            waits: list[int] = []
+            tries += 1
+            note.audio = await synthesize_ja(
+                waking.text, base_url=settings.tts_ja_base_url, voice=getattr(settings, f"tts_ja_{note.style}"),
+                timeout=left - wait, on_wait=waits.append,
+            ) or b""
+            _book_engine(note.audio, waits)
+            if not note.audio and not waits:
+                reason = "no_sound"
+                break
+            wait = waits[0] if waits else 0
+        # Her other bubbles, or a message of a member who asked for her voice, came after the text.
+        newest = await store.run(store.messages.recent, chat_id, 1)
+        reason = reason or await stopped()
+        after_ms = (time.monotonic() - waking.started) * 1000
+        if reason:
+            log_event(log, "Late voice message not sent chat=%s reason=%s tries=%d after_ms=%d", chat_id, reason, tries, after_ms)
+            return
+        more = state.newest_in.get(topic, 0) > waking.text_id or any(row["message_id"] != waking.text_id for row in newest)
+        reply = {"reply_to_message_id": waking.text_id, "allow_sending_without_reply": True} if more else {}
+        if await _send_sound(bot, chat_id, note, message_thread_id=thread_id, disable_notification=True, **reply):
+            # Her record has the words one time, as the line that she wrote and said.
+            await store.run(store.messages.mark_spoken, chat_id, waking.text_id)
+            log_event(log, "Late voice message sent chat=%s style=%s tries=%d bytes=%d after_ms=%d", chat_id, note.style, tries,
+                      len(note.audio), after_ms)
+    except asyncio.CancelledError:
+        log_event(log, "Late voice message not sent chat=%s reason=shutdown tries=%d", chat_id, tries)
+        raise
+    except TELEGRAM_ERRORS as exc:
+        # No second try: after a timeout Telegram can have the message.
+        log.warning("Late voice message not sent chat=%s error=%s tries=%d", chat_id, type(exc).__name__, tries)
+    except Exception as exc:
+        # One catch-all for this background task (AGENTS.md rule 3).
+        log.error("Late voice message not sent chat=%s error=%s tries=%d", chat_id, type(exc).__name__, tries)

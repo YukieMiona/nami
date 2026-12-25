@@ -22,7 +22,7 @@ from typing import Any
 
 from . import notes
 from .access import her_groups, is_group_chat, is_private_chat
-from .chat_settings import chat_configured, is_paused
+from .chat_settings import chat_configured, is_paused, panel_state
 from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
 from .cost import background_limit, day_start
@@ -63,6 +63,7 @@ from .voice import (
     VOICE_NOTE,
     VoiceBox,
     VoiceNote,
+    late_voice,
     own_message,
     send_voice_note,
     send_voice_spec,
@@ -934,6 +935,13 @@ class ProactiveWorker(OwnMessages):
                 # Under the locks: the next turn of a group sees its note as said.
                 await self._notes_said(told, how=how)
         if outcome in (SpeakOutcome.SENT, True):
+            if voice is not None and voice.note is not None and voice.note.waking is not None:
+                # The members of the notes that she told: she answers nobody here.
+                members = {int(t.get("source_user_id") or 0) for t in thoughts if int(t["id"]) in told}
+                self.ctx.keep_task(asyncio.create_task(late_voice(
+                    self.bot, self.store, self.settings, state, chat_id, voice.note, members=members,
+                    allowed=lambda: panel_state(self.settings, self.store, chat_id) == "on",
+                )))
             # After the locks: it asks Jev, and no chat waits for that.
             await self._close_same_topic(told)
             if not told:
