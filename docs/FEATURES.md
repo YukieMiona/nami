@@ -46,6 +46,10 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **Pitfalls:**
   - A forwarded message starts no command: `Command` in `app/handlers/commands.py` is the one filter for commands (ruff refuses the one of aiogram).
   - With `ALLOWED_CHAT_IDS=*` there is no list of groups; the code uses the groups with a stored message in the last 30 days (`dm_groups.startup_group_ids`).
+  - Telegram keeps the messages that come while she is stopped. `backlog_of` in `app/handlers/core.py` tells them from new ones. A message to her of the last 10 minutes gets an answer (one for all of them in a chat). A group line that is not to her and each older message are context only. Each one has a log line with `catch-up`.
+  - A command that waited for the start runs only when it is in `_CATCHUP_COMMANDS`, or in `_SHOWING_COMMANDS` and in a private chat. A new command is dropped until you add it. Put a command that spends, changes, deletes or starts a game in neither set.
+  - The time of a message is of the clock of Telegram, and `time.time()` is of the clock of the host. The host can be behind or ahead: compare the two only with a limit in both directions.
+  - A turn that is open when she stops is lost: its message is stored, and a stored message gets no answer when Telegram delivers it again.
   - A chat ID can change: Telegram gives a group a new one when it becomes a supergroup. `Store.move_group` moves each table that has a `chat_id`, and each `plans` record whose key starts with the chat ID. If you keep a chat ID in another place (a payload, a file, a setting), move it there too.
 
 ## area/persona — persona, tone and feelings

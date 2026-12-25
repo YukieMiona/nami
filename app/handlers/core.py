@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import enum
 import html
 import ipaddress
 import logging
@@ -220,8 +221,15 @@ class PendingTurn:
 
 # These change what she keeps about a member, so a restart must not lose them.
 _CATCHUP_COMMANDS = frozenset({"forgetme", "rememberme", "forget_id"})
+# These only show something to the person who asks: no model call, no change, nothing deleted. One that waited for the
+# start (`Backlog.WAITED`) runs in a private chat. Two runs of it do no harm: no row tells that a command ran.
+_SHOWING_COMMANDS = frozenset({
+    "start", "help", "menu", "ping", "id", "status", "whoami", "profile", "me", "stats", "metrics", "panel", "settings",
+    "price", "world",
+})
 # A line older than this is backlog also while the process runs: after a network outage Telegram delivers all that
 # it held. An answer after 10 minutes still fits the chat, and most outages are some lost polls of 75 seconds each.
+# A restart has the same limit: the person who waits does not see what the reason of the silence was.
 BACKLOG_AGE_SECONDS = 600.0
 # In this time after the start, late lines are the usual backlog of the restart, and no WARN line tells them.
 START_BACKLOG_SECONDS = 60.0
@@ -370,12 +378,10 @@ class ChatState:
     interject_streak = property(lambda self: self._pacing.interject_streak)
     last_interject = property(lambda self: self._pacing.last_interject)
 
-    def note_human_msg(self) -> None:
+    def note_human_msg(self, at: float) -> None:
         """记录人类发言时刻，用于群速爆发感知。"""
-        now = time.time()
-        cutoff = now - 120.0
-        self.human_msg_times = [t for t in self.human_msg_times if t >= cutoff]
-        self.human_msg_times.append(now)
+        cutoff = time.time() - 120.0
+        self.human_msg_times = [t for t in (*self.human_msg_times, at) if t >= cutoff]
 
     def is_chat_burst(self, threshold: int, window: float = 60.0) -> bool:
         """判断过去 window 秒内人类发言是否达到爆发阈值（人类正在快速对聊）。"""
@@ -400,7 +406,7 @@ class AppContext:
     llm: LLMClient
     memory: MemoryWorker
     bot_id: int = 0
-    # Set again just before polling. Messages dated before this are backlog (`is_catchup_message`).
+    # Set again just before polling. Messages dated before this are backlog (`backlog_of`).
     started_at: float = field(default_factory=time.time)
     # When a WARN line last told that messages come late (`_handle`).
     late_warned_at: float = 0.0
@@ -1993,10 +1999,12 @@ async def _handle_direct_turn(
     user: Any,
     is_anon: bool,
     now: float,
+    waited: bool,
 ) -> None:
     """Acknowledge a turn that addressed the bot, then answer it now.
 
-    The message, its text and its media kind come from `turn`.
+    The message, its text and its media kind come from `turn`. A turn that `waited` for the start of the process
+    gets no acknowledgement of its own: all of them come together, and one timer gives one answer for the chat.
 
     Anything already buffered rides along instead of waiting out its own
     timer. Pacing is decided in `_flush`, not here: checks used to sit here
@@ -2016,9 +2024,10 @@ async def _handle_direct_turn(
         and bool(getattr(message, "text", None))
         and _short_open_line(text)
     )
-    if not hold and settings.pre_ack_typing and state.pacing.allow_hourly(settings.direct_hourly_cap, direct=True):
+    at_once = not hold and not waited
+    if at_once and settings.pre_ack_typing and state.pacing.allow_hourly(settings.direct_hourly_cap, direct=True):
         _spawn_pre_ack(bot, message, chat_id)
-    if not hold and settings.ack_reactions and state.pacing.allow_hourly(settings.direct_hourly_cap, direct=True):
+    if at_once and settings.ack_reactions and state.pacing.allow_hourly(settings.direct_hourly_cap, direct=True):
         ack_window = settings.ack_user_dedup_seconds
         ack_hist = state.ack_history.get(user_id, ()) if (not is_anon and user_id) else ()
         if (
@@ -2055,6 +2064,9 @@ async def _handle_direct_turn(
     if not is_anon and user_id:
         store.profiles.bump_affinity(chat_id, user_id, 1)
     state.pending.append(turn)
+    if waited:
+        _schedule_flush(ctx, bot, chat_id)
+        return
     if hold:
         # The next line flushes at once and cancels this timer (_flush), so both get one reply.
         # AGGREGATE_MAX_WAIT from the oldest waiting line still caps it, as in a group.
@@ -2073,14 +2085,38 @@ def is_before(message: Any, moment: float) -> bool:
     return date is not None and date.timestamp() < moment
 
 
-def is_catchup_message(message: Any, started_at: float) -> bool:
-    """True for backlog: Telegram got the message before this process started, or `BACKLOG_AGE_SECONDS` ago."""
-    return is_before(message, max(started_at, time.time() - BACKLOG_AGE_SECONDS))
+class Backlog(enum.Enum):
+    """What the time of a message says about it (`backlog_of`)."""
+
+    #: It is new.
+    NONE = "none"
+    #: It waited for the start of this process. A message to her gets an answer; any other one is context.
+    WAITED = "waited"
+    #: It is context: she answers nothing from it.
+    OLD = "old"
+
+
+def backlog_of(message: Any, started_at: float) -> Backlog:
+    """Telegram got the message in the last `BACKLOG_AGE_SECONDS` before this process started (`WAITED`), or it is older
+    than that (`OLD`), also when a network outage held it.
+
+    Both times are of different clocks: `date` is of Telegram, the other ones of the host. When the host is behind, the
+    messages of the stop look as if they come from the future. In the first seconds nothing else tells them from new
+    ones, so there a message more than `BACKLOG_AGE_SECONDS` ahead is `OLD` too: she does not answer a day of them."""
+    date = getattr(message, "date", None)
+    if date is None:
+        return Backlog.NONE
+    now = time.time()
+    age = now - date.timestamp()
+    if age > BACKLOG_AGE_SECONDS or (age < -BACKLOG_AGE_SECONDS and now - started_at < START_BACKLOG_SECONDS):
+        return Backlog.OLD
+    return Backlog.WAITED if is_before(message, started_at) else Backlog.NONE
 
 
 class CommandCatchupMiddleware(BaseMiddleware):
-    """Drop a command from the backlog. Privacy commands still run. A command does not go through `_handle`, and it is a
-    message of a member too (`_note_newest`)."""
+    """Drop a command from the backlog. Privacy commands still run, and in a private chat the ones that only show
+    something, when they waited for the start. A command does not go through `_handle`, and it is a message of a member
+    too (`_note_newest`)."""
 
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
@@ -2095,15 +2131,21 @@ class CommandCatchupMiddleware(BaseMiddleware):
         command = getattr(data.get("command"), "command", "")
         if command:
             _note_newest(self._ctx.state(event.chat.id), event)
-        if command and command not in _CATCHUP_COMMANDS and is_catchup_message(event, self._ctx.started_at):
-            log_event(log, "Dropped catch-up command %r id=%s", command, getattr(event, "message_id", 0))
-            return None
-        return await handler(event, data)
+        backlog = backlog_of(event, self._ctx.started_at) if command else Backlog.NONE
+        if backlog is Backlog.NONE:
+            return await handler(event, data)
+        shows = backlog is Backlog.WAITED and command in _SHOWING_COMMANDS and is_private_chat(event.chat.id)
+        runs = shows or command in _CATCHUP_COMMANDS
+        log_event(
+            log, "%s catch-up command %r id=%s age=%ds chat=%s", "Ran" if runs else "Dropped", command,
+            getattr(event, "message_id", 0), time.time() - event.date.timestamp(), event.chat.id,
+        )
+        return await handler(event, data) if runs else None
 
 
-def _note_line(state: ChatState, message: Message, *, direct: bool, now: float) -> None:
-    """A line of a member: the burst and silence clocks (`note_human_msg`) and the arousal of the chat."""
-    state.note_human_msg()
+def _note_line(state: ChatState, message: Message, *, direct: bool, now: float, sent_at: float) -> None:
+    """A line of a member: the burst clock (`note_human_msg`, at the time when it was sent) and the arousal of the chat."""
+    state.note_human_msg(sent_at)
     if hasattr(state, "arousal_tracker"):
         state.arousal_tracker.stimulate(0.10 if direct else 0.03, now)
         dice_boost = game_transport.get_dice_arousal_stimulus(message)
@@ -2206,11 +2248,13 @@ async def _read_line(
     text: str,
     chat_id: int,
     is_group: bool,
-    is_catchup: bool,
+    is_old: bool,
+    sent_at: float,
     message_id: int,
 ) -> LineRead | None:
     """The `record` step of `_handle`, part 1: read a photo, a GIF, a sticker, a video, a voice note,
-    a text, a poll or another attachment as one line. None: nothing to record."""
+    a text, a poll or another attachment as one line. None: nothing to record. An old line (`Backlog.OLD`) starts no
+    model call, and is not one of the last photos or stickers of the talk."""
     store = ctx.store
     user = message.from_user
     media_kind = ""
@@ -2225,9 +2269,9 @@ async def _read_line(
         media_kind = "photo"
         stored = text or i18n_t("tag_photo")
         kind = "photo"
-        if not is_catchup:
+        if not is_old:
             st = ctx.state(chat_id)
-            st.recent_photos.append((message, "photo", time.time()))
+            st.recent_photos.append((message, "photo", sent_at))
             if len(st.recent_photos) > 5:
                 st.recent_photos.pop(0)
     elif message.animation:
@@ -2235,7 +2279,7 @@ async def _read_line(
         # filed under kind='animation' and never offered to the sticker picker.
         media_kind = "animation"
         harvest_animation(store, message)
-        if not is_catchup:
+        if not is_old:
             spawn_sticker_tag(ctx, bot, message)
         seen = store.stickers.by_unique(message.animation.file_unique_id or "")
         tags = ((seen or {}).get("tags") or "").strip()
@@ -2244,10 +2288,10 @@ async def _read_line(
     elif message.sticker:
         media_kind = "sticker"
         harvest_sticker(store, message)
-        if not is_catchup:
+        if not is_old:
             spawn_sticker_tag(ctx, bot, message)
             recent = ctx.state(chat_id).recent_stickers
-            recent.append((message, "sticker", time.time()))
+            recent.append((message, "sticker", sent_at))
             del recent[:-5]
         stored = sticker_line(message.sticker, store.stickers.words(message.sticker.file_unique_id or "", chat_id=chat_id))
         kind = "sticker"
@@ -2262,9 +2306,9 @@ async def _read_line(
             stored = text or (i18n_t("quote_video_dur", dur=dur) if dur > 0 else i18n_t("quote_video"))
         kind = "video"
     elif voice_obj:
-        # A voice message that only an outage held gets no answer (`is_catchup`), but it is new: its words go into the
-        # history and her memory. One from before the start can be a second delivery.
-        if not is_before(message, ctx.started_at):
+        # An old voice message that only an outage held gets no answer, but it is new: its words go into the history and
+        # her memory. An old one from before the start can be a second delivery.
+        if not is_old or not is_before(message, ctx.started_at):
             voice_transcription = await _transcribe_voice_attachment(
                 ctx, bot, message, voice_obj, chat_id, is_group
             )
@@ -2358,9 +2402,12 @@ async def _decide_reply(
     quote: Quote | None,
     row_id: int,
     addr: Addressing,
+    waited: bool,
+    sent_at: float,
 ) -> None:
     """The `decide` step of `_handle`, part 2, after the line is recorded: a quiet member, the stop
-    word, the instant games, a direct turn, or the join gates and the wait for more lines."""
+    word, the instant games, a direct turn, or the join gates and the wait for more lines. A line that `waited` for
+    the start (`Backlog.WAITED`) is always a direct one here."""
     settings = ctx.settings
     text, stored, kind, media_kind = read.text, read.stored, read.kind, read.media_kind
     has_at, has_mention, addressed_elsewhere = addr.has_at, addr.has_mention, addr.addressed_elsewhere
@@ -2371,7 +2418,7 @@ async def _decide_reply(
     # still counts for the pace of the chat, and not for a join that is being made (`_join_moved_on`).
     left = 0.0 if is_anon else quiet_left(state, chat_id, user_id, owner_ids=settings.owner_ids, now=now)
     if left > 0:
-        _note_line(state, message, direct=direct, now=now)
+        _note_line(state, message, direct=direct, now=now, sent_at=sent_at)
         _withhold(chat_id, user_id, left, direct=direct)
         return
     # A message from a member: a join that is being made checks these counts before its send.
@@ -2400,10 +2447,11 @@ async def _decide_reply(
         stored=stored,
         at=now,
     )
-    _note_line(state, message, direct=direct, now=now)
+    _note_line(state, message, direct=direct, now=now, sent_at=sent_at)
 
-    # 3.9 Zero-token casual game interception guards.
-    if await _check_instant_interceptors(
+    # 3.9 Zero-token casual game interception guards. Each of them answers one line at once, so a line that waited for
+    # the start goes to the one answer of its chat.
+    if not waited and await _check_instant_interceptors(
         bot,
         message,
         state,
@@ -2421,6 +2469,7 @@ async def _decide_reply(
     if direct:
         await _handle_direct_turn(
             ctx, bot, turn, state, chat_id=chat_id, user_id=user_id, user=user, is_anon=is_anon, now=now,
+            waited=waited,
         )
         return
 
@@ -2455,11 +2504,21 @@ async def _decide_reply(
         _schedule_flush(ctx, bot, chat_id)
 
 
+def _log_repeat(message: Message, sent_at: float) -> None:
+    """Telegram delivered a message again that the process before this one stored: she does not answer it a second time."""
+    log_event(
+        log, "Skipped catch-up message id=%s age=%ds chat=%s reason=stored_before", getattr(message, "message_id", 0),
+        time.time() - sent_at, message.chat.id,
+    )
+
+
 async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     store = ctx.store
     chat = message.chat
     user = message.from_user
-    is_catchup = is_catchup_message(message, ctx.started_at)
+    backlog = backlog_of(message, ctx.started_at)
+    # The clocks of the chat take a line at the time when it was sent; a new one, when it comes.
+    sent_at = time.time() if backlog is Backlog.NONE else message.date.timestamp()
     pinned = getattr(message, "pinned_message", None)
     if pinned is not None:
         # Service messages from auto-pinned channel posts have empty from_user; handle prior to early exit.
@@ -2511,11 +2570,15 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     display = display_name(message)
     user_id = getattr(user, "id", 0) if user else int(getattr(sender_chat, "id", 0) or 0)
     username = getattr(user, "username", "") or (getattr(sender_chat, "username", "") or "")
+    if backlog is Backlog.WAITED and store.messages.has(chat_id, message_id):
+        # Before the read, because the transcript of a voice message can cost money.
+        _log_repeat(message, sent_at)
+        return
     shown = without_forgotten_forward(message, store.forgetme)
     if shown is message:
         read = await _read_line(
-            ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_catchup=is_catchup,
-            message_id=message_id,
+            ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_old=backlog is Backlog.OLD,
+            sent_at=sent_at, message_id=message_id,
         )
         # The transcript of a voice message is a wait: the writer of the forward can use /forgetme in it.
         shown = without_forgotten_forward(message, store.forgetme)
@@ -2547,8 +2610,9 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     text, stored, kind = read.text, read.stored, read.kind
     voice_transcription = read.voice_transcription
 
-    if is_catchup:
-        msg_kwargs["ts"] = int(message.date.timestamp())
+    if backlog is not Backlog.NONE:
+        # With a host clock that is behind, the time of Telegram is in the future: such a row would be the newest for a day.
+        msg_kwargs["ts"] = int(min(sent_at, time.time()))
         # After a crash Telegram can deliver the same update again. One worker
         # call, so an edit in the same backlog cannot run before the insert.
         msg_kwargs["once"] = True
@@ -2567,7 +2631,8 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         profile=not is_anon,
         **msg_kwargs,
     )
-    if is_catchup and not row_id:
+    if backlog is not Backlog.NONE and not row_id:
+        _log_repeat(message, sent_at)
         return
 
     # Record newcomer identity into roster upon arrival.
@@ -2578,12 +2643,31 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
             continue
         store.profiles.touch(chat_id, member_id, member_name, getattr(member, "username", "") or "")
 
-    # The backlog is context. She answers nothing from it.
-    if is_catchup:
+    # 2. Is it to her? The two ways of being called are kept apart:
+    # `has_at` came in through a Telegram entity, `has_mention` is the name
+    # typed out in the text. Either one makes the message direct, so both are
+    # always False by the time the score below is read; they are still passed
+    # through so the scorer's relevance table stays honest rather than silently
+    # pinned at zero.
+    addr = _addressing(
+        ctx, message, text=text, kind=kind, voice_transcription=voice_transcription, quote=quote,
+        is_group=is_group,
+    )
+
+    # The backlog is context. She answers nothing from it but a message to her that waited for the start.
+    waited = backlog is Backlog.WAITED and addr.direct
+    if waited:
+        log_event(log, "Catch-up message gets a turn id=%s age=%ds chat=%s", message_id, time.time() - sent_at, chat_id)
+    elif backlog is not Backlog.NONE:
         now = time.time()
-        sent_at = message.date.timestamp()
-        log_event(log, "Recorded catch-up message id=%s age=%ds without reply", getattr(message, "message_id", 0), now - sent_at)
-        if now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
+        log_event(
+            log, "Recorded catch-up message id=%s age=%ds without reply chat=%s reason=%s", message_id, now - sent_at,
+            chat_id, "old" if backlog is Backlog.OLD else "not_to_her",
+        )
+        if sent_at - now > BACKLOG_AGE_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
+            ctx.late_warned_at = now
+            log.warning("Host clock is behind, so the messages of the first minute get no reply behind_seconds=%d", sent_at - now)
+        elif now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
             # With a clock that is ahead, each message is late and she answers nobody: the owner must see the reason.
             ctx.late_warned_at = now
             log.warning("Messages come late and get no reply age_seconds=%d reason=network_outage_or_host_clock_ahead", now - sent_at)
@@ -2595,24 +2679,14 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     # Dispatch instant zero-cost welcome message upon newcomer arrival.
     await _welcome_newcomers(ctx, bot, message, chat_id)
 
-    # 2. Self-improvement runs for every recorded message, off the reply path.
+    # 3. Self-improvement runs for every recorded message, off the reply path.
     if not is_anon and user_id:
         spawn_memory(ctx, chat_id, user_id, display, chat.title or "")
 
-    # 3. Decide whether to talk. The two ways of being called are kept apart:
-    # `has_at` came in through a Telegram entity, `has_mention` is the name
-    # typed out in the text. Either one makes the message direct, so both are
-    # always False by the time the score below is read; they are still passed
-    # through so the scorer's relevance table stays honest rather than silently
-    # pinned at zero.
-    addr = _addressing(
-        ctx, message, text=text, kind=kind, voice_transcription=voice_transcription, quote=quote,
-        is_group=is_group,
-    )
-
+    # 4. Decide whether to talk.
     await _decide_reply(
         ctx, bot, message, chat_id=chat_id, user=user, user_id=user_id, is_anon=is_anon, is_group=is_group,
-        read=read, quote=quote, row_id=row_id, addr=addr,
+        read=read, quote=quote, row_id=row_id, addr=addr, waited=waited, sent_at=sent_at,
     )
 
 
