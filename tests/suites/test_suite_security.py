@@ -281,6 +281,9 @@ def test_s3_html_and_think_tag_sanitization() -> None:
     combined = " ".join(segs)
     check("s3_think_tag_stripped", "<think>" not in combined and "这是思考过程" not in combined, combined)
     check("s3_answer_preserved", "最终回复答案" in combined, combined)
+    for name, raw in (("two_closing_tags", "先想一下</think>再想一下</think>最终回复答案"), ("a_note_before_the_closing_tag", "[思考：先想一下</think>最终回复答案")):
+        segs, _ = parse_reply(raw)
+        check(f"s3_{name}", segs == ["最终回复答案"], segs)
 
     html_text = "这是 <b>粗体</b> 和 <tg-spoiler>剧透</tg-spoiler> 测试"
     segs_html, _ = parse_reply(html_text)

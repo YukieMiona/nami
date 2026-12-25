@@ -4,7 +4,7 @@ Nothing goes to the network. `FakeSDK` has the error types of the SDK, and `HTTP
 with its subclasses stands for the errors of `httpx2`, the HTTP library of the SDK
 (pass it as `transport_error`). `FakeClient` records each request and gives the next
 queued response (a message, or an exception to raise). `stream()` gives the text of
-the response in two pieces, then the message; `Broken(text, error)` gives the text,
+the response in two pieces, then the message; `Broken(text, error)` gives the text (or each text of a tuple),
 then raises `error` while the stream is read. This file is not a suite.
 """
 
@@ -100,7 +100,7 @@ def message(
 class Broken:
     """A stream that gives `text`, then raises `error`."""
 
-    def __init__(self, text: str, error: BaseException) -> None:
+    def __init__(self, text: str | tuple[str, ...], error: BaseException) -> None:
         self.text = text
         self.error = error
 
@@ -114,7 +114,9 @@ class _Stream:
         if isinstance(self._response, BaseException):
             raise self._response
         if isinstance(self._response, Broken):
-            yield self._response.text
+            texts = self._response.text
+            for piece in (texts,) if isinstance(texts, str) else texts:
+                yield piece
             raise self._response.error
         text = "".join(b.text for b in self._response.content if b.type == "text")
         half = len(text) // 2
