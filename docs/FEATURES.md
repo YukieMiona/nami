@@ -62,7 +62,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **A user causes it:** nobody: one time in the hour before her planned night, the model is asked if she wants to write. In a talk she writes and reads with the tools `write_diary` and `read_diary`.
 - **Operate:** `python tests/eval/own_days.py --days 14 --seed 1` (`diary_hours_before_she_sleeps`, `after_the_diary_entry`).
 - **Suites:** `planner`, `link_digest`.
-- **Pitfalls:** the diary is hers and no duty: a prompt about it sets no task and no deadline, and asks for no summary and no report. The view of an evening starts at `updated_at` of the `plans` row of the last answered evening, so write that row with the `now` of the view. An entry after midnight is in the file of the next date (`render_days(night=True)`).
+- **Pitfalls:** the diary is hers and no duty. A prompt about it sets no task and no deadline, and asks for no summary and no report. The view of an evening starts at `updated_at` of the `plans` row of the last answered evening, so write that row with the `now` of the view. The row of kind `diary` in `activities` has no text. A new reader of that table needs words for it, and must not add the text of the entry. An entry after midnight is in the file of the next date (`render_days(night=True)`).
 
 ## area/proactive — her own messages
 

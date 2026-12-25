@@ -410,7 +410,7 @@ class OwnMessages:
         settings = self.settings
         local_now = datetime.fromtimestamp(now, local_zone(settings))
         # `build` raises no error of its sources: a part that fails is empty and has its own log line.
-        # What she did goes only into her own prompt; a given `prompt` (the follow-up) has no activities.
+        # What she did and where she is go only into her own prompt; a given `prompt` (the follow-up) has neither.
         # An activity that the reader of this chat heard from her first message (`_told_activities`) is not
         # offered to her next one.
         told: frozenset[int] = frozenset()
@@ -418,7 +418,7 @@ class OwnMessages:
             told = frozenset(await self.store.run(self._told_activities, chat_id))
         state = await build_state(
             self.store, settings, chat_id=chat_id, bot_name=self.ctx.bot_name, muted=settings.muted_names,
-            now=local_now, parts=frozenset({"now"} if prompt else {"now", "did"}), planner_gate=False,
+            now=local_now, parts=frozenset({"now"} if prompt else {"now", "did", "where"}), planner_gate=False,
             hide_activities=told,
         )
         if links is not None:
@@ -461,7 +461,8 @@ class OwnMessages:
             OwnParts(
                 chat_id=chat_id,
                 bot_name=self.ctx.bot_name,
-                task=prompt or self._idle_prompt(chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did),
+                task=prompt or self._idle_prompt(
+                    chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did, where=state.where),
                 tool_note="" if voice is None else VOICE_NOTE,
                 chat_title=self._private_title(chat_id) if private else "",
                 tone=settings.persona_tone,
@@ -1263,12 +1264,13 @@ class ProactiveWorker(OwnMessages):
 
     def _idle_prompt(
         self, chat_id: int, now: float, locale: str | None = None, thoughts: list[dict] | None = None,
-        did: str = "",
+        did: str = "", where: str = "",
     ) -> str:
         """给模型说清楚「现在是什么情况」：没人叫她，她可以说话，也可以不说。
 
         It reads the facts of the chat; `own_prompts.group_task` or `dm_task` writes the text.
-        `did` is what she did lately (`HerState.did`, read by `her_state.build` in `_compose`).
+        `did` is what she did lately and `where` is where she is, as a reply has them (`HerState`, read by
+        `her_state.build` in `_compose`).
         """
         loc = normalize_locale(locale) if locale else current_locale()
         silence = now - self._last_human_ts(chat_id)
@@ -1276,7 +1278,7 @@ class ProactiveWorker(OwnMessages):
         recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
-        did = f"({did})" if did else ""  # the one wrapper of what she did
+        did = "\n\n".join(f"({part})" for part in (did, where) if part)  # the one wrapper of each part
         muted = self.settings.muted_names
         if is_private_chat(chat_id):
             return dm_task(lines, recent_bot, silence, loc, thoughts, f"\n\n{did}" if did else "", muted, recent)

@@ -4,6 +4,7 @@ Her own time writes the record and her state reads it, so the dependency has one
 writes here, and `her_state.build` reads here and imports no world job.
 
 - `WORLD_KIND`: the kind of an `activities` row from a visit to her world (app/world_time.py writes it).
+- `DIARY_KIND`: the row that she wrote in her diary in the evening (app/diary_evening.py writes it, with no text).
 - `COCOA_KIND` and `cocoa_line`: the row of her cup of hot cocoa (app/cocoa.py writes it), and its line for her state.
 - The visit that runs now: `visit_began` and `visit_ended` (`WorldWorker.visit`), `visit_running` (a reply and
   world_look). Only in process memory.
@@ -38,6 +39,11 @@ from .world_facts import (
 
 # The kind of a row from her time in her world (app/world_time.py).
 WORLD_KIND = "world"
+
+
+# The kind of a row of an evening diary entry (app/diary_evening.py). It has no text of the entry: each reader of
+# `activities` can show the row to a group, and the diary has its own rules (`diary.group_may_read`).
+DIARY_KIND = "diary"
 
 
 # The kind of a row of her cup of hot cocoa (app/cocoa.py writes it): her state gives it its own line.
@@ -217,8 +223,9 @@ RECENT_ACTIVITIES = 2
 
 
 def activities_on(settings: object) -> bool:
-    """Whether her prompts read the activity record: the hobby job or her world writes it."""
-    return bool(getattr(settings, "hobby_enabled", False) or getattr(settings, "world_enabled", False))
+    """Whether her prompts read the activity record: the hobby job, her world or her evening diary writes it."""
+    diary = getattr(settings, "diary_enabled", False) and getattr(settings, "diary_evening_enabled", True)
+    return bool(getattr(settings, "hobby_enabled", False) or getattr(settings, "world_enabled", False) or diary)
 
 
 def activity_ago(seconds: float) -> str:

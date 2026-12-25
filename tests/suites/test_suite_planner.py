@@ -1493,6 +1493,80 @@ def test_s40_an_evening_after_midnight() -> None:
               and read_entries(settings, {"date": "9999-12-31"}, now=later).reason == "no_entries")
 
 
+def test_s41_she_knows_that_she_wrote() -> None:
+    """A written entry leaves a row with its kind only. Each reader has words for it, and none has the text."""
+    print("\n--- Section 41: the record that she wrote ---")
+    import asyncio
+    import sqlite3
+    import tempfile
+    from unittest.mock import patch
+
+    from app import her_state
+    from app.diary import WRITTEN, write_entry
+    from app.diary_evening import DiaryEvening, day_view
+    from app.own_view import own_view
+
+    with tempfile.TemporaryDirectory() as tmp:
+        settings, llm, lines, (logger, grab) = _diary_evening_kit(tmp, hobby_enabled=False, world_enabled=False, cocoa_enabled=False)
+        llm.complete.return_value = '{"write": true, "text": "SECRET-ENTRY-41"}'
+        store = Store(":memory:")
+        clock = [_at(11, 23, 5)]
+        try:
+            worker = DiaryEvening(store, llm, SimpleNamespace(settings=settings), bot_id=9990001, clock=lambda: clock[0])
+            check("s41_written", asyncio.run(worker.tick()) == "written")
+            rows = store.activities.since(0)
+            check("s41_one_row_with_its_kind_only", [(r["kind"], r["observed"], r["felt"], r["source_url"]) for r in rows]
+                  == [("diary", "", "", "")], str(rows))
+            now = _at(12, 1, 10)
+
+            def did(chat: int) -> str:
+                return asyncio.run(her_state.build(store, settings, chat_id=chat, bot_name="N", parts={"did"},
+                                                   now=datetime.fromtimestamp(now, timezone.utc))).did
+
+            for name, chat in (("group", -100123), ("private", 777)):
+                text = did(chat)
+                check(f"s41_{name}_has_the_line", "- about 2 hours ago: you wrote in your diary." in text and "rest" not in text, text)
+                check(f"s41_{name}_has_no_text_of_it", "SECRET-ENTRY-41" not in text, text)
+            own = own_view(store, settings, now=now).did
+            check("s41_her_own_view_has_the_line", own.endswith("- about 2 hours ago: you wrote in your diary."), own)
+            settings.diary_evening_enabled = False
+            check("s41_no_line_with_the_setting_off", did(-100123) == "")
+            settings.diary_evening_enabled = True
+            view = day_view(store, settings, bot_id=9990001, now=_at(12, 23, 5))
+            check("s41_the_next_view_has_the_entry_one_time", view.count("SECRET-ENTRY-41") == 1
+                  and "You did nothing special since Wednesday 23:05." in view, view)
+
+            # She passes: no entry, no row.
+            llm.complete.return_value = '{"write": false}'
+            clock[0] = _at(12, 23, 5)
+            check("s41_a_pass_leaves_no_row", asyncio.run(worker.tick()) == "declined" and len(store.activities.since(0)) == 1)
+            # An entry of her own on that day: she sees it, she passes, and nothing asks her again. The tool still writes.
+            local = datetime.fromtimestamp(_at(13, 15), timezone.utc)
+            check("s41_she_wrote_by_herself", write_entry(settings, "by-myself-41", now=local, source="owner") == WRITTEN)
+            clock[0] = _at(13, 23, 5)
+            calls = llm.complete.await_count
+            first = asyncio.run(worker.tick())
+            clock[0] = _at(13, 23, 45)
+            check("s41_no_forced_second_entry", [first, asyncio.run(worker.tick())] == ["declined", "done"]
+                  and llm.complete.await_count == calls + 1 and "by-myself-41" in llm.complete.await_args.args[1]
+                  and _diary_files(tmp)["2026-11-13.md"].count("\n- ") == 1, first)
+            local = datetime.fromtimestamp(_at(13, 23, 50), timezone.utc)
+            check("s41_the_tool_writes_after_the_evening", write_entry(settings, "again", now=local, source="owner") == WRITTEN)
+
+            # The row cannot be kept: the entry stays, with a WARN line, and there is no second one.
+            llm.complete.return_value = '{"write": true, "text": "one line"}'
+            clock[0] = _at(16, 23, 5)
+            with patch.object(store.activities, "add", side_effect=sqlite3.OperationalError("locked")):
+                got = asyncio.run(worker.tick())
+            clock[0] = _at(16, 23, 45)
+            check("s41_an_error_of_the_row_keeps_the_entry", [got, asyncio.run(worker.tick())] == ["written", "done"]
+                  and "WARNING Diary evening activity not kept error=OperationalError" in lines, f"{got} {lines}")
+            check("s41_no_text_in_the_log", not any("SECRET-ENTRY-41" in line for line in lines), str(lines))
+        finally:
+            logger.removeHandler(grab)
+            store.close()
+
+
 def _sleep_plan_json(first: int, last: int) -> str:
     """A day plan of 48 slots, asleep from slot `first` to slot `last` (both included)."""
     import json as _json
@@ -2103,6 +2177,7 @@ def main() -> int:
     test_s38_the_diary_moment_is_before_her_night()
     test_s39_each_talk_is_in_the_view_of_one_evening()
     test_s40_an_evening_after_midnight()
+    test_s41_she_knows_that_she_wrote()
     test_s32_the_state_block_is_in_english()
     test_s33_a_model_error_falls_back()
     test_s34_a_bad_mood_value_is_not_read()

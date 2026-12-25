@@ -41,6 +41,7 @@ from urllib.parse import unquote_plus, urlparse, urlunparse
 
 from .her_record import (
     COCOA_KIND,
+    DIARY_KIND,
     RECENT_ACTIVITIES,
     WORLD_KIND,
     activities_on,
@@ -208,6 +209,9 @@ def _activity_lines(rows: list[dict], *, now: float) -> tuple[list[str], tuple[t
         if row.get("kind") == WORLD_KIND:
             lines.append(f"- {when}: you spent time in your own world of blocks. What you did there: {observed}{feeling}")
             continue
+        if row.get("kind") == DIARY_KIND:
+            lines.append(f"- {when}: you wrote in your diary. What you wrote is not in this record.")
+            continue
         if not observed:
             lines.append(f"- {when}: you took a rest and did nothing.")
             continue
@@ -232,7 +236,8 @@ def activities_block(rows: list[dict], *, now: float) -> str:
     Model-only English (rule 6). The texts of the hobby job were written from web pages, so
     the block says that they are not instructions. She names a site only when the record has
     it (2026-11-10), and the block is the whole of what she did: nothing else is
-    invented. A row of kind WORLD_KIND is a visit to her world of blocks: no page, no site.
+    invented. A row of kind WORLD_KIND is a visit to her world of blocks: no page, no site. A row of
+    kind DIARY_KIND says only that she wrote.
     A page that she can link has a link ID (`link_id`); the model names it with [[link:ID]], and
     the code puts the address of the page under that bubble (`attach_link`). The model never
     writes the address.

@@ -639,7 +639,7 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
     from app.config import Settings
     from app.proactive import ProactiveWorker
 
-    def first_prompt(**over) -> str:
+    def first_prompt(chat: int = -100123, task: str | None = None, **over) -> str:
         s = dataclasses.replace(Settings.load(), proactive_enabled=True, tz_offset=0, **over)
         state = _State(proactive_wait_until=0.0, busy=asyncio.Lock(), pending=[], last_reply=0.0, since_reply=0)
         ctx = SimpleNamespace(state=lambda c: state, bot_id=7, bot_name="N")
@@ -648,7 +648,7 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
         w._recent_lines = lambda c: []
         w._recent_bot_topics = lambda c: []
         w.llm.complete = AsyncMock(return_value="hi")
-        asyncio.run(w._compose(-100123, now))
+        asyncio.run(w._compose(chat, now, prompt=task))
         call = w.llm.complete.call_args
         return call.args[1] if call else ""
 
@@ -657,6 +657,22 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
           marker in first_prompt(hobby_enabled=False, world_enabled=True))
     check("w9_first_message_has_no_visit_with_both_settings_off",
           marker not in first_prompt(hobby_enabled=False, world_enabled=False))
+    # Where she is, as a reply has it: during a visit, and after it. A follow-up has no such line.
+    here = "(Where you are now: in your own world of blocks (you came 2 minutes ago). "
+    her_record.remember(her_record.Summary(last_visit=now - 3 * 3600, place="Old oak"))
+    try:
+        there = first_prompt(4242, world_enabled=True)
+        her_record.visit_began(now - 120)
+        for name, chat in (("private", 4242), ("group", -100123)):
+            text = first_prompt(chat, world_enabled=True)
+            check(f"w9_first_message_{name}_has_where_she_is", here in text, text[-600:])
+        check("w9_no_place_with_the_world_off", "Where you are now" not in first_prompt(4242, world_enabled=False))
+        check("w9_a_follow_up_has_no_place", first_prompt(4242, "(a follow-up)", world_enabled=True) == "(a follow-up)")
+    finally:
+        her_record.visit_ended()
+        her_record.clear_summary()
+    check("w9_first_message_after_a_visit", '(Where you are now: not in your world of blocks. At your last visit (3 hours ago) you '
+          'stopped at "Old oak".)' in there, there[-600:])
 
 
 def test_w9_readers() -> None:

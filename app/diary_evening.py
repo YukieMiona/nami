@@ -27,6 +27,8 @@ so an entry sounds like her. Then the "who she is" head of her own time
   of her day: what comes after an evening is in the view of the next evening. The end of a view is the time
   `updated_at` of its row. A failed try is no answer, so the next evening has that day too.
 - A visit to her world that runs now is first: its note comes at its end, with the time of its start.
+- A written entry leaves a row of the kind DIARY_KIND in `activities`, with no text. So she knows later that she
+  wrote, in each chat. What she wrote is only in her diary (`read_diary` and its rules).
 - The entry goes through `diary.write_entry`, the writer of the tool, so the
   limits and the file format are the same.
 - One answer for one day: the plans table keeps the result under
@@ -70,8 +72,8 @@ from .config import local_zone
 from .diary import EVENING, FULL, NOT_WRITTEN, WRITTEN, clean_entry, render_days, write_entry
 from .dm_groups import LINE_CHARS
 from .events import log_event
-from .her_record import COCOA_KIND, WORLD_KIND, visit_running
-from .hobby import REST
+from .her_record import COCOA_KIND, DIARY_KIND, WORLD_KIND, visit_running
+from .hobby import KEEP_HOURS, REST
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .input_checks import is_injection_memory
@@ -343,7 +345,8 @@ def day_view(store: Any, settings: Any, *, bot_id: int, now: float) -> str:
     since = f"since {_clock(start, tz, day)}" if start < day_start else "today"
     parts = [f"Today is {day_key} ({day:%A}). It is {_clock(now, tz, day)} now."]
     parts.append(_plan_line(_day_slots(store, settings, day_key)))
-    rows = store.activities.since(start, not_kinds=(WORLD_KIND,)) + store.activities.since(
+    # Her diary has its own part below, so its rows take no place here.
+    rows = store.activities.since(start, not_kinds=(WORLD_KIND, DIARY_KIND)) + store.activities.since(
         start, limit=WORLD_LINES, kinds=(WORLD_KIND,)
     )
     rows = [r for r in rows if int(r.get("started_at") or 0) < end]
@@ -486,6 +489,7 @@ class DiaryEvening:
         if result == WRITTEN:
             await self._on_store(store.plans.put, KIND, day_key, status="written", now=now)
             log_event(log, "Diary evening written chars=%d", len(entry))
+            await self._leave_row(now)
             return "written"
         if result == FULL:
             await self._on_store(store.plans.put, KIND, day_key, status="full", now=now)
@@ -493,6 +497,13 @@ class DiaryEvening:
             return "full"
         # NOT_WRITTEN: write_entry caught an OSError (and logged it).
         return await self._failed(day_key, tries, "OSError" if result == NOT_WRITTEN else "write")
+
+    async def _leave_row(self, now: float) -> None:
+        """The record that she wrote: the kind and the time only. A group and a visit to her world read this table."""
+        try:
+            await self._on_store(self.store.activities.add, DIARY_KIND, "", hours=KEEP_HOURS, now=now)
+        except (sqlite3.Error, RuntimeError) as exc:
+            log.warning("Diary evening activity not kept error=%s", type(exc).__name__)
 
     async def _failed(self, day_key: str, tries: int, error: str) -> str:
         """A failed try (already counted). Tried again after RETRY_SECONDS while the moment is due,
