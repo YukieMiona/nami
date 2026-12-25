@@ -35,13 +35,13 @@ The `miuix` stage of the `Dockerfile` builds the bundle with `build.sh`, and the
 
 To build on Linux by hand (Java 17 or newer, python3 with venv, curl, unzip):
 
-1. Run `bash web-miuix/build.sh`. The script keeps Gradle 9.9.3, the Gradle cache and the fonts in `.miuix-cache/` at the top of the repository (in `.gitignore`).
+1. Run `bash web-miuix/build.sh`. The script keeps Gradle 9.9.4, the Gradle cache and the fonts in `.miuix-cache/` at the top of the repository (in `.gitignore`).
 2. Copy `web-miuix/build/dist/wasmJs/productionExecutable/` (without `*.map`) to `app/web/miuix/`.
 
 To build on Windows (`build.ps1`):
 
 1. Copy this folder to a job folder on the build machine.
-2. In that copy, run `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1`. The script downloads Gradle 9.9.3 into `..\gradle-dist`, keeps the Gradle cache in `..\gradle-home`, and runs on cores 1 to 8 (affinity mask `1FE`) at low priority. With `-AllCores` it uses all cores at normal priority. The first build took 22 minutes, a later one 1 to 2 minutes; the log is `build.log`.
+2. In that copy, run `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1`. The script downloads Gradle 9.9.4 into `..\gradle-dist`, keeps the Gradle cache in `..\gradle-home`, and runs on cores 1 to 8 (affinity mask `1FE`) at low priority. With `-AllCores` it uses all cores at normal priority. The first build took 22 minutes, a later one 1 to 2 minutes; the log is `build.log`.
 3. Copy `build\dist\wasmJs\productionExecutable\` (without `*.map`) back to `app/web/miuix/`. A copy with `scp` (SFTP) from a Windows OpenSSH server can stop each file at 204,800 bytes. If it does, make one zip on the build machine and copy it with `scp -O`.
 
 ## The font
@@ -63,7 +63,7 @@ With no bundle in `app/web/miuix/`, `/` answers 503.
 
 ## Versions
 
-The versions are those of the miuix release v0.9.5-rc04 (its `gradle/libs.versions.toml`). They are Kotlin 2.5.0, Compose Multiplatform 1.13.0 and Gradle 9.9.3. The libraries `top.yukonga.miuix.kmp:miuix-ui`, `miuix-icons-symbol`, `miuix-preference` and `miuix-glass` (with `miuix-blur` and `miuix-material`) have the version 0.9.5-rc04. The miuix release is a release candidate.
+The versions of Kotlin and Compose are those of the miuix release v0.9.5-rc06 (its `gradle/libs.versions.toml`). The versions are Kotlin 2.5.0, Compose Multiplatform 1.13.0 and Gradle 9.9.4. The libraries `top.yukonga.miuix.kmp:miuix-ui`, `miuix-icons-symbol`, `miuix-preference` and `miuix-glass` (with `miuix-blur` and `miuix-material`) have the version 0.9.5-rc06. The miuix release is a release candidate.
 
 - Since 0.9.5-rc03 the icons are `MiuixIcons.Symbol.*` of `miuix-icons-symbol`; `miuix-icons` was removed. A symbol is a `VariableSymbol`: `rememberSymbolPainter` gives a painter for `Icon`, and `toImageVector()` gives an `ImageVector` for the tab bar.
 - Since 0.9.5-rc04 each module of miuix is a Kotlin Archive for `wasmJs`. The coordinates have no `-wasm-js` suffix, and Gradle chooses the variant. It needs Kotlin 2.5.0.

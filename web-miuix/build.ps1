@@ -6,7 +6,7 @@
 # -AllCores: all cores at normal priority; else cores 1 to 8 (mask 1FE), low priority.
 param([switch]$AllCores)
 $ErrorActionPreference = "Stop"
-$version = "9.9.3"
+$version = "9.9.4"
 $here = (Get-Location).Path
 $jobs = Split-Path $here -Parent
 $dist = Join-Path $jobs "gradle-dist"
