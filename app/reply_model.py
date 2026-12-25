@@ -39,7 +39,6 @@ from .trace import trace
 
 log = logging.getLogger(__name__)
 
-PROVIDERS = ("", "anthropic")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_MODEL = "claude-haiku-5-5"
 # The output limit of one answer. Thinking counts in it; a chat reply is far shorter.

@@ -103,7 +103,6 @@ flake8-tidy-imports.banned-api."app.memory._SENSITIVE_WORDS".msg = "Use app.inpu
 flake8-tidy-imports.banned-api."app.diary_evening.her_day".msg = "Use app.planner.her_day."
 # The format of a memory vector is app/db/vectors.py, below the Store; the recall ranking is app/recall.py.
 flake8-tidy-imports.banned-api."app.embedding.vector_to_bytes".msg = "Use app.db.vectors.vector_to_bytes."
-flake8-tidy-imports.banned-api."app.embedding.bytes_to_vector".msg = "Use app.db.vectors.bytes_to_vector."
 flake8-tidy-imports.banned-api."app.embedding.is_finite_vector".msg = "Use app.db.vectors.is_finite_vector."
 # Her world job has one module per job: the gates, the prompts and the rules of her note.
 flake8-tidy-imports.banned-api."app.world_time.GAP_SPREAD".msg = "Use app.world_gates.GAP_SPREAD."

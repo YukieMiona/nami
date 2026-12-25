@@ -2564,8 +2564,7 @@ def test_s18_each_tool_gives_a_text_for_bad_arguments() -> None:
         said.append((chat_id, text))
         return True
 
-    before = tr.topics_on()
-    tr.set_topics("all")
+    tr.configure("all")
     rb.configure(say)
     rb.reset()
     try:
@@ -2597,7 +2596,7 @@ def test_s18_each_tool_gives_a_text_for_bad_arguments() -> None:
                     raised.append(f"result={type(result).__name__} args={sorted(args)}")
             check(f"s18_{tool.name}_gives_a_text", not raised, repr(raised[:3]))
     finally:
-        tr.set_topics(before)
+        tr.configure("")
         rb.configure(None)
         rb.reset()
         store.close()

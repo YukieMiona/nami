@@ -41,17 +41,3 @@ def vector_to_bytes(vec: Sequence[float]) -> bytes:
     if not vec or not is_finite_vector(vec):
         return b""
     return struct.pack(f"{len(vec)}f", *vec)
-
-
-def bytes_to_vector(data: bytes) -> list[float]:
-    """Unpack compact binary SQLite BLOB back into list of floats."""
-    if not data or len(data) < 4 or len(data) % 4 != 0:
-        return []
-    count = len(data) // 4
-    try:
-        floats = list(struct.unpack(f"{count}f", data))
-        if not all(math.isfinite(x) for x in floats):
-            return []
-        return floats
-    except struct.error:
-        return []

@@ -28,7 +28,6 @@ class HealthWatch:
     """In-memory health monitoring state; not persisted. Resets naturally on restart."""
 
     failures: int = 0
-    last_ok_at: float = 0.0
     last_error: str = ""
     # The model whose account had no money at the last failure, else "".
     no_money: str = ""
@@ -46,7 +45,6 @@ class HealthWatch:
 
     def note_success(self, now: float | None = None) -> bool:
         """Record one success. Returns True if just recovered from alert state, and resets counter."""
-        self.last_ok_at = time.time() if now is None else float(now)
         was = self.alerted
         self._last_recovered_failures = self.failures
         self.failures = 0

@@ -7125,12 +7125,11 @@ def test_s37_the_prompt_builder_order() -> None:
     check("s37_tools_and_line_numbers", list(built.tools) == list(spec) and set(built.by_mid) == {810, 811, 812},
           f"{built.tools} {sorted(built.by_mid)}")
 
-    # No user line from the caller: the builder makes it from the speaker, the text and the picture note.
-    made = pb.build(pb.ReplyState(), dataclasses.replace(parts, user_line="", incoming="看这个 s37", photo_note="一只猫 s37",
-                                                         around=(), rows=(), tools=()), settings=settings)
+    # No user line from the caller: the builder makes it from the speaker and the text.
+    made = pb.build(pb.ReplyState(), dataclasses.replace(parts, user_line="", incoming="看这个 s37", around=(), rows=(), tools=()), settings=settings)
     last = str(made.messages[-1]["content"])
     check("s37_user_line_is_made", made.messages[-1]["role"] == "user" and "Mio" in last and "看这个 s37" in last
-          and "一只猫 s37" in last and "[Game Hall]" in last, last)
+          and "[Game Hall]" in last, last)
 
 
 def test_s38b_rendered_history_fits_after_a_pause() -> None:
@@ -7732,10 +7731,10 @@ def test_s36_the_stages_pass_on_what_they_read() -> None:
           and "出去玩" not in capped.out.bubbles[0], str(capped.out.bubbles))
 
     composed, llm = _compose_once(-100801, "好看 s36", incoming="这是哪里 s36",
-                                  quote=Quote(author="Ren", text="海边的照片 s36"), photo_note="一片沙滩 s36")
+                                  quote=Quote(author="Ren", text="海边的照片 s36"))
     user = llm.prompts[0][-1].get("content") if llm.prompts else ""
     check("s36_prompt_builds_the_user_line",
-          isinstance(user, str) and all(part in user for part in ("这是哪里 s36", "海边的照片 s36", "一片沙滩 s36")),
+          isinstance(user, str) and all(part in user for part in ("这是哪里 s36", "海边的照片 s36")),
           str(user)[-300:])
     check("s36_compose_without_user_line_answers", composed.segments == ["好看 s36"], str(composed.segments))
 
@@ -12983,14 +12982,14 @@ def _s588_a_tap_changes_a_setting(p) -> None:
     # only. The database gets no `config_override` row.
     from app.handlers.panel import _apply_panel_config, _reset_panel_config
     tap(ctx, f"pnl:tv:{owner}:{tokens}:2048")
-    _apply_panel_config(ctx, owner, "tokens", "512")
-    _apply_panel_config(ctx, owner, "interject", "0.40")
+    _apply_panel_config(ctx, "tokens", "512")
+    _apply_panel_config(ctx, "interject", "0.40")
     stored = json.loads(path.read_text(encoding="utf-8"))
     check("s588_the_old_button_writes_the_file", stored.get("LLM_MAX_TOKENS") == "512" and Settings.load().llm_max_tokens == 512
           and ctx.settings.llm_max_tokens == 512 and old_rows == {}, f"{stored} {old_rows}")
     check("s588_the_join_chance_stays_after_a_start", ctx.settings.interject_probability == 0.40
           and Settings.load().interject_probability == 0.40 and "INTERJECT_PROBABILITY" in stored, stored)
-    _reset_panel_config(ctx, owner)
+    _reset_panel_config(ctx)
     stored = json.loads(path.read_text(encoding="utf-8"))
     check("s588_the_old_reset_removes_the_overrides", "LLM_MAX_TOKENS" not in stored and "INTERJECT_PROBABILITY" not in stored
           and ctx.settings.interject_probability == Settings.load().interject_probability and old_rows == {}, f"{stored} {old_rows}")

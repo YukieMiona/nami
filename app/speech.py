@@ -173,7 +173,6 @@ def build_ssml(
     tone: str = "normal",
     rate: str | None = None,
     pitch: str | None = None,
-    lang: str = "zh-CN",
 ) -> str:
     """Construct standard W3C SSML markup tailored to Little Whale's dynamic persona tone."""
     profile = _PROSODY_PROFILES.get(tone, _PROSODY_PROFILES["normal"])
@@ -186,7 +185,7 @@ def build_ssml(
     escaped = re.sub(r"([，,])\s*", r'\1<break time="80ms"/>', escaped)
 
     return (
-        f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{lang}">'
+        '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">'
         f'<voice name="{voice}">'
         f'<prosody rate="{target_rate}" pitch="{target_pitch}">'
         f"{escaped}"
@@ -399,7 +398,6 @@ async def synthesize_edge_tts(
     tone: str = "normal",
     rate: str | None = None,
     pitch: str | None = None,
-    proxy: str | None = None,
     timeout: float = 30.0,
 ) -> bytes | None:
     """Synthesize speech using embedded Microsoft Edge-TTS with zero external infrastructure."""
@@ -426,7 +424,6 @@ async def synthesize_edge_tts(
             voice=target_voice,
             rate=rate_str,
             pitch=pitch_str,
-            proxy=proxy,
         )
         audio = bytearray()
         async with asyncio.timeout(timeout):
@@ -449,7 +446,6 @@ async def synthesize_speech(
     api_key: str | None = None,
     model: str = "tts-1",
     voice: str = "alloy",
-    response_format: str = "opus",
     tone: str = "normal",
     ssml: bool = False,
     rate: str | None = None,
@@ -485,7 +481,7 @@ async def synthesize_speech(
         "model": model,
         "input": speech_input,
         "voice": voice,
-        "response_format": response_format,
+        "response_format": "opus",
     }
 
     try:

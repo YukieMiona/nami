@@ -498,22 +498,6 @@ class ProfiledConnection:
             self._profiler,
         )
 
-    @property
-    def row_factory(self) -> Any:
-        return self._raw_conn.row_factory
-
-    @row_factory.setter
-    def row_factory(self, val: Any) -> None:
-        self._raw_conn.row_factory = val
-
-    @property
-    def in_transaction(self) -> bool:
-        return self._raw_conn.in_transaction
-
-    @property
-    def total_changes(self) -> int:
-        return self._raw_conn.total_changes
-
     def __enter__(self) -> sqlite3.Connection:
         return self._raw_conn.__enter__()
 

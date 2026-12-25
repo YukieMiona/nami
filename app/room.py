@@ -2,8 +2,8 @@
 
 She asked for a space that is fully her own. Decision: this is
 not a folder: it is a simulated room. The room is data that only she changes.
-It is a box of ROOM_X by ROOM_Y metres with a floor grid of GRID metres. She
-starts with an empty room and furnishes it herself.
+It is a box of ROOM_X by ROOM_Y metres. She starts with an empty room and
+furnishes it herself.
 
 - The room is one file, `room.json` in ROOM_DIR (default `<DATA_DIR>/room`).
   The model never gives a path.
@@ -55,7 +55,6 @@ log = logging.getLogger(__name__)
 
 ROOM_X = 6.0
 ROOM_Y = 4.0
-GRID = 0.5
 # The middle of a thing is on steps of STEP, so a thing of 0.5 metres can stand against a wall.
 STEP = 0.25
 MAX_THINGS = 60

@@ -37,9 +37,6 @@ def load_summary_prompt(locale: str | None = None) -> str:
     return with_output_language(text, loc, "the summary", follow_chat=True)
 
 
-_SUMMARY_SYSTEM = _DEFAULT_SUMMARY_SYSTEM_EN
-
-
 def _transcript(rows: list[dict]) -> str:
     lines: list[str] = []
     for row in rows:

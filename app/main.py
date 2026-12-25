@@ -481,17 +481,16 @@ _LOCALIZED_COMMANDS: dict[str, list[BotCommand]] = {
 }
 
 
-def _default_language(locale: str | None = None) -> str:
+def _default_language() -> str:
     """Language for users whose Telegram language has no entry of its own:
-    the deployment locale (BOT_LOCALE unless given) when we have text for it,
-    otherwise English."""
-    loc = normalize_locale(locale)
+    the deployment locale (BOT_LOCALE) when we have text for it, otherwise English."""
+    loc = normalize_locale()
     return loc if loc in _LOCALIZED_COMMANDS else "en"
 
 
-def command_menus(locale: str | None = None) -> dict[str, list[BotCommand]]:
+def command_menus() -> dict[str, list[BotCommand]]:
     """Command menus keyed by Telegram language_code; "" is the default."""
-    return {"": _LOCALIZED_COMMANDS[_default_language(locale)], **_LOCALIZED_COMMANDS}
+    return {"": _LOCALIZED_COMMANDS[_default_language()], **_LOCALIZED_COMMANDS}
 
 
 async def _set_commands(bot: Bot) -> None:
@@ -523,14 +522,14 @@ BOT_SHORT_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-def bot_display_name(locale: str | None = None) -> str:
+def bot_display_name() -> str:
     """Telegram display name: the persona's catalog name for the deployment locale."""
-    return i18n_t("bot_name_fallback", locale=normalize_locale(locale))
+    return i18n_t("bot_name_fallback", locale=normalize_locale())
 
 
-def identity_texts(table: dict[str, str], locale: str | None = None) -> dict[str, str]:
+def identity_texts(table: dict[str, str]) -> dict[str, str]:
     """A description table keyed by language_code, with "" filled from the deployment locale."""
-    return {"": table[_default_language(locale)], **table}
+    return {"": table[_default_language()], **table}
 
 
 async def set_app_menu_button(bot: Bot, ctx: Any) -> int:

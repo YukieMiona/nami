@@ -382,7 +382,7 @@ def test_s4_a_price_or_a_day_in_brackets() -> None:
 def test_s4_media_tags_recognised_in_every_locale() -> None:
     print("--- Section 4: Media tags and reply prefixes across locales ---")
     from app import i18n
-    from app.handlers.compose import is_synthetic_quote_label
+    from app.handlers.quoting import is_synthetic_quote_label
     from app.reply_parse import _clean_segment, parse_reply, stream_text
 
     for loc in ("zh", "en"):
