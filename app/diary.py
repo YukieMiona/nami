@@ -198,6 +198,25 @@ def read_day(settings: Any, day: date) -> str:
         return handle.read()
 
 
+def wrote_between(settings: Any, start: float, end: float) -> bool:
+    """Whether her diary has an entry, from any chat, from `start` to `end` (times to the minute). A file that
+    cannot be read has none."""
+    tz = local_zone(settings)
+    day, last = (datetime.fromtimestamp(at, tz).date() for at in (start, end))
+    while day <= last:
+        try:
+            entries = split_entries(read_day(settings, day))
+        except OSError as exc:
+            log.info("Diary day not read error=%s", type(exc).__name__)
+            entries = []
+        for entry in entries:
+            clock = re.match(r"- ([01][0-9]|2[0-3]):([0-5][0-9]) ", entry)
+            if clock and start <= datetime(day.year, day.month, day.day, *map(int, clock.groups()), tzinfo=tz).timestamp() <= end:
+                return True
+        day += timedelta(days=1)
+    return False
+
+
 def split_entries(text: str) -> list[str]:
     """The entries of one day file, oldest first. An entry is its `- HH:MM` line and its indented lines."""
     entries: list[str] = []
