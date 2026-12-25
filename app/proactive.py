@@ -359,7 +359,7 @@ class OwnMessages:
         """Mark each recent activity that `text` tells (`near_text.repeats_topic`) as told in this chat,
         and the activity of the link ID `linked` (`a<row ID>`) that her message linked. A row with no text (a rest,
         an evening with her diary) cannot be compared: it counts as told when its ID is in `shown`, the rows of the
-        prompt of a sent message.
+        prompt of a sent message with words (a sticker alone tells nothing).
 
         Blocking: call it through `Store.run`.
         """

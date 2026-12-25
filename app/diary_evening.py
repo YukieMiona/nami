@@ -8,11 +8,12 @@ planner) had no diary step, and nothing showed her the diary again.
 The diary is hers and no duty: she writes when something moved her. She can write
 at any time with the tool. One time for each of her days, in the SOON_MINUTES
 before her planned night (`_night_from`), or from LATE_HOUR when her plan has no
-night before her next day, the planner job asks her if she wants to write. She
-gets a short view of her time: her sleep plan, her activities, how many warm,
-teasing, rude and hurt moments her chats had (counts only), a few of her own
-lines from her chats, and what she wrote in her diary in the last days
-(entries with the name of a /forgetme member left out, muted names masked).
+night before her next day, the planner job shows her a short view of her time and
+asks how much one thing in it moves her. The view has her sleep plan, her
+activities, how many warm, teasing, rude and hurt moments her chats had (counts
+only), a few of her own lines from her chats, and what she wrote in her diary in
+the last days (entries with the name of a /forgetme member left out, muted names
+masked).
 Her chats are `her_chats`, and the diary entries are only those that a group
 can be shown (`diary.group_may_read`). So the entry, which is marked
 `evening`, has nothing from the private chat of a member, and a group can
@@ -22,7 +23,10 @@ how she sounds (`persona_text.persona_voice`, without the sections about a chat)
 so an entry sounds like her. Then the "who she is" head of her own time
 (`own_view.own_head`: who she is, her clock and her mood).
 
-- She can decline. A day with no entry is a valid day, and the prompt sets no task and no deadline.
+- She writes when something moved her. Asked only "do you want to write", the model wrote on each evening, also on
+  one with nothing in it. So the answer first says how much one thing still moves her (`moved`, 0 to 10), and the code
+  keeps the entry from MOVED_ENOUGH, or from MOVED_AGAIN when she wrote on this day already. The prompt has the scale
+  and not the limit. A day with no entry is a valid day, and the prompt sets no task and no deadline.
 - The view starts at the end of the last view that she answered (`_view_start`), and not at the start
   of her day: what comes after an evening is in the view of the next evening. The end of a view is the time
   `updated_at` of its row. A failed try is no answer, so the next evening has that day too.
@@ -51,7 +55,7 @@ so an entry sounds like her. Then the "who she is" head of her own time
 - The settings are read from the app context at each tick, so a change in the
   panel (DIARY_ENABLED, DIARY_EVENING_ENABLED, MUTED_NAMES) applies.
 - Model output is untrusted (AGENTS.md rule 4): the answer must be a JSON
-  object; `write` must be true or false; the text must be a string. Tags and
+  object; `moved` must be a number from 0 to 10; the text must be a string. Tags and
   `|||` are removed, the text is cleaned and cut to ENTRY_CHARS as the tool does, and an
   entry with instruction text or a muted name is refused.
 """
@@ -65,11 +69,20 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from .access import her_chats, is_group_chat
 from .config import local_zone
-from .diary import EVENING, FULL, NOT_WRITTEN, WRITTEN, clean_entry, render_days, write_entry
+from .diary import (
+    EVENING,
+    FULL,
+    NOT_WRITTEN,
+    WRITTEN,
+    clean_entry,
+    render_days,
+    write_entry,
+    wrote_between,
+)
 from .dm_groups import LINE_CHARS
 from .events import log_event
 from .her_record import COCOA_KIND, DIARY_KIND, WORLD_KIND, visit_running
@@ -102,6 +115,11 @@ KIND = "diary_evening"
 TRIED = "tried"
 FAILED = "failed"
 WRITING = "writing"
+# How much a thing must move her for an entry (`moved` of the answer, 0 to 10). 18 answers of gemini-3.1-flash-lite
+# (2026-12-25): 0 for an evening with nothing, 2 and 3 for a small or funny thing, 6 for a thing that touched her, 8 for
+# a hurt. A thing that she wrote about in the day got 6 again, so a second entry of one day needs more.
+MOVED_ENOUGH = 6
+MOVED_AGAIN = 8
 # With these results she read the view and answered: the next view starts where that one ended.
 ANSWERED = ("declined", WRITING, "written", "full")
 # A view starts at most this many days before the start of her day.
@@ -150,28 +168,39 @@ def evening_prompt(locale: str, bot_name: str, tone: str = DEFAULT_TONE, own: Ow
                       values="the text")
 
 
-def parse_answer(data: Any, muted: Any = ()) -> tuple[str, str]:
-    """(outcome, entry) from the model's JSON.
+class Answer(NamedTuple):
+    """What the model answered. Outcomes: write, declined, unparsed (no JSON object: a failed try), invalid,
+    directive, muted_name. Only `write` has an entry."""
 
-    Outcomes: write, declined, unparsed (no JSON object: a failed try), invalid, directive,
-    muted_name. A text that is too long is cut to ENTRY_CHARS, as the tool does.
+    outcome: str
+    entry: str = ""
+    moved: float = 0
+
+
+def parse_answer(data: Any, muted: Any = (), *, enough: float = MOVED_ENOUGH) -> Answer:
+    """The model's JSON. She declines when `moved` is less than `enough`, or when she gives no words.
+
+    A text that is too long is cut to ENTRY_CHARS, as the tool does.
     """
     if not isinstance(data, dict) or not data:
-        return "unparsed", ""
-    wants = data.get("write")
-    if wants is False:
-        return "declined", ""
-    if wants is not True or not isinstance(data.get("text"), str):
-        return "invalid", ""
+        return Answer("unparsed")
+    moved, words = data.get("moved"), data.get("text")
+    # The range check refuses NaN and an infinite number too.
+    if isinstance(moved, bool) or not isinstance(moved, (int, float)) or not 0 <= moved <= 10:
+        return Answer("invalid")
+    if moved < enough or words is None:
+        return Answer("declined", moved=moved)
+    if not isinstance(words, str):
+        return Answer("invalid", moved=moved)
     # A `|||` (the bubble mark of a chat message) is not diary text.
-    entry = clean_entry(re.sub(r"\s*\|{3,}\s*", " ", _TAG_RE.sub("", data["text"])))
+    entry = clean_entry(re.sub(r"\s*\|{3,}\s*", " ", _TAG_RE.sub("", words)))
     if not entry:
-        return "invalid", ""
+        return Answer("declined", moved=moved)
     if is_injection_memory(entry):
-        return "directive", ""
+        return Answer("directive", moved=moved)
     if mentions_muted(entry, muted or ()):
-        return "muted_name", ""
-    return "write", entry
+        return Answer("muted_name", moved=moved)
+    return Answer("write", entry, moved)
 
 
 def _day_slots(store: Any, settings: Any, day_key: str) -> Any:
@@ -442,7 +471,7 @@ class DiaryEvening:
     async def _tick(self, now: float, settings: Any) -> str:
         """The entry goes into the file of the date when she writes it, as with the tool."""
         store = self.store
-        day_key, _start = her_day(now, settings)
+        day_key, day_start = her_day(now, settings)
         row = await self._on_store(store.plans.get, KIND, day_key)
         tries = 0
         if row:
@@ -478,14 +507,17 @@ class DiaryEvening:
             )
         except LLMError as exc:
             return await self._failed(day_key, tries, type(exc).__name__)
-        outcome, entry = parse_answer(parse_object(raw), getattr(settings, "muted_names", ()))
-        trace("proactive", "diary evening", day=day_key, outcome=outcome, view_chars=len(view), text=trace_text(entry))
+        again = await self._on_store(wrote_between, settings, day_start, now)
+        enough = MOVED_AGAIN if again else MOVED_ENOUGH
+        outcome, entry, moved = parse_answer(parse_object(raw), getattr(settings, "muted_names", ()), enough=enough)
+        trace("proactive", "diary evening", day=day_key, outcome=outcome, moved=moved, enough=enough,
+              view_chars=len(view), text=trace_text(entry))
         if outcome == "unparsed":
             return await self._failed(day_key, tries, "unparsed")
         # The rows of ANSWERED have the `now` of the view: a line that comes during the call is in the next view.
         if outcome == "declined":
             await self._on_store(store.plans.put, KIND, day_key, status="declined", now=now)
-            log_event(log, "Diary evening declined")
+            log_event(log, "Diary evening declined moved=%g enough=%d", moved, enough)
             return "declined"
         if outcome != "write":
             await self._on_store(store.plans.put, KIND, day_key, status=outcome)
@@ -498,7 +530,7 @@ class DiaryEvening:
         )
         if result == WRITTEN:
             await self._on_store(store.plans.put, KIND, day_key, status="written", now=now)
-            log_event(log, "Diary evening written chars=%d", len(entry))
+            log_event(log, "Diary evening written chars=%d moved=%g enough=%d", len(entry), moved, enough)
             await self._leave_row(now)
             return "written"
         if result == FULL:

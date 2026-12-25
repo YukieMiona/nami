@@ -59,10 +59,10 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 ## area/persona — her evening diary
 
 - **Starts at:** `app/diary_evening.py` `DiaryEvening.tick()` (in the planner loop of `app/main.py`), `day_view()`. The files of the diary: `app/diary.py`.
-- **A user causes it:** nobody: one time in the hour before her planned night, the model is asked if she wants to write. In a talk she writes and reads with the tools `write_diary` and `read_diary`.
+- **A user causes it:** nobody: one time in the hour before her planned night, the model gets a view of her time and says how much one thing in it moves her; from a limit, its text is her entry. In a talk she writes and reads with the tools `write_diary` and `read_diary`.
 - **Operate:** `python tests/eval/own_days.py --days 14 --seed 1` (`diary_hours_before_she_sleeps`, `after_the_diary_entry`).
 - **Suites:** `planner`, `link_digest`.
-- **Pitfalls:** the diary is hers and no duty. A prompt about it sets no task and no deadline, and asks for no summary and no report. The view of an evening starts at `updated_at` of the `plans` row of the last answered evening, so write that row with the `now` of the view. The time before 04:00 and the time after it have their own places in the view. Each has at most 5 activities and 6 of her lines (2 for each chat). The row of kind `diary` in `activities` has no text. A new reader of that table needs words for it, and must not add the text of the entry. An entry after midnight is in the file of the next date (`render_days(night=True)`).
+- **Pitfalls:** the diary is hers and no duty. A prompt about it sets no task and no deadline, and asks for no summary and no report. Do not ask the model only if she wants to write: it said yes on each evening, also on an empty one. It says how much one thing moves her (0 to 10), and the code has the limit (`MOVED_ENOUGH`, `MOVED_AGAIN`). The log line of each evening has the two numbers. The view of an evening starts at `updated_at` of the `plans` row of the last answered evening, so write that row with the `now` of the view. The time before 04:00 and the time after it have their own places in the view. Each has at most 5 activities and 6 of her lines (2 for each chat). The row of kind `diary` in `activities` has no text. A new reader of that table needs words for it, and must not add the text of the entry. An entry after midnight is in the file of the next date (`render_days(night=True)`).
 
 ## area/proactive — her own messages
 
