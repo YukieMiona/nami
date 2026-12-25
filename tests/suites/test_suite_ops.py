@@ -7551,6 +7551,10 @@ def _s59_calls(llm, prov, on_text) -> list[tuple[str, dict, object, list[tuple[s
         c.set_plans({"background": llm.UsePlan(**plan)})
         return c.chat(msgs, kind="memory", max_tokens=90)
 
+    async def pinged(c):
+        ok, _ms, error = await c.ping_provider()
+        return "hi" if ok else error
+
     other = prov.Provider("other", prov.OPENAI_CHAT, "https://o.mock/v1", "k-other")
     room = 90 + prov.THINKING_ROOM
     return [
@@ -7572,6 +7576,7 @@ def _s59_calls(llm, prov, on_text) -> list[tuple[str, dict, object, list[tuple[s
          [("p.mock", "k", False, f'"max_tokens":90,"temperature":1.15,"stream":false,"effort":"low"{penalty}}}')]),
         ("a_model_of_another_provider", {}, lambda c: planned(c, first=(prov.build_model(other, "o", http_effort="high"),)),
          [("o.mock", "k-other", False, f'"max_tokens":{room},"stream":false,"reasoning_effort":"high"}}')]),
+        ("a_ping", {}, pinged, [("p.mock", "k", False, f'"max_tokens":5,"stream":false,"effort":"low"{off}}}')]),
     ]
 
 
@@ -7589,6 +7594,7 @@ def test_s59_each_byte_of_a_request() -> None:
 
     real_client = httpx.AsyncClient
     seen: list[tuple[str, dict[str, str], str]] = []
+    words = ""
     models = {"p.mock": "p", "f.mock": "fb", "o.mock": "o"}
     by_library = {"accept", "accept-encoding", "connection", "content-length", "host", "user-agent"}
 
@@ -7607,10 +7613,11 @@ def test_s59_each_byte_of_a_request() -> None:
         headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
         if deadline:
             headers |= {"x-request-deadline-ms": "2000", "x-priority": "interactive"}
-        return f"https://{host}/v1/chat/completions", headers, f'{{"model":"{model}","messages":[{{"role":"user","content":"合成"}}],{body}'
+        return f"https://{host}/v1/chat/completions", headers, f'{{"model":"{model}","messages":[{{"role":"user","content":"{words}"}}],{body}'
 
     with patch("httpx.AsyncClient", lambda **options: real_client(transport=httpx.MockTransport(handler), **options)):
         for name, more, call, want in _s59_calls(llm, prov, on_text):
+            words = "ping" if name == "a_ping" else _S59_MESSAGES[0]["content"]
             seen.clear()
             client = llm.LLMClient(**{"api_key": "k", "base_url": "https://p.mock/v1/", "model": "p", "penalty": 0.4, "timeout": 2.0, **more})
             answer = asyncio.run(call(client))
