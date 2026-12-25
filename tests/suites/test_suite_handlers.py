@@ -8191,7 +8191,7 @@ def test_stream_that_ends_early_with_nothing_on_the_screen() -> None:
     def reply(primary: Endpoint, fallback: Endpoint, writer: Endpoint | None = None) -> list[str]:
         llm = LLMClient(api_key="k", base_url="https://model.mock", model="pm", timeout=5.0, total_timeout=9.0,
                         fallback_base_url="https://model.mock", fallback_model="fb", fallback_api_key="fk")
-        llm._client, llm._fallback_client = primary.client, fallback.client
+        llm._primary._client, llm._get_fallback()._client = primary.client, fallback.client
         if writer is not None:
             llm.set_plans({"reply": UsePlan(first=(OpenAIChatModel(
                 client=writer.client, base_url="https://model.mock", api_key="synthetic", model="m-reply", provider="p1"),))})
@@ -9473,12 +9473,12 @@ def test_an_account_with_no_money_tells_the_owner() -> None:
         extra = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"} if fallback else {}
         client = LLMClient(api_key="k", base_url="https://p.mock", model="pm-synthetic", timeout=2.0, total_timeout=6.0, **extra)
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=endpoint(fallback))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=endpoint(fallback))
         return client
 
     def ask(store, client, answer):
         """One direct line of a member in the group, with a primary that gives `answer`."""
-        client._client = httpx.AsyncClient(base_url="https://p.mock", transport=endpoint(answer))
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=endpoint(answer))
         # No pause before each of the 30 calls. The runner reads the line "failed 3 times" of the client as a failed check.
         with patch("app.handlers.core._pre_typing", new=AsyncMock()), patch.object(logging.getLogger("app.llm"), "disabled", True):
             return kit.reply_once(settings, kit.chat(hall, "Game Hall"), [kit.turn("在吗", 222, "Ren")], llm=client, store=store)
@@ -14717,7 +14717,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         return httpx.Response(200, json={"choices": [{"message": {"content": "周末干嘛"}, "finish_reason": "stop"}]})
 
     client = LLMClient(api_key="k", base_url="https://p.test", model="m", timeout=2.0, total_timeout=6.0)
-    client._client = httpx.AsyncClient(base_url="https://p.test", transport=httpx.MockTransport(endpoint))
+    client._primary._client = httpx.AsyncClient(base_url="https://p.test", transport=httpx.MockTransport(endpoint))
     out = tick(client=client)
     check("own_voice_two_calls_are_one_thought", out.texts == ["周末干嘛"] and asked == [True, False] and out.thought == 1, (out.texts, asked, out.thought))
     for scope, text in (("all", "周末干嘛"), ("direct", "周末去哪玩")):
@@ -14787,7 +14787,7 @@ def test_sticker_she_looks_at_the_picture() -> None:
         else:
             writer = OpenAIChatModel(client=endpoint("reply", chat_body, status), **options)
         llm = LLMClient(api_key="k", base_url="https://primary.mock", model="pm", timeout=5.0, total_timeout=9.0)
-        llm._client = endpoint("primary", chat_body)
+        llm._primary._client = endpoint("primary", chat_body)
         llm.set_plans({"reply": UsePlan(second=(writer,)) if second else UsePlan(first=(writer,)), **({"vision": UsePlan(first=(writer,), primary=False)} if eyes else {})})
         bot = kit.FakeBot()
         bot.download = AsyncMock(side_effect=download)

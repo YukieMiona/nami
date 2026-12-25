@@ -2442,7 +2442,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
             answer = "none" if requests[-1] == "probe" else "a video titled Funny cats"
             return MagicMock(status_code=200, json=lambda: {"choices": [{"message": {"content": answer}}], "usage": {}})
 
-        client._client.post = post
+        client._primary._client.post = post
         return client
 
     sheet = AsyncMock(return_value=("data:image/png;base64,AAAA", "VIDEO"))
