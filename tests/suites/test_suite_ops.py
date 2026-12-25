@@ -1346,7 +1346,7 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
     dep_text = dep_path.read_text(encoding="utf-8")
     check("s16_dependabot_version_2", "version: 2" in dep_text)
     check("s16_dependabot_has_docker", 'package-ecosystem: "docker"' in dep_text and 'interval: "monthly"' in dep_text)
-    check("s16_dependabot_has_pip", 'package-ecosystem: "pip"' in dep_text and "constraints.txt" in dep_text)
+    check("s16_dependabot_has_pip", 'package-ecosystem: "pip"' in dep_text and "requirements-lock.txt" in dep_text)
 
     # 2. _privacy_selfcheck return value and panel ops readiness
     class MockMe:

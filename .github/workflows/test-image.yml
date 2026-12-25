@@ -9,7 +9,7 @@ on:
       - Dockerfile
       - requirements.txt
       - requirements-dev.txt
-      - constraints.txt
+      - requirements-lock.txt
       - .github/workflows/test-image.yml
   workflow_dispatch:
 

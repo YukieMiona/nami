@@ -52,8 +52,8 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/run_all.py -j
 docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli.py say "在吗" --answer "在" --json
 ```
 
-- Build the image again after a change of `requirements.txt`, `requirements-dev.txt` or `constraints.txt`.
-- The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `constraints.txt`.
+- Build the image again after a change of `requirements.txt`, `requirements-dev.txt` or `requirements-lock.txt`.
+- The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `requirements-lock.txt`.
 - `docker build .` with no target builds the production image (the last stage).
 
 ## The conversation bench
