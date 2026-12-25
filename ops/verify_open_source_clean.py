@@ -124,8 +124,6 @@ def _read_denylist_file() -> tuple[str, str] | None:
         values[key.strip()] = value.strip()
     if not all(values.get(key) for key in keys):
         raise ValueError(f"the nami.denylist file must give a value for {keys[0]} and for {keys[1]}")
-    if re.search(r"[\s\"'#]", values[keys[0]]):  # a quoted salt matches nothing, and nobody sees it
-        raise ValueError(f"the {keys[0]} of the nami.denylist file has a quote, a space or a #")
     return values[keys[0]], values[keys[1]]
 
 
@@ -138,6 +136,8 @@ def _configured_denylist(use_git_setting: bool = False) -> tuple[frozenset[str],
     hashes = os.environ.get("OPEN_SOURCE_DENYLIST_HASHES", "").strip()
     if use_git_setting and not (salt and hashes):
         salt, hashes = _read_denylist_file() or (salt, hashes)
+    if re.search(r"[\s\"'#]", salt):  # a quoted salt matches nothing, and nobody sees it
+        raise ValueError("OPEN_SOURCE_HMAC_SALT has a quote, a space or a #")
     return _load_active_denylist_hmacs(hashes), salt.encode("utf-8") if salt else None
 
 
@@ -161,7 +161,7 @@ def _resolve_scan_context(
 # Match live OpenAI/DeepSeek 32+ char alphanumeric keys (excluding mock placeholders like sk-mock-key)
 _REAL_API_KEY_RE = re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b", re.ASCII)
 # Match live Telegram Bot Tokens (9-10 digits + 35 base64url characters)
-_REAL_TG_TOKEN_RE = re.compile(r"(?<![0-9])[0-9]{9,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")
+_REAL_TG_TOKEN_RE = re.compile(r"(?<![0-9])[0-9]{9,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_])")
 # Other common key forms. A PGP or SSH signature block is not a private key. A header that a quote closes at once is
 # a mention: a key has a line break or `\n` after it.
 _KEY_FORMS = (
@@ -175,9 +175,17 @@ _KEY_FORMS = (
 _IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", re.ASCII)
 
 
+# A word of a name, with - and _ inside it. The border is a CJK letter or a sign, but not an accented letter (Jos\u00e9).
+_NAME_START, _NAME_END = r"(?<![A-Za-z0-9_\u00c0-\u024f])(?=[A-Za-z0-9_])", r"(?<=[A-Za-z0-9_])(?![A-Za-z0-9_\u00c0-\u024f])"
+_WORD_RE = re.compile(_NAME_START + r"[A-Za-z0-9_-]{2,32}" + _NAME_END)
+_FULL_NAME_RE = re.compile(_NAME_START + r"[A-Z][a-z]+\s+[A-Z][a-z]+" + _NAME_END)
+_READABLE_RE = re.compile("[\\t\\n\\r -~\\u4e00-\\u9fff]{8,}")
+
+
 def _text_of(raw_bytes: bytes) -> str:
-    """The text of a file of any kind. The printable parts of a picture or an archive stay readable in it."""
-    return raw_bytes.replace(b"\x00", b" ").decode("utf-8", errors="replace")
+    """The text of a file. Of a file with a zero byte, only the readable runs: random bytes hold each short word."""
+    text = raw_bytes.decode("utf-8", errors="replace")
+    return "\n".join(_READABLE_RE.findall(text)) if "\0" in text else text
 
 
 def _is_git_tracked(rel: str, root: Path) -> bool:
@@ -261,9 +269,9 @@ def scan_text_content(
 
             # Candidate 2: Full names, handles, and CJK text sequences
             cands: set[str] = set()
-            for m in re.finditer(r"\b[A-Za-z0-9_-]{2,32}\b", line, re.ASCII):
+            for m in _WORD_RE.finditer(line):
                 cands.add(m.group(0))
-            for m in re.finditer(r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b", line, re.ASCII):
+            for m in _FULL_NAME_RE.finditer(line):
                 phrase = m.group(0)
                 cands.add(phrase)
                 cands.update(phrase.split())
@@ -453,9 +461,11 @@ def audit_objects(
         short = oid[:12].decode()
         if kind == b"blob":
             label, text = f"{short}:{_shown(path, denylist_hmacs, hmac_salt)}", _text_of(body)
-            found = _name_violation(path)
-            if found and path not in named:  # a tag of a tree has no commit
-                violations.append(f"{found}:{label}")
+            if path not in named:  # a tag of a tree has no commit
+                found = _name_violation(path)
+                if found:
+                    violations.append(f"{found}:{label}")
+                violations.extend(scan_text_content(path, f"{short}:file-name", denylist_hmacs=denylist_hmacs, hmac_salt=hmac_salt))
         else:
             label, text = f"{short}:message", body.decode("utf-8", errors="replace")
         violations.extend(scan_text_content(text, label, denylist_hmacs=denylist_hmacs, hmac_salt=hmac_salt))

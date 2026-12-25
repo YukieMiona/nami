@@ -464,6 +464,13 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
         r.ok("reset", "-q", "--hard")
         return "refs/tags/tree"
 
+    def name_in_a_tagged_tree(r: _PushRepo) -> str:
+        (r.work / f"{_DENY_NAME}.md").write_text("a\n", encoding="utf-8")
+        r.ok("add", f"{_DENY_NAME}.md")
+        r.ok("tag", "tree", r.ok("write-tree"))
+        r.ok("reset", "-q", "--hard")
+        return "refs/tags/tree"
+
     def to_another_place_than_the_fetch(r: _PushRepo) -> str:
         r.ok("init", "-q", "--bare", "--object-format=sha256", str(r.tmp / "private.git"))
         r.commit("a.txt", f"{_FAKE_KEY}\n")
@@ -514,6 +521,7 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
         ("a_name_in_a_file_and_its_name", in_a_file_and_its_name, "leaked_real_name:", ":<name withheld>:1"),
         ("a_name_in_a_picture_and_a_text", in_a_picture_and_a_text, "leaked_real_name:", ":a.png:1"),
         ("an_env_file_in_a_tagged_tree", env_file_in_a_tagged_tree, "forbidden_env_file:", ":.env"),
+        ("a_name_in_a_file_name_of_a_tagged_tree", name_in_a_tagged_tree, "leaked_real_name:", ":file-name:1"),
         ("a_key_to_another_place_than_the_fetch", to_another_place_than_the_fetch, "leaked_api_key:", ":a.txt:1"),
         ("an_ip_address", an_address, "leaked_private_ip:", ":hosts.txt:1"),
         ("an_env_file", env_file, "forbidden_env_file:", ":.env"),
@@ -576,6 +584,9 @@ def test_s5_the_push_hook_lets_clean_work_go() -> None:
         repo.ok("config", "nami.denylist", str(repo.tmp / "missing"))
         head = repo.commit("c.txt", "c\n")
         code, out = repo.run(["git", "push", "origin", "main"], OPEN_SOURCE_HMAC_SALT=_DENY_SALT, OPEN_SOURCE_DENYLIST_HASHES="0" * 64)
+        quoted = {"OPEN_SOURCE_HMAC_SALT": f'"{_DENY_SALT}"', "OPEN_SOURCE_DENYLIST_HASHES": "0" * 64}
+        bad, said = repo.script("--commits", "HEAD", **quoted)
+        check("s5_commits_refuses_a_quoted_salt", bad == 1 and "Invalid denylist configuration" in said, _quiet(said))
         check("s5_push_takes_the_environment_first", code == 0 and repo.remote_has(head), _quiet(out))
 
 
@@ -713,6 +724,7 @@ def test_s5_the_scan_knows_the_common_key_forms() -> None:
         ("leaked_slack_token", "xo" + "xb-1234567890-synthetic"),
         ("leaked_tg_token", "https://api.telegram.org/bot123456789" + ":" + "aB-_1" * 7 + "/getMe"),
         ("leaked_tg_token", "T=123456789" + ":" + "aB1_-" * 7),
+        ("leaked_tg_token", "123456789" + ":" + "aB-_1" * 7 + "-old"),
         ("leaked_api_key", "\u5bc6\u94a5" + _FAKE_KEY),
         ("leaked_github_token", "\u5bc6\u94a5gh" + "p_" + "a1B2" * 9 + "\u3002"),
         ("leaked_aws_key_id", "\u5bc6\u94a5AK" + "IA" + "ABCD1234" * 2 + "\u7684"),
@@ -720,6 +732,16 @@ def test_s5_the_scan_knows_the_common_key_forms() -> None:
     )
     for n, (kind, text) in enumerate(cases):
         check(f"s5_form_{n}_{kind}", kinds(text) == [kind], kinds(text))
+    import hashlib
+    import hmac
+
+    from verify_open_source_clean import _text_of
+
+    listed = frozenset(hmac.new(b"s", v.encode(), hashlib.sha256).hexdigest() for v in ("jos", "synthetic-person"))
+    for name, raw, want in (("an_accented_word", "Jos\u00e9".encode(), 0), ("a_word_next_to_a_dash", b"-jos-", 1), ("a_word_next_to_a_cjk_letter", "\u7ed9jos\u7684".encode(), 1),
+                            ("random_bytes", b"\x89PNG\0\xff jos \xff\0", 0), ("a_text_in_a_binary_file", b"\0\xffAuthor: synthetic-person\0", 1)):
+        got = scan_text_content(_text_of(raw), "x", listed, b"s")
+        check(f"s5_name_in_{name}", len(got) == want, got)
     for n, text in enumerate((f'check("{header}" not in text)', "-----BEGIN " + "PGP SIGNATURE-----", "-----BEGIN " + "PUBLIC KEY-----")):
         check(f"s5_no_key_{n}", kinds(text) == [], kinds(text))
 
