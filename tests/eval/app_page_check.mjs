@@ -111,7 +111,8 @@ async function startChrome() {
     "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "--remote-debugging-port=0",
     "--window-size=412,915", "about:blank"], { stdio: "ignore" });
   const portFile = join(profile, "DevToolsActivePort");
-  for (let i = 0; i < 150; i++) {
+  // The first start on a busy machine for checks can take longer than 15 s.
+  for (let i = 0; i < 600; i++) {
     if (existsSync(portFile)) {
       const port = readFileSync(portFile, "utf8").split("\n")[0].trim();
       if (port) {
@@ -123,7 +124,7 @@ async function startChrome() {
     if (chrome.exitCode !== null) { throw new Error(`Chrome stopped with exit code ${chrome.exitCode}`); }
     await sleep(100);
   }
-  throw new Error("Chrome did not start in 15 s");
+  throw new Error("Chrome did not start in 60 s");
 }
 
 async function main() {
