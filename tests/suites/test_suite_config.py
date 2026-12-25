@@ -3342,6 +3342,117 @@ def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
                 os.environ[name] = value
 
 
+def test_s17_the_memories_of_a_chat() -> None:
+    """`GET /api/chats/<ID>/memories` gives the memories that she can still use, newest first, with a search;
+    `DELETE .../memories/<number>` retires one. Only an owner, and only for a chat of the list; a member who
+    used /forgetme has no memory there (rule 1). No log line has the text of a memory."""
+    import os
+    import sqlite3
+    import tempfile
+    import time
+    import urllib.parse
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    eval_dir = str(Path(__file__).resolve().parent.parent / "eval")
+    if eval_dir not in sys.path:
+        sys.path.insert(0, eval_dir)
+    import nami_cli
+
+    from app import control_api
+    from app.config import Settings
+    from app.db import Store
+
+    owner, second, group, other_group, outside = 111, 112, -100123, -100456, -100999
+    noon = 1_800_000_000  # 2027-01-15 08:00 UTC
+    saved = {n: os.environ.get(n) for n in ("DATA_DIR", "TG_BOT_TOKEN")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["DATA_DIR"] = tmp
+            os.environ["TG_BOT_TOKEN"] = nami_cli.API_TOKEN
+            store = Store(str(Path(tmp) / "memories.db"))
+            settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner, second}), tz_offset=8.0,
+                                           allowed_chat_ids=frozenset({group, other_group}), allow_any_chat=False)
+            ctx = SimpleNamespace(settings=settings, store=store, llm=SimpleNamespace(max_tokens=0), proactive=None, follow_up=None)
+            api = control_api.Api(ctx, clock=time.time, ticks=lambda: 0.0)
+            head = f"tma {nami_cli.init_data(owner, lang='en')}"
+            for chat, text, observed, source in (
+                (group, "Lin plays badminton", noon, 0), (group, "Kai drinks 100% juice", noon + 86400, 0),
+                (group, "Mio owns a red bicycle", noon + 9 * 3600, 0), (group, "Gone sings opera", noon + 90000, 503),
+                (other_group, "Another group climbs mountains", noon, 0), (second, "The second owner bakes bread", noon, 0),
+            ):
+                store.memories.add(chat, text, observed=observed, source_user_id=source)
+            store.forgetme.set(503, True)
+
+            def ask(method: str, chat: object, number: str = "", header: str = head, **query: object) -> tuple:
+                tail = "?" + urllib.parse.urlencode(query) if query else ""
+                return api.answer(method, f"/api/chats/{chat}/memories{number}{tail}", header)
+
+            def texts(got: tuple) -> list[str]:
+                return [row["text"] for row in got[1].get("memories", [])]
+
+            status, body = ask("GET", group)
+            check("s17_the_memories_newest_first_with_their_day_and_no_opted_out_member", status == 200 and body["total"] == 3
+                  and [(row["text"], row["day"]) for row in body["memories"]] == [
+                      ("Kai drinks 100% juice", "2027-01-16"), ("Mio owns a red bicycle", "2027-01-16"), ("Lin plays badminton", "2027-01-15")], body)
+            found = {word: texts(ask("GET", group, q=word)) for word in ("LIN", "100%", "%", "_", "opera", "mountains", "  red   bicycle ")}
+            check("s17_a_search_takes_each_sign_as_text", found == {
+                "LIN": ["Lin plays badminton"], "100%": ["Kai drinks 100% juice"], "%": ["Kai drinks 100% juice"], "_": [],
+                "opera": [], "mountains": [], "  red   bicycle ": ["Mio owns a red bicycle"]}, found)
+            one, odd = ask("GET", group, limit=1), ask("GET", group, limit="-1")
+            check("s17_a_limit_cuts_the_list_and_not_the_total", one[1]["total"] == 3 and texts(one) == ["Kai drinks 100% juice"]
+                  and texts(odd) == texts((status, body)), [one, odd])
+            refused = {name: ask(method, chat, number) for name, method, chat, number in (
+                ("outside", "GET", outside, ""), ("private_of_another_owner", "GET", second, ""), ("delete_outside", "DELETE", outside, "/1"),
+                ("long", "GET", "9" * 20, ""))}
+            check("s17_only_a_chat_of_the_list_has_memories", all(got == (404, {"error": "not_a_chat"}) for got in refused.values()), refused)
+            member = f"tma {nami_cli.init_data(222)}"
+            check("s17_a_member_gets_no_memory", ask("GET", group, header=member) == ask("DELETE", group, "/1", header=member)
+                  == (401, {"error": "unauthorized"}), "")
+            wrong = [ask("DELETE", group), ask("GET", group, "/1"), ask("POST", group, "/1"), ask("DELETE", group, "/x")]
+            check("s17_another_method_changes_nothing", [got[0] for got in wrong] == [404] * 4 and ask("GET", group)[1]["total"] == 3, wrong)
+
+            ids = {row["text"]: row["id"] for row in body["memories"]}
+            of_the_other = ask("GET", other_group)[1]["memories"][0]["id"]
+            check("s17_a_number_of_another_chat_is_not_deleted", ask("DELETE", group, f"/{of_the_other}") == (404, {"error": "not_a_memory"})
+                  and ask("GET", other_group)[1]["total"] == 1, of_the_other)
+            def recalled() -> bool:
+                return "Lin plays badminton" in repr(store.memories.recall_dated(group, "who plays badminton", 5))
+
+            before = recalled()
+            with patch.object(control_api.log, "info") as told:
+                done = ask("DELETE", group, f"/{ids['Lin plays badminton']}")
+            after = ask("GET", group)
+            check("s17_a_deleted_memory_leaves_the_list_and_her_recall", done == (200, {"ok": True}) and after[1]["total"] == 2
+                  and "Lin plays badminton" not in texts(after) and before and not recalled(), [done, after, before, recalled()])
+            # The page shows a list of before; the worker wrote a newer wording of the first memory since then.
+            store.memories.add(group, "Kai drinks 100% juice now", observed=noon + 2 * 86400)
+            old = ask("DELETE", group, f"/{ids['Kai drinks 100% juice']}")
+            now_there = texts(ask("GET", group, q="juice"))
+            check("s17_a_row_that_she_no_longer_uses_is_not_reported_as_deleted", old == ask("DELETE", group, f"/{ids['Lin plays badminton']}")
+                  == (404, {"error": "not_a_memory"}) and now_there == ["Kai drinks 100% juice now"], [old, now_there])
+            check("s17_the_count_of_the_chat_is_the_count_of_the_page",
+                  api.answer("GET", f"/api/chats/{group}", head)[1]["counts"]["memories_live"] == 2, "")
+            check("s17_the_delete_line_has_numbers_only", told.call_count == 1 and "badminton" not in repr(told.call_args)
+                  and told.call_args.args[1:] == (group, ids["Lin plays badminton"], owner), told.call_args)
+
+            def broken(*args, **kwargs):
+                raise sqlite3.OperationalError("synthetic")
+
+            with patch.object(store.memories, "page", broken), patch.object(store.memories, "invalidate", broken), \
+                    patch.object(control_api.log, "warning") as warned:
+                lost = [ask("GET", group), ask("DELETE", group, "/1")]
+            check("s17_a_database_error_of_the_memories_gets_503", lost == [(503, {"error": "not_read"}), (503, {"error": "not_stored"})]
+                  and warned.call_count == 2, lost)
+            store.close()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_s18_which_page_opened_is_logged() -> None:
     """GET /ui.json?seen=<word> writes one INFO line with a fixed word (the app started on a device,
     or why not), at most one in 60 s for each word; another value writes nothing."""
@@ -3826,6 +3937,7 @@ def main() -> int:
     test_s16_the_discover_view_of_the_control_api()
     test_s16_the_turns_of_the_page_activity()
     test_s17_the_page_of_a_chat_has_her_feelings()
+    test_s17_the_memories_of_a_chat()
     test_s18_the_files_of_the_miuix_app()
     test_s18_which_page_opened_is_logged()
     test_s19_the_cli_state_command()

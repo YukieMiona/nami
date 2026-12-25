@@ -113,7 +113,7 @@ fun App() {
             },
         )
     }
-    // The page inside a tab (the ID of a chat, or the name of a group), or null for the home of the tab.
+    // The page inside a tab (the ID of a chat, its memories, or the name of a group), or null for the home of the tab.
     var page by remember {
         mutableStateOf(
             namiQuery("chat").ifEmpty { namiQuery("group") }.ifEmpty {
@@ -148,7 +148,9 @@ fun App() {
             }
         }
     }
-    LaunchedEffect(page) { telegramBack = namiBack(page != null) { page = null } }
+    // Back from a page goes to the page that it is part of ("-100123/memories" to "-100123"), or to the home of the tab.
+    val back = { page = page?.substringBeforeLast('/', "")?.ifEmpty { null } }
+    LaunchedEffect(page) { telegramBack = namiBack(page != null) { back() } }
     // The result of a change goes away after 4 seconds.
     LaunchedEffect(message) {
         if (message.isNotEmpty()) {
@@ -192,7 +194,7 @@ fun App() {
                     scrollBehavior = scroll,
                     navigationIcon = {
                         if (page != null && !telegramBack) {
-                            GlassIconButton(onClick = { page = null }) { Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Back), contentDescription = null, tint = MiuixTheme.colorScheme.onSurface) }
+                            GlassIconButton(onClick = { back() }) { Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Back), contentDescription = null, tint = MiuixTheme.colorScheme.onSurface) }
                         }
                     },
                     actions = {

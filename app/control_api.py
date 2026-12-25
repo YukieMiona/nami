@@ -30,6 +30,9 @@ and `/ui.json` have no data of the bot, so they need no `initData`; no other pat
                                 is cool toward; names go to the owner only) and the counts of the chat
     POST /api/chats/<ID>        one change of a chat of that list: {"tone": ...}, {"pacing": ...},
                                 {"proactive_paused": ...}, {"language": ...} or {"reset_feeling": <user ID>}
+    GET  /api/chats/<ID>/memories  the newest memories of a chat of that list, with their number and day.
+                                `?q=<text>`: only those with this text. `?limit=<n>`: at most `MEMORIES_MAX`
+    DELETE /api/chats/<ID>/memories/<NUMBER>  she does not use this memory again (as `/forget_id`)
     GET  /api/discover          today: the model use (all, for each kind, for each model), the newest
                                 failed attempts, and the outcomes of her own messages. Counts only
     GET  /api/status            is she well: the start time, the models and their order, the
@@ -232,6 +235,8 @@ PAGE_TEXTS = {
     "felt_warm": "app_felt_warm", "felt_tease": "app_felt_tease", "felt_rude": "app_felt_rude",
     "felt_hurt": "app_felt_hurt", "felt_other": "app_felt_other", "chat_counts": "app_chat_counts",
     "chat_messages": "app_chat_messages", "chat_memories": "app_chat_memories", "chat_stickers": "app_chat_stickers",
+    "memory_search": "app_memory_search", "memory_delete": "app_memory_delete", "memory_delete_ask": "app_memory_delete_ask",
+    "memory_deleted": "app_memory_deleted", "not_changed": "toast_setting_refused", "more": "app_more",
     "chat_stickers_answered": "app_chat_stickers_answered", "chat_reactions_today": "app_chat_reactions_today",
     "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
     "activity_own": "app_activity_own", "activity_follow_up": "app_activity_follow_up",
@@ -432,6 +437,11 @@ MODEL_PRESETS_PATH = "/api/models/presets"
 MODEL_PROVIDER_PATH = "/api/models/provider/"
 #: The turns of the page Activity: `GET /api/turns[?chat=<id>]` and `GET /api/turns/<id>`.
 TURNS_PATH = "/api/turns"
+#: The memories of a chat: `GET .../memories[?q=<text>&limit=<n>]` and `DELETE .../memories/<number>`.
+MEMORIES_PATH = re.compile(r"/api/chats/(-?[0-9]{1,20})/memories(?:/([0-9]{1,18}))?")
+MEMORIES_STEP = 50
+MEMORIES_MAX = 500
+MEMORIES_QUERY_CHARS = 100
 _HTTP_STATUS = re.compile(r"HTTP (\d{3})\b")
 
 
@@ -740,6 +750,14 @@ class Api:
             return self._set_language(body, user_id)
         if path == "/api/chats" and method == "GET":
             return self._chats(user_id, language)
+        memories = MEMORIES_PATH.fullmatch(path)
+        if memories is not None:
+            chat_id, number = int(memories[1]), memories[2]
+            if number is None and method == "GET":
+                return self._memories(chat_id, query, user_id)
+            if number is not None and method == "DELETE":
+                return self._forget_memory(chat_id, int(number), user_id)
+            return 404, {"error": "not_found"}
         if path.startswith("/api/chats/") and method == "GET":
             return self._chat(path[len("/api/chats/"):], user_id, language)
         if path.startswith("/api/chats/") and method == "POST":
@@ -994,12 +1012,48 @@ class Api:
             now = self.clock()
             felt = chat_settings.feelings(store, chat_id, now=now)
             counts = store.chat_totals(chat_id, day_start(now, float(getattr(settings, "tz_offset", 0.0) or 0.0)))
+            # The number of the memory page: without the memories that lapsed.
+            counts["memories_live"] = store.memories.page(chat_id, limit=1)[0]
         except sqlite3.Error as exc:
             log.warning("Chat page not read chat=%s error=%s", chat_id, type(exc).__name__)
             return 503, {"error": "not_read"}
         for event in felt["events"]:
             event["ago"] = _plain_text(chat_settings.ago(event.pop("minutes"), locale))
         return 200, {"id": chat_id, **felt, "counts": {key: int(value or 0) for key, value in counts.items()}}
+
+    def _memories(self, chat_id: int, query: str, user_id: int) -> tuple[int, dict[str, Any]]:
+        """The memories of one chat of the list, newest first. The chat ID and the query are untrusted input."""
+        asked = dict(parse_qsl(query, keep_blank_values=True))
+        limit = asked.get("limit", "")
+        count = int(limit) if re.fullmatch(r"[0-9]{1,4}", limit) else MEMORIES_STEP
+        store, offset = self.ctx.store, float(getattr(self.ctx.settings, "tz_offset", 0.0) or 0.0) * 3600
+        try:
+            if chat_id not in chat_settings.chat_ids(self.ctx.settings, store, user_id):
+                return 404, {"error": "not_a_chat"}
+            total, rows = store.memories.page(
+                chat_id, limit=min(count, MEMORIES_MAX), query=asked.get("q", "")[:MEMORIES_QUERY_CHARS])
+        except sqlite3.Error as exc:
+            log.warning("Memories not read chat=%s error=%s", chat_id, type(exc).__name__)
+            return 503, {"error": "not_read"}
+        return 200, {"total": total, "max": MEMORIES_MAX, "memories": [
+            {"id": int(row["id"]), "text": str(row["content"] or ""),
+             "day": time.strftime("%Y-%m-%d", time.gmtime(int(row["observed"] or 0) + offset))} for row in rows]}
+
+    def _forget_memory(self, chat_id: int, number: int, user_id: int) -> tuple[int, dict[str, Any]]:
+        """Retire one memory of a chat of the list. The log has its number and never its text."""
+        store = self.ctx.store
+        try:
+            if chat_id not in chat_settings.chat_ids(self.ctx.settings, store, user_id):
+                return 404, {"error": "not_a_chat"}
+            # The list of the page can be old: a row with a newer wording is not a delete of the fact.
+            done = store.memories.invalidate(chat_id, number, live=True)
+        except sqlite3.Error as exc:
+            log.warning("Memory not retired chat=%s id=%d error=%s", chat_id, number, type(exc).__name__)
+            return 503, {"error": "not_stored"}
+        if not done:
+            return 404, {"error": "not_a_memory"}
+        log_event(log, "Memory retired chat=%s id=%d by=%s from=app", chat_id, number, user_id)
+        return 200, {"ok": True}
 
     def _change_chat(self, name: str, body: bytes, user_id: int) -> tuple[int, dict[str, Any]]:
         """One change of one chat. The chat ID of the path and the body are untrusted input."""
