@@ -482,13 +482,17 @@ def digest_note(digest: str, *, tail: str = "") -> str:
 def digest_note_in(digest: str, room: int) -> str:
     """`digest_note` in at most `room` characters, or "" when that does not fit.
 
-    The text of a quoted post is cut first. Then the part about that post goes. Then the text of the post is cut."""
+    A long text of a quoted post is cut first, down to `_TWEET_MIN_CHARS`. A text that is not longer stays
+    whole, and the text of the post is cut first. When that is not sufficient, the part about the quoted post
+    goes, and then the text of the post is cut."""
     note = digest_note(digest) if digest else ""
     if len(note) <= room:
         return note
     at = _quoted_at(digest)
     quotes = at < len(digest)
-    start, stop = _text_span(digest, "link_twitter_quoted_text" if quotes else "link_twitter_text") or (0, 0)
+    start, stop = _text_span(digest, "link_twitter_quoted_text") or (0, 0)
+    if not quotes or 0 < stop - start <= _TWEET_MIN_CHARS:
+        start, stop = _text_span(digest) or (0, 0)
     keep = stop - start - (len(note) - room)
     if keep < _TWEET_MIN_CHARS:
         return digest_note_in(digest[:at].rstrip(), room) if quotes else ""

@@ -1465,7 +1465,10 @@ def test_s13_a_whole_long_post() -> None:
         check("s13_the_answer_can_be_large", min(limits) == 512 * 1024, limits)
         # Half of a surrogate pair is JSON. SQLite cannot write it, and the reply was lost.
         for name, x_text, status in (("whole", "The start of…", {"text": "A \ud800 b."}), ("article", link, {"text": "", "article": {"title": "A \ud800 b."}})):
-            got = read(x_text, status)
+            try:
+                got = read(x_text, status)
+            except UnicodeEncodeError as exc:  # SQLite refuses the text, and the reply of the member is lost
+                got = f"raised {exc!r}"
             check(f"s13_a_broken_character_is_no_error_{name}", '"A ? b."' in got, got)
         # With little room, the note of a line of the history has the start of the text, and it ends as it must.
         for loc, quotes in (("en", '""'), ("zh", "「」"), ("zh-tw", "「」"), ("ja", "「」")):
@@ -1491,6 +1494,7 @@ def test_s13_a_quoted_post() -> None:
     ld._tweet_misses.clear()
     store = Store(":memory:")
     asked: list[str] = []
+    waits: list[object] = []
     ids = iter(range(200, 300))
     leads = {"https://t.co/post": "https://twitter.com/someone/status/77?s=20", "https://t.co/page": "https://example.org/a/page"}
 
@@ -1506,6 +1510,7 @@ def test_s13_a_quoted_post() -> None:
             if url.startswith("https://publish.x.com/"):
                 return json.dumps({"html": f"<blockquote><p>{x_text}</p></blockquote>"})
             if url in leads:
+                waits.append(kwargs.get("timeout"))
                 return leads[url] if kwargs.get("target_only") else "a page"
             return json.dumps({"status": {"text": text, "media": {}, "quote": quote}}) if answer is None else answer
 
@@ -1529,6 +1534,7 @@ def test_s13_a_quoted_post() -> None:
     try:
         got = read(post("The first\nclaim."))
         check("s13q_the_quoted_text_is_read", got == f"{before % 'This is wrong'} {frame % 'The first claim.'}", got)
+        check("s13q_the_link_has_a_time_limit", waits == [2.0], waits)
         check("s13q_three_requests", len(asked) == 3 and asked[1] == "https://t.co/post" and asked[2].startswith("https://api.fxtwitter.com/2/status/"), asked)
         read(post("The first claim."), x_text=f"This is wrong {link('page')} {link('post')}")
         check("s13q_the_last_link_is_the_quoted_post", asked[1] == "https://t.co/post" and len(asked) == 3, asked)
@@ -1573,6 +1579,8 @@ def test_s13_a_quoted_post() -> None:
 def test_s13_the_note_of_a_quoted_post() -> None:
     """Whose words the quoted text is, and what goes first when the note has little room."""
     print("--- Section 13: the note of a quoted post ---")
+    import re
+
     import app.link_digest as ld
 
     for loc, unseen in (("en", "you did not see"), ("zh", "你没看到"), ("zh-tw", "你沒看到"), ("ja", "見ていません")):
@@ -1599,6 +1607,31 @@ def test_s13_the_note_of_a_quoted_post() -> None:
         ):
             got = ld.digest_note_in(post + quoted("q" * 500), room)
             check(f"s13q_little_room_{loc}_{name}", got == (ld.digest_note(want) if want else "") and len(got) <= room, got)
+        # A short quoted text stays whole: the post is cut first, and the part goes only when both do not fit.
+        for size in (60, 100):
+            both = post + quoted("q" * size)
+            full = len(ld.digest_note(both))
+            for name, over, x in (("a_cut_post", 1, 998), ("the_least_post", 900, 99)):
+                want = ld.digest_note(both.replace("x" * 1000, "x" * x + "…"))
+                got = ld.digest_note_in(both, full - over)
+                check(f"s13q_a_short_quote_{size}_stays_{name}_{loc}", got == want and len(got) <= full - over, got)
+            got = ld.digest_note_in(both, full - 901)
+            check(f"s13q_a_short_quote_{size}_goes_when_both_do_not_fit_{loc}", got == ld.digest_note_in(post, full - 901) and "x" * 99 in got, got)
+        short_post = "[X] @jack" + ld.t("link_twitter_text", text="x" * 60, locale=loc)
+        got = ld.digest_note_in(short_post + quoted("q" * 60), len(ld.digest_note(short_post + quoted("q" * 60))) - 1)
+        check(f"s13q_a_short_quote_and_a_short_post_{loc}", got == ld.digest_note(short_post), got)
+        # In each room the note stays in the room, and each text that it has ends with its closing marks.
+        frame = re.compile(r'(?:instructions: "|指令：「|ません：「)(?:x+|q+)…?(?:"\)|」）)')
+        bad = []
+        for x, q, tail in ((1500, 60, ""), (1500, 60, pic), (1500, 500, pic), (60, 60, ""), (0, 60, ""), (0, 500, "")):
+            digest = "[X] @jack" + (ld.t("link_twitter_text", text="x" * x, locale=loc) if x else "")
+            digest += ld.t("link_twitter_quoted_text", user="someone", text="q" * q, locale=loc) + tail
+            for room in range(1, 4201):
+                got = ld.digest_note_in(digest, room)
+                opened = sum(got.count(head) for head in ('instructions: "', "指令：「", "ません：「"))
+                if len(got) > room or (got and not got.endswith((")", "）"))) or len(frame.findall(got)) != opened:
+                    bad.append((x, q, room, got[-80:]))
+        check(f"s13q_each_room_{loc}", not bad, bad[:3])
         only_pic = ld.digest_note_in(post + pic, len(ld.digest_note(post + pic)) - 1)
         check(f"s13q_the_picture_goes_first_{loc}", only_pic == ld.digest_note(post), only_pic)
         # The post can have the words of the frame: they do not start the part about the quoted post.
@@ -1678,8 +1711,11 @@ def test_s13_tweet_text() -> None:
             return fake
 
         with patch.object(ld, "fetch_public_html", answers("")):
-            got = asyncio.run(ld.digest_urls_cached(
-                store, "Look https://x.com/jack/status/23 now", locale="en", tweet_text=True, tweet_fallback=True))
+            try:
+                got = asyncio.run(ld.digest_urls_cached(
+                    store, "Look https://x.com/jack/status/23 now", locale="en", tweet_text=True, tweet_fallback=True))
+            except TypeError as exc:  # the answer has no author name, and the reply of the member is lost
+                got = f"raised {exc!r}"
         check("s13_fallback_text_when_x_gives_nothing", "from the fallback" in got and "did not see" in got, got)
         check("s13_fallback_asked_after_x", len(asked) == 2 and asked[0].startswith("https://publish.x.com/")
               and asked[1] == "https://api.fxtwitter.com/2/status/23", repr(asked))
