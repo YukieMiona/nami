@@ -1,4 +1,4 @@
-"""Lightweight vector embedding utilities and cosine similarity calculations.
+"""Lightweight vector embedding utilities and the cosine score of a vector scan.
 
 Provides standard OpenAI-compatible /v1/embeddings client integration without heavy
 third-party dependencies. The format of a vector in SQLite is app/db/vectors.py.
@@ -17,50 +17,6 @@ from .db.vectors import is_finite_vector
 from .events import log_refused_key
 
 log = logging.getLogger(__name__)
-
-
-def cosine_similarity(
-    v1: Sequence[float] | bytes,
-    v2: Sequence[float] | bytes,
-) -> float:
-    """Compute cosine similarity between two dense vectors.
-
-    Accepts either float sequences or raw packed float32 byte buffers.
-    Returns float in range [-1.0, 1.0], or 0.0 for zero vectors or errors.
-    """
-    if isinstance(v1, bytes):
-        if not v1 or len(v1) < 4 or len(v1) % 4 != 0:
-            return 0.0
-        try:
-            v1 = struct.unpack(f"{len(v1) // 4}f", v1)
-        except struct.error:
-            return 0.0
-    if isinstance(v2, bytes):
-        if not v2 or len(v2) < 4 or len(v2) % 4 != 0:
-            return 0.0
-        try:
-            v2 = struct.unpack(f"{len(v2) // 4}f", v2)
-        except struct.error:
-            return 0.0
-
-    if not v1 or not v2 or len(v1) != len(v2):
-        return 0.0
-
-    dot = math.sumprod(v1, v2)
-    norm_a = math.sumprod(v1, v1)
-    norm_b = math.sumprod(v2, v2)
-
-    if norm_a <= 0.0 or norm_b <= 0.0 or not math.isfinite(norm_a) or not math.isfinite(norm_b):
-        return 0.0
-
-    denom = math.sqrt(norm_a) * math.sqrt(norm_b)
-    if denom <= 0.0 or not math.isfinite(denom):
-        return 0.0
-
-    score = dot / denom
-    if not math.isfinite(score):
-        return 0.0
-    return max(-1.0, min(1.0, score))
 
 
 def fit_dims(vec: Sequence[float] | None, dims: int) -> list[float] | None:
@@ -87,11 +43,11 @@ def fit_dims(vec: Sequence[float] | None, dims: int) -> list[float] | None:
 
 
 def cosine_scorer(query: Sequence[float] | bytes) -> Callable[[bytes], float]:
-    """Return a scorer computing cosine_similarity(query, row) for packed rows.
+    """Return a scorer computing the cosine similarity of `query` and a packed row, in [-1.0, 1.0].
 
+    A zero vector, a row of another size or a value that is not finite gives 0.0.
     The query vector is unpacked and its norm computed once instead of once per
-    row, which roughly halves the work of a full vector scan. Scores are
-    bit-identical to cosine_similarity: both use math.sumprod.
+    row, which roughly halves the work of a full vector scan.
     """
     if isinstance(query, bytes):
         if not query or len(query) % 4 != 0:

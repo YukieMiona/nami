@@ -495,12 +495,12 @@ def _north(view: _View, canvas: Canvas) -> None:
     _north_mark(canvas, cx - 8, cy - 8, way)
 
 
-def view_png(world: World, now: float, tz_offset: float = 0.0, corner: str | None = None) -> bytes:
-    """The blocks around her at an angle, from the corner that shows her best (or from `corner`)."""
+def view_png(world: World, now: float, tz_offset: float = 0.0) -> bytes:
+    """The blocks around her at an angle, from the corner that shows her best."""
     from .life import grow
 
     grow(world, now)
-    view = _View(world, now, tz_offset, corner if corner in CORNERS else best_corner(world))
+    view = _View(world, now, tz_offset, best_corner(world))
     canvas = Canvas(view.width, view.height, view.sky.colour)
     extras = _extras(world, view, now, tz_offset)
     # Back to front: each block can cover only blocks with a smaller i, a smaller j or a lower level.

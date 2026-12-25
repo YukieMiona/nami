@@ -359,6 +359,8 @@ def test_s2_persona_content_and_tones() -> None:
 
 def test_s3_canned_replies() -> None:
     print("--- Section 3: Canned replies ---")
+    from app.i18n import CANNED_I18N
+
     expected_counts = {
         "ping_awake": 4,
         "ping_sleepy": 3,
@@ -372,7 +374,7 @@ def test_s3_canned_replies() -> None:
         "memories_empty_page": 3,
     }
     for key, count in expected_counts.items():
-        tpl = C.PHRASES.get(key)
+        tpl = CANNED_I18N["en"].get(key)
         check(f"b65_canned_{key}_exists", tpl is not None and len(tpl) >= count, f"got {len(tpl) if tpl else 0} expected >= {count}")
 
     # Pick function check

@@ -300,9 +300,6 @@ class Store:
                 )
             self._commit()
 
-    _backfill_hourly_stats = _init_db
-    _backfill_daily_stats = _init_db
-
     def _grams_backfill(self) -> int:
         """Count and index missing rows by ID. Retired memories can still have index entries."""
         with self._lock:
@@ -912,9 +909,3 @@ class Store:
     def get_slow_queries(self) -> list[dict[str, Any]]:
         """Get recorded slow query logs."""
         return self._profiler.get_slow_queries()
-
-    def clear_profiling_stats(self) -> None:
-        """Clear accumulated profile metrics and slow query logs."""
-        self._profiler.clear()
-
-

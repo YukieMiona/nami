@@ -7126,12 +7126,11 @@ def test_s37_the_prompt_builder_order() -> None:
     check("s37_tools_and_line_numbers", list(built.tools) == list(spec) and set(built.by_mid) == {810, 811, 812},
           f"{built.tools} {sorted(built.by_mid)}")
 
-    # No user line from the caller: the builder makes it from the speaker, the text and the picture note.
-    made = pb.build(pb.ReplyState(), dataclasses.replace(parts, user_line="", incoming="看这个 s37", photo_note="一只猫 s37",
-                                                         around=(), rows=(), tools=()), settings=settings)
+    # No user line from the caller: the builder makes it from the speaker and the text.
+    made = pb.build(pb.ReplyState(), dataclasses.replace(parts, user_line="", incoming="看这个 s37", around=(), rows=(), tools=()), settings=settings)
     last = str(made.messages[-1]["content"])
     check("s37_user_line_is_made", made.messages[-1]["role"] == "user" and "Mio" in last and "看这个 s37" in last
-          and "一只猫 s37" in last and "[Game Hall]" in last, last)
+          and "[Game Hall]" in last, last)
 
 
 def test_s38b_rendered_history_fits_after_a_pause() -> None:
@@ -7733,10 +7732,10 @@ def test_s36_the_stages_pass_on_what_they_read() -> None:
           and "出去玩" not in capped.out.bubbles[0], str(capped.out.bubbles))
 
     composed, llm = _compose_once(-100801, "好看 s36", incoming="这是哪里 s36",
-                                  quote=Quote(author="Ren", text="海边的照片 s36"), photo_note="一片沙滩 s36")
+                                  quote=Quote(author="Ren", text="海边的照片 s36"))
     user = llm.prompts[0][-1].get("content") if llm.prompts else ""
     check("s36_prompt_builds_the_user_line",
-          isinstance(user, str) and all(part in user for part in ("这是哪里 s36", "海边的照片 s36", "一片沙滩 s36")),
+          isinstance(user, str) and all(part in user for part in ("这是哪里 s36", "海边的照片 s36")),
           str(user)[-300:])
     check("s36_compose_without_user_line_answers", composed.segments == ["好看 s36"], str(composed.segments))
 
@@ -8192,7 +8191,7 @@ def test_stream_that_ends_early_with_nothing_on_the_screen() -> None:
     def reply(primary: Endpoint, fallback: Endpoint, writer: Endpoint | None = None) -> list[str]:
         llm = LLMClient(api_key="k", base_url="https://model.mock", model="pm", timeout=5.0, total_timeout=9.0,
                         fallback_base_url="https://model.mock", fallback_model="fb", fallback_api_key="fk")
-        llm._client, llm._fallback_client = primary.client, fallback.client
+        llm._primary._client, llm._get_fallback()._client = primary.client, fallback.client
         if writer is not None:
             llm.set_plans({"reply": UsePlan(first=(OpenAIChatModel(
                 client=writer.client, base_url="https://model.mock", api_key="synthetic", model="m-reply", provider="p1"),))})
@@ -9474,12 +9473,12 @@ def test_an_account_with_no_money_tells_the_owner() -> None:
         extra = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"} if fallback else {}
         client = LLMClient(api_key="k", base_url="https://p.mock", model="pm-synthetic", timeout=2.0, total_timeout=6.0, **extra)
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=endpoint(fallback))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=endpoint(fallback))
         return client
 
     def ask(store, client, answer):
         """One direct line of a member in the group, with a primary that gives `answer`."""
-        client._client = httpx.AsyncClient(base_url="https://p.mock", transport=endpoint(answer))
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=endpoint(answer))
         # No pause before each of the 30 calls. The runner reads the line "failed 3 times" of the client as a failed check.
         with patch("app.handlers.core._pre_typing", new=AsyncMock()), patch.object(logging.getLogger("app.llm"), "disabled", True):
             return kit.reply_once(settings, kit.chat(hall, "Game Hall"), [kit.turn("在吗", 222, "Ren")], llm=client, store=store)
@@ -12984,14 +12983,14 @@ def _s588_a_tap_changes_a_setting(p) -> None:
     # only. The database gets no `config_override` row.
     from app.handlers.panel import _apply_panel_config, _reset_panel_config
     tap(ctx, f"pnl:tv:{owner}:{tokens}:2048")
-    _apply_panel_config(ctx, owner, "tokens", "512")
-    _apply_panel_config(ctx, owner, "interject", "0.40")
+    _apply_panel_config(ctx, "tokens", "512")
+    _apply_panel_config(ctx, "interject", "0.40")
     stored = json.loads(path.read_text(encoding="utf-8"))
     check("s588_the_old_button_writes_the_file", stored.get("LLM_MAX_TOKENS") == "512" and Settings.load().llm_max_tokens == 512
           and ctx.settings.llm_max_tokens == 512 and old_rows == {}, f"{stored} {old_rows}")
     check("s588_the_join_chance_stays_after_a_start", ctx.settings.interject_probability == 0.40
           and Settings.load().interject_probability == 0.40 and "INTERJECT_PROBABILITY" in stored, stored)
-    _reset_panel_config(ctx, owner)
+    _reset_panel_config(ctx)
     stored = json.loads(path.read_text(encoding="utf-8"))
     check("s588_the_old_reset_removes_the_overrides", "LLM_MAX_TOKENS" not in stored and "INTERJECT_PROBABILITY" not in stored
           and ctx.settings.interject_probability == Settings.load().interject_probability and old_rows == {}, f"{stored} {old_rows}")
@@ -14718,7 +14717,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         return httpx.Response(200, json={"choices": [{"message": {"content": "周末干嘛"}, "finish_reason": "stop"}]})
 
     client = LLMClient(api_key="k", base_url="https://p.test", model="m", timeout=2.0, total_timeout=6.0)
-    client._client = httpx.AsyncClient(base_url="https://p.test", transport=httpx.MockTransport(endpoint))
+    client._primary._client = httpx.AsyncClient(base_url="https://p.test", transport=httpx.MockTransport(endpoint))
     out = tick(client=client)
     check("own_voice_two_calls_are_one_thought", out.texts == ["周末干嘛"] and asked == [True, False] and out.thought == 1, (out.texts, asked, out.thought))
     for scope, text in (("all", "周末干嘛"), ("direct", "周末去哪玩")):
@@ -15234,7 +15233,7 @@ def test_sticker_she_looks_at_the_picture() -> None:
         else:
             writer = OpenAIChatModel(client=endpoint("reply", chat_body, status), **options)
         llm = LLMClient(api_key="k", base_url="https://primary.mock", model="pm", timeout=5.0, total_timeout=9.0)
-        llm._client = endpoint("primary", chat_body)
+        llm._primary._client = endpoint("primary", chat_body)
         llm.set_plans({"reply": UsePlan(second=(writer,)) if second else UsePlan(first=(writer,)), **({"vision": UsePlan(first=(writer,), primary=False)} if eyes else {})})
         bot = kit.FakeBot()
         bot.download = AsyncMock(side_effect=download)

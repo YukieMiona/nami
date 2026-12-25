@@ -242,16 +242,6 @@ def extract_bot_id(token: str) -> int | None:
         return None
 
 
-def mask_secret(value: str) -> str:
-    """Produce a safe masked preview of a credential string without revealing full secrets."""
-    if not value:
-        return "<empty>"
-    val = value.strip()
-    if len(val) <= 8:
-        return "***"
-    return f"{val[:4]}...{val[-4:]}"
-
-
 def _str(name: str, default: str = "", *, allow_empty: bool = False) -> str:
     raw = os.environ.get(name)
     if raw is None:
@@ -513,9 +503,6 @@ LLM_PRIMARY_WAIT_MIN = 3.0
 
 # Welcome message template. Only the first newcomer is welcomed within cooldown window.
 WELCOME_COOLDOWN_MAX = 86400
-
-# Automatically unpin synced channel posts forwarded into linked discussion group.
-AUTO_UNPIN_CHAT_IDS_EMPTY_MEANS_ALL = True
 
 # Maximum candidate pool size for animation replies; 0 disables animation sending.
 STICKER_ANIMATION_CANDIDATES_MAX = 10

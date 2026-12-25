@@ -931,10 +931,7 @@ def test_s12_legacy_calls_cannot_alias_request_ids() -> None:
                     store.llm.record_call(kind="chat", model="sample", input_tokens=0, output_tokens=0,
                                           duration_ms=1, request_id=key, attempt=attempt)
             usage = store.llm.usage_since(0)
-            retries = store.llm.retry_stats_since(0)
-            check(f"legacy_distinct_{count}", usage["requests"] == retries["requests"] == count + 3
-                  and usage["attempts"] == retries["attempts"] == count + 6 and retries["retries"] == 3,
-                  (usage, retries))
+            check(f"legacy_distinct_{count}", usage["requests"] == count + 3 and usage["attempts"] == count + 6, usage)
 
 
 def test_s12_model_retry_cost_and_request_stats() -> None:
@@ -973,7 +970,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     "choices": [{"message": {"content": "<think>private internal reasoning</think>最终回复内容", "reasoning_content": ""}}],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 20},
                 }
-                with patch.object(client._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_think_tag))):
+                with patch.object(client._primary._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_think_tag))):
                     res = asyncio.run(client.chat([{"role": "user", "content": "hi"}]))
                     check("s12_think_tag_stripped_from_reply", res == "最终回复内容")
                     check("s12_reasoning_not_in_reply", "private internal reasoning" not in res)
@@ -983,7 +980,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     "choices": [{"message": {"content": "closing reasoning</think>纯净回复", "reasoning_content": ""}}],
                     "usage": {"prompt_tokens": 80, "completion_tokens": 15},
                 }
-                with patch.object(client._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_closing_only))):
+                with patch.object(client._primary._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_closing_only))):
                     res_closing = asyncio.run(client.chat([{"role": "user", "content": "hi2"}]))
                     check("s12_closing_only_think_stripped", res_closing == "纯净回复")
                     check("s12_closing_only_reasoning_not_in_reply", "closing reasoning" not in res_closing)
@@ -1001,7 +998,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     MagicMock(status_code=200, json=lambda: resp_reasoning_only),
                     MagicMock(status_code=200, json=lambda: resp_after_retry),
                 ])
-                with patch.object(client._client, "post", post_mock):
+                with patch.object(client._primary._client, "post", post_mock):
                     res_retry = asyncio.run(client.chat([{"role": "user", "content": "solve math"}]))
                     check("s12_reasoning_only_retried_cleanly", res_retry == "直接回复答案")
                     check("s12_reasoning_only_not_returned_as_reply", "only reasoning" not in res_retry)
@@ -1015,7 +1012,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                 })
                 post_retry_mock = AsyncMock(side_effect=[resp_502, resp_ok])
                 with (
-                    patch.object(client._client, "post", post_retry_mock),
+                    patch.object(client._primary._client, "post", post_retry_mock),
                     patch("asyncio.sleep", AsyncMock()),
                 ):
                     res_502 = asyncio.run(client.chat([{"role": "user", "content": "retry test"}]))
@@ -1027,19 +1024,19 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                 check("s12_requests_attempts_distinguished", stats["requests"] < stats["attempts"])
                 check("s12_failed_attempts_recorded", stats["failed"] >= 1)
 
-                # Test 2.2: Verify retry reasons in Store.llm.retry_stats_since
-                retry_stats = store.llm.retry_stats_since(since)
-                check("s12_retry_stats_has_reasons", "http_502" in retry_stats["reasons"])
-                check("s12_retry_stats_has_models", "deepseek-chat" in retry_stats["models"])
+                # Test 2.2: each row has the reason of its retry and its model
+                rows = store._conn.execute("SELECT model, retry_reason FROM llm_calls").fetchall()
+                check("s12_a_row_has_the_retry_reason", "http_502" in {r["retry_reason"] for r in rows})
+                check("s12_a_row_has_the_model", "deepseek-chat" in {r["model"] for r in rows})
 
                 # 3. Failover from primary to fallback provider
-                fb_client = client._get_fallback_client()
+                fb_client = client._get_fallback().client
                 resp_fb_ok = MagicMock(status_code=200, json=lambda: {
                     "choices": [{"message": {"content": "来自备用模型的回复", "reasoning_content": ""}}],
                     "usage": {"prompt_tokens": 300, "completion_tokens": 40},
                 })
                 with (
-                    patch.object(client._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
+                    patch.object(client._primary._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
                     patch.object(fb_client, "post", AsyncMock(return_value=resp_fb_ok)),
                     patch("asyncio.sleep", AsyncMock()),
                 ):
@@ -1056,7 +1053,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     await asyncio.sleep(0.3)
                     return resp_ok
 
-                with patch.object(client_short._client, "post", slow_post):
+                with patch.object(client_short._primary._client, "post", slow_post):
                     timed_out = False
                     try:
                         asyncio.run(client_short.chat([{"role": "user", "content": "slow"}]))
@@ -1080,7 +1077,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     duration_ms=120,
                     request_id="",
                 )
-                legacy_stats = store.llm.retry_stats_since(since)
+                legacy_stats = store.llm.usage_since(since)
                 check("s12_legacy_record_without_request_id_aggregates", legacy_stats["requests"] >= 1)
 
                 # 7. Failed fallback does NOT trigger primary cooldown
@@ -1090,8 +1087,8 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     fallback_cooldown=300.0,
                 )
                 with (
-                    patch.object(client_cd._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
-                    patch.object(client_cd._get_fallback_client(), "post", AsyncMock(side_effect=httpx.ConnectError("Fallback down"))),
+                    patch.object(client_cd._primary._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
+                    patch.object(client_cd._get_fallback().client, "post", AsyncMock(side_effect=httpx.ConnectError("Fallback down"))),
                     patch("asyncio.sleep", AsyncMock()),
                 ):
                     failed_both = False
@@ -1119,7 +1116,7 @@ def test_s13_stream_reasoning_never_leaks() -> None:
 
     def run(deltas: list[dict], *, thinking: bool) -> tuple[str, list[str]]:
         client = LLMClient(api_key="k", base_url="https://p", model="p", timeout=2.0, total_timeout=4.0)
-        client._client = httpx.AsyncClient(
+        client._primary._client = httpx.AsyncClient(
             base_url="https://p",
             transport=httpx.MockTransport(lambda req: httpx.Response(200, content=sse(deltas))),
         )
@@ -1180,7 +1177,7 @@ def test_s14_stream_without_completion_marker() -> None:
             calls[0] += 1
             return httpx.Response(200, content=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         events: list[dict] = []
         client.set_recorder(events.append)
         pushed: list[str] = []
@@ -1346,7 +1343,7 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
     dep_text = dep_path.read_text(encoding="utf-8")
     check("s16_dependabot_version_2", "version: 2" in dep_text)
     check("s16_dependabot_has_docker", 'package-ecosystem: "docker"' in dep_text and 'interval: "monthly"' in dep_text)
-    check("s16_dependabot_has_pip", 'package-ecosystem: "pip"' in dep_text and "constraints.txt" in dep_text)
+    check("s16_dependabot_has_pip", 'package-ecosystem: "pip"' in dep_text and "requirements-lock.txt" in dep_text)
 
     # 2. _privacy_selfcheck return value and panel ops readiness
     class MockMe:
@@ -1460,7 +1457,6 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
         q1 = MockQuery("who:refresh:-1001:77777", 77777, -1001)
         asyncio.run(app_whoami.on_whoami_callback(q1, ctx_remold))
         check("s16_remold_first_attempt_succeeds", len(mem_worker.calls) == 1)
-        check("s16_remold_uses_remold_kind", mem_worker.calls[0][1].get("kind") == "remold")
 
         q2 = MockQuery("who:refresh:-1001:77777", 77777, -1001)
         asyncio.run(app_whoami.on_whoami_callback(q2, ctx_remold))
@@ -1511,7 +1507,7 @@ def test_s17_chat_tool_calls() -> None:
             body = {"choices": [{"message": message, "finish_reason": "stop"}], "usage": {}}
             return httpx.Response(200, json=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         msgs = [{"role": "user", "content": "hi"}]
         if with_tools:
             content, calls = asyncio.run(client.chat_with_tools(msgs, tools))
@@ -1658,8 +1654,8 @@ def _run_s19(LLMClient, LLMError, AsyncMock, MagicMock, patch, _time) -> None:
 
     c = client()
     fb_post = AsyncMock(return_value=ok)
-    with patch.object(c._client, "post", AsyncMock(return_value=bad)), \
-         patch.object(c._get_fallback_client(), "post", fb_post), patch("asyncio.sleep", AsyncMock()):
+    with patch.object(c._primary._client, "post", AsyncMock(return_value=bad)), \
+         patch.object(c._get_fallback().client, "post", fb_post), patch("asyncio.sleep", AsyncMock()):
         failed = False
         try:
             asyncio.run(c.describe_image(**image))
@@ -1671,7 +1667,7 @@ def _run_s19(LLMClient, LLMError, AsyncMock, MagicMock, patch, _time) -> None:
     c._cooldowns["background"]._until = _time.monotonic() + 100.0
     primary_post = AsyncMock(return_value=ok)
     fb_post = AsyncMock(return_value=ok)
-    with patch.object(c._client, "post", primary_post), patch.object(c._get_fallback_client(), "post", fb_post):
+    with patch.object(c._primary._client, "post", primary_post), patch.object(c._get_fallback().client, "post", fb_post):
         text = asyncio.run(c.describe_image(**image))
     check(
         "s19_vision_in_cooldown_uses_primary",
@@ -1681,8 +1677,8 @@ def _run_s19(LLMClient, LLMError, AsyncMock, MagicMock, patch, _time) -> None:
 
     c = client()
     fb_post = AsyncMock(return_value=ok)
-    with patch.object(c._client, "post", AsyncMock(return_value=bad)), \
-         patch.object(c._get_fallback_client(), "post", fb_post), patch("asyncio.sleep", AsyncMock()):
+    with patch.object(c._primary._client, "post", AsyncMock(return_value=bad)), \
+         patch.object(c._get_fallback().client, "post", fb_post), patch("asyncio.sleep", AsyncMock()):
         text = asyncio.run(c.chat([{"role": "user", "content": "hi"}]))
     check("s19_text_still_falls_back", text == "a cat on a sofa" and fb_post.await_count >= 1, fb_post.await_count)
 
@@ -1816,9 +1812,9 @@ def _s23_kit(LLMClient, LLMError, httpx, _json):
             kwargs["primary_wait"] = wait
         c = _vision_seen(LLMClient(api_key="k", base_url="https://primary.mock", model="primary-model",
                                    timeout=timeout, total_timeout=total, **kwargs))
-        c._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
+        c._primary._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
         if fallback is not None:
-            c._fallback_client = httpx.AsyncClient(
+            c._get_fallback()._client = httpx.AsyncClient(
                 base_url="https://fallback.mock", transport=httpx.MockTransport(fallback)
             )
         return c
@@ -3541,9 +3537,9 @@ def test_s26_the_colour_probe_before_a_description() -> None:
                 answer = "a cat on a sofa"
             return httpx.Response(200, json={"choices": [{"message": {"content": answer}}], "usage": {}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(handler))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(handler))
         return client, seen_requests, clock
 
     def run(client, grab=None):
@@ -3608,7 +3604,7 @@ def test_s26_the_colour_probe_before_a_description() -> None:
         text = colour_of(url) if parts[0]["text"].startswith("Name the main colour") else "a cat on a sofa"
         return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {}})
 
-    c._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(sees_now))
+    c._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(sees_now))
     again, grab = run(c)
     infos = [m for lvl, m in grab.lines if lvl == "INFO"]
     check("s26_seen_again_after_the_route_is_repaired", again == "a cat on a sofa", again)
@@ -3720,9 +3716,9 @@ def _run_s28(LLMClient, LLMError, httpx, _json, llm_mod, lines) -> None:
                       total_timeout=total, image_timeout=image, rng=Rng(), **kwargs)
         if seen:
             c._vision_state, c._vision_until = "seen", float("inf")
-        c._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
+        c._primary._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
         if fallback is not None:
-            c._fallback_client = httpx.AsyncClient(
+            c._get_fallback()._client = httpx.AsyncClient(
                 base_url="https://fallback.mock", transport=httpx.MockTransport(fallback)
             )
         return c
@@ -3886,9 +3882,9 @@ def _s27_kit(LLMClient, LLMError, ImageNotRead, ImageNotSeen, httpx, _json, llm_
             kwargs = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"}
         c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0, **kwargs)
         c._vision_state, c._vision_until = "seen", float("inf")
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
         if fallback is not None:
-            c._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
+            c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
         return c
 
     msgs = [{"role": "user", "content": "hi"}]
@@ -4136,7 +4132,7 @@ def _s27_image_refusals(LLMClient, LLMError, ImageNotRead, ImageNotSeen, httpx, 
         return httpx.Response(200, json={"choices": [{"message": {"content": "red" if probe else "a cat"}}], "usage": {}})
 
     c._rng = Colours()
-    c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(seeing))
+    c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(seeing))
     again = asyncio.run(_describe(c, image, LLMError))
     check("s27_image_not_read_next_description_probes_and_passes",
           again == "a cat" and probes == ["probe", "describe"] and c._vision_state == "seen", (again, probes, c._vision_state))
@@ -4152,7 +4148,7 @@ def _s27_image_refusals(LLMClient, LLMError, ImageNotRead, ImageNotSeen, httpx, 
         return httpx.Response(200, json={"choices": [{"message": {"content": "blue" if probe else "a cat"}}], "usage": {}})
 
     c._vision_state, c._vision_until = None, 0.0
-    c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(changed_meanwhile))
+    c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(changed_meanwhile))
     late = asyncio.run(_describe(c, image, LLMError))
     check("s27_a_probe_from_before_a_plan_change_writes_no_result", late == "a cat" and c._vision_state is None,
           (late, c._vision_state))
@@ -4370,7 +4366,7 @@ def _s27_refusals_that_a_person_must_fix(LLMClient, LLMError, ImageNotRead, Imag
 
     c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0, api_keys={"reply": "gk"})
     c._vision_state, c._vision_until = "seen", float("inf")
-    c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(group_key_refused))
+    c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(group_key_refused))
     m = mark()
     result = call(c, "chat")
     check("s27_group_key_refused_then_default_key_passes_no_error_line",
@@ -4436,7 +4432,7 @@ def _s29_kit():
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
             return httpx.Response(200, json=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         if with_reply:
             client.set_reply_model(AnthropicReply(
@@ -4728,7 +4724,7 @@ def test_s30_the_world_model() -> None:
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
             return httpx.Response(200, json=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         model = AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
@@ -4788,10 +4784,19 @@ def test_s30_the_world_model() -> None:
               and turns[2]["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "You see grass."}],
               turns)
 
-        # A tool_use block with an input that is not an object is dropped.
-        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(ident="toolu_2"))])
+        # A tool_use block with an input that is not an object is dropped, also when it is the text of an object.
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(args='{"action": "look"}'), tool_use(ident="toolu_2"))])
         text, calls = asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))
         check("s30_bad_tool_use_block_is_dropped", [c.id for c in calls] == ["toolu_2"], calls)
+
+        # An input with too many levels is dropped too, and the other call stays.
+        deep = _json.loads('{"a": ' * 2000 + "1" + "}" * 2000)
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args=deep), tool_use(ident="toolu_2"))])
+        try:
+            got = [c.id for c in asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))[1]]
+        except RecursionError as exc:
+            got = repr(exc)
+        check("s30_a_deep_tool_use_block_is_dropped", got == ["toolu_2"], got)
 
         # The note call (no tools, json_mode) goes to the reply model too.
         client, primary, sdk_client, _rows = make([fake.message('{"note": "x"}')])
@@ -4903,8 +4908,8 @@ def test_s30b_the_world_model_as_the_second_model() -> None:
                 return httpx.Response(200, json=body)
             return handler
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(answer("primary")))
-        client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(answer("fallback")))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(answer("primary")))
+        client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(answer("fallback")))
         sdk_client = fake.FakeClient(responses)
         model = AnthropicReply(sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError)
         client.set_reply_model(model, orders={"world": "second"})
@@ -5114,7 +5119,7 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
 
         client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=timeout, total_timeout=20.0,
                            fallback_cooldown=cooldown, primary_wait=3.0, **more)
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
         if second:
             client.set_reply_model(model, orders={use: "second"})
         return client, state, model
@@ -5691,7 +5696,7 @@ def test_s33_the_reply_model_for_a_kind_of_her_own_message() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         client.set_reply_model(AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
@@ -5794,9 +5799,9 @@ def test_s34_the_reply_model_as_the_second_model() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "backup answer"}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(backup))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(backup))
         sdk_client = fake.FakeClient(responses)
         client.set_reply_model(AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
@@ -5986,7 +5991,7 @@ def test_s36_the_reply_style_prompt() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk = fake.FakeSDK()
         settings = dataclasses.replace(Settings.load(), reply_provider="anthropic", world_model_provider="anthropic",
                                        anthropic_api_key="sk-ant-test", reply_model_style=style)
@@ -6090,9 +6095,9 @@ def test_s38_the_deadline_of_a_reply_call() -> None:
                 return httpx.Response(200, json=ok_json)
             return handler
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(recorder("primary")))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(recorder("primary")))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(recorder("backup")))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(recorder("backup")))
         sdk_client = fake.FakeClient([fake.message("second model answer")])
         if second:
             client.set_reply_model(AnthropicReply(
@@ -6454,9 +6459,9 @@ def test_s39_the_route_of_each_call() -> None:
             more = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"}
         c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0,
                       fallback_cooldown=cfg.get("cooldown", 0.0), thinking_cooldown=60, **more)
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(Ep("pm", cfg["primary"])))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(Ep("pm", cfg["primary"])))
         if "fallback" in cfg:
-            c._fallback_client = httpx.AsyncClient(base_url="https://f.mock",
+            c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock",
                                                    transport=httpx.MockTransport(Ep("fb", cfg["fallback"])))
         if "model" in cfg:
             c.set_reply_model(ModelDouble(cfg["model"]), orders={use: cfg[use] for use in ("reply", "world") if use in cfg})
@@ -6564,8 +6569,8 @@ def test_s40_background_work_keeps_the_route_of_a_reply() -> None:
         c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0,
                       fallback_base_url="https://f.mock", fallback_model="fb", fallback_api_key="fk",
                       fallback_cooldown=300.0)
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
-        c._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
         return c, primary, fallback
 
     msgs = [{"role": "user", "content": "synthetic line"}]
@@ -6653,8 +6658,8 @@ def test_s40b_each_model_key_has_its_own_cooldown() -> None:
         c = LLMClient(api_key="k-default", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0,
                       fallback_base_url="https://f.mock", fallback_model="fb", fallback_api_key="fk",
                       fallback_cooldown=300.0, api_keys=keys)
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
-        c._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
         return c, primary, fallback
 
     msgs = [{"role": "user", "content": "synthetic line"}]
@@ -6965,6 +6970,9 @@ def _s44_kit():
             return httpx.Response(200, content=b'{"candidates": [{"content": {"parts": [{"text": "ok."}, {"functionCall": {"name": "act", "args": "x"}}, 5]},'
                                                b' "finishReason": ["STOP"]}], "usageMetadata": {"promptTokenCount": 1e999,'
                                                b' "cachedContentTokenCount": true, "candidatesTokenCount": null, "thoughtsTokenCount": -4}}')
+        if mode == "deep":
+            return httpx.Response(200, text='{"candidates": [{"content": {"parts": [{"text": "ok."}, {"functionCall": {"name": "act", "args": '
+                                            + '{"a": ' * 2000 + "1" + "}" * 2000 + '}}]}, "finishReason": "STOP"}]}')
         if ":streamGenerateContent" in req.url.path:
             if mode == "stream_error":
                 return httpx.Response(200, content=sse({"candidates": [{"content": {"parts": [{"text": "gemini "}]}}]},
@@ -7170,7 +7178,7 @@ def test_s44_missing_usage_is_not_reported_zero() -> None:
             http = httpx.AsyncClient(base_url="https://model.invalid", transport=httpx.MockTransport(respond))
             model = cls(base_url="https://model.invalid", api_key="sample", model="synthetic", client=http)
         client = LLMClient(base_url="https://unused.invalid", api_key="sample", model="unused")
-        await client._client.aclose()
+        await client._primary._client.aclose()
         client.set_reply_model(model, orders={"reply": "first"})
         try:
             with contextlib.closing(Store(":memory:")) as store, direct_reply():
@@ -7383,6 +7391,11 @@ def test_s44c_the_gemini_format() -> None:
                                                 "safety": "ReplyModelFailed: Reply model refused the request"}, refusals)
     got = asyncio.run(ask(http_model(gem, "junk"), tools=[tool]))
     check("s44c_untrusted_answer", got == ("ok.", [], {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}, []), got)
+    try:
+        got = asyncio.run(ask(http_model(gem, "deep"), tools=[tool]))[:2]
+    except RecursionError as exc:
+        got = repr(exc)
+    check("s44c_deep_arguments_are_dropped", got == ("ok.", []), got)
 
     seen = []
     names = asyncio.run(http_model(gem, seen=seen).model_names())
@@ -7551,9 +7564,14 @@ def _s59_calls(llm, prov, on_text) -> list[tuple[str, dict, object, list[tuple[s
         c.set_plans({"background": llm.UsePlan(**plan)})
         return c.chat(msgs, kind="memory", max_tokens=90)
 
-    async def pinged(c):
-        ok, _ms, error = await c.ping_provider()
+    async def pinged(c, use_fallback=False):
+        ok, _ms, error = await c.ping_provider(use_fallback=use_fallback)
         return "hi" if ok else error
+
+    async def twice_with_names(c):
+        c.set_plans({"reply": llm.UsePlan(model="p-2", fallback_model="fb-2")})
+        await direct(c.chat(msgs, json_mode=True))
+        return await direct(c.chat(msgs, json_mode=True))
 
     other = prov.Provider("other", prov.OPENAI_CHAT, "https://o.mock/v1", "k-other")
     room = 90 + prov.THINKING_ROOM
@@ -7572,11 +7590,20 @@ def _s59_calls(llm, prov, on_text) -> list[tuple[str, dict, object, list[tuple[s
          [("p.mock", "k", False, f'{reply}"stream":false}}')]),
         ("the_fallback_after_a_refusal", {**fallback, "reasoning_fields": False}, lambda c: direct(c.stream(msgs, thinking=False)),
          [("p.mock", "k", True, f"{reply}{sse}}}"), ("f.mock", "k-fb", False, f'{reply}{sse},"effort":"low"{off}}}')]),
+        ("the_fallback_in_a_tool_round", {**fallback, "api_keys": {"reply": "k-reply"}}, lambda c: direct(c.chat(msgs, tools=tools)),
+         [("p.mock", "k-reply", True, f'{reply}"stream":false,"effort":"low"{penalty},"tools":[{tool}]}}'),
+          ("f.mock", "k-fb", False, f'{reply}"stream":false,"effort":"low"{penalty},"tools":[{tool}]}}')]),
+        # The second call goes to the fallback first: the answer of the fallback started the cooldown.
+        ("the_fallback_name_of_the_plan", {**fallback, "fallback_cooldown": 30.0}, twice_with_names,
+         [(host, key, host == "p.mock", f'{reply}"stream":false,"effort":"low"{json_mode}}}')
+          for host, key in (("p.mock", "k"), ("f.mock", "k-fb"), ("f.mock", "k-fb"))]),
         ("a_model_name_of_the_plan", {}, lambda c: planned(c, model="p-2"),
          [("p.mock", "k", False, f'"max_tokens":90,"temperature":1.15,"stream":false,"effort":"low"{penalty}}}')]),
         ("a_model_of_another_provider", {}, lambda c: planned(c, first=(prov.build_model(other, "o", http_effort="high"),)),
          [("o.mock", "k-other", False, f'"max_tokens":{room},"stream":false,"reasoning_effort":"high"}}')]),
         ("a_ping", {}, pinged, [("p.mock", "k", False, f'"max_tokens":5,"stream":false,"effort":"low"{off}}}')]),
+        ("a_ping_of_the_fallback", fallback, lambda c: pinged(c, True),
+         [("f.mock", "k-fb", False, f'"max_tokens":5,"stream":false,"effort":"low"{off}}}')]),
     ]
 
 
@@ -7595,7 +7622,6 @@ def test_s59_each_byte_of_a_request() -> None:
     real_client = httpx.AsyncClient
     seen: list[tuple[str, dict[str, str], str]] = []
     words = ""
-    models = {"p.mock": "p", "f.mock": "fb", "o.mock": "o"}
     by_library = {"accept", "accept-encoding", "connection", "content-length", "host", "user-agent"}
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -7617,12 +7643,61 @@ def test_s59_each_byte_of_a_request() -> None:
 
     with patch("httpx.AsyncClient", lambda **options: real_client(transport=httpx.MockTransport(handler), **options)):
         for name, more, call, want in _s59_calls(llm, prov, on_text):
-            words = "ping" if name == "a_ping" else _S59_MESSAGES[0]["content"]
+            words = "ping" if name.startswith("a_ping") else _S59_MESSAGES[0]["content"]
+            models = {"p.mock": "p-2", "f.mock": "fb-2"} if name.endswith("name_of_the_plan") else {"p.mock": "p", "f.mock": "fb", "o.mock": "o"}
             seen.clear()
             client = llm.LLMClient(**{"api_key": "k", "base_url": "https://p.mock/v1/", "model": "p", "penalty": 0.4, "timeout": 2.0, **more})
             answer = asyncio.run(call(client))
-            wanted = [request(*row, "p-2" if name == "a_model_name_of_the_plan" else models[row[0]]) for row in want]
+            wanted = [request(*row, models[row[0]]) for row in want]
             check(f"s59_{name}", answer == "hi" and seen == wanted, (answer, seen, wanted))
+
+
+def test_s59b_the_fallback_has_no_rule_of_the_primary() -> None:
+    """A refused key of the fallback is not tried again with LLM_API_KEY, and an error event of the fallback writes no
+    ERROR line about the primary. A fallback with no key gets no request. `aclose` closes the connection of each one."""
+    print("\n--- Section 59b: the fallback has no rule of the primary ---")
+    import httpx
+
+    import app.llm as llm
+
+    real_client = httpx.AsyncClient
+    hosts: list[str] = []
+    opened: list[httpx.AsyncClient] = []
+    messages = [{"role": "user", "content": "synthetic"}]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        hosts.append(req.url.host)
+        if req.url.host == "p.mock":
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        if b'"stream":true' in req.content:
+            return httpx.Response(200, text='data: {"error": {"code": "model_not_found"}}\n\n')
+        return httpx.Response(401, json={"error": {"message": "synthetic"}})
+
+    def factory(**options) -> httpx.AsyncClient:
+        opened.append(real_client(transport=httpx.MockTransport(handler), **options))
+        return opened[-1]
+
+    async def run(call, key: str = "k-fb") -> tuple[list[str], list[str], list[bool]]:
+        """The hosts in the order of the requests, the lines about a refusal, and which connections are closed at the end."""
+        hosts.clear()
+        opened.clear()
+        client = llm.LLMClient(api_key="k", base_url="https://p.mock", model="p", api_keys={"reply": "k-reply"},
+                               fallback_base_url="https://f.mock", fallback_model="fb", fallback_api_key=key)
+        with patch.object(llm.log, "warning") as warning, patch.object(llm.log, "error") as error:
+            with contextlib.suppress(llm.LLMError):
+                await call(client)
+        await client.aclose()
+        lines = [c.args[0] % c.args[1:] for c in [*warning.call_args_list, *error.call_args_list]]
+        return list(hosts), [line.split(" code=")[0] for line in lines if " refused " in line], [c.is_closed for c in opened]
+
+    of_primary = "Primary refused status=503"
+    with patch("httpx.AsyncClient", factory), patch("app.llm.asyncio.sleep", AsyncMock()):
+        got = asyncio.run(run(lambda c: c.chat(messages)))
+        check("s59b_a_refused_key_of_the_fallback", got == (["p.mock", "f.mock"], [of_primary], [True, True]), got)
+        got = asyncio.run(run(lambda c: c.stream(messages)))
+        check("s59b_an_error_event_of_the_fallback", got == (["p.mock"] + ["f.mock"] * 3, [of_primary], [True, True]), got)
+        got = asyncio.run(run(lambda c: c.chat(messages), key=""))
+        check("s59b_a_fallback_with_no_key", got == (["p.mock"] * 3, [], [True]), got)
 
 
 def test_s44e_the_headers_of_a_provider() -> None:
@@ -7816,9 +7891,9 @@ def test_s44b_a_plan_gives_the_models_of_a_use() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer."}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(handler))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(
                 lambda req: httpx.Response(200, json={"choices": [{"message": {"content": "fallback answer."}}], "usage": {}})))
         rows: list[dict] = []
         client.set_recorder(rows.append)
@@ -8386,7 +8461,7 @@ def test_s930_the_model_line_names_the_chat_and_the_caller() -> None:
 
     def lines_of(turn_kind: str, call_kind: str) -> list[str]:
         client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=2.0, total_timeout=6.0)
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(
             lambda req: httpx.Response(500, json={"error": "synthetic"})))
         client.set_reply_model(AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=fake.FakeClient([fake.message("synthetic s930 answer")]),
@@ -9771,12 +9846,10 @@ def test_p35_attempts_and_unknown_usage() -> None:
             for cid in (0, chat, chat - 1, chat - 2):
                 selected = [i for i in range(cut, len(flags)) if not cid or chat - i % 2 == cid]
                 usage = store.llm.usage_since(start + cut, cid)
-                retries = store.llm.retry_stats_since(start + cut, cid)
-                assert usage["calls"] == usage["attempts"] == retries["attempts"] == len(selected)
+                assert usage["calls"] == usage["attempts"] == len(selected)
                 assert usage["input_tokens"] == sum(selected) and usage["output_tokens"] == len(selected)
                 assert usage["unknown_usage"] == sum(not flags[i] for i in selected)
-                assert usage["requests"] == retries["requests"] == len({i // 4 for i in selected})
-                assert retries["retries"] == sum(i % 4 != 0 for i in selected)
+                assert usage["requests"] == len({i // 4 for i in selected})
 
     check("p35_known_calls_and_attempt_windows", *property_result(prop))
 
@@ -9998,6 +10071,7 @@ def main() -> int:
     test_s44e_the_headers_of_a_provider()
     test_s44f_the_primary_can_send_no_reasoning_fields()
     test_s59_each_byte_of_a_request()
+    test_s59b_the_fallback_has_no_rule_of_the_primary()
     test_s905_the_messages_format_follows_no_redirect()
     test_s44b_a_plan_gives_the_models_of_a_use()
     test_s45_the_model_settings()

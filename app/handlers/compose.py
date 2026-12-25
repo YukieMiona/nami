@@ -90,14 +90,7 @@ from ..trace import text as trace_text
 from ..trace import trace, tracing
 from ..voice import VoiceBox, VoiceNote, for_first_bubble, voice_box
 from .bg import spawn_summary
-from .quoting import (  # noqa: F401 - re-exported through app.handlers
-    QUOTE_LIMIT,
-    clean_quote_snippet,
-    is_synthetic_quote_label,
-    quote_text,
-    strip_synthetic_tags,
-    synthetic_quote_prefixes,
-)
+from .quoting import QUOTE_LIMIT, clean_quote_snippet, quote_text
 from .reply_trace import Decision, mood
 from .reply_trace import note as note_decision
 
@@ -572,16 +565,6 @@ def resolve_segment_anchors(
 # Short turns wait for full completion to avoid unnecessary intermediate edits.
 _STREAM_MIN_CHARS = 8
 _STREAM_START_UNITS = 30
-
-
-# ---------------------------------------------------------------- stream and send delegation
-from .stream import (  # noqa: F401 - re-export for backward compatibility
-    Streamer,
-    compute_segment_delay,
-    latest_human_mid,
-    send_segments,
-    was_interrupted_by_human,
-)
 
 
 class ChoseSilence(Exception):
@@ -1322,7 +1305,6 @@ def _build_prompt(
     bot_name: str,
     direct: bool,
     quote: Quote | None,
-    photo_note: str,
     incoming: str,
     user_line: str,
     self_title: str,
@@ -1357,7 +1339,6 @@ def _build_prompt(
         incoming=incoming,
         user_line=user_line,
         quote=quote,
-        photo_note=photo_note,
         self_title=self_title,
         tone=known.tone,
         taboos=known.taboos,
@@ -1815,7 +1796,6 @@ async def compose_reply(
     bot_name: str,
     direct: bool,
     quote: Quote | None = None,
-    photo_note: str = "",
     incoming: str,
     exclude_ids: tuple[int, ...] = (),
     user_line: str = "",
@@ -1868,9 +1848,8 @@ async def compose_reply(
     if voice is not None:
         await voice.read_moment(own_lines, ctx.store)
     prompt = _build_prompt(
-        ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, photo_note=photo_note,
-        incoming=incoming, user_line=user_line, self_title=self_title, say=say, voice=voice,
-        members=tuple(topic_texts),
+        ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, incoming=incoming,
+        user_line=user_line, self_title=self_title, say=say, voice=voice, members=tuple(topic_texts),
     )
     began = time.monotonic()
     if took is not None:

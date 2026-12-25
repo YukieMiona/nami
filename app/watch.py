@@ -345,7 +345,7 @@ async def _look(path: str, seconds: float, title: str, *, llm, locale: str) -> t
 async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
     """The sound of a clip file as text. Returns (what she heard, the step and error that failed or "").
 
-    For a link (`_watch_run`) and for an uploaded video (`media.describe_video`).
+    For a link (`_watch_run`) and for an uploaded video (`media.described_video`).
 
     Pieces go to the speech service at most _SOUND_PARALLEL at a time. The clock
     of _SOUND_BUDGET_SECONDS starts here; a piece that has not started when the
@@ -470,11 +470,6 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
         return None, _RETRY_LONG_SECONDS
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-
-
-async def _watch_now(url: str, *, llm, settings, locale: str) -> Watched | None:
-    """The result of `_watch_run`, or None on a failure. Never raises."""
-    return (await _watch_run(url, llm=llm, settings=settings, locale=locale))[0]
 
 
 # Store.media.put_caption keeps 600 characters; a cut JSON would not load.

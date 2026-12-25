@@ -720,14 +720,6 @@ class Messages(TableGroup):
                 ).fetchone()
         return int(row["c"]) if row else 0
 
-    def chat_ids(self) -> list[int]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT chat_id, MAX(id) AS last FROM messages GROUP BY chat_id"
-                " ORDER BY last DESC"
-            ).fetchall()
-        return [int(r["chat_id"]) for r in rows]
-
     @property
     def retention(self) -> int:
         """How many of the newest rows `prune` keeps per chat."""

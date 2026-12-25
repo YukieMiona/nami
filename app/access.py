@@ -18,12 +18,9 @@ from .trace import trace
 try:  # Local development environment may omit aiogram dependency
     from aiogram import BaseMiddleware
     from aiogram.types import TelegramObject
-
-    HAS_AIOGRAM = True
 except ImportError:  # pragma: no cover - reached only when aiogram is absent
     BaseMiddleware = object  # type: ignore[assignment,misc]
     TelegramObject = object  # type: ignore[assignment,misc]
-    HAS_AIOGRAM = False
 
 log = logging.getLogger("tgbot")
 

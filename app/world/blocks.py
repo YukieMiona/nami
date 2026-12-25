@@ -86,8 +86,6 @@ BLOCKS: tuple[Block, ...] = (
 
 ID: dict[str, int] = {block.name: number for number, block in enumerate(BLOCKS)}
 AIR = ID["air"]
-WATER = ID["water"]
-BEDROCK = ID["bedrock"]
 
 # Blocks of the land itself: what she did not make.
 NATURAL = frozenset({

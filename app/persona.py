@@ -239,9 +239,9 @@ _COUNT_BUCKET_LIMITS = (0, 3, 10, 100, 300)
 _AFFINITY_TIER_LIMITS = (30, 55, 75, 90)
 
 
-def _count_bucket_localized(n: int, is_en: bool = False, locale: str | None = None) -> str:
+def _count_bucket_localized(n: int, locale: str | None = None) -> str:
     """Map a raw message count onto a stable band, so member impressions stop jittering."""
-    loc = "en" if is_en else normalize_locale(locale)
+    loc = normalize_locale(locale)
     try:
         count = int(n)
     except (TypeError, ValueError):

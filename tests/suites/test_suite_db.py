@@ -2622,8 +2622,6 @@ def test_sticker_chats_on_each_read_path() -> None:
             store.stickers.bump_score(int(store.stickers.by_unique(uid)["id"]), 9)
 
         mine = {"U_HERE", "U_ALL"}
-        found = store.stickers.find(["😊"], chat_id=here)
-        check("chats_find_sticker", (found or {}).get("unique_id") in mine, str(found))
         by_emoji = {r["unique_id"] for r in store.stickers.candidates(["😊"], 10, chat_id=here)}
         check("chats_sticker_candidates_by_emoji", by_emoji == mine, str(by_emoji))
         leftovers = {r["unique_id"] for r in store.stickers.candidates([], 10, chat_id=here)}
@@ -2632,8 +2630,6 @@ def test_sticker_chats_on_each_read_path() -> None:
         check("chats_sticker_candidates_in_sets", in_set == mine, str(in_set))
         gifs = {r["unique_id"] for r in store.stickers.animation_candidates(["猫猫"], 10, chat_id=here)}
         check("chats_animation_candidates", gifs == {"UG_HERE", "UG_ALL"}, str(gifs))
-        randoms = {(store.stickers.random(chat_id=here) or {}).get("unique_id") for _ in range(40)}
-        check("chats_random_sticker", randoms <= mine and bool(randoms), str(randoms))
 
         # The same sticker posted in a second chat: both chats can use it.
         check("chats_second_chat_is_not_a_new_row", not store.stickers.add("F_THERE", "U_THERE", "😊", "SetA", chat_id=here))
@@ -2701,8 +2697,8 @@ def _sticker_chats_migration(origin_column: str) -> None:
                 rows = store._conn.execute("SELECT unique_id, chat_id FROM sticker_chats ORDER BY unique_id").fetchall()
                 got = [tuple(r) for r in rows]
                 for chat in (-100123, -100456):
-                    pick = store.stickers.random(chat_id=chat) or {}
-                    check(f"chats_migration_{form}_open_{attempt}_old_row_in_{chat}", pick.get("unique_id") == "U_OLD", str(pick))
+                    seen = [r["unique_id"] for r in store.stickers.candidates([], 5, chat_id=chat)]
+                    check(f"chats_migration_{form}_open_{attempt}_old_row_in_{chat}", "U_OLD" in seen, str(seen))
                 if attempt == 1:
                     check(f"chats_migration_{form}_backfill_all_chats", got == [("U_OLD", 0)], str(got))
                     # A sticker that comes after the migration stays in its chat.
@@ -2785,7 +2781,7 @@ _S565_HIDES = (
     "memories.list_admin", "memories.newest", "memories.recall", "memories.recall_dated", "memories.search_global",
     "memories.texts", "memories.vectors", "messages.group_rows_upto_user", "messages.recent_rows_by_chat",
     "messages.search", "messages.visible",
-    "stickers.candidates", "stickers.find", "stickers.notes", "stickers.random", "stickers.words", "thoughts.open",
+    "stickers.candidates", "stickers.notes", "stickers.words", "thoughts.open",
 )
 
 
@@ -2824,7 +2820,7 @@ def _s565_values() -> dict:
         tags="x", source_url="u", observed="o", motivation=3, content="c", username="u", file_id="f",
         emoji="x", set_name="s", from_message_id=1, upto_message_id=2, day="2026-11-21", row_count=1,
         source_chars=1, embeddings_map={}, path=":memory:", bot_name="N",
-        member_match="= ?", params=(_S565_OUT,),
+        member_match="= ?", params=(_S565_OUT,), sets=(),
     )
 
 

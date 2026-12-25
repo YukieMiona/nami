@@ -244,8 +244,6 @@ def test_store_integration_and_transaction_invariants() -> None:
     stats = store.get_profiling_stats()
     check("4.7 事务内执行正常采集画像统计", len(stats) >= 2, f"count={len(stats)}")
 
-    store.clear_profiling_stats()
-    check("4.8 清空 Store 画像统计成功", len(store.get_profiling_stats()) == 0)
 
 
 def test_event_loop_lag_sampler() -> None:

@@ -58,11 +58,6 @@ from ..reply_parse import normalize_emotion
 from ..trace import trace
 
 TOPIC = "reply"
-STAGES = (
-    "intake", "admit", "batch", "gate", "context", "prompt", "model",
-    "guards", "parse", "anchor", "limit", "send", "record",
-)
-VERDICTS = ("go", "drop", "wait", "change")
 
 
 @dataclass(frozen=True)

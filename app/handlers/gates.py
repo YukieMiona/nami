@@ -202,7 +202,6 @@ def _necessity_score(ctx: AppContext, chat_id: int, state: ChatState, line: Grou
         affinity=speaker_aff,
         chat_silence_seconds=chat_silence,
         has_slang_hit=slang_matched,
-        has_celebration=False,
     )
 
 

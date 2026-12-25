@@ -32,14 +32,13 @@ from typing import Any
 from .config import REPLY_MODEL_STYLES
 from .i18n import current_locale
 from .llm_types import LLMError, OnText, ReplyUsage, ToolCall, session_headers
-from .model_json import Refused, null_non_finite, parse_arguments
+from .model_json import Refused, parse_arguments
 from .prompt_files import prompt_text, with_output_language
 from .trace import text as trace_text
 from .trace import trace
 
 log = logging.getLogger(__name__)
 
-PROVIDERS = ("", "anthropic")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_MODEL = "claude-haiku-5-5"
 # The output limit of one answer. Thinking counts in it; a chat reply is far shorter.
@@ -240,17 +239,18 @@ def to_tools(tools: list[dict]) -> list[dict]:
 
 def _tool_calls(message: Any) -> list[ToolCall]:
     """The `tool_use` blocks of the response as the tool calls of the client. A block with no name,
-    or an input that is not an object, is dropped (model output is untrusted)."""
+    or an input that is not an object or has too many levels, is dropped (model output is untrusted)."""
     calls: list[ToolCall] = []
     for block in getattr(message, "content", None) or []:
         if getattr(block, "type", "") != "tool_use":
             continue
         name = getattr(block, "name", None)
-        args = getattr(block, "input", None)
+        given = getattr(block, "input", None)
+        args = parse_arguments(given) if isinstance(given, dict) else None
         if not isinstance(name, str) or not name.strip() or not isinstance(args, dict):
             log.warning("Tool call dropped reason=bad_tool_use_block")
             continue
-        calls.append(ToolCall(id=str(getattr(block, "id", "") or f"toolu_{uuid.uuid4().hex[:16]}"), name=name, arguments=null_non_finite(args)))
+        calls.append(ToolCall(id=str(getattr(block, "id", "") or f"toolu_{uuid.uuid4().hex[:16]}"), name=name, arguments=args))
     return calls
 
 
