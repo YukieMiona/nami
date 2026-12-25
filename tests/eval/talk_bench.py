@@ -264,7 +264,7 @@ async def run_case(case: dict, base: Settings, llm: LLMClient, room_dir: str) ->
         calls.append({"name": tool_name, "arguments": arguments, "result": result.text[:300]})
         return result
 
-    async def web_search(base_url: str, query: str, muted_names: Any = ()) -> str:
+    async def web_search(base_url: str, query: str, muted_names: Any = (), **kwargs: Any) -> str:
         return web.get("search", "No results.")
 
     async def read_page(url: str) -> str:

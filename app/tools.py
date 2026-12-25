@@ -4,7 +4,9 @@ Decision (2026-11-07): when she is not sure of a fact, she uses a tool.
 On 11-07 she called an HLTV ranking a "VRS" ranking and was corrected; a
 search would have answered it. Only read-only tools: no shell, no files, no
 host access (AGENTS.md rule 8). The search goes to a self-hosted SearXNG
-(ops/searxng): only the query leaves the host, through it.
+(ops/searxng): only the query leaves the host, through it. With
+SEARCH_BACKUP_ENABLED, the same query also goes to api.keenable.ai when
+SearXNG gives no result.
 
 Tool results are untrusted web text. They go back to the model as data, and
 the logs record only the tool name, the result size and the time.

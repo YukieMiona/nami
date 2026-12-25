@@ -45,7 +45,7 @@
 - 代理软件在同一台 Linux 电脑上：`HTTPS_PROXY=http://172.17.0.1:<端口>`。代理软件还要允许其他电脑连接（在 Clash 里启用「允许局域网」）。
 - 代理在另一台主机上：`HTTPS_PROXY=http://<主机>:<端口>`
 
-连接 Telegram 时，代理地址必须以 `http://` 开头。SOCKS 代理和 `ALL_PROXY` 对它无效。把本地服务的名称（例如 `searxng`）写进 `NO_PROXY`。这些请求不经过代理：向量检索、语音、网页搜索和链接预览。
+连接 Telegram 时，代理地址必须以 `http://` 开头。SOCKS 代理和 `ALL_PROXY` 对它无效。把本地服务的名称（例如 `searxng`）写进 `NO_PROXY`。这些请求不经过代理：向量检索、语音、用 SearXNG 的网页搜索和链接预览。
 
 ## 启用更多功能
 
