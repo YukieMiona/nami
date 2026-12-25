@@ -4784,8 +4784,8 @@ def test_s30_the_world_model() -> None:
               and turns[2]["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "You see grass."}],
               turns)
 
-        # A tool_use block with an input that is not an object is dropped.
-        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(ident="toolu_2"))])
+        # A tool_use block with an input that is not an object is dropped, also when it is the text of an object.
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(args='{"action": "look"}'), tool_use(ident="toolu_2"))])
         text, calls = asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))
         check("s30_bad_tool_use_block_is_dropped", [c.id for c in calls] == ["toolu_2"], calls)
 
