@@ -533,7 +533,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
                     turn = PendingTurn(message=msg, row_id=1, direct=True, quote=None, media_kind="", text=text, stored=text, at=_time.time())
                     await _core._handle_direct_turn(
                         ctx, None, turn, state,
-                        chat_id=chat_id, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(),
+                        chat_id=chat_id, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(), waited=False,
                     )
                 await _asyncio.sleep(0)  # a cancelled timer is done only after the loop runs once
                 waiting = state.flush_task is not None and not state.flush_task.done()
@@ -564,7 +564,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
         turn = PendingTurn(message=msg, row_id=2, direct=True, quote=None, media_kind="", text="然后", stored="然后", at=_time.time())
         seen: list[float] = []
         with _patch.object(_core, "_schedule_flush", lambda c, b, cid, delay=None: seen.append(delay)):
-            _asyncio.run(_core._handle_direct_turn(ctx, None, turn, state, chat_id=4242, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time()))
+            _asyncio.run(_core._handle_direct_turn(ctx, None, turn, state, chat_id=4242, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(), waited=False))
         return seen[0]
 
     check("s3_private_hold_capped_by_max_wait", held_delay(18.0) < 2.5 and abs(held_delay(1.0) - 8.0) < 0.1, f"{held_delay(18.0)} {held_delay(1.0)}")
@@ -2422,10 +2422,15 @@ def test_s16_restart_catchup_process_start_guard() -> None:
     _s16_backlog_messages(k)
     _s16_records_and_live_messages(k)
     _s16_outage_backlog()
+    _s16_waited_private_messages()
+    _s16_waited_group_messages()
+    _s16_waited_media()
+    _s16_waited_commands()
+    _s16_wrong_host_clock()
 
 
 def _s16_backlog_messages(k) -> None:
-    """1 to 9: messages from before the process start are saved, and start no reply, command or paid step."""
+    """1 to 9: messages from more than 10 minutes before the start are saved, and start no reply, command or paid step."""
     from unittest.mock import AsyncMock, patch
     from types import SimpleNamespace
     from aiogram.enums import ChatType
@@ -2433,14 +2438,15 @@ def _s16_backlog_messages(k) -> None:
 
     store, chat_id, started_at, MockUser, MockChat, MockMsg, mock_llm, settings, ctx, mock_bot = (
         k.store, k.chat_id, k.started_at, k.MockUser, k.MockChat, k.MockMsg, k.mock_llm, k.settings, k.ctx, k.mock_bot)
+    old = started_at - core.BACKLOG_AGE_SECONDS
 
     # 1. An old message (dated before process start) is saved to history with real timestamp
-    old_msg = MockMsg(1001, "Hello @NamiBot from before restart", date_ts=started_at - 100.0)
+    old_msg = MockMsg(1001, "Hello @NamiBot from before restart", date_ts=old - 100.0)
     asyncio.run(core._handle(ctx, mock_bot, old_msg))
 
     msgs = store.messages.recent(chat_id, 10)
     check("s16_old_msg_saved_to_history", len(msgs) == 1 and msgs[0]["text"] == "Hello @NamiBot from before restart", msgs)
-    check("s16_old_msg_accurate_timestamp", msgs[0]["ts"] == int(started_at - 100.0), f"ts={msgs[0]['ts']}")
+    check("s16_old_msg_accurate_timestamp", msgs[0]["ts"] == int(old - 100.0), f"ts={msgs[0]['ts']}")
     state = ctx.state(chat_id)
     check("s16_old_msg_no_reply_scheduled", len(state.pending) == 0 and state.flush_task is None)
     check("s16_old_msg_bot_not_called", mock_bot.send_message.await_count == 0)
@@ -2452,14 +2458,14 @@ def _s16_backlog_messages(k) -> None:
 
     # 3. Catch-up message from user without username does not crash with UnboundLocalError
     no_username_user = MockUser(uid=102, username="")
-    old_no_user_msg = MockMsg(1002, "Message without username", date_ts=started_at - 90.0, user=no_username_user)
+    old_no_user_msg = MockMsg(1002, "Message without username", date_ts=old - 90.0, user=no_username_user)
     asyncio.run(core._handle(ctx, mock_bot, old_no_user_msg))
     msgs_no_user = store.messages.recent(chat_id, 10)
     check("s16_no_username_saved_safely", any(m["message_id"] == 1002 for m in msgs_no_user))
 
     # 4. Catch-up message from channel (from_user=None, sender_chat set) does not crash
     anon_sender_chat = MockChat(cid=-100888, ctype=ChatType.CHANNEL, username="mychannel")
-    old_channel_msg = MockMsg(1003, "Channel post", date_ts=started_at - 80.0, user=False, sender_chat=anon_sender_chat)
+    old_channel_msg = MockMsg(1003, "Channel post", date_ts=old - 80.0, user=False, sender_chat=anon_sender_chat)
     old_channel_msg.from_user = None
     asyncio.run(core._handle(ctx, mock_bot, old_channel_msg))
     msgs_channel = store.messages.recent(chat_id, 10)
@@ -2473,7 +2479,7 @@ def _s16_backlog_messages(k) -> None:
         return "handled"
 
     cmd_guard = core.CommandCatchupMiddleware(ctx)
-    old_say_msg = MockMsg(2001, "/say hello", date_ts=started_at - 25.0)
+    old_say_msg = MockMsg(2001, "/say hello", date_ts=old - 25.0)
     asyncio.run(cmd_guard(dummy_say_handler, old_say_msg, {"command": SimpleNamespace(command="say")}))
     check("s16_catchup_say_command_not_run", say_cmd_called is False)
 
@@ -2484,7 +2490,7 @@ def _s16_backlog_messages(k) -> None:
         forget_cmd_called = True
         return "handled"
 
-    old_forget_msg = MockMsg(2002, "/forgetme", date_ts=started_at - 20.0)
+    old_forget_msg = MockMsg(2002, "/forgetme", date_ts=old - 20.0)
     asyncio.run(cmd_guard(dummy_forget_handler, old_forget_msg, {"command": SimpleNamespace(command="forgetme")}))
     check("s16_catchup_forgetme_command_executed", forget_cmd_called is True)
 
@@ -2494,13 +2500,13 @@ def _s16_backlog_messages(k) -> None:
         remember_cmd_called = True
         return "handled"
 
-    old_remember_msg = MockMsg(2003, "/rememberme", date_ts=started_at - 15.0)
+    old_remember_msg = MockMsg(2003, "/rememberme", date_ts=old - 15.0)
     asyncio.run(cmd_guard(dummy_remember_handler, old_remember_msg, {"command": SimpleNamespace(command="rememberme")}))
     check("s16_catchup_rememberme_command_executed", remember_cmd_called is True)
 
     # 7. A batch of 50 old messages produces zero model calls
     for i in range(50):
-        m = MockMsg(3000 + i, f"Catchup backlog #{i} @NamiBot", date_ts=started_at - 30.0)
+        m = MockMsg(3000 + i, f"Catchup backlog #{i} @NamiBot", date_ts=old - 30.0)
         asyncio.run(core._handle(ctx, mock_bot, m))
     check(
         "s16_fifty_old_msgs_zero_model_calls",
@@ -2511,19 +2517,19 @@ def _s16_backlog_messages(k) -> None:
     # 8. Old voice message is saved to history without invoking speech-to-text
     mock_voice = SimpleNamespace(file_id="voice_123", duration=5)
     with patch("app.handlers.core._transcribe_voice_attachment", new_callable=AsyncMock) as mock_stt:
-        old_voice_msg = MockMsg(4001, None, date_ts=started_at - 5.0, voice=mock_voice)
+        old_voice_msg = MockMsg(4001, None, date_ts=old - 5.0, voice=mock_voice)
         asyncio.run(core._handle(ctx, mock_bot, old_voice_msg))
         check("s16_old_voice_saved_without_stt", mock_stt.await_count == 0)
         voice_rows = store.messages.recent(chat_id, 10)
         check("s16_old_voice_row_saved", any(r.get("message_id") == 4001 for r in voice_rows))
 
     # 9. Old photo skips recent_photos append
-    old_photo_msg = MockMsg(4002, "old photo", date_ts=started_at - 20.0)
+    old_photo_msg = MockMsg(4002, "old photo", date_ts=old - 20.0)
     old_photo_msg.photo = [SimpleNamespace(file_id="photo_1")]
     asyncio.run(core._handle(ctx, mock_bot, old_photo_msg))
     check("s16_old_photo_skips_recent_photos", len(state.recent_photos) == 0, f"len={len(state.recent_photos)}")
     # A sticker of now is kept for the next line of the member; an old one is not.
-    for mid, at, kept in ((4003, started_at - 20.0, []), (4004, time.time(), [4004])):
+    for mid, at, kept in ((4003, old - 20.0, []), (4004, time.time(), [4004])):
         sticker_msg = MockMsg(mid, None, date_ts=at)
         sticker_msg.sticker = SimpleNamespace(file_id="s1", file_unique_id="s1", emoji="", set_name="catpack", is_animated=False, is_video=False, thumbnail=None)
         asyncio.run(core._handle(ctx, mock_bot, sticker_msg))
@@ -2539,17 +2545,18 @@ def _s16_records_and_live_messages(k) -> None:
 
     store, chat_id, started_at, MockUser, MockChat, MockMsg, mock_llm, settings, ctx, mock_bot = (
         k.store, k.chat_id, k.started_at, k.MockUser, k.MockChat, k.MockMsg, k.mock_llm, k.settings, k.ctx, k.mock_bot)
+    old = started_at - core.BACKLOG_AGE_SECONDS
     state = ctx.state(chat_id)
 
     # A sender with no username and a sender with no from_user reach the record step.
-    nameless = MockMsg(4010, "no username", date_ts=started_at - 20.0, user=MockUser(uid=104, username=""))
+    nameless = MockMsg(4010, "no username", date_ts=old - 20.0, user=MockUser(uid=104, username=""))
     asyncio.run(core._handle(ctx, mock_bot, nameless))
     rows = store.messages.recent(chat_id, 40)
     check("s16_no_username_row_saved", any(r.get("message_id") == 4010 for r in rows))
-    check("s16_catchup_keeps_send_time", next(r for r in rows if r.get("message_id") == 4010)["ts"] == int(started_at - 20.0))
+    check("s16_catchup_keeps_send_time", next(r for r in rows if r.get("message_id") == 4010)["ts"] == int(old - 20.0))
 
     # Redelivery after a crash saves nothing new.
-    asyncio.run(core._handle(ctx, mock_bot, MockMsg(4010, "no username", date_ts=started_at - 20.0, user=MockUser(uid=104, username=""))))
+    asyncio.run(core._handle(ctx, mock_bot, MockMsg(4010, "no username", date_ts=old - 20.0, user=MockUser(uid=104, username=""))))
     saved = [r for r in store.messages.recent(chat_id, 40) if r.get("message_id") == 4010]
     check("s16_redelivered_message_not_saved_twice", len(saved) == 1, f"rows={len(saved)}")
 
@@ -2564,12 +2571,12 @@ def _s16_records_and_live_messages(k) -> None:
     # Backlog stickers and animations start no paid tagging. Pins still unpin: it is free.
     with patch.object(core, "spawn_sticker_tag") as tag, patch.object(core, "harvest_sticker"), patch.object(core, "harvest_animation"), patch.object(core, "sticker_line", return_value="[sticker]"):
         for mid, attr in ((4012, "sticker"), (4013, "animation")):
-            media = MockMsg(mid, None, date_ts=started_at - 20.0)
+            media = MockMsg(mid, None, date_ts=old - 20.0)
             setattr(media, attr, SimpleNamespace(file_unique_id="u", file_id="f", emoji="", set_name=""))
             asyncio.run(core._handle(ctx, mock_bot, media))
         check("s16_backlog_media_not_tagged", tag.call_count == 0)
     with patch.object(core, "maybe_unpin_channel_post", AsyncMock()) as unpin:
-        pin = MockMsg(4014, None, date_ts=started_at - 20.0)
+        pin = MockMsg(4014, None, date_ts=old - 20.0)
         pin.pinned_message = SimpleNamespace(message_id=1)
         asyncio.run(core._handle(ctx, mock_bot, pin))
         check("s16_backlog_pin_still_unpins", unpin.await_count == 1)
@@ -2581,7 +2588,7 @@ def _s16_records_and_live_messages(k) -> None:
 
     # Backlog newcomers enter the roster, and get no welcome.
     with patch.object(core, "_welcome_newcomers", AsyncMock()) as welcome:
-        joined = MockMsg(4016, None, date_ts=started_at - 20.0)
+        joined = MockMsg(4016, None, date_ts=old - 20.0)
         joined.new_chat_members = [SimpleNamespace(id=106, is_bot=False, username="", first_name="Dan", last_name="", full_name="Dan")]
         asyncio.run(core._handle(ctx, mock_bot, joined))
         check("s16_backlog_join_gets_no_welcome", welcome.await_count == 0)
@@ -2594,7 +2601,7 @@ def _s16_records_and_live_messages(k) -> None:
     async def next_handler(event, data):
         called.append(data["command"].command)
 
-    old_cmd = MockMsg(4017, "/x", date_ts=started_at - 20.0)
+    old_cmd = MockMsg(4017, "/x", date_ts=old - 20.0)
     for name in ("say", "new", "forgetme", "rememberme", "forget_id"):
         asyncio.run(guard(next_handler, old_cmd, {"command": SimpleNamespace(command=name)}))
     check("s16_stale_commands_dropped_privacy_kept", called == ["forgetme", "rememberme", "forget_id"], repr(called))
@@ -2685,6 +2692,265 @@ def _s16_outage_backlog() -> None:
     check("s16_line_after_a_short_outage_gets_a_reply", bot.send_message.await_count >= 1)
     if state.flush_task:
         state.flush_task.cancel()
+
+
+def _s16_waited_kit():
+    """`run`: messages that Telegram held until the start arrive together, as aiogram gives them (one task for each)."""
+    import logging
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.db import Store
+    from app.handlers import bg, core
+    from tests.doubles import replykit as kit
+
+    def said(text, chat_id, ago, mid, uid=111, **fields):
+        """A message of `ago` seconds before now. In a group, `@NamiBot` at its start is a mention."""
+        if text and text.startswith("@NamiBot"):
+            fields["entities"] = [SimpleNamespace(type="mention", offset=0, length=8, user=None)]
+        sent = datetime.fromtimestamp(time.time() - ago, UTC)
+        return kit.fake_message(text, kit.chat(chat_id, "Hall"), uid, f"M{uid}", message_id=mid, date=sent, **fields)
+
+    def run(*messages, store=None, up=3.0, apart=0.0, **overrides):
+        """`up`: how long ago the process started. `apart`: the time from one arrival to the next. `texts` are the bubbles, `lines` the log lines of the handlers."""
+        settings = kit.settings(**{"owner_ids": frozenset({111}), "allowed_chat_ids": frozenset(), "aggregate_delay": 0.3,
+                                   "ack_reactions": ("\U0001f44d",), "interject_probability": 1.0, **overrides})
+        llm, bot, own = kit.FakeLLM("来啦"), kit.FakeBot(), store is None
+        store = Store(":memory:") if own else store
+        ctx = core.AppContext(store=store, llm=llm, memory=AsyncMock(), settings=settings, bot_id=kit.BOT_ID,
+                              bot_name="Nami", bot_username="NamiBot", started_at=time.time() - up)
+        lines = kit._Lines()
+        logger = logging.getLogger("app.handlers.core")
+        level = logger.level
+
+        async def go() -> None:
+            async def arrive(number, one):
+                await asyncio.sleep(number * apart)
+                await core._handle(ctx, bot, one)
+
+            await asyncio.gather(*(arrive(number, one) for number, one in enumerate(messages)))
+            for _ in range(3):
+                await bg.drain_background()
+
+        logger.addHandler(lines)
+        logger.setLevel(logging.INFO)
+        try:
+            with (patch.object(core, "spawn_sticker_tag") as tag, patch.object(core, "_spawn_pre_ack") as pre_ack,
+                  patch.object(core, "spawn_closure")):
+                asyncio.run(go())
+            chat_id = messages[0].chat.id
+            return SimpleNamespace(
+                texts=[s.text for s in bot.sends], sends=bot.sends, reactions=bot.reactions, state=ctx.state(chat_id), ctx=ctx,
+                user=kit._role_text(llm.prompts, "user"), calls=len(llm.prompts), tagged=tag.call_count, early=pre_ack.call_count,
+                lines=[x for x in lines.bare if "atch-up" in x], all_lines=lines.bare, rows=store.messages.recent(chat_id, 100))
+        finally:
+            logger.removeHandler(lines)
+            logger.setLevel(level)
+            if own:
+                store.close()
+
+    return SimpleNamespace(run=run, said=said)
+
+
+def _s16_waited_private_messages() -> None:
+    """A private message that waited for the start gets an answer, and only one."""
+    from app.db import Store
+    from app.handlers import core
+
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+
+    got = run(said("在吗，我到家了。", 111, 40, 1))
+    check("s16_waited_private_message_gets_one_answer", got.texts == ["来啦"], (got.texts, got.all_lines))
+    check("s16_waited_message_keeps_its_time", time.time() - got.rows[0]["ts"] > 38, got.rows)
+    check("s16_waited_message_has_a_log_line", len(got.lines) == 1 and " id=1 " in got.lines[0] and "gets a turn" in got.lines[0]
+          and " age=4" in got.lines[0], got.lines)
+    got = run(*(said(line, 111, ago, mid) for mid, (line, ago) in enumerate((("在吗", 45), ("我刚下班。", 40), ("好累啊！", 12)), 1)))
+    check("s16_three_waited_lines_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
+    check("s16_the_answer_reads_all_waited_lines", all(line in got.user for line in ("在吗", "我刚下班", "好累啊")), got.user[-400:])
+    check("s16_waited_lines_get_no_early_sign", got.early == 0 and got.reactions == [], (got.early, got.reactions))
+    got = run(said("我刚下班。", 111, 40, 1), said("好累啊！", 111, 0, 2))
+    check("s16_a_new_line_takes_the_waited_one_along", got.texts == ["来啦"] and "我刚下班" in got.user, (got.texts, got.user[-300:]))
+
+    got = run(said("我刚下班。", 111, 45, 1), said("好累啊！", 111, 40, 2), apart=0.1)
+    check("s16_waited_lines_that_arrive_apart_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
+
+    # The limit is the one of a running process.
+    for ago, want in ((core.BACKLOG_AGE_SECONDS - 20, 1), (core.BACKLOG_AGE_SECONDS + 20, 0)):
+        got = run(said("在吗，我到家了。", 111, ago, 1))
+        check(f"s16_message_of_{ago:.0f}_seconds_gets_{want}_answers", len(got.texts) == want, got.texts)
+    check("s16_old_message_has_its_reason", "reason=old" in got.lines[0] and "without reply" in got.lines[0], got.lines)
+
+    # The process before stored it: it answered, or it ended before the answer. Telegram delivers it again.
+    store = Store(":memory:")
+    try:
+        for mid, ago in ((1, 40), (2, 2000)):
+            store.messages.record(111, 111, "Mio", "在吗，我到家了。", message_id=mid)
+            got = run(said("在吗，我到家了。", 111, ago, mid), store=store)
+            check(f"s16_second_delivery_{ago}_gets_no_answer", got.texts == [] and got.calls == 0, got.texts)
+            check(f"s16_second_delivery_{ago}_has_a_log_line", len(got.lines) == 1 and "reason=stored_before" in got.lines[0], got.lines)
+    finally:
+        store.close()
+
+    # A game answers each move at once. Moves that waited are lines as the others: one answer for all of them.
+    moves = [said("石头", 111, 40, 1), said("布", 111, 30, 2), said("我到家了。", 111, 20, 3)]
+    got = run(*moves)
+    check("s16_waited_game_moves_get_one_answer", got.texts == ["来啦"] and got.calls == 1
+          and all(move.reply.await_count == 0 for move in moves), (got.texts, got.calls, [m.reply.await_count for m in moves]))
+    move = said("石头", 111, 0, 1)
+    run(move)
+    check("s16_a_new_game_move_is_played", move.reply.await_count == 1, move.reply.await_args_list)
+
+
+def _s16_waited_group_messages() -> None:
+    """In a group, only the messages to her get an answer, and all of them get one. The rest is context."""
+    from types import SimpleNamespace
+
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+    group = -100123
+
+    calls = [said(f"@NamiBot 问题{n}", group, 60 - n, n, uid=200 + n) for n in range(1, 7)]
+    chatter = [said(f"闲聊{n}", group, 60 - n, n, uid=200 + n) for n in range(7, 10)]
+    got = run(*calls, *chatter)
+    check("s16_six_waited_mentions_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
+    check("s16_waited_mentions_get_no_reaction", got.reactions == [] and got.early == 0, (got.reactions, got.early))
+    kwargs = got.sends[0].kwargs
+    answered = kwargs.get("reply_to_message_id") or getattr(kwargs.get("reply_parameters"), "message_id", 0)
+    check("s16_the_answer_is_at_the_newest_mention", answered == 6, kwargs)
+    check("s16_each_waited_line_has_one_log_line", len(got.lines) == 9 and sum("reason=not_to_her" in x for x in got.lines) == 3
+          and sum("gets a turn" in x for x in got.lines) == 6, got.lines)
+    check("s16_all_waited_lines_are_stored", len([r for r in got.rows if r["user_id"] > 200 and r["user_id"] < 300]) == 9, got.rows)
+
+    # Not to her: no answer, no join, no echo, no game move.
+    move = said("石头", group, 30, 4, uid=204)
+    got = run(*(said("今天好热", group, 40 - n, n, uid=200 + n) for n in (1, 2, 3)), move)
+    check("s16_waited_group_lines_stay_context", got.texts == [] and got.calls == 0 and not got.state.pending
+          and got.reactions == [] and move.reply.await_count == 0, (got.texts, got.calls, got.state.pending))
+    got = run(*(said("今天好热", group, 0, n, uid=200 + n) for n in (1, 2, 3)))
+    check("s16_the_same_lines_as_new_ones_get_something", got.texts != [], got.all_lines)
+
+    # A newcomer enters the roster and gets no welcome.
+    dan = SimpleNamespace(id=106, is_bot=False, username="", first_name="Dan", last_name="", full_name="Dan")
+    got = run(said(None, group, 40, 1, new_chat_members=[dan]), welcome_enabled=True)
+    check("s16_waited_newcomer_gets_no_welcome", got.texts == [] and "reason=not_to_her" in got.lines[0], (got.texts, got.lines))
+    got = run(said(None, group, 0, 1, new_chat_members=[dan]), welcome_enabled=True)
+    check("s16_new_newcomer_gets_a_welcome", len(got.texts) == 1, got.all_lines)
+
+    # The burst clock counts a line at the time when it was sent.
+    got = run(*(said(f"@NamiBot 问题{n}", group, 100 - n, n, uid=200 + n) for n in range(1, 6)))
+    check("s16_waited_lines_are_no_burst_of_now", not got.state.is_chat_burst(3) and len(got.state.human_msg_times) == 5,
+          got.state.human_msg_times)
+
+
+def _s16_waited_media() -> None:
+    """A picture, a sticker and a voice message that waited are read, at the time when they were sent."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.db import Store
+    from app.handlers import batching, core
+
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+    group = -100123
+
+    sticker = SimpleNamespace(file_id="s", file_unique_id="su", emoji="\U0001f642", set_name="catpack", is_animated=False,
+                              is_video=False, thumbnail=None, width=1, height=1, file_size=1)
+    # A sticker alone, as an answer to her own message.
+    hers = SimpleNamespace(message_id=5, text="到家了吗", caption=None, from_user=SimpleNamespace(id=999, is_bot=True, first_name="Nami",
+                           last_name="", full_name="Nami", username="NamiBot"), sender_chat=None)
+    with patch.object(batching, "describe_cached", AsyncMock(return_value="一只点头的猫")) as seen:
+        got = run(said(None, 111, 40, 9, sticker=sticker, reply_to_message=hers))
+    check("s16_waited_sticker_is_read_and_answered", got.texts == ["来啦"] and seen.await_count == 1 and "一只点头的猫" in got.user,
+          (got.texts, got.user[-400:]))
+    check("s16_waited_sticker_is_tagged", got.tagged == 1, got.tagged)
+    kept = [(m.message_id, round(time.time() - at)) for m, _, at in got.state.recent_stickers]
+    check("s16_waited_sticker_has_its_own_time", len(kept) == 1 and kept[0][0] == 9 and kept[0][1] >= 40, kept)
+
+    # A member sends a photo to the group and asks her 25 seconds later. The question does not name the photo.
+    photo = said(None, group, 60, 1, photo=[SimpleNamespace(file_id="p", file_unique_id="pu", width=1, height=1, file_size=1)])
+    with patch.object(batching, "describe_recent_photo", AsyncMock(return_value="一碗面")) as looked:
+        got = run(photo, said("@NamiBot 猜猜谁做的", group, 35, 2))
+    check("s16_waited_photo_belongs_to_the_question_after_it", looked.await_count == 1 and "一碗面" in got.user, got.user[-300:])
+
+    # A voice message: heard one time, and not again when Telegram delivers it a second time.
+    voice = SimpleNamespace(duration=5, file_size=1000, file_id="v", file_unique_id="vu")
+    store = Store(":memory:")
+    try:
+        with patch.object(core, "_transcribe_voice_attachment", AsyncMock(return_value="晚上吃什么")) as heard:
+            got = run(said(None, 111, 40, 3, voice=voice), store=store)
+            check("s16_waited_voice_message_is_heard", heard.await_count == 1 and got.texts == ["来啦"] and "晚上吃什么" in got.user,
+                  (heard.await_count, got.texts))
+            got = run(said(None, 111, 45, 3, voice=voice), store=store)
+            check("s16_waited_voice_message_is_heard_once", heard.await_count == 1 and got.texts == [], (heard.await_count, got.texts))
+    finally:
+        store.close()
+
+
+def _s16_waited_commands() -> None:
+    """A command that waited for the start runs in a private chat when it only shows something."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.handlers import core
+    from app.handlers.commands import Command
+
+    k = _s16_waited_kit()
+    ctx = k.run(k.said("在吗，我到家了。", 111, 0, 1)).ctx
+    ran: list[str] = []
+
+    async def handler(event, data):
+        ran.append(data["command"].command)
+
+    def deliver(chat_id, ago, names):
+        ran.clear()
+        for mid, name in enumerate(names, 1):
+            asyncio.run(core.CommandCatchupMiddleware(ctx)(handler, k.said(f"/{name}", chat_id, ago, mid),
+                                                           {"command": SimpleNamespace(command=name)}))
+        return list(ran)
+
+    showing = ["start", "help", "menu", "ping", "id", "status", "whoami", "stats", "panel"]
+    privacy = ["forgetme", "rememberme", "forget_id"]
+    acting = ["say", "new", "clear", "tone", "pacing", "lang", "taboo", "slang", "probe", "optimize", "game", "guess", "fortune", "choose"]
+    with patch.object(core, "log_event") as told:
+        got = deliver(111, 40, showing + acting + privacy)
+    check("s16_waited_commands_in_a_private_chat", got == showing + privacy, got)
+    lines = [call.args[1] % call.args[2:] for call in told.call_args_list]
+    check("s16_each_waited_command_has_a_log_line", len(lines) == len(showing + acting + privacy)
+          and sum(x.startswith("Ran catch-up command") for x in lines) == len(got), lines)
+    got = deliver(-100123, 40, showing + acting + privacy)
+    check("s16_waited_commands_in_a_group", got == privacy, got)
+    got = deliver(111, core.BACKLOG_AGE_SECONDS + 20, showing + acting + privacy)
+    check("s16_old_commands_in_a_private_chat", got == privacy, got)
+    names = {name for router in (core.router, *core.router.sub_routers) for one in router.message.handlers
+             for rule in one.filters or () if isinstance(rule.callback, Command) for name in rule.callback.commands}
+    check("s16_each_showing_command_exists", core._SHOWING_COMMANDS <= names, core._SHOWING_COMMANDS - names)
+
+
+def _s16_wrong_host_clock() -> None:
+    """`date` is the time of Telegram, and the other times are of the host."""
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+
+    # The host is one day behind, and the stop lasted a day: all of it looks as if it comes from the future.
+    day = [said(f"第{n}句话。", 111, 1800 * n - 86400, n) for n in range(1, 47)]
+    got = run(*day)
+    check("s16_clock_behind_answers_no_day_of_backlog", got.texts == [] and got.calls == 0, (got.texts, got.calls))
+    check("s16_clock_behind_is_one_warn_line", sum("Host clock is behind" in x for x in got.all_lines) == 1, got.all_lines)
+    late = [r["ts"] for r in got.rows if r["ts"] > time.time() + 1]
+    check("s16_clock_behind_stores_no_future_time", len(got.rows) == 46 and not late, late)
+    # After the first minute she answers with that clock too, as before.
+    got = run(said("在吗，我到家了。", 111, -3600, 1), up=90.0)
+    check("s16_clock_behind_answers_after_the_first_minute", got.texts == ["来啦"], got.all_lines)
+    # Some minutes behind or ahead: a message of now gets its answer from the first second.
+    for ago in (-300, 300):
+        got = run(said("在吗，我到家了。", 111, ago, 1))
+        check(f"s16_clock_off_by_{ago}_seconds_answers", got.texts == ["来啦"], got.all_lines)
+    # The clock was ahead at the start and is right now: the start is in the future, and she answers.
+    got = run(said("在吗，我到家了。", 111, 1, 1), up=-86400.0)
+    check("s16_clock_set_back_after_the_start_answers", got.texts == ["来啦"], got.all_lines)
 
 
 def test_s18_join_or_pass() -> None:
@@ -9734,7 +10000,7 @@ def _s41_entry(settings, chat_id, lines, *, llm=None, bot=None, patches=(), stor
             await core._flush_and_assess(ctx, bot, chat_id)
             return
         await core._handle_direct_turn(ctx, bot, turn, ctx.state(chat_id), chat_id=chat_id, user_id=_S41_OWNER,
-                                       user=message.from_user, is_anon=False, now=time.time())
+                                       user=message.from_user, is_anon=False, now=time.time(), waited=False)
 
     async def go() -> None:
         await asyncio.gather(*(arrive(*line[:2], 700 + i, *line[2:]) for i, line in enumerate(lines)))
@@ -15739,7 +16005,7 @@ def test_focused_ack_reaction_is_small() -> None:
         with patch.object(core_mod, "_flush_and_assess", no_flush):
             asyncio.run(core_mod._handle_direct_turn(
                 ctx, bot, turn, state, chat_id=chat_id, user_id=222, user=msg.from_user,
-                is_anon=False, now=time.time(),
+                is_anon=False, now=time.time(), waited=False,
             ))
         check(
             "focused_ack_reaction_sent",
