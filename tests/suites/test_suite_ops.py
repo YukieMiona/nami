@@ -4784,10 +4784,19 @@ def test_s30_the_world_model() -> None:
               and turns[2]["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "You see grass."}],
               turns)
 
-        # A tool_use block with an input that is not an object is dropped.
-        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(ident="toolu_2"))])
+        # A tool_use block with an input that is not an object is dropped, also when it is the text of an object.
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(args='{"action": "look"}'), tool_use(ident="toolu_2"))])
         text, calls = asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))
         check("s30_bad_tool_use_block_is_dropped", [c.id for c in calls] == ["toolu_2"], calls)
+
+        # An input with too many levels is dropped too, and the other call stays.
+        deep = _json.loads('{"a": ' * 2000 + "1" + "}" * 2000)
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args=deep), tool_use(ident="toolu_2"))])
+        try:
+            got = [c.id for c in asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))[1]]
+        except RecursionError as exc:
+            got = repr(exc)
+        check("s30_a_deep_tool_use_block_is_dropped", got == ["toolu_2"], got)
 
         # The note call (no tools, json_mode) goes to the reply model too.
         client, primary, sdk_client, _rows = make([fake.message('{"note": "x"}')])
@@ -6961,6 +6970,9 @@ def _s44_kit():
             return httpx.Response(200, content=b'{"candidates": [{"content": {"parts": [{"text": "ok."}, {"functionCall": {"name": "act", "args": "x"}}, 5]},'
                                                b' "finishReason": ["STOP"]}], "usageMetadata": {"promptTokenCount": 1e999,'
                                                b' "cachedContentTokenCount": true, "candidatesTokenCount": null, "thoughtsTokenCount": -4}}')
+        if mode == "deep":
+            return httpx.Response(200, text='{"candidates": [{"content": {"parts": [{"text": "ok."}, {"functionCall": {"name": "act", "args": '
+                                            + '{"a": ' * 2000 + "1" + "}" * 2000 + '}}]}, "finishReason": "STOP"}]}')
         if ":streamGenerateContent" in req.url.path:
             if mode == "stream_error":
                 return httpx.Response(200, content=sse({"candidates": [{"content": {"parts": [{"text": "gemini "}]}}]},
@@ -7379,6 +7391,11 @@ def test_s44c_the_gemini_format() -> None:
                                                 "safety": "ReplyModelFailed: Reply model refused the request"}, refusals)
     got = asyncio.run(ask(http_model(gem, "junk"), tools=[tool]))
     check("s44c_untrusted_answer", got == ("ok.", [], {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}, []), got)
+    try:
+        got = asyncio.run(ask(http_model(gem, "deep"), tools=[tool]))[:2]
+    except RecursionError as exc:
+        got = repr(exc)
+    check("s44c_deep_arguments_are_dropped", got == ("ok.", []), got)
 
     seen = []
     names = asyncio.run(http_model(gem, seen=seen).model_names())
