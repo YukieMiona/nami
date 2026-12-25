@@ -72,7 +72,7 @@ Before you set a key, make sure that this service can read the chats.
 What she remembers from one chat stays in that chat, with these exceptions:
 
 - **Her impression of you.** In a chat where she has none yet, she uses the one from a different chat. Her secret note about you stays in its chat.
-- **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list.
+- **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list. For 36 hours after an evening entry, she also knows in each chat that she wrote in her diary and when, but not what.
 - **Her room** (`ROOM_ENABLED`, off by default). All chats see the same room, with the names and notes that she gives to her things.
 - **What was said in her other chats** (`SELF_ACROSS_CHATS`, off by default). She then knows what was said in her other groups and in the private chat of the owner.
 

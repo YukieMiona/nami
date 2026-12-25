@@ -30,7 +30,7 @@ import os
 import sqlite3
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -640,7 +640,7 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
     from app.config import Settings
     from app.proactive import ProactiveWorker
 
-    def first_prompt(**over) -> str:
+    def first_prompt(chat: int = -100123, task: str | None = None, **over) -> str:
         s = dataclasses.replace(Settings.load(), proactive_enabled=True, tz_offset=0, **over)
         state = _State(proactive_wait_until=0.0, busy=asyncio.Lock(), pending=[], last_reply=0.0, since_reply=0)
         ctx = SimpleNamespace(state=lambda c: state, bot_id=7, bot_name="N")
@@ -649,7 +649,7 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
         w._recent_lines = lambda c: []
         w._recent_bot_topics = lambda c: []
         w.llm.complete = AsyncMock(return_value="hi")
-        asyncio.run(w._compose(-100123, now))
+        asyncio.run(w._compose(chat, now, prompt=task))
         call = w.llm.complete.call_args
         return call.args[1] if call else ""
 
@@ -658,6 +658,22 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
           marker in first_prompt(hobby_enabled=False, world_enabled=True))
     check("w9_first_message_has_no_visit_with_both_settings_off",
           marker not in first_prompt(hobby_enabled=False, world_enabled=False))
+    # Where she is, as a reply has it: during a visit, and after it. A follow-up has no such line.
+    here = "(Where you are now: in your own world of blocks (you came 2 minutes ago). "
+    her_record.remember(her_record.Summary(last_visit=now - 3 * 3600, place="Old oak"))
+    try:
+        there = first_prompt(4242, world_enabled=True)
+        her_record.visit_began(now - 120)
+        for name, chat in (("private", 4242), ("group", -100123)):
+            text = first_prompt(chat, world_enabled=True)
+            check(f"w9_first_message_{name}_has_where_she_is", here in text, text[-600:])
+        check("w9_no_place_with_the_world_off", "Where you are now" not in first_prompt(4242, world_enabled=False))
+        check("w9_a_follow_up_has_no_place", first_prompt(4242, "(a follow-up)", world_enabled=True) == "(a follow-up)")
+    finally:
+        her_record.visit_ended()
+        her_record.clear_summary()
+    check("w9_first_message_after_a_visit", '(Where you are now: not in your world of blocks. At your last visit (3 hours ago) you '
+          'stopped at "Old oak".)' in there, there[-600:])
 
 
 def test_w9_readers() -> None:
@@ -676,7 +692,7 @@ def test_w9_readers() -> None:
     check("w9_setting_world_alone", her_record.activities_on(SimpleNamespace(world_enabled=True)) is True
           and her_record.activities_on(SimpleNamespace(hobby_enabled=False, world_enabled=False)) is False)
     tz = timezone(timedelta(hours=8))
-    diary = diary_evening._activity_lines([world_row], tz, ("湖边",))
+    diary = diary_evening._activity_lines([world_row], tz, date(2026, 11, 10), ("湖边",))
     check("w9_diary_world_line", diary == ["15:50 in your world of blocks: 我在◯◯坐了一会儿。 (you felt: 很安静。)"], repr(diary))
     store = Store(":memory:")
     try:
@@ -937,7 +953,7 @@ def test_w14_review_fixes() -> None:
     day = [{"kind": "world", "observed": f"visit {i}", "started_at": AFTERNOON - 60 * i} for i in range(6)]
     day += [{"kind": "cs_news", "observed": "a page", "started_at": AFTERNOON - 7200}, {"kind": "rest", "observed": "", "started_at": AFTERNOON - 7300}]
     day.sort(key=lambda r: r["started_at"], reverse=True)
-    got = diary_evening._activity_lines(day, tz, ())
+    got = diary_evening._activity_lines(day, tz, date(2026, 11, 10), ())
     check("w14_diary_two_world_lines", len(got) == 4 and sum("world of blocks" in x for x in got) == 2
           and any("a page" in x for x in got) and any("you rested" in x for x in got), repr(got))
     store = Store(":memory:")
@@ -3140,6 +3156,18 @@ def test_o3_the_counts_of_a_made_day() -> None:
     check("o3_no_day_and_no_event", od.counts([])["days"] == 0 and od.counts([_made_day(0)])["most_frequent"] is None)
 
 
+def test_o5_the_diary_is_in_the_last_hour() -> None:
+    print("\n--- Section O5: the diary moment on the days of own_days.py ---")
+    od = _own_days()
+    # Seed 2 has late nights, and talks with the owner after 21:00.
+    result = od.simulate(od.Options(days=7, seed=2, rounds=(1, 1)))
+    found = result["counts"]["diary_hours_before_she_sleeps"]
+    check("o5_no_problem", result["problems"] == [], str(result["problems"]))
+    check("o5_in_the_last_hour", found is not None and found["min"] >= 0 and found["max"] <= 1.0, str(found))
+    asked = [day["calls"].get("diary", 0) for day in result["days"]]
+    check("o5_asked_one_time_on_each_day", asked == [1] * 7 and any(day["late"] for day in result["days"]), str(asked))
+
+
 def test_o4_the_command() -> None:
     print("\n--- Section O4: the command of own_days.py ---")
     od = _own_days()
@@ -3219,6 +3247,7 @@ def main() -> int:
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()
     test_o4_the_command()
+    test_o5_the_diary_is_in_the_last_hour()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 

@@ -1,14 +1,15 @@
-"""A diary moment in her own evening (2026-11-11).
+"""A diary moment before her sleep (2026-11-11).
 
 Before this she wrote only with the `write_diary` tool of a reply, so only
 while a member talked to her and the model happened to call it: 5 entries in
 2 days, all in the owner's private chat. Her own time (the hobby job, the
 planner) had no diary step, and nothing showed her the diary again.
 
-One time for each of her days, in her evening (from EVENING_HOUR by TZ_OFFSET,
-or in the SOON_MINUTES before her planned sleep from EARLIEST_HOUR), when she
-is awake, the planner job asks her if she wants to write the day's entry. She
-gets a short view of her day: her sleep plan, her activities, how many warm,
+The diary is hers and no duty: she writes when something moved her. She can write
+at any time with the tool. One time for each of her days, in the SOON_MINUTES
+before her planned night (`_night_from`), or from LATE_HOUR when her plan has no
+night before her next day, the planner job asks her if she wants to write. She
+gets a short view of her time: her sleep plan, her activities, how many warm,
 teasing, rude and hurt moments her chats had (counts only), a few of her own
 lines from her chats, and what she wrote in her diary in the last days
 (entries with the name of a /forgetme member left out, muted names masked).
@@ -21,7 +22,13 @@ how she sounds (`persona_text.persona_voice`, without the sections about a chat)
 so an entry sounds like her. Then the "who she is" head of her own time
 (`own_view.own_head`: who she is, her clock and her mood).
 
-- She can decline. A day with no entry is a valid day.
+- She can decline. A day with no entry is a valid day, and the prompt sets no task and no deadline.
+- The view starts at the end of the last view that she answered (`_view_start`), and not at the start
+  of her day: what comes after an evening is in the view of the next evening. The end of a view is the time
+  `updated_at` of its row. A failed try is no answer, so the next evening has that day too.
+- A visit to her world that runs now is first: its note comes at its end, with the time of its start.
+- A written entry leaves a row of the kind DIARY_KIND in `activities`, with no text. So she knows later that she
+  wrote, in each chat. What she wrote is only in her diary (`read_diary` and its rules).
 - The entry goes through `diary.write_entry`, the writer of the tool, so the
   limits and the file format are the same.
 - One answer for one day: the plans table keeps the result under
@@ -32,8 +39,8 @@ so an entry sounds like her. Then the "who she is" head of her own time
   never gives a second entry.
 - A model error, an answer that does not parse (for example one cut by the
   token limit), or a file error is tried again after RETRY_SECONDS, but only
-  while the moment is still due: she must still be awake in her evening. A
-  day when she sleeps from before EARLIEST_HOUR to PLANNER_HOUR gets no moment.
+  while the moment is still due: she must still be awake. A day when she sleeps
+  from before EARLIEST_HOUR to PLANNER_HOUR gets no moment.
 - Asleep means asleep by the planner (`planner.asleep_state`, `asleep_at`): a
   meeting is not sleep. The view and the timing use the same test.
 - Privacy: the chat lines are read with `recent_rows_by_chat`, which hides the
@@ -65,8 +72,8 @@ from .config import local_zone
 from .diary import EVENING, FULL, NOT_WRITTEN, WRITTEN, clean_entry, render_days, write_entry
 from .dm_groups import LINE_CHARS
 from .events import log_event
-from .her_record import COCOA_KIND, WORLD_KIND
-from .hobby import REST
+from .her_record import COCOA_KIND, DIARY_KIND, WORLD_KIND, visit_running
+from .hobby import KEEP_HOURS, REST
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .input_checks import is_injection_memory
@@ -76,6 +83,7 @@ from .names import mask_muted, mentions_muted
 from .own_view import OwnState, own_head, own_view
 from .persona_text import DEFAULT_TONE, persona_voice
 from .planner import (
+    MIN_NIGHT_SLOTS,
     asleep_at,
     asleep_state,
     default_day_blocks,
@@ -94,10 +102,19 @@ KIND = "diary_evening"
 TRIED = "tried"
 FAILED = "failed"
 WRITING = "writing"
-EVENING_HOUR = 21
+# With these results she read the view and answered: the next view starts where that one ended.
+ANSWERED = ("declined", WRITING, "written", "full")
+# A view starts at most this many days before the start of her day.
+LOOK_BACK_DAYS = 2
+# The moment when her plan has no night before her next day.
+LATE_HOUR = 23
+# A sleep from this hour is a night, and no sleep of the afternoon.
 EARLIEST_HOUR = 18
+# Awake for at most this many half hours between two sleeps: a waking in the night, not its end.
+WAKING_SLOTS = 2
 SOON_MINUTES = 60
-RETRY_SECONDS = 3600
+# The second try must be in the same SOON_MINUTES.
+RETRY_SECONDS = 1200
 MAX_TRIES = 2
 # Room for an entry of ENTRY_CHARS (CJK) and the JSON around it.
 MAX_TOKENS = 1200
@@ -164,27 +181,72 @@ def _day_slots(store: Any, settings: Any, day_key: str) -> Any:
     return slots_of(store.plans.get("day", day_key))
 
 
-def _plan_line(slots: Any) -> str:
-    """Her sleep plan of the day, as the spans when she sleeps (her day runs 04:00 to 04:00).
+def _sleep_spans(slots: Any, hour: int = 4) -> list[tuple[int, int]]:
+    """The spans of her day in which she sleeps, each as (start, end) in half hours after `hour`, the start of
+    her day.
 
-    Asleep is the planner's `asleep_at`, the test that the timing uses too.
+    Asleep is the planner's `asleep_at`, the test that `asleep_state` uses too.
     """
     if not isinstance(slots, list) or not slots:
-        return "You have no plan for today."
-    order = [*range(8, 48), *range(8)]
-    asleep = [asleep_at(slots, index) for index in order]
-    spans: list[str] = []
+        return []
+    spans: list[tuple[int, int]] = []
     start = None
-    for pos, sleeping in enumerate([*asleep, False]):
+    for pos in range(49):
+        sleeping = pos < 48 and asleep_at(slots, (hour * 2 + pos) % 48)
         if sleeping and start is None:
             start = pos
         elif not sleeping and start is not None:
-            first, end = order[start], order[pos % 48]
-            spans.append(f"{first // 2:02d}:{first % 2 * 30:02d}-{end // 2:02d}:{end % 2 * 30:02d}")
+            spans.append((start, pos))
             start = None
+    return spans
+
+
+def _night_from(slots: Any, hour: int) -> int | None:
+    """The start of her night in half hours after `hour`, or None when the plan has no night before her next day.
+
+    Her night starts at EARLIEST_HOUR or later. It goes on into her next day, or it has MIN_NIGHT_SLOTS or more:
+    a shorter sleep in the evening is a nap. A waking of WAKING_SLOTS or less is a part of the night.
+    """
+    evening = (EARLIEST_HOUR - hour) % 24 * 2
+    spans: list[tuple[int, int]] = []
+    for first, end in _sleep_spans(slots, hour):
+        if spans and first - spans[-1][1] <= WAKING_SLOTS:
+            first = spans.pop()[0]
+        spans.append((first, end))
+    nights = [first for first, end in spans
+              if first >= evening and (48 - end <= WAKING_SLOTS or end - first >= MIN_NIGHT_SLOTS)]
+    return nights[-1] if nights else None
+
+
+def _view_start(store: Any, settings: Any, now: float) -> int:
+    """Where the view of this evening starts: the end of the last view that she answered, at most LOOK_BACK_DAYS days
+    before the start of her day. With no evening before this one, the start of her day."""
+    day_key, day_start = her_day(now, settings)
+    rows = store.plans.before(KIND, day_key, LOOK_BACK_DAYS)
+    if not rows:
+        return int(day_start)
+    ends = [int(row["updated_at"]) for row in rows if row["status"] in ANSWERED]
+    return min(max([int(day_start) - LOOK_BACK_DAYS * 86400, *ends]), int(day_start))
+
+
+def _plan_line(slots: Any) -> str:
+    """Her sleep plan of the day, as the spans when she sleeps (her day runs 04:00 to 04:00)."""
+    if not isinstance(slots, list) or not slots:
+        return "You have no plan for today."
+    clock = [f"{index // 2:02d}:{index % 2 * 30:02d}" for index in (*range(8, 48), *range(9))]
+    spans = [f"{clock[first]}-{clock[end]}" for first, end in _sleep_spans(slots)]
     if not spans:
         return "Your plan: awake all day."
     return "Your plan: asleep " + ", ".join(spans) + "; awake at the other times."
+
+
+def _activities(store: Any, since: int, until: int) -> list[dict]:
+    """Her activities from `since` to before `until`, newest first. Her diary has its own part of the view, so its
+    rows take no place here."""
+    rows = store.activities.since(since, before=until, not_kinds=(WORLD_KIND, DIARY_KIND)) + store.activities.since(
+        since, before=until, limit=WORLD_LINES, kinds=(WORLD_KIND,)
+    )
+    return sorted(rows, key=lambda r: (int(r["started_at"]), int(r["id"])), reverse=True)
 
 
 def _day_rows(rows: list[dict]) -> list[dict]:
@@ -203,47 +265,57 @@ def _day_rows(rows: list[dict]) -> list[dict]:
     return list(reversed(kept))
 
 
-def _activity_lines(rows: list[dict], tz: timezone, muted: Any) -> list[str]:
+def _clock(at: float, tz: timezone, day: date) -> str:
+    """`23:05`, with the weekday in front when the date is not `day`, the date of her day."""
+    when = datetime.fromtimestamp(at, tz)
+    return f"{when:%H:%M}" if when.date() == day else f"{when:%A %H:%M}"
+
+
+def _activity_lines(rows: list[dict], tz: timezone, day: date, muted: Any) -> list[str]:
     lines = []
     for row in _day_rows(rows):
-        when = datetime.fromtimestamp(int(row.get("started_at") or 0), tz)
+        when = _clock(int(row.get("started_at") or 0), tz, day)
         kind = str(row.get("kind") or "")
         if kind == REST:
-            lines.append(f"{when:%H:%M} you rested.")
+            lines.append(f"{when} you rested.")
         elif kind == COCOA_KIND:
-            lines.append(f"{when:%H:%M} you made yourself a cup of hot cocoa.")
+            lines.append(f"{when} you made yourself a cup of hot cocoa.")
         elif kind == WORLD_KIND:
             # Her note from a visit to her world: what she did there, then how it felt.
             did = " ".join(str(row.get("observed") or "").split())[:ACTIVITY_CHARS]
             felt = " ".join(str(row.get("felt") or "").split())[:ACTIVITY_CHARS]
-            line = f"{when:%H:%M} in your world of blocks: {did}" + (f" (you felt: {felt})" if felt else "")
+            line = f"{when} in your world of blocks: {did}" + (f" (you felt: {felt})" if felt else "")
             lines.append(mask_muted(line, muted))
         else:
             seen = " ".join(str(row.get("observed") or "").split())[:ACTIVITY_CHARS]
             felt = " ".join(str(row.get("felt") or "").split())[:ACTIVITY_CHARS]
-            line = f"{when:%H:%M} {kind}: {seen}" + (f" (you felt: {felt})" if felt else "")
+            line = f"{when} {kind}: {seen}" + (f" (you felt: {felt})" if felt else "")
             lines.append(mask_muted(line, muted))
     return lines
 
 
-def _feeling_counts(store: Any, chats: set[int], since: float) -> Counter:
-    """How many feeling events her chats had since `since`, by kind. No member, no text.
+def _feeling_counts(store: Any, chats: set[int], since: int, until: int) -> Counter:
+    """How many feeling events her chats had from `since` to before `until`, by kind. No member, no text.
 
     `Store.felt_events.since` leaves out the events of members who used /forgetme.
     """
     counts: Counter = Counter()
     for chat_id in sorted(chats):
-        for event in store.felt_events.since(chat_id, int(since), limit=FELT_EVENTS_MAX):
-            if event.get("felt") in FEELINGS:
+        for event in store.felt_events.since(chat_id, since, limit=FELT_EVENTS_MAX):
+            if event.get("felt") in FEELINGS and int(event["ts"]) < until:
                 counts[event["felt"]] += 1
     return counts
 
 
-def _own_lines(store: Any, chats: set[int], since: float, bot_id: int, tz: timezone, muted: Any) -> list[str]:
-    """A few of her own lines of the day, the newest chats first. Never a member's words."""
+def _own_lines(
+    store: Any, chats: set[int], since: int, until: int, bot_id: int, tz: timezone, day: date, muted: Any
+) -> list[str]:
+    """A few of her own lines from `since` to before `until`, the newest chats first. Never a member's words."""
     if not bot_id or not chats:
         return []
-    found = store.messages.recent_rows_by_chat(chats, since, CHAT_ROWS, max_chats=CHAT_MAX, bot_id=int(bot_id))
+    found = store.messages.recent_rows_by_chat(
+        chats, since, CHAT_ROWS, max_chats=CHAT_MAX, bot_id=int(bot_id), before_ts=until
+    )
     lines: list[str] = []
     for chat_id, _earlier, rows in found:
         mine = [
@@ -253,9 +325,8 @@ def _own_lines(store: Any, chats: set[int], since: float, bot_id: int, tz: timez
         ][-LINES_PER_CHAT:]
         where = "in a group" if is_group_chat(chat_id) else "in a private chat"
         for row in mine:
-            when = datetime.fromtimestamp(float(row.get("ts") or 0), tz)
             text = " ".join(str(row.get("text") or "").split())
-            lines.append(f"{when:%H:%M} you said {where}: {text}"[:LINE_CHARS])
+            lines.append(f"{_clock(float(row.get('ts') or 0), tz, day)} you said {where}: {text}"[:LINE_CHARS])
         if len(lines) >= CHAT_LINES:
             break
     return lines[:CHAT_LINES]
@@ -278,34 +349,38 @@ def _past_entries(store: Any, settings: Any, day: date, today: date) -> str:
 
 
 def day_view(store: Any, settings: Any, *, bot_id: int, now: float) -> str:
-    """The view of her day for the evening prompt. It reads the store and the diary folder."""
+    """The view for the evening prompt: from `_view_start` to before `now`. It reads the store and the diary folder.
+
+    A time of another date than her day has its weekday (`_clock`).
+    """
     day_key, day_start = her_day(now, settings)
+    start, end = _view_start(store, settings, now), int(now)
     tz = local_zone(settings)
     muted = getattr(settings, "muted_names", ()) or ()
     day = date.fromisoformat(day_key)
-    parts = [f"Today is {day_key} ({day:%A}). It is {datetime.fromtimestamp(now, tz):%H:%M} now."]
+    since = f"since {_clock(start, tz, day)}" if start < day_start else "today"
+    parts = [f"Today is {day_key} ({day:%A}). It is {_clock(now, tz, day)} now."]
     parts.append(_plan_line(_day_slots(store, settings, day_key)))
-    rows = store.activities.since(day_start, not_kinds=(WORLD_KIND,)) + store.activities.since(
-        day_start, limit=WORLD_LINES, kinds=(WORLD_KIND,)
-    )
-    rows.sort(key=lambda r: (int(r.get("started_at") or 0), int(r.get("id") or 0)), reverse=True)
-    done = _activity_lines(rows, tz, muted)
-    parts.append("What you did today:\n" + "\n".join(done) if done else "You did nothing special today.")
+    # The time before her day has its own places: the talk and the activities of today must not push it out.
+    spans = [span for span in ((start, int(day_start)), (int(day_start), end)) if span[0] < span[1]]
+    done = [line for span in spans for line in _activity_lines(_activities(store, *span), tz, day, muted)]
+    parts.append(f"What you did {since}:\n" + "\n".join(done) if done else f"You did nothing special {since}.")
     chats = her_chats(settings)
-    counts = _feeling_counts(store, chats, day_start)
+    counts = _feeling_counts(store, chats, start, end)
     if counts:
         parts.append(
-            "How your chats felt today (moments that you marked): "
+            f"How your chats felt {since} (moments that you marked): "
             + ", ".join(f"{counts[kind]} {kind}" for kind in FEELINGS if counts[kind])
             + "."
         )
     else:
-        parts.append("No moment in your chats today was more than ordinary talk.")
-    own = _own_lines(store, chats, day_start, bot_id, tz, muted)
+        parts.append(f"No moment in your chats {since} was more than ordinary talk.")
+    own = [line for span in spans for line in _own_lines(store, chats, *span, bot_id, tz, day, muted)]
     if own:
-        parts.append("A few of your own lines from your chats today:\n" + "\n".join(own))
+        parts.append(f"A few of your own lines from your chats {since}:\n" + "\n".join(own))
     past = _past_entries(store, settings, day, datetime.fromtimestamp(now, tz).date())
     parts.append(f"Your diary of the last days:\n{past}" if past else "Your diary has nothing from the last days.")
+    trace("proactive", "diary view", day=day_key, start=start, end=end, activities=len(done), lines=len(own))
     return "\n\n".join(parts)
 
 
@@ -330,24 +405,24 @@ class DiaryEvening:
         return fn(*args, **kwargs) if runner is None else await runner(fn, *args, **kwargs)
 
     def _evening(self, now: float, settings: Any) -> bool:
-        """Whether it is her evening now and she is awake (a meeting is not sleep)."""
-        local = datetime.fromtimestamp(now, local_zone(settings))
+        """Whether it is the moment before her night now, and she is awake (a meeting is not sleep).
 
-        def asleep(at: float) -> bool:
-            return asleep_state(
-                self.store,
-                now=datetime.fromtimestamp(at, UTC),
-                tz=float(getattr(settings, "tz_offset", 8) or 0),
-                hour=int(getattr(settings, "planner_hour", 4)),
-                schedule=bool(getattr(settings, "planner_schedule", True)),
-            )
-
-        late = local.hour >= EVENING_HOUR or local.hour < int(getattr(settings, "planner_hour", 4))
-        if not late and local.hour < EARLIEST_HOUR:
-            return False
-        if asleep(now):
-            return False
-        return late or asleep(now + SOON_MINUTES * 60)
+        The plan is read at each look, so a plan that comes late or changes in the evening moves the moment.
+        """
+        hour = int(getattr(settings, "planner_hour", 4))
+        day_key, day_start = her_day(now, settings)
+        night = _night_from(_day_slots(self.store, settings, day_key), hour)
+        if night is None:
+            due = now >= day_start + (LATE_HOUR - hour) % 24 * 3600
+        else:
+            due = 0 < day_start + night * 1800 - now <= SOON_MINUTES * 60
+        return due and not asleep_state(
+            self.store,
+            now=datetime.fromtimestamp(now, UTC),
+            tz=float(getattr(settings, "tz_offset", 8) or 0),
+            hour=hour,
+            schedule=bool(getattr(settings, "planner_schedule", True)),
+        )
 
     async def tick(self) -> str:
         settings = self.ctx.settings
@@ -379,6 +454,8 @@ class DiaryEvening:
                 return "done"
         if not await self._on_store(self._evening, now, settings):
             return "not_yet"
+        if visit_running():
+            return "in_world"
         # Set first: an error that is not listed here must not give a model call on each tick.
         self._next_try = now + RETRY_SECONDS
         # The try counts before the call: an exception of any type, or a restart, keeps it.
@@ -405,8 +482,9 @@ class DiaryEvening:
         trace("proactive", "diary evening", day=day_key, outcome=outcome, view_chars=len(view), text=trace_text(entry))
         if outcome == "unparsed":
             return await self._failed(day_key, tries, "unparsed")
+        # The rows of ANSWERED have the `now` of the view: a line that comes during the call is in the next view.
         if outcome == "declined":
-            await self._on_store(store.plans.put, KIND, day_key, status="declined")
+            await self._on_store(store.plans.put, KIND, day_key, status="declined", now=now)
             log_event(log, "Diary evening declined")
             return "declined"
         if outcome != "write":
@@ -414,20 +492,28 @@ class DiaryEvening:
             log.warning("Diary evening not written error=%s", outcome)
             return outcome
         # `writing` first: a store error after the write must not lead to a second entry.
-        await self._on_store(store.plans.put, KIND, day_key, status=WRITING, payload=str(tries))
+        await self._on_store(store.plans.put, KIND, day_key, status=WRITING, payload=str(tries), now=now)
         result = await self._on_store(
             write_entry, settings, entry, now=datetime.fromtimestamp(now, local_zone(settings)), source=EVENING
         )
         if result == WRITTEN:
-            await self._on_store(store.plans.put, KIND, day_key, status="written")
+            await self._on_store(store.plans.put, KIND, day_key, status="written", now=now)
             log_event(log, "Diary evening written chars=%d", len(entry))
+            await self._leave_row(now)
             return "written"
         if result == FULL:
-            await self._on_store(store.plans.put, KIND, day_key, status="full")
+            await self._on_store(store.plans.put, KIND, day_key, status="full", now=now)
             log.warning("Diary evening not written error=full")
             return "full"
         # NOT_WRITTEN: write_entry caught an OSError (and logged it).
         return await self._failed(day_key, tries, "OSError" if result == NOT_WRITTEN else "write")
+
+    async def _leave_row(self, now: float) -> None:
+        """The record that she wrote: the kind and the time only. A group and a visit to her world read this table."""
+        try:
+            await self._on_store(self.store.activities.add, DIARY_KIND, "", hours=KEEP_HOURS, now=now)
+        except (sqlite3.Error, RuntimeError) as exc:
+            log.warning("Diary evening activity not kept error=%s", type(exc).__name__)
 
     async def _failed(self, day_key: str, tries: int, error: str) -> str:
         """A failed try (already counted). Tried again after RETRY_SECONDS while the moment is due,

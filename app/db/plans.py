@@ -47,6 +47,16 @@ class Plans(TableGroup):
             ).fetchone()
         return dict(row) if row else None
 
+    def before(self, kind: str, key: str, limit: int) -> list[dict]:
+        """The last `limit` records of a kind whose key comes before `key`, newest key first (the keys are days)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, status, payload, updated_at FROM plans WHERE kind = ? AND key < ?"
+                " ORDER BY key DESC LIMIT ?",
+                (str(kind), str(key), max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def put(
         self,
         kind: str,

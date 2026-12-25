@@ -3961,6 +3961,56 @@ def test_s844_she_does_not_tell_her_topic_again() -> None:
         check(f"s844_repeats_topic_pair_{i}", repeats_topic(new, old) is repeat, f"{new!r} {old!r}")
 
 
+def test_a_row_with_no_text_is_told_one_time() -> None:
+    """A rest and an evening with her diary have no text, so the check of the topic words never marked them as told:
+    for 36 hours, each first message had them. The rows of the prompt of a sent message now count as told in that
+    chat. (Synthetic IDs and text.)"""
+    print("\n--- A rest and her diary are told one time in a chat ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from app import notes
+    from app.db import Store
+    from app.her_record import DIARY_KIND
+
+    chat, other_chat = -100123, -100456
+    diary, rest = "you wrote in your diary.", "you took a rest"
+    for name, answer, told in (("pass", "[[pass]]", False), ("sent", "突然好想吃火锅", True)):
+        store = Store(":memory:")
+        try:
+            now = time.time()
+            worker = _private_rules_worker(
+                store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
+                proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20,
+            )
+            worker.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=9540))
+            worker.bot.send_chat_action = AsyncMock(return_value=True)
+            store.messages._add(chat, 222, "Lin", "synthetic line, an hour ago", message_id=9530, ts=int(now - 3600))
+            notes.add(store, chat, "想问问阿杰的新键盘到了没有", motivation=4, now=now - 3600)
+            # A prompt has 2 rows, so the older rest is in no prompt yet.
+            for kind, hours in (("rest", 9), ("rest", 3), (DIARY_KIND, 1)):
+                store.activities.add(kind, "", now=now - hours * 3600)
+            worker.llm.complete = AsyncMock(return_value=answer)
+            sent = asyncio.run(worker._tick_chat(chat, now))
+            first = worker.llm.complete.call_args.args[1]
+            check(f"blank_{name}_first_prompt", sent is told and diary in first and f"about 3 hours ago: {rest}" in first,
+                  f"sent={sent} {first[-400:]}")
+
+            def next_prompt(chat_id: int) -> str:
+                worker.llm.complete = AsyncMock(return_value="[[pass]]")
+                asyncio.run(worker._compose(chat_id, now))
+                return worker.llm.complete.call_args.args[1]
+
+            later = next_prompt(chat)
+            check(f"blank_{name}_diary_again_{not told}", (diary in later) is not told, later[-400:])
+            check(f"blank_{name}_rest_again_{not told}", (f"about 3 hours ago: {rest}" in later) is not told, later[-400:])
+            check(f"blank_{name}_the_older_rest", (f"about 9 hours ago: {rest}" in later) is told, later[-400:])
+            check(f"blank_{name}_another_chat_has_it", diary in next_prompt(other_chat))
+        finally:
+            store.close()
+
+
 def test_a_page_told_in_a_group_is_not_told_to_the_owner_again() -> None:
     """The told list was per chat, so an owner heard about one page two times from her first messages: in a
     group, and again in the private chat. A page that she told in a group is not offered to the owner's private
@@ -4835,6 +4885,7 @@ def main() -> int:
     test_s838_a_note_waits_while_its_member_talks_about_another_topic()
     test_s844_she_does_not_tell_her_topic_again()
     test_a_page_told_in_a_group_is_not_told_to_the_owner_again()
+    test_a_row_with_no_text_is_told_one_time()
     test_s681_each_gate_stop_writes_one_line()
     test_s915_the_owner_private_chat_opens_with_a_group_note()
     test_s915_a_group_note_keeps_the_gates_of_its_group()
