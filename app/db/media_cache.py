@@ -31,7 +31,7 @@ class MediaCache(TableGroup):
             return ""
         return None
 
-    def put_caption(self, unique_id: str, caption: str) -> None:
+    def put_caption(self, unique_id: str, caption: str, *, max_chars: int = 600) -> None:
         """Store a caption, or an empty tombstone when nothing came back."""
         if not unique_id:
             return
@@ -40,7 +40,7 @@ class MediaCache(TableGroup):
                 "INSERT INTO media_cache (unique_id, caption, ts) VALUES (?, ?, ?)"
                 " ON CONFLICT (unique_id) DO UPDATE SET caption = excluded.caption,"
                 " ts = excluded.ts",
-                (unique_id, caption[:600], self._clock.now()),
+                (unique_id, caption[:max_chars], self._clock.now()),
             )
             self._commit()
 

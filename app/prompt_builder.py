@@ -45,6 +45,7 @@ from .access import is_private_chat
 from .her_snapshot import HerState
 from .i18n import current_locale
 from .i18n import t as i18n_t
+from .link_digest import digest_note_in
 from .persona import (
     build_system_prompt,
     format_transcript,
@@ -389,7 +390,8 @@ def _trace_texts(what: str, chat_id: int, built: Built) -> None:
 
 
 def _fit_history(parts: ReplyParts, settings: Any) -> ReplyParts:
-    """Keep the longest suffix that fits with time gaps, then add whole link notes, newest first."""
+    """Keep the longest suffix that fits with time gaps, then add link notes, newest first. A note goes whole
+    or not at all, but the text of a long post in it is cut to the room (`link_digest.digest_note_in`)."""
     rows = [{**row, "link_note": ""} if row.get("link_note") else row for row in parts.rows]
 
     def space(start: int) -> int:
@@ -413,13 +415,13 @@ def _fit_history(parts: ReplyParts, settings: Any) -> ReplyParts:
     omitted = 0
     for i in range(len(rows) - 1, start - 1, -1):
         row = parts.rows[i]
-        note = row.get("link_note")
-        if not note:
+        if not row.get("link_note"):
             continue
+        note = row["link_note"] if len(row["link_note"]) <= room else digest_note_in(row.get("link_digest") or "", room)
         if row.get("name") in (parts.bot_name, *settings.self_names):
             rows[i] = row
-        elif len(note) <= room:
-            rows[i] = row
+        elif note:
+            rows[i] = {**row, "link_note": note}
             room -= len(note)
         else:
             omitted += 1

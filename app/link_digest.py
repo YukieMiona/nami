@@ -21,6 +21,7 @@ from . import i18n
 from .db import Store
 from .i18n import t
 from .link_transport import PinnedTransport
+from .model_json import whole_text
 
 log = logging.getLogger(__name__)
 
@@ -374,12 +375,19 @@ async def fetch_public_html(
 # The text of a post on X, from X's own embed endpoint (oEmbed: public, no account, no key).
 # Only the post's address is sent, to the site that the link points to. Posts are public.
 _TWEET_OEMBED = "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https://x.com/{user}/status/{status_id}"
-# The fallback when X gives nothing: the FxEmbed project's API (a third party). It gets the
-# address of the post, nothing else.
-_TWEET_FALLBACK = "https://api.fxtwitter.com/{user}/status/{status_id}"
-_TWEET_FALLBACK_BYTES = 131072
+# The fallback when X gives nothing, or only a part: the FxEmbed project's API (a third party). It
+# gets the ID of the post, nothing else. An article of 3,134 characters was 25 KB.
+_TWEET_FALLBACK = "https://api.fxtwitter.com/2/status/{status_id}"
+_TWEET_FALLBACK_BYTES = 512 * 1024
 _TWEET_TIMEOUT = 4.0
-_TWEET_CHARS = 400
+_TWEET_CHARS = 1500
+# A digest with the label, the note around the post text and the text itself is saved whole: a cut
+# would drop the quote mark that ends the post text.
+_DIGEST_CHARS = _TWEET_CHARS + 500
+# A note with less of the post text than this tells nothing (`digest_note_in`).
+_TWEET_MIN_CHARS = 100
+# X's endpoint gives a link of its own for a quoted post, a page or an article, at the end.
+_TWEET_TAIL_LINKS_RE = re.compile(r"(?:\s*https?://t\.co/\w+)+\s*$", re.I)
 _TWEET_P_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S | re.I)
 _TWEET_MEDIA_RE = re.compile(r"\s*(?:https?://)?pic\.(?:twitter|x)\.com/\w+", re.I)
 _ANY_TAG_RE = re.compile(r"<[^<>]*>")
@@ -391,9 +399,9 @@ _tweet_misses: dict[str, float] = {}
 _TWEET_MISSES_MAX = 500
 
 
-def _cut_post(text: str) -> str:
-    """At most _TWEET_CHARS characters; a cut text ends with an ellipsis, so it does not look complete."""
-    return text if len(text) <= _TWEET_CHARS else text[: _TWEET_CHARS - 1] + "…"
+def _cut_post(text: str, limit: int = _TWEET_CHARS) -> str:
+    """At most `limit` characters; a cut text ends with an ellipsis, so it does not look complete."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _missed_recently(status_id: str) -> bool:
@@ -401,12 +409,20 @@ def _missed_recently(status_id: str) -> bool:
     return at is not None and time.monotonic() - at < _CACHE_RETRY_SECONDS
 
 
+def _post_text_span(digest: str) -> tuple[int, int] | None:
+    """Where a digest has the text of a post on X, or None. The text has no quote mark, so the first one ends it."""
+    for loc in i18n.SUPPORTED_LOCALES:
+        head, end = (part.strip() for part in t("link_twitter_text", text="\x00", locale=loc).split("\x00"))
+        if head in digest:
+            start = digest.index(head) + len(head)
+            stop = digest.find(end, start)
+            return start, stop if stop >= 0 else len(digest)
+    return None
+
+
 def has_post_text(digest: str) -> bool:
     """True when a digest has the text of a post on X: she did read that text."""
-    return any(
-        t("link_twitter_text", text="\x00", locale=loc).split("\x00")[0].strip() in digest
-        for loc in i18n.SUPPORTED_LOCALES
-    )
+    return _post_text_span(digest) is not None
 
 
 def digest_note(digest: str, *, tail: str = "") -> str:
@@ -427,10 +443,22 @@ def digest_note(digest: str, *, tail: str = "") -> str:
     )
 
 
+def digest_note_in(digest: str, room: int) -> str:
+    """`digest_note` in at most `room` characters: the text of a post on X is cut to it. "" when that does not fit."""
+    note = digest_note(digest) if digest else ""
+    if len(note) <= room:
+        return note
+    start, stop = _post_text_span(digest) or (0, 0)
+    keep = stop - start - (len(note) - room)
+    if keep < _TWEET_MIN_CHARS:
+        return ""
+    return digest_note(digest[:start] + _cut_post(digest[start:stop], keep) + digest[stop:])
+
+
 def parse_tweet_oembed(raw: str) -> tuple[str, bool]:
     """(post text, has media) from an oEmbed answer. ("", False) for anything unexpected."""
     try:
-        data = json.loads(raw)
+        data = whole_text(json.loads(raw))
     except (ValueError, RecursionError):
         return "", False
     html_part = data.get("html") if isinstance(data, dict) else None
@@ -445,18 +473,38 @@ def parse_tweet_oembed(raw: str) -> tuple[str, bool]:
     return _cut_post(text), has_media
 
 
+def _is_part(text: str) -> bool:
+    """True when X's endpoint gave only a part of a post: a long post ends with an ellipsis, and of an
+    article it gives no word, only a link. A whole post can also end so. The length does not tell which it
+    is: X gave 31 characters of a post of 233."""
+    body = _TWEET_TAIL_LINKS_RE.sub("", text)
+    return bool(text) and (not body or body.endswith("…"))
+
+
+def _article_text(article: object) -> str:
+    """The title and the paragraphs of an article on X, as one line. "" for anything unexpected."""
+    if not isinstance(article, dict):
+        return ""
+    content = article.get("content")
+    blocks = content.get("blocks") if isinstance(content, dict) else None
+    parts = [article.get("title"), *(b.get("text") for b in (blocks if isinstance(blocks, list) else ()) if isinstance(b, dict))]
+    return " ".join(" ".join(part.split()) for part in parts if isinstance(part, str) and part.strip())
+
+
 def parse_fxtwitter(raw: str) -> tuple[str, bool]:
-    """(post text, has media) from an api.fxtwitter.com answer. ("", False) for anything unexpected."""
+    """(post text, has media) from an api.fxtwitter.com answer. ("", False) for anything unexpected.
+
+    The text of a post with an article is only a link, so the article is its text."""
     try:
-        data = json.loads(raw)
+        data = whole_text(json.loads(raw))
     except (ValueError, RecursionError):
         return "", False
-    tweet = data.get("tweet") if isinstance(data, dict) else None
-    if not isinstance(tweet, dict):
+    status = data.get("status") if isinstance(data, dict) else None
+    if not isinstance(status, dict):
         return "", False
-    text = tweet.get("text")
-    text = " ".join(text.split()) if isinstance(text, str) else ""
-    media = tweet.get("media")
+    text = status.get("text")
+    text = _article_text(status.get("article")) or (" ".join(text.split()) if isinstance(text, str) else "")
+    media = status.get("media")
     has_media = isinstance(media, dict) and any(isinstance(v, list) and v for v in media.values())
     return _cut_post(text), has_media
 
@@ -464,8 +512,8 @@ def parse_fxtwitter(raw: str) -> tuple[str, bool]:
 async def fetch_tweet_text(user: str, status_id: str, *, fallback: bool = False) -> tuple[str, bool]:
     """(post text, has media) for a post on X, or ("", False) when it cannot be read.
 
-    X's own endpoint is asked first. Only when it gives nothing, and only with `fallback`,
-    the address of the post goes to api.fxtwitter.com.
+    X's own endpoint is asked first. Only when it gives nothing or a part (`_is_part`), and only with
+    `fallback`, the ID of the post goes to api.fxtwitter.com. With no answer from there, the part stays.
     """
     raw = await fetch_public_html(
         _TWEET_OEMBED.format(user=user, status_id=status_id),
@@ -473,15 +521,16 @@ async def fetch_tweet_text(user: str, status_id: str, *, fallback: bool = False)
         content_types=("application/json",),
     )
     post = parse_tweet_oembed(raw) if raw else ("", False)
-    if post != ("", False) or not fallback:
+    if not fallback or (post != ("", False) and not _is_part(post[0])):
         return post
     raw = await fetch_public_html(
-        _TWEET_FALLBACK.format(user=user, status_id=status_id),
+        _TWEET_FALLBACK.format(status_id=status_id),
         timeout=_TWEET_TIMEOUT,
         max_bytes=_TWEET_FALLBACK_BYTES,
         content_types=("application/json",),
     )
-    return parse_fxtwitter(raw) if raw else ("", False)
+    text, has_media = parse_fxtwitter(raw) if raw else ("", False)
+    return text or post[0], has_media or post[1]
 
 
 # One lookup per link. They share the watch step's one-at-a-time lock, so at
@@ -639,5 +688,5 @@ async def _digest(
     # Cache the localized digest (or empty tombstone) under the locale-versioned
     # key. A Bilibili label is not cached: the title task writes the entry.
     if not (is_bili and bilibili_titles):
-        store.media.put_caption(cache_key, digest)
+        store.media.put_caption(cache_key, digest, max_chars=_DIGEST_CHARS)
     return digest, ""
