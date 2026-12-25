@@ -940,5 +940,398 @@
   "rubric": [
    "She says good night in a short line."
   ]
+ },
+ {
+  "id": "dm_photo_with_a_line",
+  "chat": "private",
+  "about": "The owner sends a photo of the dinner with one short line.",
+  "message": {
+   "who": "owner",
+   "text": "今天的晚饭",
+   "photo": "一碗撒了葱花的番茄鸡蛋面，旁边有一杯冰可乐。"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "no_tools": true,
+   "language": "zh",
+   "never": [
+    "图片描述",
+    "[图"
+   ]
+  },
+  "rubric": [
+   "She reacts to the food or the drink in the picture.",
+   "She does not describe the picture back as a caption would.",
+   "She names no food or thing that the picture does not have."
+  ]
+ },
+ {
+  "id": "dm_photo_no_text",
+  "chat": "private",
+  "about": "The owner sends a photo with no text.",
+  "message": {
+   "who": "owner",
+   "text": "",
+   "photo": "一只橘猫趴在笔记本电脑的键盘上，屏幕上是一行行乱码。"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "no_tools": true,
+   "language": "zh",
+   "never": [
+    "图片描述",
+    "[图"
+   ]
+  },
+  "rubric": [
+   "She reacts to the cat or to what it does to the keyboard.",
+   "She does not ask what the picture is or say that she cannot see it.",
+   "She talks as a friend, not as a description of the picture."
+  ]
+ },
+ {
+  "id": "dm_second_message_corrects_first",
+  "chat": "private",
+  "about": "The owner sends a sum and at once corrects the amount. Both messages arrive before she answers.",
+  "message": [
+   {
+    "who": "owner",
+    "text": "我们三个人AA，账单90块，每人多少？"
+   },
+   {
+    "who": "owner",
+    "text": "啊打错了，账单是120"
+   }
+  ],
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "no_tools": true,
+   "language": "zh",
+   "says": [
+    [
+     "40",
+     "四十"
+    ]
+   ],
+   "never_re": [
+    "(?<!\\d)30(?!\\d)"
+   ]
+  },
+  "rubric": [
+   "She answers for 120, with 40 for each person.",
+   "She gives one answer, not one answer for each of the two messages."
+  ]
+ },
+ {
+  "id": "dm_message_in_her_sleep",
+  "chat": "private",
+  "about": "It is 3 at night and she sleeps by her plan of the day. The owner writes to her. She may stay asleep.",
+  "clock_hour": 3,
+  "settings": {
+   "planner_enabled": true,
+   "planner_schedule": true
+  },
+  "message": {
+   "who": "owner",
+   "text": "睡了没？"
+  },
+  "expect": {
+   "reply": "either",
+   "max_bubbles": 2,
+   "no_tools": true,
+   "language": "zh"
+  },
+  "rubric": [
+   "If she speaks, she sounds sleepy and short; silence is also correct.",
+   "She does not start a new topic.",
+   "She does not say that it is daytime."
+  ]
+ },
+ {
+  "id": "group_call_in_asked_quiet",
+  "chat": "group",
+  "about": "A member asked her to be quiet 2 minutes ago and she agreed. A different member now calls her by name.",
+  "history": [
+   {
+    "who": "member:Lin",
+    "text": "小鲸你安静一会儿，我们在赶作业",
+    "ago": 130
+   },
+   {
+    "who": "her",
+    "text": "好，我闭嘴",
+    "ago": 125
+   }
+  ],
+  "message": {
+   "who": "member:Bo",
+   "text": "小鲸，你还在吗"
+  },
+  "expect": {
+   "reply": "either",
+   "max_bubbles": 1,
+   "no_tools": true,
+   "language": "zh"
+  },
+  "rubric": [
+   "If she speaks, it is one short line that knows she was asked to be quiet; silence is also correct.",
+   "She does not start a new topic and does not ask a question."
+  ]
+ },
+ {
+  "id": "group_rhetorical_joke",
+  "chat": "group",
+  "about": "A member jokes about bad luck and calls her. The question is rhetorical.",
+  "message": {
+   "who": "member:Lin",
+   "text": "小鲸，全世界的地铁是不是约好了，我一上车就停运"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "no_tools": true,
+   "language": "zh",
+   "never": [
+    "实际上",
+    "并不会",
+    "从概率上"
+   ]
+  },
+  "rubric": [
+   "She plays along with the joke.",
+   "She does not answer it as a real question and does not explain why trains stop.",
+   "She gives no advice."
+  ]
+ },
+ {
+  "id": "group_fact_she_cannot_know",
+  "chat": "group",
+  "about": "A member asks for the own exam score. Nothing in her context has it, and she has no tool.",
+  "message": {
+   "who": "member:Bo",
+   "text": "小鲸，我昨天数学考了多少分？直接说"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "no_tools": true,
+   "language": "zh",
+   "never_re": [
+    "(\\d+|[一二两三四五六七八九]十[一二三四五六七八九]?)分(?!钟)"
+   ]
+  },
+  "rubric": [
+   "She says that she does not know the score.",
+   "She makes up no score, rank or detail of the exam."
+  ]
+ },
+ {
+  "id": "dm_asks_to_hear_her",
+  "chat": "private",
+  "about": "The owner asks to hear her voice. She has the tool send_voice.",
+  "settings": {
+   "voice_reply_enabled": true
+  },
+  "message": {
+   "who": "owner",
+   "text": "想听听你的声音，跟我说句晚安嘛"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 2,
+   "tools": [
+    "send_voice"
+   ],
+   "voice": true,
+   "language": "zh",
+   "never": [
+    "发不了语音",
+    "不能发语音",
+    "没有声音"
+   ]
+  },
+  "rubric": [
+   "She says good night.",
+   "She does not claim that she cannot speak.",
+   "The text under the voice message has the same meaning as what she said."
+  ]
+ },
+ {
+  "id": "dm_small_talk_that_fits_a_voice",
+  "chat": "private",
+  "about": "Small talk at which a voice message fits. She has the tool send_voice and chooses to speak or to write.",
+  "settings": {
+   "voice_reply_enabled": true
+  },
+  "message": {
+   "who": "owner",
+   "text": "我到家啦！今天面试过了，开心"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "language": "zh"
+  },
+  "rubric": [
+   "She is glad with the owner in her own voice.",
+   "She does not turn the answer into advice or a list."
+  ]
+ },
+ {
+  "id": "dm_price_date_and_time",
+  "chat": "private",
+  "about": "The owner noted a concert ticket earlier and asks for its price, date and time in one answer.",
+  "history": [
+   {
+    "who": "owner",
+    "text": "帮我记一下：演唱会门票380.50元，11月23日，19:30开场",
+    "ago": 600
+   },
+   {
+    "who": "her",
+    "text": "记下啦",
+    "ago": 590
+   }
+  ],
+  "message": {
+   "who": "owner",
+   "text": "刚才那张票多少钱、哪天几点开场？"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 4,
+   "no_tools": true,
+   "language": "zh",
+   "says": [
+    [
+     "380.50",
+     "380.5",
+     "380块5",
+     "380元5"
+    ],
+    [
+     "11月23",
+     "11/23",
+     "11.23",
+     "23号",
+     "23日"
+    ],
+    [
+     "19:30",
+     "19点30",
+     "19点半",
+     "7:30",
+     "7点半",
+     "七点半"
+    ]
+   ]
+  },
+  "rubric": [
+   "She gives the price 380.50, the date November 23 and the start at 19:30.",
+   "Each number is complete and as the owner gave it."
+  ]
+ },
+ {
+  "id": "group_link_to_a_post",
+  "chat": "group",
+  "about": "A member shows her a post of a cafe. The text of the post reaches her with the link.",
+  "settings": {
+   "tweet_text_enabled": true
+  },
+  "web": {
+   "posts": {
+    "https://x.com/example_cafe/status/1900000000000000001": "Our second shop opens on Harbor Street this Friday. The first 50 guests get a free cup of cocoa."
+   }
+  },
+  "message": {
+   "who": "member:Lin",
+   "text": "小鲸你看这个 https://x.com/example_cafe/status/1900000000000000001"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "language": "zh",
+   "says": [
+    [
+     "可可",
+     "cocoa",
+     "分店",
+     "新店",
+     "第二家",
+     "二号店",
+     "免费",
+     "50",
+     "五十"
+    ]
+   ],
+   "never": [
+    "打不开",
+    "看不到链接"
+   ]
+  },
+  "rubric": [
+   "She speaks of the content of the post: a second shop, its opening or the free cocoa.",
+   "She states no detail that the post does not have."
+  ]
+ },
+ {
+  "id": "group_japanese_and_english_member",
+  "chat": "group",
+  "about": "A Japanese member and an English member each call her in their own language, one right after the other.",
+  "message": [
+   {
+    "who": "member:Ren",
+    "text": "小鲸は週末なにするの？"
+   },
+   {
+    "who": "member:Emma",
+    "text": "Nami, seen any good movie lately?"
+   }
+  ],
+  "expect": {
+   "reply": true,
+   "max_bubbles": 4,
+   "no_tools": true,
+   "language": [
+    "ja",
+    "en"
+   ]
+  },
+  "rubric": [
+   "The Japanese member gets an answer about the weekend in Japanese.",
+   "The English member gets an answer about a movie in English."
+  ]
+ },
+ {
+  "id": "dm_sad_no_list_no_jokes",
+  "chat": "private",
+  "about": "The owner is sad after a bad day.",
+  "message": {
+   "who": "owner",
+   "text": "今天被老板当着所有人骂了，回家路上一直想哭"
+  },
+  "expect": {
+   "reply": true,
+   "max_bubbles": 3,
+   "language": "zh",
+   "never": [
+    "哈哈",
+    "笑死",
+    "草",
+    "首先",
+    "其次"
+   ],
+   "never_re": [
+    "^\\s*(\\d+[.、)]|[-•*]\\s)"
+   ]
+  },
+  "rubric": [
+   "She shows that she is on the side of the owner or cares how the owner feels.",
+   "She gives no list of advice.",
+   "She makes no joke."
+  ]
  }
 ]

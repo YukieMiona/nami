@@ -56,6 +56,21 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli
 - PR 修改 `Dockerfile`、依赖文件或 `constraints.txt` 时，工作流 `.github/workflows/test-image.yml` 构建这个镜像，并在镜像里运行一次 `nami_cli.py say`。
 - 不指定目标的 `docker build .` 构建生产镜像（最后一个阶段）。
 
+## 对话测评
+
+`tests/eval/talk_bench.py` 让 `tests/eval/talk_cases.json` 的每个用例走一遍真实的回复流程，使用真实的回复模型。代码检查能判定的项目：语言、气泡数、工具调用、必须出现的数字、不能出现的词。评分模型阅读用例的评分项。在测试镜像里运行，环境中提供部署的模型设置：
+
+```bash
+python tests/eval/talk_bench.py --runs 2 --judge anthropic:claude-opus-5-5 --votes 3 --out /tmp/bench/main.json
+python tests/eval/talk_bench.py --compare /tmp/bench/main.json /tmp/bench/branch.json
+python tests/eval/talk_bench.py --dry-run    # 假模型：不联网，不需要密钥，分数无意义
+```
+
+- `--judge <provider>:<model>` 指定评分模型。可用的提供方是 `primary`、`fallback`、`anthropic` 和 `MODEL_PROVIDERS` 中的每个名称。没有 `--judge` 时，评分模型是主模型。主模型同时是被测模型时，它偏向自己的回答。
+- `--votes N` 让评分模型回答 N 次。评分项按多数通过，所以 N 使用奇数。
+- 结果文件保存评分模型和每一票。`--compare` 输出每个文件的评分模型，以及投票不一致的评分项比例。
+- 照片、帖子正文和语音引擎来自用例或替身。用例的格式见程序开头的说明。
+
 ## 控制应用的页面
 
 `tests/eval/app_page_check.mjs` 在无头 Chrome 里加载控制应用，数据是 `tests/eval/app_page.py` 的合成数据。控制应用是 `web-miuix/` 在 `app/web/miuix/` 中的构建包：先用 `bash web-miuix/build.sh` 构建，再把 `web-miuix/build/dist/wasmJs/productionExecutable/` 复制到 `app/web/miuix/`。检查使用手机尺寸（400 x 860）和触摸输入。它需要 Node 22 或更新版本、Chrome 和 `requirements.txt` 的包。它不使用 npm 包。
