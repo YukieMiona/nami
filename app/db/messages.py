@@ -128,11 +128,7 @@ class Messages(TableGroup):
         `once`, a message_id that is already stored returns 0 and writes nothing.
         """
         with self._lock:
-            mid = int(msg_kwargs.get("message_id") or 0)
-            if once and mid > 0 and self._conn.execute(
-                "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? LIMIT 1",
-                (int(chat_id), mid),
-            ).fetchone():
+            if once and self.has(chat_id, int(msg_kwargs.get("message_id") or 0)):
                 return 0
             row_id = self._add(chat_id, user_id, name, text, kind=kind, **msg_kwargs)
             if profile:
@@ -140,6 +136,13 @@ class Messages(TableGroup):
             if self.needs_prune(chat_id):
                 self.prune(chat_id)
             return row_id
+
+    def has(self, chat_id: int, message_id: int) -> bool:
+        """True when the message of this ID is stored."""
+        with self._lock:
+            return message_id > 0 and self._conn.execute(
+                "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? LIMIT 1", (int(chat_id), int(message_id)),
+            ).fetchone() is not None
 
     def add_her(
         self,
