@@ -248,7 +248,7 @@ def _build_status_page(
     chat_id: int,
     probe_info: str,
     show_roster: bool,
-    is_owner: bool,
+    counts: bool,
     current_pacing: float,
     loc: str,
     tone_desc: str,
@@ -307,16 +307,16 @@ def _build_status_page(
     ]
     proactive_state = chat_settings.panel_state(settings, store, chat_id)
     text_lines.append(i18n_t(f"panel_proactive_{proactive_state}"))
-    if is_owner:
-        counts = daily_outcome_counters(store, chat_id, time.time(), settings.tz_offset)
+    if counts:
+        today = daily_outcome_counters(store, chat_id, time.time(), settings.tz_offset)
         open_thoughts = len(store.thoughts.open(chat_id))
         text_lines.append(
             i18n_t(
                 "panel_proactive_metrics",
-                sent=counts["sent"],
-                passed=counts["passed"],
-                dropped=counts["dropped"],
-                failed=counts["failed"],
+                sent=today["sent"],
+                passed=today["passed"],
+                dropped=today["dropped"],
+                failed=today["failed"],
                 thoughts=open_thoughts,
                 locale=loc,
             )
@@ -741,6 +741,11 @@ def _build_settings_page(
 
 
 
+def _in_private(message: Any) -> bool:
+    """Whether the panel of `message` is in a private chat (the ID of a group is negative)."""
+    return (getattr(getattr(message, "chat", None), "id", None) or 0) > 0
+
+
 def build_panel_content(
     ctx: AppContext,
     chat_id: int,
@@ -751,7 +756,7 @@ def build_panel_content(
     show_memories: bool = False,
     show_roster: bool = False,
     page: str = "settings",
-    is_owner: bool = False,
+    counts: bool = False,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Construct Telegram Inline control panel markup and paginated button grid.
 
@@ -760,6 +765,9 @@ def build_panel_content(
     - page="status" (status & schedule): biological rhythm, mood, daily schedule, active roster;
     - page="ops" (ops & data): endpoint latency probes, defragmentation, data overview, memories;
     - page="config" (config & parameters): configuration inspection and dynamic tuning.
+
+    `counts`: the page "status" tells how many times she spoke first today, and how many notes she has open. Only for an
+    owner in a private chat: each member of a group can read a panel that is open there.
     """
     store = ctx.store
     settings = ctx.settings
@@ -806,7 +814,7 @@ def build_panel_content(
             chat_id=chat_id,
             probe_info=probe_info,
             show_roster=show_roster,
-            is_owner=is_owner,
+            counts=counts,
             current_pacing=current_pacing,
             loc=loc,
             tone_desc=tone_desc,
@@ -900,9 +908,7 @@ async def on_panel(message: Message, ctx: AppContext, bot: Bot | None = None) ->
     target_page = (
         "config" if (len(args) > 1 and args[1].lower() in ("config", "cfg", "conf")) else "settings"
     )
-    user_id = actor_id(message)
-    is_owner = user_id in ctx.settings.owner_ids
-    text, keyboard = build_panel_content(ctx, chat_id, chat_title, page=target_page, is_owner=is_owner)
+    text, keyboard = build_panel_content(ctx, chat_id, chat_title, page=target_page)
     sent_msg = await message.reply(text, reply_markup=keyboard, parse_mode="HTML")
 
     # 2. Register new panel and schedule auto-dismiss timer.
@@ -1142,7 +1148,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
             # The probe line stays for the main page after an error of the page below.
             probe_info = tap.probe_info
             new_text, new_kb = build_panel_content(
-                ctx, chat_id, chat_title, probe_info=probe_info, page=tap.page, is_owner=is_owner, **tap.show,
+                ctx, chat_id, chat_title, probe_info=probe_info, page=tap.page, counts=_in_private(target_msg), **tap.show,
             )
             await _show_page(query, target_msg, new_text, new_kb, tap.toast)
             return
@@ -1151,7 +1157,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         toast_msg = i18n_t("toast_op_exception")
 
     if target_msg and hasattr(target_msg, "edit_text"):
-        new_text, new_kb = build_panel_content(ctx, chat_id, chat_title, probe_info=probe_info, is_owner=is_owner)
+        new_text, new_kb = build_panel_content(ctx, chat_id, chat_title, probe_info=probe_info)
         with contextlib.suppress(Exception):
             await target_msg.edit_text(new_text, reply_markup=new_kb, parse_mode="HTML")
 

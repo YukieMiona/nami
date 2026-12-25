@@ -274,6 +274,8 @@ def test_s1_command_dispatch() -> None:
 
 def test_s2_inline_panel_and_callbacks() -> None:
     print("\n--- Section 2: Inline panel and callbacks ---")
+    from unittest.mock import AsyncMock
+
     store = Store(":memory:")
     try:
         settings = Settings.load()
@@ -311,24 +313,34 @@ def test_s2_inline_panel_and_callbacks() -> None:
         store.counters.bump(-100999, f"proactive_failed_{today_ts}", step=2)
         store.thoughts._add(-100999, "私密念头内容绝对不可泄露", motivation=3, source_user_id=101, hours=24)
 
-        text_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status", is_owner=True)
+        text_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status", counts=True)
         check("s2_panel_owner_sees_proactive_metrics", "今日主动统计" in text_owner and "发送 3" in text_owner and "跳过 5" in text_owner and "未结念头 1 个" in text_owner, text_owner)
         check("s2_panel_never_leaks_thought_text", "私密念头内容" not in text_owner)
 
-        text_non_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status", is_owner=False)
+        text_non_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status")
         check("s2_panel_non_owner_hides_proactive_metrics", "今日主动统计" not in text_non_owner, text_non_owner)
+        # By the buttons, the owner sees the counts in the private chat only: a member of the group can read a panel there.
+        seen = {}
+        for where, data, handler in ((-100999, "pnl:page:-100999:status", handlers.panel.on_panel_callback), (88888888, "pnl:page:-100999:status", handlers.panel.on_panel_callback),
+                                     (-100999, "hub:status:-100999", handlers.hub.on_hub_callback), (88888888, "hub:status:-100999", handlers.hub.on_hub_callback)):
+            edit = AsyncMock()
+            tap = SimpleNamespace(data=data, from_user=SimpleNamespace(id=88888888, full_name="Mio", username="mio", language_code="zh"), answer=AsyncMock(), bot=None,
+                                  message=SimpleNamespace(chat=SimpleNamespace(id=where, type="private" if where > 0 else "supergroup", title="", full_name="Mio"), message_id=5, edit_text=edit))
+            asyncio.run(handler(tap, ctx, None))
+            seen[data[:3], where > 0] = "今日主动统计" in edit.await_args.args[0]
+        check("s2_the_counts_are_in_a_private_panel_only", seen == {("pnl", False): False, ("pnl", True): True, ("hub", False): False, ("hub", True): True}, seen)
 
         # The hit rate is the cached part of the input tokens, which hold the cached ones already: 500 of 1000 is 50 %.
         store.llm.record_call(kind="chat", model="m", input_tokens=1000, output_tokens=10, cached_tokens=500, duration_ms=1, chat_id=-100999)
         msg_stats = MockMessage("/stats", user_id=88888888, chat_id=-100999)
         asyncio.run(handlers.on_stats(msg_stats, None, ctx))
-        ops_page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="ops", show_stats=True, is_owner=True)
+        ops_page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="ops", show_stats=True)
         shares = [re.findall(r"(\d+\.\d)%", text) for text in (msg_stats.replies[0][0], ops_page)]
         check("s2_hit_rate_is_the_cached_part_of_the_input", all(s and set(s) == {"50.0"} for s in shares), (shares, msg_stats.replies, ops_page))
 
         # A stored tone that this version does not know: the panel shows its name, not the key of a missing text.
         store.plans.put("chat_tone", "-100999", payload="opera")
-        page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="settings", is_owner=True)
+        page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="settings")
         check("s2_panel_shows_the_name_of_an_unknown_tone", "opera" in page and "tone_desc_" not in page, page)
     finally:
         store.close()
@@ -1361,7 +1373,7 @@ def test_n83_the_lists_of_who_writes_most_leave_out_a_forgetme_member() -> None:
 
         def named() -> dict[str, list[str]]:
             texts = {h: build_rank_content(ctx, chat, "Test Group", h)[0] for h in ("week", "month", "all")}
-            texts["status"] = build_panel_content(ctx, chat, "Test Group", page="status", show_roster=True, is_owner=True)[0]
+            texts["status"] = build_panel_content(ctx, chat, "Test Group", page="status", show_roster=True)[0]
             return {where: re.findall(r"Member\d\d", text) for where, text in texts.items()}
 
         first = [name for _, name in members]
