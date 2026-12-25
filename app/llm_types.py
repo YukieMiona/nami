@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -126,6 +127,46 @@ def sse_done(line: str) -> bool:
     if text.startswith("data:"):
         text = text[5:].strip()
     return text == "[DONE]"
+
+
+_TAGGED_THOUGHTS = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
+# The start of one of the two tags at the end of a stream so far.
+_CUT_TAG = re.compile(r"</?(?:t|th|thi|thin|think)?\Z")
+
+
+def without_thoughts(text: str) -> str:
+    """`text` without the thoughts of the model: some servers leave them in the answer, as `<think>...</think>`. An opening
+    tag with no end takes all after it. A closing tag with no opening tag (the server removed it) takes all before it."""
+    return _TAGGED_THOUGHTS.sub("", text).rpartition("</think>")[2]
+
+
+class ThoughtsInText:
+    """Tells which part of a stream of one model can go out now, from what the answers of the model showed before.
+
+    A stream with only a closing tag starts as a stream with no tags does, and a text on the screen cannot be taken back.
+    So the text of a stream waits for the closing tag, until one whole answer of the model had no such tag. After an
+    answer with only a closing tag, each stream waits. A stream that has the thoughts in a field of their own never waits."""
+
+    def __init__(self, clean: bool | None = None) -> None:
+        # True: the text of the model has no closing tag without its opening tag. False: it has. None: no answer told it.
+        self.clean = clean
+
+    def learn(self, text: str, *, whole: bool) -> None:
+        """Read the text of an answer. `whole`: the answer is complete, and the model could think in it."""
+        if "</think>" in _TAGGED_THOUGHTS.sub("", text):
+            self.clean = False
+        elif whole and text and self.clean is None:
+            self.clean = True
+
+    def so_far(self, text: str, *, clean: bool = False) -> str:
+        """The words of the answer in the `text` of a stream so far. `clean`: this stream has its thoughts in a field
+        of their own, or the model does not think."""
+        if "</think>" in text:
+            # Also a stream that breaks later tells it.
+            self.learn(text, whole=False)
+        else:
+            text = text.partition("<think>")[0] if self.clean or clean else ""
+        return without_thoughts(_CUT_TAG.sub("", text))
 
 
 class LLMError(Exception):

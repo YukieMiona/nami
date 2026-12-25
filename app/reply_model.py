@@ -31,7 +31,15 @@ from typing import Any
 
 from .config import REPLY_MODEL_STYLES
 from .i18n import current_locale
-from .llm_types import LLMError, OnText, ReplyUsage, ToolCall, session_headers
+from .llm_types import (
+    LLMError,
+    OnText,
+    ReplyUsage,
+    ThoughtsInText,
+    ToolCall,
+    session_headers,
+    without_thoughts,
+)
 from .model_json import Refused, parse_arguments
 from .prompt_files import prompt_text, with_output_language
 from .trace import text as trace_text
@@ -350,7 +358,7 @@ def _answer_text(message: Any) -> str:
     for block in getattr(message, "content", None) or []:
         if getattr(block, "type", "") == "text" and isinstance(getattr(block, "text", None), str):
             parts.append(block.text)
-    return "".join(parts).strip()
+    return "".join(parts)
 
 
 # Tokens added to a caller's max_tokens for the model's thinking, which counts against the limit.
@@ -404,6 +412,8 @@ class AnthropicReply:
         self.totals = ReplyTotals()
         # The world calls count apart: the panel counts the direct replies only.
         self.world_totals = ReplyTotals()
+        # The API of Anthropic gives the thoughts in blocks of their own. Another server can leave them in the text.
+        self.thoughts = ThoughtsInText(clean=None if base_url else True)
         if transport_error is None:
             # The HTTP library of the SDK: its errors while a streamed body is read are not
             # wrapped by the SDK (ReadError, RemoteProtocolError, ReadTimeout).
@@ -508,8 +518,11 @@ class AnthropicReply:
                             if not isinstance(piece, str) or not piece:
                                 continue
                             pieces.append(piece)
-                            text = "".join(pieces).strip()
+                            text = self.thoughts.so_far("".join(pieces)).strip()
                             if not text:
+                                # A closing tag came: the text on the screen was a thought. It is no answer to keep.
+                                shown = ""
+                            if not text or text == shown:
                                 continue
                             try:
                                 if await on_text(text):
@@ -538,7 +551,10 @@ class AnthropicReply:
         usage = usage_of(message)
         self._note(usage, world)
         stop = getattr(message, "stop_reason", None)
-        text = _answer_text(message)
+        raw = _answer_text(message)
+        # An answer in JSON is no proof: a server can keep the model from thinking in it.
+        self.thoughts.learn(raw, whole=stop not in ("refusal", "max_tokens") and not json_mode)
+        text = without_thoughts(raw).strip()
         took = int((time.monotonic() - started) * 1000)
         if stop == "refusal":
             (self.world_totals if world else self.totals).refusals += 1

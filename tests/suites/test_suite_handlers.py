@@ -8091,6 +8091,76 @@ def test_stream_shows_only_the_start_of_the_sent_bubble() -> None:
                   f"screen={refused} rows={refused_rows} first={first!r}")
 
 
+def test_a_thought_of_the_model_is_never_a_bubble() -> None:
+    """A model that leaves its thoughts in the text with only a closing tag, or with none when the answer is cut. Before
+    the change, a member saw the first line of the thoughts, and after a cut the thoughts were the reply and her row.
+    The real model client with a fake endpoint. (Synthetic IDs and text.)"""
+    print("\n--- Stream: a thought of the model is never a bubble ---")
+    import json as _json
+
+    import httpx
+
+    from app import providers as prov
+    from app.llm import LLMClient
+    from app.llm_types import UsePlan
+    from tests.doubles import replykit as kit
+
+    thought = "SECRET 这件事她在私聊里说过，现在还不能告诉群里的其他人，所以我在这里先不要提起来。"
+    clean = (f"{_STREAM_BODY}|||", "十点见", "stop")
+
+    class Chat(kit.FakeBot):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen: list[str] = []
+
+        async def send_message(self, *args, **kwargs):
+            result = await super().send_message(*args, **kwargs)
+            self.seen.append(self.sends[-1].text)
+            return result
+
+        async def edit_message_text(self, *, text, **kwargs):
+            self.seen.append(text)
+            return True
+
+    def run(*answers: tuple[str, ...]) -> tuple[list[str], list[str]]:
+        """One reply for each answer of the first model; the primary gives `clean`. Returns what the chat of the last
+        reply showed, and her rows of it."""
+        left = list(answers)
+
+        def body(parts: tuple[str, ...]) -> httpx.Response:
+            *texts, end = parts
+            events = [{"choices": [{"delta": {"content": text}}]} for text in texts]
+            events += [] if end == "breaks" else [{"choices": [{"delta": {}, "finish_reason": end}]}]
+            return httpx.Response(200, content="".join(f"data: {_json.dumps(e)}\n\n" for e in events).encode())
+
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="p", timeout=3.0, total_timeout=9.0)
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(lambda _req: body(clean)))
+        client.set_plans({"reply": UsePlan(first=(prov.build_model(
+            prov.Provider("x", prov.OPENAI_CHAT, "https://m.mock", "k"), "m",
+            client=httpx.AsyncClient(base_url="https://m.mock", transport=httpx.MockTransport(lambda _req: body(left.pop(0))))),))})
+
+        class Real(kit.FakeLLM):
+            async def stream(self, messages, **kwargs):
+                return await client.stream(messages, **kwargs)
+
+        config = kit.settings(owner_ids=frozenset({111}), allowed_chat_ids=frozenset({-100123}), allow_any_chat=False,
+                              sticker_enabled=False, tools_enabled=False, stream_enabled=True)
+        for _ in answers:
+            bot = Chat()
+            got = kit.reply_once(config, kit.chat(-100123, "Words"), [kit.turn("在吗", 111, message_id=501)], bot=bot, llm=Real(), rows_of=(-100123,))
+        return bot.seen, [row["text"] for row in got.rows[-100123] if int(row["message_id"]) >= 9000]
+
+    want = [_STREAM_BODY, "十点见"]
+    for name, end in (("a_closing_tag_only", ("</think>", *clean)), ("cut_by_max_tokens", ("length",)), ("a_stream_that_breaks", ("breaks",))):
+        seen, rows = run((f"{thought}\n", "SECRET 就回一句。", *end))
+        check(f"thought_{name}_is_not_shown", "SECRET" not in str(seen) and rows == want, (seen, rows))
+    # After a reply with no tag, the stream shows the first line at once: the thoughts of a model that changes can show
+    # until its closing tag comes. They do not stay, also when the stream breaks after the tag.
+    for name, end in (("a_late_tag", clean), ("a_late_tag_and_a_break", ("breaks",))):
+        seen, rows = run(clean, (f"{thought}\n", "SECRET 就回一句。", "</think>", *end))
+        check(f"thought_{name}_does_not_stay", seen == [thought, *want] and rows == want, (seen, rows))
+
+
 def test_stream_work_per_answer_is_bounded_by_bubbles() -> None:
     """The sink of the model call does one guard and one parse for each bubble that a separator closes, not one for
     each chunk of the answer: the parse runs in the event loop, so a long answer cost more with each chunk.
@@ -15887,6 +15957,7 @@ def main() -> int:
     test_s37_guards_plan()
     test_s37_guards_remove_plan_lines()
     test_stream_shows_only_the_start_of_the_sent_bubble()
+    test_a_thought_of_the_model_is_never_a_bubble()
     test_stream_work_per_answer_is_bounded_by_bubbles()
     test_stream_that_ends_early_with_nothing_on_the_screen()
     test_s37_today_a_guard_after_a_stream()

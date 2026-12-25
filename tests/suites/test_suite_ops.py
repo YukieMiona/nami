@@ -1149,6 +1149,38 @@ def test_s13_stream_reasoning_never_leaks() -> None:
         answer, pushed = run([{"content": "你好"}, {"content": "呀"}], thinking=False)
         check("s13_thinking_off_streams", pushed == ["你好", "你好呀"], pushed)
 
+        # An endpoint can ignore the switch that turns thinking off. After one answer with only a closing tag, a stream
+        # with thinking off waits for the tag too. Same for the primary and the fallback, and after a whole answer.
+        bare = [{"content": "private a"}, {"content": "private b"}, {"content": "</think>"}, {"content": "最终"}, {"content": "回复"}]
+        text = "".join(part["content"] for part in bare)
+        for who in ("primary", "fallback"):
+            for first in ("stream", "chat"):
+                client = LLMClient(api_key="k", base_url="https://p", model="p", timeout=2.0, total_timeout=4.0,
+                                   fallback_base_url="https://f", fallback_model="f", fallback_api_key="k")
+
+                def answer_of(req: httpx.Request) -> httpx.Response:
+                    if _json.loads(req.content).get("stream"):
+                        return httpx.Response(200, content=sse(bare))
+                    return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+                good, down = httpx.MockTransport(answer_of), httpx.MockTransport(lambda req: httpx.Response(401))
+                client._primary._client = httpx.AsyncClient(base_url="https://p", transport=good if who == "primary" else down)
+                client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=good)
+                pushed = []
+
+                async def on_text(t: str, pushed: list[str] = pushed) -> bool:
+                    pushed.append(t)
+                    return False
+
+                async def both(client: LLMClient = client, first: str = first, on_text=on_text) -> list[str]:
+                    msgs = [{"role": "user", "content": "hi"}]
+                    one = await (client.chat(msgs) if first == "chat" else client.stream(msgs, on_text=on_text))
+                    return [one, await client.stream(msgs, on_text=on_text, thinking=False)]
+
+                got = asyncio.run(both())
+                check(f"s13_{who}_a_closing_tag_in_a_{first}_holds_the_next_stream", got == ["最终回复"] * 2
+                      and set(pushed) == {"最终", "最终回复"}, (got, pushed))
+
 
 def test_s14_stream_without_completion_marker() -> None:
     print("--- Section 14: A stream that stops early is not a finished answer ---")
@@ -3033,7 +3065,10 @@ def test_s23_a_cut_stream_that_nobody_sees_gets_another_answer() -> None:
                 async def sink(_text: str, on_screen: bool = on_screen) -> bool:
                     return on_screen
 
-                plan = {use: (http_model(Script("One moment. I look.", *more[use], cut=11)),) for use in ("first", "second") if use in more}
+                plan = {use: (http_model(Script("One moment. I look.", "whole", *more[use], cut=11)),) for use in ("first", "second") if use in more}
+                for (model,) in plan.values():
+                    # One whole answer with no tag: the next stream of the model does not wait for a closing tag (s44g).
+                    asyncio.run(model.answer(list(k.msgs), limit=2.0, on_text=sink))
                 got = ask(Script(whole, *steps), Script(other, *fallback_steps) if fallback_steps else None,
                           UsePlan(**plan) if plan else None, sink, total=1.0 if "stalls" in steps else 6.0, cooldown="cooldown" in more)
                 check(f"s23_cut_stream_{name}_{'bubble_on_screen' if on_screen else 'nothing_on_screen'}", got == want, (got, want))
@@ -7211,7 +7246,9 @@ def test_s44_each_format_has_one_interface() -> None:
         body = _json.loads(seen[0].content)
         check(f"s44_{word}_path_key_and_model", seen[0].url.path == path and seen[0].headers["authorization"] == "Bearer synthetic-key"
               and body["model"] == "m-one" and not body.get("stream"), (seen[0].url.path, body.get("model")))
-        got = asyncio.run(ask(http_model(fmt), stream=True))
+        model = http_model(fmt)
+        asyncio.run(ask(model))  # one whole answer with no tag: the next stream does not wait (s44g)
+        got = asyncio.run(ask(model, stream=True))
         check(f"s44_{word}_stream", got == (f"{word} answer.", [], want_usage, [word, f"{word} answer."]), got)
         seen = []
         got = asyncio.run(ask(http_model(fmt, "tool", seen=seen), tools=[tool]))
@@ -7346,7 +7383,10 @@ def test_s44c_the_gemini_format() -> None:
     check("s44c_json_mode_and_token_limit", config == {"maxOutputTokens": 300 + 1500, "responseMimeType": "application/json"}, config)
 
     seen = []
-    got = asyncio.run(ask(http_model(gem, seen=seen), stream=True))
+    model = http_model(gem, seen=seen)
+    asyncio.run(ask(model))  # one whole answer with no tag: the next stream does not wait (s44g)
+    seen.clear()
+    got = asyncio.run(ask(model, stream=True))
     check("s44c_stream", got == ("gemini answer.", [], want_usage, ["gemini", "gemini answer."]), got)
     check("s44c_stream_path", seen[0].url.path == "/v1beta/models/m-one:streamGenerateContent"
           and seen[0].url.params.get("alt") == "sse", str(seen[0].url))
@@ -7419,6 +7459,136 @@ def test_s44c_the_gemini_format() -> None:
         no_url = str(exc)
     check("s44c_settings_take_the_format", ms.parse_providers(spec) == (ms.ProviderSpec("gem", gem, "https://x.mock/v1beta", "SYNTH_API_KEY"),)
           and no_url == "a provider of the format gemini-generate needs a base_url", no_url)
+
+
+def _thinker(fmt: str, *answers: tuple, base_url: str = "https://x.mock/v1"):
+    """A model of `fmt` that gives `answers` in their order. An answer is its parts, then how it ends ("stop", "length",
+    "breaks"). A part is a text, or `("own", text)`: a thought in a field of its own."""
+    import json as _json
+
+    import httpx
+
+    from app import providers as prov
+    from tests.doubles import fake_anthropic as fake
+
+    left = list(answers)
+
+    def said(parts: tuple) -> str:
+        return "".join(part for part in parts if isinstance(part, str))
+
+    def events(parts: tuple, end: str) -> list[dict]:
+        if fmt == prov.OPENAI_CHAT:
+            found = [{"choices": [{"delta": {"content": p} if isinstance(p, str) else {"reasoning": p[1]}}]} for p in parts]
+            return found + ([] if end == "breaks" else [{"choices": [{"delta": {}, "finish_reason": end}]}])
+        if fmt == prov.OPENAI_RESPONSES:
+            found = [{"type": "response.output_text.delta", "delta": p} if isinstance(p, str)
+                     else {"type": "response.reasoning_text.delta", "delta": p[1]} for p in parts]
+            return found + ([] if end == "breaks" else [{"type": "response.completed", "response": whole(parts, end)}])
+        found = [{"candidates": [{"content": {"parts": [{"text": p} if isinstance(p, str) else {"text": p[1], "thought": True}]}}],
+                  "usageMetadata": {"thoughtsTokenCount": 0 if isinstance(p, str) else 5}} for p in parts]
+        return found + ([] if end == "breaks" else [{"candidates": [{"finishReason": "MAX_TOKENS" if end == "length" else "STOP"}]}])
+
+    def whole(parts: tuple, end: str) -> dict:
+        if fmt == prov.OPENAI_CHAT:
+            return {"choices": [{"message": {"content": said(parts)}, "finish_reason": end}]}
+        if fmt == prov.OPENAI_RESPONSES:
+            return {"status": "incomplete" if end == "length" else "completed",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": said(parts)}]}]}
+        return {"candidates": [{"content": {"parts": [{"text": said(parts)}]}, "finishReason": "MAX_TOKENS" if end == "length" else "STOP"}]}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        *parts, end = left.pop(0)
+        if _json.loads(req.content).get("stream") or ":stream" in req.url.path:
+            return httpx.Response(200, content="".join(f"data: {_json.dumps(e)}\n\n" for e in events(tuple(parts), end)).encode())
+        return httpx.Response(200, json=whole(tuple(parts), end))
+
+    if fmt == prov.ANTHROPIC_MESSAGES:
+        client = fake.FakeClient([
+            fake.Broken(tuple(parts), fake.ReadError("lost")) if end == "breaks"
+            else fake.message(said(parts), stop="max_tokens" if end == "length" else "end_turn") for *parts, end in answers])
+        return prov.build_model(prov.Provider("x", fmt, base_url, "k"), "m", sdk=fake.FakeSDK(), transport_error=fake.HTTPError, client=client)
+    client = httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(handler))
+    return prov.build_model(prov.Provider("x", fmt, base_url, "k"), "m", client=client)
+
+
+def _thinker_said(model, *, stream: bool = True, **more) -> tuple[str, list[str]]:
+    """(the answer, the texts of the stream) of one request. A failure gives `shown=` and the text that it keeps."""
+    from app.reply_model import ReplyModelFailed
+
+    pushed: list[str] = []
+
+    async def on_text(text: str) -> bool:
+        pushed.append(text)
+        return True
+
+    try:
+        text, _calls, _usage = asyncio.run(model.answer_with_tools(
+            [{"role": "user", "content": "hi"}], None, limit=5.0, on_text=on_text if stream else None, **more))
+    except ReplyModelFailed as exc:
+        text = f"shown={exc.shown}"
+    return text, pushed
+
+
+def test_s44g_the_thoughts_in_the_text_of_an_answer() -> None:
+    """A server without a parser for the thoughts leaves them in the text of the answer, and some remove the opening tag.
+    With each format, no thought goes out: not as a step of the stream, not as the answer, not as the text that a
+    failure keeps on the screen."""
+    print("\n--- Section 44g: the thoughts in the text of an answer do not go out ---")
+    from app import providers as prov
+
+    http_formats = (prov.OPENAI_CHAT, prov.OPENAI_RESPONSES, prov.GEMINI_GENERATE)
+    bare = ("SECRET plan. ", "SECRET more", "</think>", "Yes. ", "We go.", "stop")
+    clean = ("Yes. ", "We go.", "stop")
+    cases = {
+        "a_closed_pair": ("<think>SECRET plan. ", "SECRET</think>", "Yes. ", "We go.", "stop"),
+        "a_closing_tag_only": bare,
+        "a_closing_tag_in_two_parts": ("SECRET plan. ", "SECRET</thi", "nk>", "Yes. ", "We go.", "stop"),
+        "two_closing_tags": ("SECRET a</think>", "SECRET b</think>", "Yes. ", "We go.", "stop"),
+        "words_then_an_open_tag": ("Yes. ", "We go.", "<think>SECRET", " more", "stop"),
+    }
+    for fmt in (*http_formats, prov.ANTHROPIC_MESSAGES):
+        for name, answer in cases.items():
+            model = _thinker(fmt, answer, answer, answer)
+            got = [_thinker_said(model), _thinker_said(model), _thinker_said(model, stream=False)]
+            check(f"s44g_{fmt}_{name}", all(text == "Yes. We go." and "SECRET" not in str(pushed) for text, pushed in got), got)
+        # An opening tag that never closes is no answer: the next model answers.
+        got = _thinker_said(_thinker(fmt, ("<think>SECRET plan. ", "SECRET", "stop")))
+        check(f"s44g_{fmt}_an_open_tag_is_no_answer", got == ("shown=", []), got)
+        # A failure in the thoughts keeps no text on the screen as the answer: the next model answers. An answer that
+        # is not complete, or is in JSON, does not tell that the model writes no thoughts in its text.
+        for name, first, more in (("cut", ("SECRET plan.", "length"), {}), ("broken", ("SECRET plan.", "breaks"), {}),
+                                  ("json", ('{"a": 1}', "stop"), {"json_mode": True})):
+            model = _thinker(fmt, first, bare)
+            got = [_thinker_said(model, **more), _thinker_said(model)]
+            check(f"s44g_{fmt}_{name}_does_not_tell_that_the_text_is_clean", "SECRET" not in str(got) and got[1][0] == "Yes. We go.", got)
+        # The start of a stream looks the same with a closing tag and with no tag. After an answer with no tag the
+        # stream shows each part at once, so the first closing tag comes after its thoughts. The failure keeps none of
+        # them, and from then on each stream waits, also after one more answer with no tag.
+        model = _thinker(fmt, clean, ("SECRET plan. ", "SECRET more</think>", "breaks"), bare, clean, bare)
+        _thinker_said(model)
+        got = [_thinker_said(model) for _ in range(4)]
+        check(f"s44g_{fmt}_a_late_closing_tag_keeps_no_thought", got[0][0] == "shown=", got[0])
+        check(f"s44g_{fmt}_after_it_each_stream_waits", "SECRET" not in str(got[1:]) and got[2] == ("Yes. We go.", []), got[1:])
+
+    # The time to the first text. A model that gave one whole answer with no tag, or that has its thoughts in a field
+    # of their own, shows the first part at once. A part of a tag at the end waits for the next part.
+    for fmt in (*http_formats, prov.ANTHROPIC_MESSAGES):
+        model = _thinker(fmt, clean, clean)
+        got = [_thinker_said(model)[1], _thinker_said(model)[1]]
+        check(f"s44g_{fmt}_the_first_answer_waits_and_the_next_do_not", got == [[], ["Yes.", "Yes. We go."]], got)
+        model = _thinker(fmt, clean, clean)
+        got = [_thinker_said(model, stream=False)[0], _thinker_said(model)[1]]
+        check(f"s44g_{fmt}_an_answer_with_no_stream_tells_it_too", got == ["Yes. We go.", ["Yes.", "Yes. We go."]], got)
+    for fmt in http_formats:
+        got = _thinker_said(_thinker(fmt, (("own", "SECRET plan"), *clean)))
+        check(f"s44g_{fmt}_thoughts_in_a_field_of_their_own_do_not_wait", got == ("Yes. We go.", ["Yes.", "Yes. We go."]), got)
+        model = _thinker(fmt, clean, ("I <3", " you <", "/th", "ree", "stop"))
+        _thinker_said(model)
+        got = _thinker_said(model)
+        check(f"s44g_{fmt}_a_part_of_a_tag_waits", got == ("I <3 you </three", ["I <3", "I <3 you", "I <3 you </three"]), got)
+    # The API of Anthropic has a block for the thoughts: its first answer does not wait. Another server can leave them in the text.
+    got = [_thinker_said(_thinker(prov.ANTHROPIC_MESSAGES, clean, base_url=url))[1] for url in ("", "https://x.mock")]
+    check("s44g_the_api_of_anthropic_does_not_wait", got == [["Yes.", "Yes. We go."], []], got)
 
 
 def test_s44d_the_opencode_session_header() -> None:
@@ -10067,6 +10237,7 @@ def main() -> int:
     test_a_refused_key_is_one_error_a_day()
     test_s44_an_http_error_gives_its_kind()
     test_s44c_the_gemini_format()
+    test_s44g_the_thoughts_in_the_text_of_an_answer()
     test_s44d_the_opencode_session_header()
     test_s44e_the_headers_of_a_provider()
     test_s44f_the_primary_can_send_no_reasoning_fields()

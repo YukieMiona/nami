@@ -37,6 +37,7 @@ from .llm_types import (
     sse_done,
     sse_payload,
     with_pictures,
+    without_thoughts,
 )
 from .trace import trace, turn_kind
 
@@ -2065,11 +2066,8 @@ class LLMClient:
         content = (message.get("content") or "").strip()
         reasoning = (message.get("reasoning_content") or "").strip()
 
-        # Sanitize <think>...</think> and standalone </think> closing tags from content
-        if "<think>" in content:
-            content = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", content).strip()
-        if "</think>" in content:
-            content = re.sub(r"^[\s\S]*?</think>", "", content).strip()
+        target.thoughts.learn(content, whole=False)
+        content = without_thoughts(content).strip()
 
         calls = parse_tool_calls(message) if tools else []
         if content or calls:
@@ -2293,9 +2291,10 @@ class LLMClient:
             reasoning_chars = 0
             # Content can carry inline reasoning that is only closed later by a
             # bare `</think>`; text pushed before that tag cannot be retracted.
-            # It is safe to stream early only when thinking is off or the
-            # provider delivers reasoning in its own field.
-            content_clean = [not thinking]
+            # It is safe to stream early only when thinking is off (and no answer
+            # of the model had a bare tag) or the provider delivers reasoning in
+            # its own field.
+            content_clean = [not thinking and target.thoughts.clean is not False]
             usage: dict[str, Any] = {}
             wait: float | None = None
             retry_reason = initial_retry_reason if attempt_i == 0 else f"retry_after_{last}"
@@ -2424,35 +2423,16 @@ class LLMClient:
                             pieces.append(piece)
                             if on_text is not None:
                                 try:
-                                    full_text = "".join(pieces)
-                                    l_strip = full_text.lstrip()
-                                    if "<think>" in full_text and "</think>" not in full_text:
-                                        # Active unclosed <think> tag: suppress all content
-                                        filtered_text = ""
-                                    elif l_strip and len(l_strip) < 7 and "<think>".startswith(l_strip):
-                                        filtered_text = ""
-                                    elif not content_clean[0] and "</think>" not in full_text:
-                                        # Possibly closing-only reasoning: hold until the
-                                        # tag arrives or the stream ends (caller then sends
-                                        # the final answer in one piece).
-                                        filtered_text = ""
-                                    else:
-                                        filtered_text = full_text
-                                        if "<think>" in filtered_text:
-                                            filtered_text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", filtered_text).strip()
-                                        if "</think>" in filtered_text:
-                                            filtered_text = re.sub(r"^[\s\S]*?</think>", "", filtered_text).strip()
+                                    # "" while the text can still be a thought: the caller sends
+                                    # an answer with no tag in one piece at the end.
+                                    filtered_text = target.thoughts.so_far("".join(pieces), clean=content_clean[0]).lstrip()
                                     if filtered_text:
                                         await on_text(filtered_text)
                                 except Exception as exc:
                                     log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
 
                     raw_answer = "".join(pieces).strip()
-                    answer = raw_answer
-                    if "<think>" in answer:
-                        answer = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", answer).strip()
-                    if "</think>" in answer:
-                        answer = re.sub(r"^[\s\S]*?</think>", "", answer).strip()
+                    answer = without_thoughts(raw_answer).strip()
 
                     status = "ok"
                     if stream_error is not None and not completed and not shown() and not retry_no_answer:
