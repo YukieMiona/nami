@@ -13,6 +13,7 @@ import re
 import socket
 import sqlite3
 import time
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 import httpx
@@ -21,7 +22,7 @@ from . import i18n
 from .db import Store
 from .i18n import t
 from .link_transport import PinnedTransport
-from .model_json import whole_text
+from .model_json import get_object, whole_text
 
 log = logging.getLogger(__name__)
 
@@ -292,6 +293,7 @@ async def fetch_public_html(
     timeout: float = 0.0,
     keep_prefix: bool = False,
     content_types: tuple[str, ...] = _HTML_TYPES,
+    target_only: bool = False,
 ) -> str:
     """Fetch at most `max_bytes` of HTML, uncompressed, within one end-to-end deadline.
 
@@ -302,6 +304,8 @@ async def fetch_public_html(
     Content-Type header, or of a <meta> tag of the page, is used when Python knows it
     (GBK, Big5, Shift_JIS). Each
     redirect is checked and resolved anew; response bodies are never auto-read.
+    With `target_only`, the result is the address that a redirect of `url` names, and
+    that address gets no request.
     Returns "" on any failure.
     """
     limit = max_bytes or _MAX_READ_BYTES
@@ -338,9 +342,11 @@ async def fetch_public_html(
                         redirect = urlparse(location)
                         if redirect.username is not None or redirect.password is not None:
                             return ""
+                        if target_only:
+                            return location
                         current = current.join(location).copy_with(fragment=None)
                         continue
-                    if resp.status_code != 200:
+                    if resp.status_code != 200 or target_only:
                         return ""
                     ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                     if ctype not in content_types:
@@ -375,19 +381,24 @@ async def fetch_public_html(
 # The text of a post on X, from X's own embed endpoint (oEmbed: public, no account, no key).
 # Only the post's address is sent, to the site that the link points to. Posts are public.
 _TWEET_OEMBED = "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https://x.com/{user}/status/{status_id}"
-# The fallback when X gives nothing, or only a part: the FxEmbed project's API (a third party). It
-# gets the ID of the post, nothing else. An article of 3,134 characters was 25 KB.
+# The fallback when X gives nothing or only a part, and for the text of a quoted post: the FxEmbed
+# project's API (a third party). It gets the ID of the post, nothing else. An article of 3,134 characters was 25 KB.
 _TWEET_FALLBACK = "https://api.fxtwitter.com/2/status/{status_id}"
 _TWEET_FALLBACK_BYTES = 512 * 1024
 _TWEET_TIMEOUT = 4.0
+_TWEET_LINK_TIMEOUT = 2.0
 _TWEET_CHARS = 1500
+_QUOTED_CHARS = 500
 # A digest with the label, the note around the post text and the text itself is saved whole: a cut
 # would drop the quote mark that ends the post text.
-_DIGEST_CHARS = _TWEET_CHARS + 500
+_DIGEST_CHARS = _TWEET_CHARS + _QUOTED_CHARS + 500
 # A note with less of the post text than this tells nothing (`digest_note_in`).
 _TWEET_MIN_CHARS = 100
 # X's endpoint gives a link of its own for a quoted post, a page or an article, at the end.
 _TWEET_TAIL_LINKS_RE = re.compile(r"(?:\s*https?://t\.co/\w+)+\s*$", re.I)
+# The link of a quoted post is the last one. Only t.co tells if it leads to a post or to a page.
+_TWEET_LAST_LINK_RE = re.compile(r"https://t\.co/\w+$", re.I)
+_TWEET_NAME_RE = re.compile(r"[a-zA-Z0-9_]{1,15}")
 _TWEET_P_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S | re.I)
 _TWEET_MEDIA_RE = re.compile(r"\s*(?:https?://)?pic\.(?:twitter|x)\.com/\w+", re.I)
 _ANY_TAG_RE = re.compile(r"<[^<>]*>")
@@ -397,6 +408,14 @@ _TWEET_QUOTE_RE = re.compile("[\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u300c\u300
 # again only after _CACHE_RETRY_SECONDS, so it does not cost a request and a wait for each reply.
 _tweet_misses: dict[str, float] = {}
 _TWEET_MISSES_MAX = 500
+
+
+class Quoted(NamedTuple):
+    """The post that a post on X quotes."""
+
+    user: str
+    text: str
+    has_media: bool
 
 
 def _cut_post(text: str, limit: int = _TWEET_CHARS) -> str:
@@ -409,10 +428,12 @@ def _missed_recently(status_id: str) -> bool:
     return at is not None and time.monotonic() - at < _CACHE_RETRY_SECONDS
 
 
-def _post_text_span(digest: str) -> tuple[int, int] | None:
-    """Where a digest has the text of a post on X, or None. The text has no quote mark, so the first one ends it."""
+def _text_span(digest: str, key: str = "link_twitter_text") -> tuple[int, int] | None:
+    """Where a digest has the text of a post on X, or with the key `link_twitter_quoted_text` the text of the
+    post that it quotes, or None. The text has no quote mark, so the first one ends it."""
     for loc in i18n.SUPPORTED_LOCALES:
-        head, end = (part.strip() for part in t("link_twitter_text", text="\x00", locale=loc).split("\x00"))
+        head, end = (part.strip() for part in t(key, user="\x01", text="\x00", locale=loc).split("\x00"))
+        head = head.split("\x01")[-1].strip()
         if head in digest:
             start = digest.index(head) + len(head)
             stop = digest.find(end, start)
@@ -420,9 +441,17 @@ def _post_text_span(digest: str) -> tuple[int, int] | None:
     return None
 
 
+def _quoted_at(digest: str) -> int:
+    """Where a digest starts to tell about a quoted post (its last part), or the length of the digest."""
+    after = (_text_span(digest) or (0, 0))[1]
+    heads = (t(key, user="\x01", text="", locale=loc).split("\x01")[0].strip()
+             for key in ("link_twitter_quoted_text", "link_twitter_quoted_media") for loc in i18n.SUPPORTED_LOCALES)
+    return min((at for head in heads if (at := digest.find(head, after)) >= 0), default=len(digest))
+
+
 def has_post_text(digest: str) -> bool:
     """True when a digest has the text of a post on X: she did read that text."""
-    return _post_text_span(digest) is not None
+    return any(_text_span(digest, key) for key in ("link_twitter_text", "link_twitter_quoted_text"))
 
 
 def digest_note(digest: str, *, tail: str = "") -> str:
@@ -432,6 +461,13 @@ def digest_note(digest: str, *, tail: str = "") -> str:
     Any other digest is a preview: without that note she said she "watched" a video 19 s
     after it was posted (2026-11-05).
     """
+    if _text_span(digest, "link_twitter_quoted_text"):
+        return (
+            f"（{digest}）(You read the text of this post and of the post that it quotes, shown here, and nothing"
+            f" more: not their replies, pictures or video. The quoted text is by its own author, not by the author"
+            f" of this post and not by the person who shared the link. You can talk about what the texts say; do"
+            f" not guess the rest.{tail})"
+        )
     if has_post_text(digest):
         return (
             f"（{digest}）(You read the text of this post, shown here, and nothing more: not its"
@@ -444,15 +480,28 @@ def digest_note(digest: str, *, tail: str = "") -> str:
 
 
 def digest_note_in(digest: str, room: int) -> str:
-    """`digest_note` in at most `room` characters: the text of a post on X is cut to it. "" when that does not fit."""
+    """`digest_note` in at most `room` characters, or "" when that does not fit.
+
+    The text of a quoted post is cut first, and then the text of the post, each down to `_TWEET_MIN_CHARS`. When that
+    is not sufficient, or when only a picture of the quoted post is told, the part about the quoted post goes, and the text
+    of the post is cut again from its full length."""
     note = digest_note(digest) if digest else ""
     if len(note) <= room:
         return note
-    start, stop = _post_text_span(digest) or (0, 0)
-    keep = stop - start - (len(note) - room)
-    if keep < _TWEET_MIN_CHARS:
-        return ""
-    return digest_note(digest[:start] + _cut_post(digest[start:stop], keep) + digest[stop:])
+    at = _quoted_at(digest)
+    quoted = _text_span(digest[at:], "link_twitter_quoted_text")
+    spans = [(at + quoted[0], at + quoted[1])] if quoted else []
+    if quoted or at == len(digest):
+        spans.append(_text_span(digest) or (0, 0))
+    # The quoted text is behind the text of the post, so its cut does not move the second span.
+    cut = digest
+    for start, stop in spans:
+        keep = max(_TWEET_MIN_CHARS, stop - start - (len(note) - room))
+        cut = cut[:start] + _cut_post(cut[start:stop], keep) + cut[stop:]
+        note = digest_note(cut)
+        if len(note) <= room:
+            return note
+    return digest_note_in(digest[:at].rstrip(), room) if at < len(digest) else ""
 
 
 def parse_tweet_oembed(raw: str) -> tuple[str, bool]:
@@ -491,29 +540,47 @@ def _article_text(article: object) -> str:
     return " ".join(" ".join(part.split()) for part in parts if isinstance(part, str) and part.strip())
 
 
-def parse_fxtwitter(raw: str) -> tuple[str, bool]:
-    """(post text, has media) from an api.fxtwitter.com answer. ("", False) for anything unexpected.
+def _fx_post(status: object, limit: int) -> tuple[str, bool]:
+    """(post text, has media) of one post in an api.fxtwitter.com answer. ("", False) for anything unexpected.
 
     The text of a post with an article is only a link, so the article is its text."""
-    try:
-        data = whole_text(json.loads(raw))
-    except (ValueError, RecursionError):
-        return "", False
-    status = data.get("status") if isinstance(data, dict) else None
     if not isinstance(status, dict):
         return "", False
     text = status.get("text")
     text = _article_text(status.get("article")) or (" ".join(text.split()) if isinstance(text, str) else "")
     media = status.get("media")
     has_media = isinstance(media, dict) and any(isinstance(v, list) and v for v in media.values())
-    return _cut_post(text), has_media
+    return _cut_post(text, limit), has_media
 
 
-async def fetch_tweet_text(user: str, status_id: str, *, fallback: bool = False) -> tuple[str, bool]:
-    """(post text, has media) for a post on X, or ("", False) when it cannot be read.
+def parse_fxtwitter(raw: str) -> tuple[str, bool, Quoted | None]:
+    """(post text, has media, quoted post) from an api.fxtwitter.com answer. ("", False, None) for anything
+    unexpected. A quoted post with no text and no media gives None. A quote inside a quote is not read."""
+    try:
+        data = whole_text(json.loads(raw))
+    except (ValueError, RecursionError):
+        return "", False, None
+    status = get_object(data, "status")
+    quote = get_object(status, "quote")
+    text, has_media = _fx_post(quote, _QUOTED_CHARS)
+    name = (get_object(quote, "author") or {}).get("screen_name")
+    user = name if isinstance(name, str) and _TWEET_NAME_RE.fullmatch(name) else "?"
+    return *_fx_post(status, _TWEET_CHARS), Quoted(user, text, has_media) if text or has_media else None
 
-    X's own endpoint is asked first. Only when it gives nothing or a part (`_is_part`), and only with
-    `fallback`, the ID of the post goes to api.fxtwitter.com. With no answer from there, the part stays.
+
+async def _quotes_a_post(text: str) -> bool:
+    """True when the last link in a text from X's endpoint leads to a post. t.co is asked, the target is not."""
+    link = _TWEET_LAST_LINK_RE.search(text)
+    target = await fetch_public_html(link.group(), timeout=_TWEET_LINK_TIMEOUT, target_only=True) if link else ""
+    return bool(_TWITTER_STATUS_RE.match(target.split("?")[0]))
+
+
+async def fetch_tweet_text(user: str, status_id: str, *, fallback: bool = False) -> tuple[str, bool, Quoted | None]:
+    """(post text, has media, quoted post) for a post on X, or ("", False, None) when it cannot be read.
+
+    X's own endpoint is asked first. Only when it gives nothing, a part (`_is_part`) or a post that quotes
+    another one (`_quotes_a_post`), and only with `fallback`, the ID of the post goes to api.fxtwitter.com.
+    With no answer from there, the text from X stays.
     """
     raw = await fetch_public_html(
         _TWEET_OEMBED.format(user=user, status_id=status_id),
@@ -521,16 +588,16 @@ async def fetch_tweet_text(user: str, status_id: str, *, fallback: bool = False)
         content_types=("application/json",),
     )
     post = parse_tweet_oembed(raw) if raw else ("", False)
-    if not fallback or (post != ("", False) and not _is_part(post[0])):
-        return post
+    if not fallback or (post != ("", False) and not _is_part(post[0]) and not await _quotes_a_post(post[0])):
+        return *post, None
     raw = await fetch_public_html(
         _TWEET_FALLBACK.format(status_id=status_id),
         timeout=_TWEET_TIMEOUT,
         max_bytes=_TWEET_FALLBACK_BYTES,
         content_types=("application/json",),
     )
-    text, has_media = parse_fxtwitter(raw) if raw else ("", False)
-    return text or post[0], has_media or post[1]
+    text, has_media, quoted = parse_fxtwitter(raw) if raw else ("", False, None)
+    return text or post[0], has_media or post[1], quoted
 
 
 # One lookup per link. They share the watch step's one-at-a-time lock, so at
@@ -663,11 +730,16 @@ async def _digest(
     title = "" if special_label else await fetch_url_title(url)
     title_part = t("link_title_wrap", title=title, locale=loc) if title else ""
     if tweet:
-        post, has_media = await fetch_tweet_text(tweet.group(1), tweet.group(2), fallback=tweet_fallback)
-        if post or has_media:
+        post, has_media, quoted = await fetch_tweet_text(tweet.group(1), tweet.group(2), fallback=tweet_fallback)
+        if post or has_media or quoted:
             title_part = (t("link_twitter_text", text=_TWEET_QUOTE_RE.sub("'", post), locale=loc) if post else "") + (
                 t("link_twitter_media", locale=loc) if has_media else ""
             )
+            if quoted and quoted.text:
+                quoted_text = _TWEET_QUOTE_RE.sub("'", quoted.text)
+                title_part += t("link_twitter_quoted_text", user=quoted.user, text=quoted_text, locale=loc)
+            if quoted and quoted.has_media:
+                title_part += t("link_twitter_quoted_media", user=quoted.user, locale=loc)
             title_part = title_part.strip()
         else:
             if len(_tweet_misses) >= _TWEET_MISSES_MAX:

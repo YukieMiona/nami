@@ -30,7 +30,7 @@
 | 按意思查找记忆（`EMBEDDING_BASE_URL`） | 向量服务 | 她的记忆，以及用来对比的消息 |
 | 网页搜索（`SEARXNG_BASE_URL`） | 你的 SearXNG、它背后的搜索引擎，以及她打开的网站 | 她的搜索词。邮箱、账号和多数电话号码会先删除。 |
 | 备用搜索（`SEARCH_BACKUP_ENABLED`） | api.keenable.ai，只在 SearXNG 没有结果时 | 同样的搜索词，以及你电脑的 IP 地址。这个服务会记录这两项，没有固定的保留期限。它的条款允许它使用这些词，包括用于 AI 模型。 |
-| X 上的帖子（`TWEET_TEXT_ENABLED`） | X；启用 `TWEET_TEXT_FALLBACK_ENABLED` 时还有 api.fxtwitter.com | X 收到帖子的地址。如果 X 没有给出内容、只给出链接，或者给出的文字以「…」结尾，api.fxtwitter.com 会收到帖子的编号。 |
+| X 上的帖子（`TWEET_TEXT_ENABLED`） | X；启用 `TWEET_TEXT_FALLBACK_ENABLED` 时还有 api.fxtwitter.com | X 收到帖子的地址。如果 X 没有给出内容、只给出链接、给出的文字以「…」结尾，或者帖子引用了另一条帖子，api.fxtwitter.com 会收到帖子的编号。为了确认帖子有没有引用，机器人会向 t.co（X 的短链接服务）查询帖子最后一个链接的去向。 |
 | 视频（`WATCH_LINKS_ENABLED`） | Bilibili，然后是 AI 模型和语音服务 | 读取视频的请求，然后是视频的画面和声音 |
 | 控制面板应用（`PANEL_URL`） | 你的隧道服务商 | 应用显示的内容：她的聊天、记忆和设置 |
 | 错误报告（`ERROR_ISSUES_REPO`） | 你在 GitHub 上的仓库 | 每类错误，以及她用自己的话写的缺陷报告 |
