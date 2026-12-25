@@ -184,7 +184,7 @@ def main() -> None:
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", key, "-out", ca, "-subj",
                     "/CN=trial", "-addext", "subjectAltName=" + ",".join(f"DNS:{n}" for n in names)], check=True, capture_output=True)
     ca.chmod(0o644)
-    trust = f"{ca}:/usr/local/lib/python3.12/site-packages/certifi/cacert.pem:ro"
+    trust = f"{ca}:/usr/local/lib/python3.15/site-packages/certifi/cacert.pem:ro"
     hosts = " ".join(f"--add-host {n}:host-gateway" for n in names)
     override = "services:\n  nami:\n" + (f"    image: {image}\n" if image else "") + f"    volumes: ['{trust}']\n    extra_hosts: {json.dumps([n + ':host-gateway' for n in names])}\n"
     (work / "override.yml").write_text(override)

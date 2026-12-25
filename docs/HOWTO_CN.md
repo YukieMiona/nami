@@ -207,7 +207,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 
 ## 不用 Docker 运行
 
-你需要 Python 3.12 和仓库的克隆。
+你需要 Python 3.15 和仓库的克隆。
 
 1. 把 `.env.example` 复制为 `.env`。设置 `TG_BOT_TOKEN`、`LLM_API_KEY`、`ALLOWED_CHAT_IDS=*`、`DATA_DIR=./data` 和 `LOG_DIR=./data/logs`。
 2. 运行你的系统对应的命令。
@@ -224,7 +224,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
    Windows（PowerShell）：
 
    ```powershell
-   py -3.12 -m venv .venv
+   py -3.15 -m venv .venv
    .venv\Scripts\Activate.ps1
    pip install -r requirements.txt -c requirements-lock.txt
    python -m app.main
