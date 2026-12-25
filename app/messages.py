@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from aiogram.types import Message, MessageEntity
+from aiogram.types import Message, MessageEntity, MessageOriginHiddenUser
 
 from .i18n import t as i18n_t
 from .quotes import user_name
@@ -43,11 +43,15 @@ def actor_id(message: Message) -> int:
     return int(user.id) if user is not None and getattr(user, "id", None) is not None else 0
 
 
-# What stays of a forwarded message whose writer used /forgetme: who forwarded it, where and when. All other fields can
-# have the content, also a field that a later Bot API adds.
-_KEPT_OF_A_HIDDEN_FORWARD = frozenset({
+# What stays of a message with no content: who sent it, where and when. All other fields can have the content, also a field
+# that a later Bot API adds.
+_KEPT_WITHOUT_CONTENT = frozenset({
     "message_id", "date", "chat", "from_user", "sender_chat", "message_thread_id", "is_topic_message", "reply_to_message",
 })
+
+
+def _without_content(message: Message) -> Message:
+    return message.model_copy(update=dict.fromkeys(type(message).model_fields.keys() - _KEPT_WITHOUT_CONTENT))
 
 
 def _forgotten_writer(origin: Any, sender: Any, forgetme: Forgetme) -> str:
@@ -65,10 +69,23 @@ def without_forgotten_forward(message: Message, forgetme: Forgetme) -> Message:
     """`message`, or a copy with no content when it is a forwarded message of a member who used /forgetme.
 
     The row of a forward has the user ID of the member who forwarded it, so no later read can find the writer. For this
-    reason the words go out here, before the message is read."""
+    reason the words go out here, before the message is read. The copy is still a forward, from nobody: a check that refuses
+    each forward (`batching.own_lines`) refuses it too."""
     if not _forgotten_writer(getattr(message, "forward_origin", None), getattr(message, "from_user", None), forgetme):
         return message
-    return message.model_copy(update=dict.fromkeys(type(message).model_fields.keys() - _KEPT_OF_A_HIDDEN_FORWARD))
+    nobody = MessageOriginHiddenUser(date=message.date, sender_user_name="")
+    return _without_content(message).model_copy(update={"forward_origin": nobody})
+
+
+def without_forgotten_pin(message: Message, forgetme: Forgetme) -> Message:
+    """`message`, or a copy whose `pinned_message` has no content when a member who used /forgetme wrote it and a different
+    member pins it. The line of a pin has the start of the pinned text, in the row of the member who pins."""
+    pinned = getattr(message, "pinned_message", None)
+    shown = without_forgotten_forward(pinned, forgetme)
+    writer = actor_id(pinned)
+    if shown is pinned and writer and writer != actor_id(message) and forgetme.opted_out(writer):
+        shown = _without_content(pinned)
+    return message if shown is pinned else message.model_copy(update={"pinned_message": shown})
 
 
 def without_forgotten_answered(message: Message, forgetme: Forgetme) -> tuple[Message, str | None]:
@@ -78,18 +95,17 @@ def without_forgotten_answered(message: Message, forgetme: Forgetme) -> tuple[Me
 
     The second value is None when nothing changed. Else it is the name for `reply_to_name` of an answer to another chat,
     so that `Forgetme.drop_lines` finds that row too, or "" for an answer to a forward."""
-    answered = getattr(message, "reply_to_message", None)
-    if answered is not None:
-        shown = without_forgotten_forward(answered, forgetme)
-        if shown is answered:
-            return message, None
-        return message.model_copy(update={"reply_to_message": shown, "quote": None}), ""
+    # First: in a forum topic, Telegram also gives the first message of the topic as `reply_to_message`.
     external = getattr(message, "external_reply", None)
     writer = _forgotten_writer(getattr(external, "origin", None), getattr(message, "from_user", None), forgetme)
-    if not writer:
+    if writer:
+        blank = external.model_copy(update=dict.fromkeys(type(external).model_fields))
+        return message.model_copy(update={"external_reply": blank, "quote": None, "reply_to_message": None}), writer
+    answered = getattr(message, "reply_to_message", None)
+    shown = without_forgotten_forward(answered, forgetme)
+    if shown is answered:
         return message, None
-    blank = external.model_copy(update=dict.fromkeys(type(external).model_fields))
-    return message.model_copy(update={"external_reply": blank, "quote": None}), writer
+    return message.model_copy(update={"reply_to_message": shown, "quote": None}), ""
 
 
 def group_event(message: Message) -> str:

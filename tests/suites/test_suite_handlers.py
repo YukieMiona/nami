@@ -11386,9 +11386,9 @@ def _forward_kit(*, forgotten: bool = True) -> SimpleNamespace:
         return got
 
     def reply(*messages: Message) -> str:
-        """The user messages of each prompt of the reply path, in a private chat."""
+        """The user messages of each prompt of the reply path, for messages that get an answer."""
         async def run() -> None:
-            bot = kit.FakeBot()
+            k.bot = bot = kit.FakeBot()
             for one in messages:
                 await core._handle(ctx, bot, one)
                 await core._flush(ctx, bot, one.chat.id)
@@ -11429,7 +11429,7 @@ def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
                       and row["user_id"] == FORWARDER, row)
                 prompt = k.reply(k.message(30, FORWARDER, words, private=True, forward_origin=origin))
                 check(f"forward_{kind}_{who}_reply", bool(prompt) and ("harbor" in prompt) is not forgotten
-                      and ("转发自 Mio" in prompt) is not forgotten and (i18n_t("tag_forward_hidden") in prompt) is forgotten,
+                      and ("转发自" in prompt) is not forgotten and (i18n_t("tag_forward_hidden") in prompt) is forgotten,
                       prompt[-600:])
                 prompt = k.reply(k.message(31, FORWARDER, "你怎么看这件事呢", private=True))
                 check(f"forward_{kind}_{who}_history", "你怎么看" in prompt and ("harbor" in prompt) is not forgotten,
@@ -11469,6 +11469,11 @@ def test_what_a_forward_of_a_forgotten_member_does_not_change() -> None:
             row = k.row(mid)
             check(f"pin_of_a_forward_{uid}", row["kind"] == "event" and "Bea" in row["text"]
                   and ("harbor" in row["text"]) is (uid == NORMAL), row)
+        for mid, writer, pinner in ((9, FORGOTTEN, NORMAL), (10, FORGOTTEN, FORGOTTEN), (11, FORWARDER, NORMAL)):
+            k.handle(k.message(mid, pinner, pinned_message=k.message(1, writer, "a harbor job for me")))
+            row = k.row(mid)
+            check(f"pin_of_a_message_of_{writer}_by_{pinner}", row["kind"] == "event" and k.users[writer].first_name in row["text"]
+                  and ("harbor" in row["text"]) is (mid != 9), row)
         edited = k.message(5, FORWARDER, "the harbor job!", forward_origin=k.origin(FORGOTTEN))
         asyncio.run(core._handle_edit(k.ctx, edited))
         check("forward_edit_does_not_bring_the_words_back", "harbor" not in k.row(5)["text"], k.row(5))
@@ -11541,7 +11546,11 @@ def test_an_answer_to_the_words_of_a_forgotten_member() -> None:
                       and ("harbor" in k.row(1)["reply_to_text"]) is not forgotten, k.row(1))
                 prompt = k.reply(k.message(2, FORWARDER, "congrats, plum tart for you", private=True, **away))
                 check(f"answer_away_{kind}_{who}_reply", "plum tart" in prompt and ("harbor" in prompt) is not forgotten, prompt[-500:])
-                k.store.forgetme.set(FORGOTTEN, False)
+                for mid, state in ((3, "now"), (4, "after_rememberme")):
+                    prompt = k.reply(k.message(mid, FORWARDER, "你怎么看这件事呢", private=True))
+                    check(f"answer_away_{kind}_{who}_history_{state}", "plum tart" in prompt and str(FORGOTTEN) not in prompt
+                          and (kind == "hidden_user" or "回复 某人" in prompt), prompt[-600:])
+                    k.store.forgetme.set(FORGOTTEN, False)
                 lines = repr(k.store.messages.visible(k.group, 30, read="proactive"))
                 check(f"answer_away_{kind}_{who}_after_rememberme", "plum tart" in lines, lines)
             finally:
@@ -11561,6 +11570,91 @@ def test_an_answer_to_the_words_of_a_forgotten_member() -> None:
             check(f"answer_to_a_forward_{who}_reply", "看看这个" in got and ("harbor" in got) is not forgotten, got[-500:])
         finally:
             k.close()
+
+
+def test_an_answer_away_from_a_forum_topic() -> None:
+    """Bea is in a topic of a forum and quotes a message of Mio from another chat or another topic. Telegram then also
+    gives the first message of the topic as the answered one. The row is as the one with no topic."""
+    print("\n--- A quote from another chat, in a forum topic ---")
+    from aiogram.types import Chat, ExternalReplyInfo, ForumTopicCreated, TextQuote
+
+    quote = TextQuote(text="I start at the harbor", position=0)
+    hall = Chat(id=-100964, type="supergroup", title="Hall", is_forum=True)
+    away = Chat(id=-100965, type="supergroup", title="Elsewhere")
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            answered = []
+            for place, source in (("no_topic", away), ("another_chat", away), ("another_topic", hall)):
+                k = _forward_kit(forgotten=forgotten)
+                try:
+                    root = k.message(5, NORMAL, message_thread_id=5, is_topic_message=True,
+                                     forum_topic_created=ForumTopicCreated(name="work", icon_color=1))
+                    topic = {} if place == "no_topic" else {"reply_to_message": root, "message_thread_id": 5, "is_topic_message": True}
+                    origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                    prompt = k.reply(k.message(
+                        20, FORWARDER, "@NamiBot plum tart for you", quote=quote,
+                        external_reply=ExternalReplyInfo(origin=origin, chat=source, message_id=3), **topic,
+                    ))
+                    name = f"answer_in_a_topic_{kind}_{who}_{place}"
+                    check(f"{name}_reply", "plum tart" in prompt and ("harbor" in prompt) is not forgotten, prompt[-500:])
+                    row = k.row(20)
+                    answered.append([row[key] for key in ("reply_to_id", "reply_to_name", "reply_to_text", "reply_to_user_id")])
+                    check(f"{name}_row", ("harbor" in row["reply_to_text"]) is not forgotten
+                          and (answered[-1] == answered[0] if forgotten else row["reply_to_id"] == (5 if topic else 0)), answered)
+                    lines = [line["message_id"] for line in k.store.messages.visible(k.group, 30, read="proactive")]
+                    check(f"{name}_line", (20 in lines) is not forgotten, lines)
+                finally:
+                    k.close()
+
+
+def test_a_forward_without_its_words_is_still_a_forward() -> None:
+    """The lines that wait for one answer have a forward: the service outside the reply gets none of them, also when the
+    forward has no words. A line of Bea about it can tell the same."""
+    print("\n--- A forward without its words, and the service outside the reply ---")
+    from app.handlers.batching import own_lines
+
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            k = _forward_kit(forgotten=forgotten)
+            try:
+                origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                waiting = k.ctx.state(FORWARDER).pending
+                k.handle(k.message(1, FORWARDER, "so the harbor on Monday, wow", private=True))
+                got = [row["text"] for row in own_lines(waiting)]
+                check(f"own_lines_{kind}_{who}_without_a_forward", got == ["so the harbor on Monday, wow"], got)
+                k.handle(k.message(2, FORWARDER, "my job at the harbor", private=True, forward_origin=origin))
+                check(f"own_lines_{kind}_{who}_with_a_forward", len(waiting) == 2 and own_lines(waiting) == [], own_lines(waiting))
+            finally:
+                k.close()
+
+
+def test_a_forward_without_its_words_stays_in_its_place() -> None:
+    """A forward of words of Mio, sent in the name of a channel, in a topic, as an answer to her: the row and her reply have
+    the answered message, the topic and the name of the channel."""
+    print("\n--- The place of a forward without its words ---")
+    from aiogram.types import Chat, User
+    from tests.doubles import replykit as kit
+
+    from app.messages import without_forgotten_forward
+
+    k = _forward_kit()
+    try:
+        hers = k.message(7, NORMAL, "who has news?").model_copy(update={"from_user": User(id=kit.BOT_ID, is_bot=True, first_name="Nami")})
+        shared = k.message(
+            20, FORWARDER, "the harbor job", forward_origin=k.origin(FORGOTTEN), reply_to_message=hers, message_thread_id=5,
+            is_topic_message=True, sender_chat=Chat(id=-100966, type="channel", title="Bakery"),
+        )
+        prompt = k.reply(shared)
+        check("hidden_forward_keeps_the_answered_message", k.row(20)["reply_to_id"] == 7 and "who has news?" in k.row(20)["reply_to_text"],
+              k.row(20))
+        check("hidden_forward_keeps_the_sender_chat", "[Hall] Bakery" in prompt and "harbor" not in prompt, prompt[-500:])
+        threads = [sent.kwargs.get("message_thread_id") for sent in k.bot.sends]
+        check("hidden_forward_keeps_the_topic", bool(threads) and set(threads) == {5}, threads)
+        # `Message.answer` of aiogram goes to the topic only for a message with both fields.
+        thread = without_forgotten_forward(shared, k.store.forgetme).answer("ok").message_thread_id
+        check("hidden_forward_keeps_the_topic_mark", thread == 5, thread)
+    finally:
+        k.close()
 
 
 def test_s47_a_poll_is_not_echoed_and_its_options_do_not_call_her() -> None:
@@ -15232,6 +15326,9 @@ def _check_echo_voice_inline_and_forwards() -> None:
     test_what_a_forward_of_a_forgotten_member_does_not_change()
     test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service()
     test_an_answer_to_the_words_of_a_forgotten_member()
+    test_an_answer_away_from_a_forum_topic()
+    test_a_forward_without_its_words_is_still_a_forward()
+    test_a_forward_without_its_words_stays_in_its_place()
 
 
 def main() -> int:

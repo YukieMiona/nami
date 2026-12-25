@@ -84,6 +84,7 @@ from ..messages import (
     is_reply_to_bot,
     without_forgotten_answered,
     without_forgotten_forward,
+    without_forgotten_pin,
 )
 from ..names import mask_muted
 from ..near_text import repeats_topic
@@ -2455,10 +2456,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         # Service messages from auto-pinned channel posts have empty from_user; handle prior to early exit.
         # Pass service event to evaluate unpin logic.
         await maybe_unpin_channel_post(ctx, bot, int(chat.id), pinned, service=message)
-        # The line of a pin has the start of the pinned text.
-        shown_pin = without_forgotten_forward(pinned, store.forgetme)
-        if shown_pin is not pinned:
-            message = message.model_copy(update={"pinned_message": shown_pin})
+        message = without_forgotten_pin(message, store.forgetme)
 
     # Telegram automatically pins forwarded channel posts in discussion groups.
     # Unpin forwarded channel post immediately upon arrival.

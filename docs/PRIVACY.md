@@ -64,7 +64,7 @@ Before you set a key, make sure that this service can read the chats.
 - `/forgetme` deletes her notes about you in every chat, and she writes no new ones. She also hides the memories that came from your messages, and `/rank` and the weekly report do not show you. For 10 minutes, `/rememberme` brings them back.
 - `/forgetme` does not delete your messages from the recent chat that she reads. They leave it when newer messages replace them.
 - `/forgetme` does not delete a summary or a diary entry that has your name. She does not read it again, but it stays on the computer.
-- After your `/forgetme`, when another member forwards a message of yours, she stores only that a message was forwarded. She does not read its words, its picture or its sound. If your account is hidden in forwards, she can find you only by your name.
+- After your `/forgetme`, when another member forwards a message of yours, she stores only that a message was forwarded. She does not read its words, its picture or its sound. When another member pins a message of yours, she stores the pin without your words. If your account is hidden in forwards, she can find you only by your name.
 - `/forgetme` does not change a forward of your message that she stored before. She can still use it.
 
 ## Between her chats
