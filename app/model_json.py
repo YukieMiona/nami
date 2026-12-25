@@ -1,6 +1,7 @@
 """Typed readers for JSON that a model wrote (AGENTS.md rule 4: model output is untrusted input).
 
-A parser gives the value, or a `Refused` with the reason. It never raises. The reasons:
+A parser gives the value, or a `Refused` with the reason. It never raises. Each text of the value can be written to
+SQLite, to a file and to an HTTP request (`whole_text`). The reasons:
 
 - `empty`: no text, or a value that is not text;
 - `not_json`: no JSON in the text (also a number with more digits than Python reads, or a nesting
@@ -50,16 +51,15 @@ def _finite_or_none(value: Any) -> Any:
     return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
-def _loads(text: str, *, null_non_finite: bool = False) -> Any:
-    """json.loads that raises _NotFinite, or ValueError for text that is not JSON."""
-    if null_non_finite:
-        return _copy(_finite_or_none, json.loads(text))
-    return json.loads(text, parse_float=_finite_float, parse_constant=_no_constant)
+def _whole(value: Any) -> Any:
+    return value.encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else value
 
 
 def _read(text: str, null_non_finite: bool) -> Any | Refused:
     try:
-        return _loads(text, null_non_finite=null_non_finite)
+        if null_non_finite:
+            return json.loads(text)
+        return json.loads(text, parse_float=_finite_float, parse_constant=_no_constant)
     except _NotFinite:
         return Refused("not_finite")
     except (ValueError, RecursionError):
@@ -90,9 +90,13 @@ def parse_value(raw: Any, *, null_non_finite: bool = False) -> Any | Refused:
             value = _read(text[start : end + 1], null_non_finite)
             if not (isinstance(value, Refused) and value.reason == "not_json"):
                 break
-    if value is None:
-        return Refused("null")
-    return value
+    if isinstance(value, Refused):
+        return value
+    try:
+        value = _clean(value)
+    except RecursionError:
+        return Refused("not_json")
+    return Refused("null") if value is None else value
 
 
 def parse_object(raw: Any, *, null_non_finite: bool = False) -> dict[str, Any] | Refused:
@@ -115,7 +119,7 @@ def parse_arguments(raw: Any) -> dict[str, Any] | Refused:
     if not isinstance(raw, (dict, str)):
         return Refused("not_an_object")
     try:
-        value = _copy(_finite_or_none, raw if isinstance(raw, dict) else json.loads(raw))
+        value = _clean(raw if isinstance(raw, dict) else json.loads(raw))
     except (ValueError, RecursionError):
         return Refused("not_json")
     return value if isinstance(value, dict) else Refused("not_an_object")
@@ -144,7 +148,12 @@ def _copy(change: Callable[[Any], Any], value: Any, levels: int = MAX_LEVELS) ->
 def whole_text(value: Any) -> Any:
     """A parsed JSON value with `?` in the place of each half of a surrogate pair in its texts (`"\\ud800"` is JSON).
     SQLite and an HTTP request cannot write such a half: they raise UnicodeEncodeError. It raises as `_copy` does."""
-    return _copy(lambda v: v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else v, value)
+    return _copy(_whole, value)
+
+
+def _clean(value: Any) -> Any:
+    """`whole_text`, and None in the place of each number that is not finite. It raises as `_copy` does."""
+    return _copy(lambda v: _whole(_finite_or_none(v)), value)
 
 
 def get_object(data: Any, key: str) -> dict[str, Any] | None:
