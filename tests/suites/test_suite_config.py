@@ -2816,9 +2816,8 @@ def test_s14_the_settings_of_the_server_and_its_start() -> None:
 
 def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
     """The HTTP library must not write out the whole compressed body of a request that has no login: the
-    control app has a public address. The two ends of a socket pair stand for the connection."""
+    control app has a public address. The bytes go to the real protocol object, with a transport in memory."""
     import asyncio
-    import socket
     import tracemalloc
     import zlib
 
@@ -2827,22 +2826,39 @@ def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
     b = _s14_base()
     packer = zlib.compressobj(9)
     body = b"".join(packer.compress(bytes(1 << 20)) for _ in range(64)) + packer.flush()
-    head = b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
+    head = (b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
+            b"Content-Length: %d\r\n\r\n" % len(body))
+
+    class Wire(asyncio.Transport):
+        sent = b""
+
+        def write(self, data) -> None:
+            self.sent += bytes(data)
+
+        def is_closing(self) -> bool:
+            return False
+
+        def pause_reading(self) -> None:
+            pass
+
+        resume_reading = close = abort = pause_reading
 
     async def ask(ctx) -> tuple[bytes, int]:
         runner = web.AppRunner(b.control_api.build_app(ctx), access_log=None)
         await runner.setup()
-        ours, theirs = socket.socketpair()
-        await asyncio.get_running_loop().connect_accepted_socket(runner.server, theirs)
-        reader, writer = await asyncio.open_connection(sock=ours)
+        wire, protocol = Wire(), runner.server()
+        protocol.connection_made(wire)
         tracemalloc.start()
         try:
-            writer.write(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
-            answer = await asyncio.wait_for(reader.readline(), 20)
-            return answer, tracemalloc.get_traced_memory()[1]
+            protocol.data_received(head + body)
+            for _ in range(1000):
+                if wire.sent:
+                    break
+                await asyncio.sleep(0.01)
+            return wire.sent.split(b"\r\n")[0], tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
-            writer.close()
+            protocol.connection_lost(None)
             await runner.cleanup()
 
     with _s14_api(b) as env:
