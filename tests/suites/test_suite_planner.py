@@ -1761,6 +1761,58 @@ def test_s36_her_state_in_a_slot_is_one_value() -> None:
         store.close()
 
 
+def test_s36_she_sleeps_until_the_new_plan_is_there() -> None:
+    """At 04:00 the plan of the new day is not made yet. The day before tells that she sleeps, so none of her own jobs
+    starts. In the hours that she is awake by that plan, and with no plan of the day before, nothing changes."""
+    print("\n--- Section 36: her sleep between 04:00 and the new plan ---")
+    import json as _json
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.planner import Rest, asleep_for_own_time, plan_for_now, rest_state
+
+    def day(first: int, end: int, awake: str) -> str:
+        """She sleeps from slot `first` up to `end`."""
+        return _json.dumps({"slots": [{"s": i, "t": "睡觉" if first <= i < end else awake, "i": not first <= i < end} for i in range(48)]})
+
+    settings, zone = SimpleNamespace(tz_offset=8, planner_hour=4, planner_schedule=True), timezone(timedelta(hours=8))
+    before = day(2, 18, "yesterday")
+    for name, yesterday, today, hour, want in (
+        ("no_plan_yet", before, None, 4, Rest.ASLEEP),
+        ("before_her_old_wake_time", before, None, 8, Rest.ASLEEP),
+        ("after_her_old_wake_time", before, None, 9, Rest.AWAKE),
+        ("the_new_plan_decides", before, day(2, 8, "today"), 4, Rest.AWAKE),
+        ("no_plan_at_all", None, None, 4, Rest.AWAKE),
+        ("a_broken_old_plan", "{not json", None, 4, Rest.AWAKE),
+        ("an_old_plan_of_a_wrong_type", "7", None, 4, Rest.AWAKE),
+        ("before_four", before, None, 3, Rest.ASLEEP),
+    ):
+        store, now = Store(":memory:"), datetime(2026, 11, 11, hour, 5, tzinfo=zone)
+        try:
+            for key, payload in (("2026-11-10", yesterday), ("2026-11-11", today)):
+                if payload is not None:
+                    store.plans.put("day", key, status="done", payload=payload)
+            got = rest_state(store, now=now, tz=8)
+            check(f"s36_{name}", got == (want, ""), got)
+            check(f"s36_own_time_{name}", asleep_for_own_time(store, settings, now.timestamp(), job="Test") is (want is Rest.ASLEEP))
+            plan, _mood, _slot = plan_for_now(store, local_dt=now, hour=4)
+            check(f"s36_the_plan_{name}", ("yesterday" in str(plan)) is (want is Rest.ASLEEP), plan)
+        finally:
+            store.close()
+
+    store = Store(":memory:")
+    try:
+        store.plans.put("day", "2026-11-10", status="done", payload=before)
+        plan, _mood, _slot = plan_for_now(store, local_dt=datetime(2026, 11, 11, 0, 5, tzinfo=zone), hour=4)
+        check("s36_before_four_the_old_plan_tells_her_waking_hours_too", plan is not None and "yesterday" in str(plan), plan)
+        for key, base in (("2026-11-10", -0.8), ("2026-11-11", 0.8)):
+            store.moods.put(key, status="done", baseline=base, curve=_json.dumps([base] * 48))
+        moods = [plan_for_now(store, local_dt=datetime(2026, 11, 11, hour, 5, tzinfo=zone), hour=4)[1] for hour in (3, 4)]
+        check("s36_the_mood_of_the_new_day_is_used_from_four", [m["key"] if m else None for m in moods] == ["2026-11-10", "2026-11-11"], moods)
+    finally:
+        store.close()
+
+
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -1876,6 +1928,7 @@ def main() -> int:
     test_s37_status_is_in_the_locale_of_the_reader()
     test_s35_planner_prompts_have_no_outer_blank_lines()
     test_s36_her_state_in_a_slot_is_one_value()
+    test_s36_she_sleeps_until_the_new_plan_is_there()
 
     print(f"\nPLANNER DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
