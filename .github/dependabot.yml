@@ -69,6 +69,3 @@ updates:
       # server of MODEL_PROVIDERS with the Messages format can refuse both: change it by hand, with a test of each server.
       - dependency-name: "anthropic"
         update-types: ["version-update:semver-major"]
-      # holidays 0.108 accepts python-dateutil 2 only. Remove this entry when a newer holidays is in.
-      - dependency-name: "python-dateutil"
-        update-types: ["version-update:semver-major"]
