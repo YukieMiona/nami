@@ -94,7 +94,8 @@ def without_forgotten_answered(message: Message, forgetme: Forgetme) -> tuple[Me
     `Forgetme.drop_lines` finds it by the user ID.
 
     The second value is None when nothing changed. Else it is the name for `reply_to_name` of an answer to another chat,
-    so that `Forgetme.drop_lines` finds that row too, or "" for an answer to a forward or to a pin."""
+    so that `Forgetme.drop_lines` finds that row too, or "" for an answer to a forward or to a pin. The recent chat shows
+    the name of a hidden user, as it does for an answer in this chat; it shows no ID (`names.name_to_show`)."""
     # First: in a forum topic, Telegram also gives the first message of the topic as `reply_to_message`.
     external = getattr(message, "external_reply", None)
     writer = _forgotten_writer(getattr(external, "origin", None), getattr(message, "from_user", None), forgetme)
