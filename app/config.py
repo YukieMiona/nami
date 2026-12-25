@@ -1362,8 +1362,9 @@ class Settings:
             problems.append("FOCUS_WINDOW must be between 0.0 and 3600.0 (0 disables active topic boost)")
         if not 0 <= self.planner_hour <= 23:
             problems.append("PLANNER_HOUR must be between 0 and 23")
-        if self.planner_tick_seconds < 30:
-            problems.append("PLANNER_TICK_SECONDS must be at least 30")
+        if not 30 <= self.planner_tick_seconds <= 1800:
+            # The moment of her evening diary is 1 hour long (app/diary_evening.py).
+            problems.append("PLANNER_TICK_SECONDS must be between 30 and 1800")
         if not 0.0 <= self.planner_drift <= 1.0:
             problems.append("PLANNER_DRIFT must be between 0.0 and 1.0")
         if not 60 <= self.proactive_tick_seconds <= 3600:

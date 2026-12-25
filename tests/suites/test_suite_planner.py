@@ -1294,6 +1294,11 @@ def test_s38_the_diary_moment_is_before_her_night() -> None:
         "a_nap_and_no_night": ([(8, 20), (38, 42)], [(23, 5)], [(18, 30), (21, 30)]),
         "an_early_night": ([(38, 52)], [(18, 30)], [(17, 50), (19, 30), (26, 30)]),
         "two_long_sleeps": ([(38, 46), (52, 56)], [(25, 5)], [(18, 30), (23, 5)]),
+        "night_at_18": ([(8, 14), (36, 56)], [(17, 5)], [(16, 55), (18, 5), (23, 5)]),
+        "a_waking_in_the_night": ([(8, 14), (46, 54), (55, 56)], [(22, 5)], [(23, 5), (27, 5)]),
+        "two_wakings": ([(8, 14), (46, 50), (52, 54), (55, 56)], [(22, 5)], [(25, 15), (27, 5)]),
+        "a_waking_at_the_end_of_the_day": ([(8, 18), (49, 54)], [(23, 45)], [(23, 5), (27, 5)]),
+        "awake_for_90_minutes": ([(8, 16), (42, 46), (49, 56)], [(23, 45)], [(20, 30), (22, 55)]),
         "asleep_from_17": ([(8, 14), (34, 56)], [], [(16, 30), (17, 30), (23, 5)]),
     }
     for name, (spans, asked, not_asked) in cases.items():
@@ -1365,7 +1370,7 @@ def test_s39_each_talk_is_in_the_view_of_one_evening() -> None:
     import asyncio
     import tempfile
 
-    from app.diary_evening import DiaryEvening
+    from app.diary_evening import KIND, DiaryEvening
     from app.llm_types import LLMError
 
     bot, group, owner = 9990001, -100123, 123456
@@ -1374,7 +1379,8 @@ def test_s39_each_talk_is_in_the_view_of_one_evening() -> None:
         logger.removeHandler(grab)
         store = Store(":memory:")
         views: dict[int, str] = {}
-        answers: dict[int, object] = {13: '{"write": false}', 14: LLMError("synthetic")}
+        no_answer = LLMError("synthetic")
+        answers: dict[int, object] = {13: '{"write": false}', 14: no_answer, 21: no_answer, 22: no_answer}
         clock = [0.0]
 
         def say(chat: int, text: str, at: float) -> None:
@@ -1399,8 +1405,9 @@ def test_s39_each_talk_is_in_the_view_of_one_evening() -> None:
             return asyncio.run(worker.tick())
 
         try:
-            for day in range(11, 21):
+            for day in range(11, 24):
                 _asleep_plan(store, day, (8, 16), (48, 56))
+            say(owner, "late-10", _at(10, 23, 30))
             say(owner, "afternoon-11", _at(11, 15))
             say(owner, "same-second-11", _at(11, 23, 5))
             store.activities.add("anime", "same-second-page-11", now=_at(11, 23, 5))
@@ -1415,7 +1422,8 @@ def test_s39_each_talk_is_in_the_view_of_one_evening() -> None:
             for minute in range(30):  # A long talk of the next day in the same two chats.
                 say(owner, "afternoon-12", _at(12, 15, minute))
                 say(group, "group-12", _at(12, 16, minute))
-            store.activities.add("music", "page-12", now=_at(12, 17))
+            for number in range(5):
+                store.activities.add("music", f"page-12-{number}", now=_at(12, 17 + number))
             check("s39_evening_12", evening(12) == "written")
             say(owner, "afternoon-13", _at(13, 15))
             check("s39_evening_13", evening(13) == "declined")
@@ -1427,30 +1435,94 @@ def test_s39_each_talk_is_in_the_view_of_one_evening() -> None:
             say(owner, "afternoon-16", _at(16, 15))  # No moment on the 16th: the bot does not run.
             say(owner, "afternoon-17", _at(17, 15))
             check("s39_evening_17", evening(17) == "written")
+            say(owner, "late-17", _at(17, 23, 30))
             say(owner, "afternoon-18", _at(18, 15))
             check("s39_evening_20", evening(20) == "written")
+            say(owner, "afternoon-21", _at(21, 15))
+            check("s39_evening_21_fails", evening(21) == "error")
+            say(group, "afternoon-22", _at(22, 15))
+            check("s39_evening_22_fails", evening(22) == "error")
+            say(owner, "afternoon-23", _at(23, 15))
+            check("s39_evening_23", evening(23) == "written")
+            check("s39_the_records_before_a_day", [r["key"] for r in store.plans.before(KIND, "2026-11-13", 2)]
+                  == ["2026-11-12", "2026-11-11"])
             check("s39_no_row_before_that_time", store.messages.recent_rows_by_chat([group, owner], 0, 5, before_ts=1000) == [])
+            # Telegram gave a message late: its row is newer than the rows of a later time.
+            store.messages._add(owner, bot, "Nami", "in-time", ts=5005)
+            store.messages._add(owner, 555, "Member", "came-late", ts=4940)
+            found = store.messages.recent_rows_by_chat([owner], 4000, 2, before_ts=5000)
+            check("s39_a_late_row_brings_no_later_row", [r["text"] for _, _, rows in found for r in rows] == ["came-late"], str(found))
         finally:
             store.close()
 
-    answered = {day: view for day, view in views.items() if day != 14}  # On the 14th she gave no answer.
+    answered = {day: view for day, view in views.items() if answers.get(day) is not no_answer}
     where = {text: [day for day, view in answered.items() if text in view] for text in (
-        "afternoon-11", "same-second-11", "during-the-call", "late-11", "late-page-11", "same-second-page-11", "late-13", "afternoon-12", "group-12", "page-12",
-        "afternoon-13", "afternoon-14", "afternoon-15", "afternoon-17")}
+        "late-10", "afternoon-11", "same-second-11", "during-the-call", "late-11", "late-page-11", "same-second-page-11", "late-13",
+        "afternoon-12", "group-12", "page-12-0", "page-12-4", "afternoon-13", "afternoon-14", "afternoon-15", "afternoon-17",
+        "late-17", "afternoon-18", "afternoon-21", "afternoon-22", "afternoon-23")}
     check("s39_each_talk_in_one_view", where == {
-        "afternoon-11": [11], "same-second-11": [12], "during-the-call": [12], "late-11": [12], "late-page-11": [12],
+        "late-10": [], "afternoon-11": [11], "same-second-11": [12], "during-the-call": [12], "late-11": [12], "late-page-11": [12],
         "same-second-page-11": [12], "late-13": [15],
-        "afternoon-12": [12], "group-12": [12], "page-12": [12], "afternoon-13": [13], "afternoon-14": [15], "afternoon-15": [15],
-        "afternoon-17": [17]}, str(where))
+        "afternoon-12": [12], "group-12": [12], "page-12-0": [12], "page-12-4": [12], "afternoon-13": [13], "afternoon-14": [15],
+        "afternoon-15": [15], "afternoon-17": [17], "late-17": [], "afternoon-18": [20], "afternoon-21": [23], "afternoon-22": [23],
+        "afternoon-23": [23]}, str(where))
     check("s39_the_failed_tries_had_the_day", "afternoon-14" in views[14] and "afternoon-13" not in views[14], views[14])
     check("s39_the_day_with_no_moment", "Monday 15:00 you said in a private chat: afternoon-16" in views[17], views[17])
-    check("s39_two_days_back_at_most", "afternoon-18" not in views[20] and "You did nothing special today." in views[20], views[20])
+    # The last answer was on the 17th, and the view goes back to the 18th at 04:00.
+    check("s39_two_days_back_at_most", "You did nothing special since Wednesday 04:00." in views[20], views[20])
     check("s39_the_first_view_is_the_day", "your chats today:\n15:00 you said" in views[11], views[11])
     check("s39_a_time_of_another_date_has_its_weekday", "What you did since Wednesday 23:05:\nWednesday 23:05 anime: same" in views[12]
           and "\nWednesday 23:20 you said in a group: late-11" in views[12] and "\n15:29 you said" in views[12], views[12])
     check("s39_a_talk_with_a_member_who_opted_out_stays_hidden", not any("plum" in view for view in views.values()), views[12])
     check("s39_the_feeling_is_counted_one_time", "since Wednesday 23:05 (moments that you marked): 1 tease, 1 hurt." in views[12]
           and "hurt" not in views[11] + views[13] and "tease" not in views[11] + views[13], views[12])
+
+
+def test_s42_the_answers_that_end_a_view() -> None:
+    """A store error after the write, and a day file that is full: she read the view, so the next one starts after it."""
+    print("\n--- Section 42: the view after an entry with a problem ---")
+    import asyncio
+    import sqlite3
+    import tempfile
+
+    from app.diary import ENTRIES_PER_DAY, write_entry
+    from app.diary_evening import KIND, DiaryEvening
+
+    bot, owner = 9990001, 123456
+    for status in ("writing", "full"):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, llm, _lines, (logger, grab) = _diary_evening_kit(tmp, planner_schedule=True)
+            logger.removeHandler(grab)
+            store = Store(":memory:")
+            clock = [_at(11, 23, 5)]
+            worker = DiaryEvening(store, llm, SimpleNamespace(settings=settings), bot_id=bot, clock=lambda: clock[0])
+            real_put = store.plans.put
+
+            def failing_put(kind, key, **kw):
+                if kind == KIND and kw.get("status") == "written":
+                    raise sqlite3.OperationalError("synthetic disk error")
+                return real_put(kind, key, **kw)
+
+            try:
+                for day in (11, 12):
+                    _asleep_plan(store, day, (8, 16), (48, 56))
+                store.messages._add(owner, bot, "Nami", "before-the-view", ts=int(_at(11, 15)))
+                if status == "full":
+                    for number in range(ENTRIES_PER_DAY):
+                        write_entry(settings, f"entry {number}", now=datetime.fromtimestamp(_at(11, 12), timezone.utc))
+                else:
+                    store.plans.put = failing_put
+                asyncio.run(worker.tick())
+                store.plans.put = real_put
+                check(f"s42_{status}_row", (store.plans.get(KIND, "2026-11-11") or {}).get("status") == status)
+                store.messages._add(owner, bot, "Nami", "after-the-view", ts=int(_at(11, 23, 30)))
+                clock[0] = _at(12, 23, 5)
+                asyncio.run(worker.tick())
+                view = llm.complete.await_args.args[1]
+                check(f"s42_{status}_ends_its_view", llm.complete.await_count == 2 and "after-the-view" in view
+                      and "before-the-view" not in view, view)
+            finally:
+                store.close()
 
 
 def test_s40_an_evening_after_midnight() -> None:
@@ -2177,6 +2249,7 @@ def main() -> int:
     test_s38_the_diary_moment_is_before_her_night()
     test_s39_each_talk_is_in_the_view_of_one_evening()
     test_s40_an_evening_after_midnight()
+    test_s42_the_answers_that_end_a_view()
     test_s41_she_knows_that_she_wrote()
     test_s32_the_state_block_is_in_english()
     test_s33_a_model_error_falls_back()

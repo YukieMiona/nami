@@ -16,7 +16,7 @@ import random
 import sqlite3
 import time
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -352,9 +352,13 @@ class OwnMessages:
         """The words of her message, as the bubbles have them (no tags)."""
         return " ".join(self._parse(chat_id, raw))
 
-    def _mark_activities_told(self, chat_id: int, text: str, now: float, linked: str = "") -> None:
+    def _mark_activities_told(
+        self, chat_id: int, text: str, now: float, linked: str = "", shown: Iterable[int] = ()
+    ) -> None:
         """Mark each recent activity that `text` tells (`near_text.repeats_topic`) as told in this chat,
-        and the activity of the link ID `linked` (`a<row ID>`) that her message linked.
+        and the activity of the link ID `linked` (`a<row ID>`) that her message linked. A row with no text (a rest,
+        an evening with her diary) cannot be compared: it counts as told when its ID is in `shown`, the rows of the
+        prompt of a sent message.
 
         Blocking: call it through `Store.run`.
         """
@@ -365,6 +369,7 @@ class OwnMessages:
             told = [
                 int(r["id"]) for r in rows
                 if f"a{int(r['id'])}" == linked
+                or (int(r["id"]) in shown and not (r.get("observed") or r.get("felt")))
                 or (text and repeats_topic(text, f"{r.get('observed') or ''} {r.get('felt') or ''}"))
             ]
             if not told:
@@ -400,11 +405,13 @@ class OwnMessages:
         prompt: str | None = None,
         kind: str | None = None,
         links: list[tuple[str, str]] | None = None,
+        shown: list[int] | None = None,
         voice: VoiceBox | None = None,
     ) -> str:
         """让模型写一句主动开口的话。失败返回空串，就当她没想好。
 
-        `links` gets the (link ID, address) of each activity in her prompt (`HerState.links`).
+        `links` gets the (link ID, address) of each activity in her prompt (`HerState.links`), and `shown` the row
+        ID of each activity in it.
         With `voice` she can choose a voice message; its caption is then the message.
         """
         settings = self.settings
@@ -423,6 +430,8 @@ class OwnMessages:
         )
         if links is not None:
             links[:] = state.links
+        if shown is not None:
+            shown[:] = state.activity_ids
         self_state = state.now
         memories: list[str] = []
         try:
@@ -864,10 +873,11 @@ class ProactiveWorker(OwnMessages):
         from_groups = {"group_notes": [(t["id"], t["home"]) for t in thoughts if "home" in t]}
         _gate_opened(chat_id, notes=len(thoughts), **(from_groups if from_groups["group_notes"] else {}))
         links: list[tuple[str, str]] = []
+        shown: list[int] = []
         voice = voice_box(
             self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id), bot_name=self.ctx.bot_name,
         )
-        raw = await self._compose(chat_id, now, thoughts, links=links, voice=voice)
+        raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.
         passed = is_pass(raw) or (wake is not None and not self._parse(chat_id, raw))
@@ -940,7 +950,7 @@ class ProactiveWorker(OwnMessages):
             if not told:
                 self._let_go(thoughts[0])
             linked = chosen_link(raw, links)
-            await self.store.run(self._mark_activities_told, chat_id, self._said_text(chat_id, raw), now, linked)
+            await self.store.run(self._mark_activities_told, chat_id, self._said_text(chat_id, raw), now, linked, shown)
             return True
         self._hold(state, now)
         self._note(chat_id, "dropped", now)

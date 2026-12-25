@@ -227,6 +227,10 @@ def test_s2_settings_load_and_validation() -> None:
         for value, bad in ((63, True), (64, False), (16384, False), (16385, True)):
             token_problems = [p for p in dataclasses.replace(s, llm_max_tokens=value).validate() if "LLM_MAX_TOKENS" in p]
             check(f"s2_max_tokens_{value}_{'refused' if bad else 'accepted'}", bool(token_problems) == bad, token_problems)
+        # The moment of her evening diary is 1 hour long, so the planner job must look 2 times in an hour.
+        for value, bad in ((29, True), (30, False), (1800, False), (1801, True)):
+            tick_problems = [p for p in dataclasses.replace(s, planner_tick_seconds=value).validate() if "PLANNER_TICK" in p]
+            check(f"s2_planner_tick_{value}_{'refused' if bad else 'accepted'}", bool(tick_problems) == bad, tick_problems)
         # PROACTIVE_KIND must not be the kind of other calls (a reply kind, or `world`).
         for kind, bad in (("chat", True), ("sticker", True), ("remold", True), ("stt", True), ("world", True),
                           ("proactive", False), ("own_talk", False)):

@@ -405,18 +405,18 @@ class Messages(TableGroup):
                 if max_chats and len(found) >= int(max_chats):
                     break
                 boundary = self.context_reset_boundary(chat_id)
+                # The IDs do not always rise with the times: a message that Telegram gave late has its own time.
+                end = float(before_ts) or math.inf
                 upto = 0
                 if before_ts:
                     mark = self._conn.execute(
                         "SELECT MAX(id) AS last FROM messages WHERE chat_id = ? AND ts < ?", (chat_id, float(before_ts))
                     ).fetchone()
                     upto = int(mark["last"] or 0)
-                    if not upto:
-                        continue
                 rows = [
                     r
                     for r in self.visible(chat_id, want, read="other_chats", upto_id=upto, bot_id=bot_id)
-                    if float(r["ts"] or 0) >= float(since_ts) and not boundary.hides(r)
+                    if float(since_ts) <= float(r["ts"] or 0) < end and not boundary.hides(r)
                 ]
                 earlier: list[dict] = []
                 if anchor_user and anchor_rows > 0:

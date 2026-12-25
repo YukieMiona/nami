@@ -104,12 +104,14 @@ FAILED = "failed"
 WRITING = "writing"
 # With these results she read the view and answered: the next view starts where that one ended.
 ANSWERED = ("declined", WRITING, "written", "full")
-# The next view goes back over at most this many days with no answer.
+# A view starts at most this many days before the start of her day.
 LOOK_BACK_DAYS = 2
 # The moment when her plan has no night before her next day.
 LATE_HOUR = 23
 # A sleep from this hour is a night, and no sleep of the afternoon.
 EARLIEST_HOUR = 18
+# Awake for at most this many half hours between two sleeps: a waking in the night, not its end.
+WAKING_SLOTS = 2
 SOON_MINUTES = 60
 # The second try must be in the same SOON_MINUTES.
 RETRY_SECONDS = 1200
@@ -203,23 +205,28 @@ def _night_from(slots: Any, hour: int) -> int | None:
     """The start of her night in half hours after `hour`, or None when the plan has no night before her next day.
 
     Her night starts at EARLIEST_HOUR or later. It goes on into her next day, or it has MIN_NIGHT_SLOTS or more:
-    a shorter sleep in the evening is a nap.
+    a shorter sleep in the evening is a nap. A waking of WAKING_SLOTS or less is a part of the night.
     """
     evening = (EARLIEST_HOUR - hour) % 24 * 2
-    nights = [first for first, end in _sleep_spans(slots, hour)
-              if first >= evening and (end == 48 or end - first >= MIN_NIGHT_SLOTS)]
+    spans: list[tuple[int, int]] = []
+    for first, end in _sleep_spans(slots, hour):
+        if spans and first - spans[-1][1] <= WAKING_SLOTS:
+            first = spans.pop()[0]
+        spans.append((first, end))
+    nights = [first for first, end in spans
+              if first >= evening and (48 - end <= WAKING_SLOTS or end - first >= MIN_NIGHT_SLOTS)]
     return nights[-1] if nights else None
 
 
 def _view_start(store: Any, settings: Any, now: float) -> int:
-    """Where the view of this evening starts: the end of the last view that she answered in the LOOK_BACK_DAYS
-    days before, or the start of her day."""
-    _day_key, day_start = her_day(now, settings)
-    for back in range(1, LOOK_BACK_DAYS + 1):
-        row = store.plans.get(KIND, her_day(day_start - back * 86400, settings)[0])
-        if row and row.get("status") in ANSWERED:
-            return min(int(row["updated_at"]), int(day_start))
-    return int(day_start)
+    """Where the view of this evening starts: the end of the last view that she answered, at most LOOK_BACK_DAYS days
+    before the start of her day. With no evening before this one, the start of her day."""
+    day_key, day_start = her_day(now, settings)
+    rows = store.plans.before(KIND, day_key, LOOK_BACK_DAYS)
+    if not rows:
+        return int(day_start)
+    ends = [int(row["updated_at"]) for row in rows if row["status"] in ANSWERED]
+    return min(max([int(day_start) - LOOK_BACK_DAYS * 86400, *ends]), int(day_start))
 
 
 def _plan_line(slots: Any) -> str:
@@ -231,6 +238,15 @@ def _plan_line(slots: Any) -> str:
     if not spans:
         return "Your plan: awake all day."
     return "Your plan: asleep " + ", ".join(spans) + "; awake at the other times."
+
+
+def _activities(store: Any, since: int, until: int) -> list[dict]:
+    """Her activities from `since` to before `until`, newest first. Her diary has its own part of the view, so its
+    rows take no place here."""
+    rows = store.activities.since(since, before=until, not_kinds=(WORLD_KIND, DIARY_KIND)) + store.activities.since(
+        since, before=until, limit=WORLD_LINES, kinds=(WORLD_KIND,)
+    )
+    return sorted(rows, key=lambda r: (int(r["started_at"]), int(r["id"])), reverse=True)
 
 
 def _day_rows(rows: list[dict]) -> list[dict]:
@@ -345,13 +361,9 @@ def day_view(store: Any, settings: Any, *, bot_id: int, now: float) -> str:
     since = f"since {_clock(start, tz, day)}" if start < day_start else "today"
     parts = [f"Today is {day_key} ({day:%A}). It is {_clock(now, tz, day)} now."]
     parts.append(_plan_line(_day_slots(store, settings, day_key)))
-    # Her diary has its own part below, so its rows take no place here.
-    rows = store.activities.since(start, not_kinds=(WORLD_KIND, DIARY_KIND)) + store.activities.since(
-        start, limit=WORLD_LINES, kinds=(WORLD_KIND,)
-    )
-    rows = [r for r in rows if int(r.get("started_at") or 0) < end]
-    rows.sort(key=lambda r: (int(r.get("started_at") or 0), int(r.get("id") or 0)), reverse=True)
-    done = _activity_lines(rows, tz, day, muted)
+    # The time before her day has its own places: the talk and the activities of today must not push it out.
+    spans = [span for span in ((start, int(day_start)), (int(day_start), end)) if span[0] < span[1]]
+    done = [line for span in spans for line in _activity_lines(_activities(store, *span), tz, day, muted)]
     parts.append(f"What you did {since}:\n" + "\n".join(done) if done else f"You did nothing special {since}.")
     chats = her_chats(settings)
     counts = _feeling_counts(store, chats, start, end)
@@ -363,9 +375,7 @@ def day_view(store: Any, settings: Any, *, bot_id: int, now: float) -> str:
         )
     else:
         parts.append(f"No moment in your chats {since} was more than ordinary talk.")
-    # The time before her day has its own lines: the talk of today in the same chat must not push them out.
-    own = [line for span in ((start, int(day_start)), (int(day_start), end)) if span[0] < span[1]
-           for line in _own_lines(store, chats, *span, bot_id, tz, day, muted)]
+    own = [line for span in spans for line in _own_lines(store, chats, *span, bot_id, tz, day, muted)]
     if own:
         parts.append(f"A few of your own lines from your chats {since}:\n" + "\n".join(own))
     past = _past_entries(store, settings, day, datetime.fromtimestamp(now, tz).date())
