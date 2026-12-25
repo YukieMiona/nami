@@ -27,12 +27,16 @@ updates:
         patterns: ["*"]
         exclude-patterns: ["aiofiles", "aiohttp", "magic-filter"]
         update-types: ["minor", "patch"]
+    # Each entry has `update-types`: with a name only, Dependabot hides the security updates too.
     ignore:
       # pydantic accepts one exact version of pydantic_core, which is not always the newest one: change
       # the two by hand.
       - dependency-name: "pydantic"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: "pydantic-core"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: "pydantic_core"
-      # holidays accepts python-dateutil 2 only.
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      # holidays 0.108 accepts python-dateutil 2 only. Remove this entry when a newer holidays is in.
       - dependency-name: "python-dateutil"
         update-types: ["version-update:semver-major"]

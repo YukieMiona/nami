@@ -190,6 +190,13 @@ def test_stt_fallback_on_primary_error() -> None:
     with patch("aiohttp.ClientSession", return_value=mock_session):
         asyncio.run(transcribe_voice(b"audio_bytes", base_url=openai, fallback_base_url=other))
     check("stt_default_model_of_a_call_with_none", posted_models(mock_session) == ["gpt-transcribe", "whisper-large-v3"], str(posted_models(mock_session)))
+    # The name and the type of the file come from the message: a control character must not lose the text of the voice.
+    mock_session = failing_then_ok()
+    with patch("aiohttp.ClientSession", return_value=mock_session):
+        text = asyncio.run(transcribe_voice(b"audio_bytes", filename="a\nb\x01.ogg", content_type="audio/ogg\r\nX-Other: 1", base_url=openai, fallback_base_url=other))
+    files = [(part[0].get("filename"), part[1].get("Content-Type")) for call in mock_session.post.call_args_list
+             for part in call.kwargs["data"]._fields if part[0].get("name") == "file"]
+    check("stt_a_file_name_with_control_characters", text == "从云端转写出来的文字" and files == [("ab.ogg", "audio/oggX-Other: 1")] * 2, f"{text} {files}")
     speech_logger.setLevel(prev_level)
 
 

@@ -2814,20 +2814,10 @@ def test_s14_the_settings_of_the_server_and_its_start() -> None:
         # `nami_cli.py api --http` sends the same requests through a server on a local port.
 
 
-def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
-    """The HTTP library must not write out the whole compressed body of a request that has no login: the
-    control app has a public address. The bytes go to the real protocol object, with a transport in memory."""
+async def _s14_send(runner, request: bytes) -> bytes:
+    """The status line that the server of `runner` gives for these bytes. The bytes go to the real protocol object, with a
+    transport in memory: the test runner allows no socket."""
     import asyncio
-    import tracemalloc
-    import zlib
-
-    from aiohttp import web
-
-    b = _s14_base()
-    packer = zlib.compressobj(9)
-    body = b"".join(packer.compress(bytes(1 << 20)) for _ in range(64)) + packer.flush()
-    head = (b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
-            b"Content-Length: %d\r\n\r\n" % len(body))
 
     class Wire(asyncio.Transport):
         sent = b""
@@ -2843,28 +2833,81 @@ def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
 
         resume_reading = close = abort = pause_reading
 
+    wire, protocol = Wire(), runner.server()
+    protocol.connection_made(wire)
+    try:
+        protocol.data_received(request)
+        for _ in range(1000):
+            if wire.sent:
+                break
+            await asyncio.sleep(0.01)
+        return wire.sent.split(b"\r\n")[0]
+    finally:
+        protocol.connection_lost(None)
+
+
+def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
+    """The HTTP library must not write out the whole compressed body of a request that has no login: the
+    control app has a public address."""
+    import asyncio
+    import tracemalloc
+    import zlib
+
+    b = _s14_base()
+    packer = zlib.compressobj(9)
+    body = b"".join(packer.compress(bytes(1 << 20)) for _ in range(64)) + packer.flush()
+    head = (b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
+            b"Content-Length: %d\r\n\r\n" % len(body))
+
     async def ask(ctx) -> tuple[bytes, int]:
-        runner = web.AppRunner(b.control_api.build_app(ctx), access_log=None)
+        runner = b.control_api.make_runner(ctx)
         await runner.setup()
-        wire, protocol = Wire(), runner.server()
-        protocol.connection_made(wire)
         tracemalloc.start()
         try:
-            protocol.data_received(head + body)
-            for _ in range(1000):
-                if wire.sent:
-                    break
-                await asyncio.sleep(0.01)
-            return wire.sent.split(b"\r\n")[0], tracemalloc.get_traced_memory()[1]
+            return await _s14_send(runner, head + body), tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
-            protocol.connection_lost(None)
             await runner.cleanup()
 
     with _s14_api(b) as env:
         answer, peak = asyncio.run(ask(env.ctx))
     check("s14_a_compressed_body_of_a_stranger_is_refused", b" 401 " in answer, answer)
     check("s14_a_compressed_body_of_a_stranger_stays_small", peak < 8 << 20, f"{len(body)} bytes became {peak >> 20} MB")
+
+
+def test_s14_a_request_that_the_server_cannot_read() -> None:
+    """A stranger can send it: one WARN line, and no part of the request in the log. An idle connection ends after 75 s."""
+    import asyncio
+    import logging
+
+    b = _s14_base()
+    lines: list[tuple[str, str]] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append((record.levelname, self.format(record)))
+
+    async def ask(ctx) -> tuple[bytes, float]:
+        runner = b.control_api.make_runner(ctx)
+        await runner.setup()
+        try:
+            request = b"GET /api/settings HTTP/1.1\r\nHost: example.org\r\nAuthorization: tma " + b"private" * 3000 + b"\r\n\r\n"
+            return await _s14_send(runner, request), runner.server().keepalive_timeout
+        finally:
+            await runner.cleanup()
+
+    keep, http = Keep(), logging.getLogger("aiohttp.server")
+    http.addHandler(keep)
+    try:
+        with _s14_api(b) as env:
+            answer, idle = asyncio.run(ask(env.ctx))
+    finally:
+        http.removeHandler(keep)
+    check("s14_an_unreadable_request_gets_400", b" 400 " in answer, answer)
+    check("s14_an_unreadable_request_is_one_warn_line", [level for level, _ in lines] == ["WARNING"]
+          and lines[0][1].startswith("Control API request not read error=LineTooLong at="), lines)
+    check("s14_the_log_has_no_part_of_the_request", "private" not in str(lines), str(lines)[:300])
+    check("s14_an_idle_connection_ends_after_75_seconds", idle == 75, idle)
 
 
 def _config_allowed() -> frozenset:
@@ -4068,6 +4111,7 @@ def main() -> int:
     test_s14_the_files_of_the_page()
     test_s14_the_settings_of_the_server_and_its_start()
     test_s14_a_compressed_body_of_a_stranger_stays_small()
+    test_s14_a_request_that_the_server_cannot_read()
     test_s15_the_list_of_chats()
     test_s15_the_tone_of_a_chat()
     test_s15_the_pacing_her_own_messages_and_the_language_of_a_chat()

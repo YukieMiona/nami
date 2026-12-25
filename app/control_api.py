@@ -1217,6 +1217,29 @@ def build_app(ctx: Any, *, clock: Any = time.time, restart: Any = None) -> Any:
     return app
 
 
+def _without_the_request(record: logging.LogRecord) -> bool:
+    """aiohttp writes an ERROR line with the text of the exception for a request that it cannot read, and that text can
+    quote the request (a header, a login). Keep the type and the place. A stranger can cause it, so it is a WARN line."""
+    from aiohttp.http_exceptions import HttpProcessingError
+
+    exc = record.exc_info[1] if record.exc_info else None
+    if exc is not None:
+        record.msg, record.args = "Control API request not read error=%s at=%s", (type(exc).__name__, raised_at(exc))
+        record.exc_info = record.exc_text = None
+        if record.levelno == logging.ERROR and isinstance(exc, HttpProcessingError):
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+    return True
+
+
+def make_runner(ctx: Any) -> Any:
+    """The runner of the server, with no port yet."""
+    from aiohttp import web
+
+    logging.getLogger("aiohttp.server").addFilter(_without_the_request)
+    # The default of aiohttp keeps an idle connection for about an hour, also the one of a stranger.
+    return web.AppRunner(build_app(ctx), access_log=None, keepalive_timeout=75)
+
+
 async def start(ctx: Any) -> Any:
     """Start the server when `PANEL_PORT` is not 0. Returns the runner (give it to `stop()` at the
     stop of the bot), or None. A port that cannot be opened does not stop the bot."""
@@ -1231,7 +1254,7 @@ async def start(ctx: Any) -> Any:
     from aiohttp import web
 
     host = str(getattr(settings, "panel_host", "") or "127.0.0.1")
-    runner = web.AppRunner(build_app(ctx), access_log=None)
+    runner = make_runner(ctx)
     try:
         await runner.setup()
         await web.TCPSite(runner, host, port).start()
