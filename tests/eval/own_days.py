@@ -56,7 +56,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.eval.nami_cli import IN_IMAGE, CliError, _overrides
+from tests.eval.nami_cli import IN_IMAGE, TURN, CliError, _overrides
 
 OWNER = 4242
 BOT_ID = 999
@@ -367,10 +367,11 @@ class _Errors(logging.Handler):
         self.errors: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
+        # Without the turn ID: it is random, and the same seed must give the same output.
         if record.levelno >= logging.ERROR:
-            self.errors.append(record.getMessage())
+            self.errors.append(TURN.sub("", record.getMessage()))
         else:
-            self.warnings[str(record.msg)] += 1
+            self.warnings[TURN.sub("", str(record.msg))] += 1
 
 
 class _Watch:

@@ -3084,6 +3084,7 @@ def test_o2_a_planted_fault_is_seen() -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             code = od.main(["--days", "1"])
     check("o2_an_error_of_a_loop_is_a_problem", code == 1 and any("World tick" in one for one in result["problems"]))
+    check("o2_the_turn_id_is_not_in_the_result", len(set(result["problems"])) == 1, str(result["problems"][:2]))
     result = od.simulate(od.Options(days=2, seed=1, rounds=(1, 1), max_requests=100))
     check("o2_the_request_limit_stops_the_run", sum(result["ledger"].values()) == 100 and len(result["days"]) == 1,
           f"{result['ledger']} {len(result['days'])}")
