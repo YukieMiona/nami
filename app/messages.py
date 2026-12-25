@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from aiogram.types import Message, MessageEntity
 
 from .i18n import t as i18n_t
 from .quotes import user_name
+
+if TYPE_CHECKING:
+    from .db.forgetme import Forgetme
 
 ANONYMOUS_BOT_ID = 1087968824
 
@@ -36,6 +41,55 @@ def actor_id(message: Message) -> int:
     """
     user = getattr(message, "from_user", None)
     return int(user.id) if user is not None and getattr(user, "id", None) is not None else 0
+
+
+# What stays of a forwarded message whose writer used /forgetme: who forwarded it, where and when. All other fields can
+# have the content, also a field that a later Bot API adds.
+_KEPT_OF_A_HIDDEN_FORWARD = frozenset({
+    "message_id", "date", "chat", "from_user", "sender_chat", "message_thread_id", "is_topic_message", "reply_to_message",
+})
+
+
+def _forgotten_writer(origin: Any, sender: Any, forgetme: Forgetme) -> str:
+    """The name that `Forgetme.drop_lines` finds for the writer of a message from another chat, when that writer used
+    /forgetme and is not `sender`; else "". `origin` is the `MessageOrigin` of Telegram. Only a hidden user has no ID:
+    then the name decides."""
+    user_id = int(getattr(getattr(origin, "sender_user", None), "id", 0) or 0)
+    if user_id:
+        return f"用户{user_id}" if user_id != getattr(sender, "id", 0) and forgetme.opted_out(user_id) else ""
+    name = str(getattr(origin, "sender_user_name", None) or "")
+    return name if name != user_name(sender) and forgetme.names_member(name) else ""
+
+
+def without_forgotten_forward(message: Message, forgetme: Forgetme) -> Message:
+    """`message`, or a copy with no content when it is a forwarded message of a member who used /forgetme.
+
+    The row of a forward has the user ID of the member who forwarded it, so no later read can find the writer. For this
+    reason the words go out here, before the message is read."""
+    if not _forgotten_writer(getattr(message, "forward_origin", None), getattr(message, "from_user", None), forgetme):
+        return message
+    return message.model_copy(update=dict.fromkeys(type(message).model_fields.keys() - _KEPT_OF_A_HIDDEN_FORWARD))
+
+
+def without_forgotten_answered(message: Message, forgetme: Forgetme) -> tuple[Message, str | None]:
+    """`message` with no words of a member who used /forgetme in what it answers: a forwarded message of this chat, or a
+    message of another chat (`external_reply`). An answer to a message of the member in this chat stays as it is:
+    `Forgetme.drop_lines` finds it by the user ID.
+
+    The second value is None when nothing changed. Else it is the name for `reply_to_name` of an answer to another chat,
+    so that `Forgetme.drop_lines` finds that row too, or "" for an answer to a forward."""
+    answered = getattr(message, "reply_to_message", None)
+    if answered is not None:
+        shown = without_forgotten_forward(answered, forgetme)
+        if shown is answered:
+            return message, None
+        return message.model_copy(update={"reply_to_message": shown, "quote": None}), ""
+    external = getattr(message, "external_reply", None)
+    writer = _forgotten_writer(getattr(external, "origin", None), getattr(message, "from_user", None), forgetme)
+    if not writer:
+        return message, None
+    blank = external.model_copy(update=dict.fromkeys(type(external).model_fields))
+    return message.model_copy(update={"external_reply": blank, "quote": None}), writer
 
 
 def group_event(message: Message) -> str:

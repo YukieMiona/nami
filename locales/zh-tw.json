@@ -597,6 +597,7 @@
     "tag_animation_tags": "[動圖 {tags}]",
     "tag_voice_transcript": "[語音: {text}]",
     "tag_message": "[訊息]",
+    "tag_forward_hidden": "[轉發的訊息，讀不到內容]",
     "prompt_voice_long": "（群友發來了一段長語音傾訴）",
     "prompt_voice_short": "（語音交流）",
     "tag_dice_outcome": "（{outcome}）",

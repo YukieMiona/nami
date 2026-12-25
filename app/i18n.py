@@ -562,7 +562,7 @@ MEDIA_TAG_KEYS: tuple[str, ...] = (
     "quote_venue_title", "quote_venue_full", "quote_contact", "quote_contact_name", "quote_poll",
     "quote_poll_q", "quote_poll_full", "quote_dice", "quote_dice_val", "quote_fallback_body",
     "tag_photo", "tag_image", "tag_image_note", "tag_animation", "tag_animation_tags",
-    "tag_voice_transcript", "tag_message",
+    "tag_voice_transcript", "tag_message", "tag_forward_hidden",
 )
 
 

@@ -597,6 +597,7 @@
     "tag_animation_tags": "[GIF {tags}]",
     "tag_voice_transcript": "[Voice: {text}]",
     "tag_message": "[Message]",
+    "tag_forward_hidden": "[Forwarded message, not readable]",
     "prompt_voice_long": " (sent a long voice message)",
     "prompt_voice_short": " (voice message)",
     "tag_dice_outcome": " ({outcome})",

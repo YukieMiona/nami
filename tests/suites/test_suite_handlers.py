@@ -58,6 +58,7 @@ from app.handlers.core import _compute_same_speaker_burst_bonus
 from app.handlers.bg import is_channel_pin
 from app.handlers.games import on_choose_command
 from app.handlers.gates import check_early_dismiss
+from app.i18n import t as i18n_t
 from app.pacing import Pacing
 from app.reply_parse import pangu, parse_reply
 
@@ -11330,6 +11331,238 @@ def _poll_message(chat, mid, poll, **fields):
     )
 
 
+FORGOTTEN, FORWARDER, NORMAL = 5550001, 5550002, 5550003
+
+
+def _forward_kit(*, forgotten: bool = True) -> SimpleNamespace:
+    """A group with a Store in a file: Mio (FORGOTTEN, who used /forgetme when `forgotten`), Bea (FORWARDER) and Dan
+    (NORMAL). `handle` gives one real aiogram message to `core._handle`; `reads` gives what each later read makes of the
+    rows. (Synthetic IDs, names and text.)"""
+    import tempfile
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.types import Chat, Message, MessageOriginHiddenUser, MessageOriginUser, User
+    from tests.doubles import replykit as kit
+
+    from app import summaries
+    from app.handlers import core
+    from app.memory import MemoryWorker
+
+    folder = tempfile.TemporaryDirectory()
+    store, now = Store(f"{folder.name}/bot.db"), datetime.now(UTC)
+    group, names = -100964, {FORGOTTEN: "Mio", FORWARDER: "Bea", NORMAL: "Dan"}
+    users = {uid: User(id=uid, is_bot=False, first_name=name) for uid, name in names.items()}
+    for uid, name in names.items():
+        store.profiles.touch(group, uid, name, "")
+    if forgotten:
+        store.forgetme.set(FORGOTTEN, True)
+    llm = kit.FakeLLM("好哦", complete_answer='{"memories": []}')
+    ctx = core.AppContext(
+        store=store, llm=llm, memory=AsyncMock(), settings=kit.settings(aggregate_delay=0.0, direct_cooldown=0.0), bot_id=kit.BOT_ID,
+        bot_username="NamiBot", started_at=time.time() - 100.0,
+    )
+    k = SimpleNamespace(store=store, ctx=ctx, llm=llm, group=group, folder=folder, users=users)
+    k.origin = lambda uid: MessageOriginUser(date=now, sender_user=users[uid])
+    k.hidden = lambda name: MessageOriginHiddenUser(date=now, sender_user_name=name)
+
+    def message(mid: int, uid: int, text: str | None = None, *, private: bool = False, **fields) -> Message:
+        chat = Chat(id=uid, type="private", first_name=names[uid]) if private else Chat(id=group, type="supergroup", title="Hall")
+        return Message(message_id=mid, date=datetime.now(UTC), chat=chat, from_user=users[uid], text=text, **fields)
+
+    def reads() -> dict[str, str]:
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=50)
+        rows = store.messages.after(group, 0, 50)
+        got = {}
+        for name, call in (
+            ("memory", lambda: worker._extract_rows(group, "Hall", rows)),
+            ("profile", lambda: worker._refresh_from_rows(group, FORWARDER, "Bea", rows)),
+            ("summary", lambda: summaries.maybe_summarize(store, llm, ctx.settings, group, rows)),
+        ):
+            llm.completes.clear()
+            asyncio.run(call())
+            got[name] = "\n".join(user for _, user in llm.completes)
+        got["her_own_message"] = repr([r["text"] for r in store.messages.visible(group, 30, read="proactive")])
+        got["search"] = repr(store.messages.search(group, "harbor", limit=10, since_ts=0))
+        return got
+
+    def reply(*messages: Message) -> str:
+        """The user messages of each prompt of the reply path, in a private chat."""
+        async def run() -> None:
+            bot = kit.FakeBot()
+            for one in messages:
+                await core._handle(ctx, bot, one)
+                await core._flush(ctx, bot, one.chat.id)
+
+        llm.prompts.clear()
+        with patch("app.handlers.core.PRIVATE_SHORT_LINE_WAIT", 0.0):
+            asyncio.run(run())
+        return kit._role_text(llm.prompts, "user")
+
+    def close() -> None:
+        store.close()
+        folder.cleanup()
+
+    k.message, k.reads, k.reply, k.close = message, reads, reply, close
+    k.handle = lambda *messages: [_handle_one(ctx, one) for one in messages]
+    k.row = lambda mid: next(r for r in store.messages.recent(group, 50) if r["message_id"] == mid)
+    return k
+
+
+def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
+    """Bea forwards words of Mio. When Mio used /forgetme, no later read has them; else each read has them as before."""
+    print("\n--- A forwarded message of a member who used /forgetme ---")
+    words = "I start a new job at the harbor on Monday"
+    plain = [f"my own line number {n} about bread with rye flour" for n in range(6)]
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            k = _forward_kit(forgotten=forgotten)
+            try:
+                origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                for n, line in enumerate(plain):
+                    k.handle(k.message(10 + n, FORWARDER, line))
+                k.handle(k.message(20, FORWARDER, words, forward_origin=origin))
+                for name, text in k.reads().items():
+                    check(f"forward_{kind}_{who}_{name}", ("harbor" in text) is not forgotten and "Mio" not in text
+                          and (name == "search" or "rye flour" in text), text)
+                row = k.row(20)
+                check(f"forward_{kind}_{who}_row", row["text"] == (i18n_t("tag_forward_hidden") if forgotten else words)
+                      and row["user_id"] == FORWARDER, row)
+                prompt = k.reply(k.message(30, FORWARDER, words, private=True, forward_origin=origin))
+                check(f"forward_{kind}_{who}_reply", bool(prompt) and ("harbor" in prompt) is not forgotten
+                      and ("转发自 Mio" in prompt) is not forgotten and (i18n_t("tag_forward_hidden") in prompt) is forgotten,
+                      prompt[-600:])
+                prompt = k.reply(k.message(31, FORWARDER, "你怎么看这件事呢", private=True))
+                check(f"forward_{kind}_{who}_history", "你怎么看" in prompt and ("harbor" in prompt) is not forgotten,
+                      prompt[-600:])
+            finally:
+                k.close()
+
+
+def test_what_a_forward_of_a_forgotten_member_does_not_change() -> None:
+    """The forwards of other members, of Mio herself, a /rememberme, and an edit."""
+    print("\n--- The other forwards, /rememberme and an edit ---")
+    from app.handlers import core
+    from app.handlers.quoting import strip_synthetic_tags
+
+    labels = [i18n_t("tag_forward_hidden", locale=locale) for locale in ("en", "zh", "zh-tw", "ja")]
+    check("forward_label_is_no_text_to_quote", len(set(labels)) == 4 and not any(map(strip_synthetic_tags, labels)), labels)
+    records: list = []
+    keep = logging.Handler()
+    keep.emit = records.append
+    k, level = _forward_kit(), core.log.level
+    core.log.addHandler(keep)
+    core.log.setLevel(logging.INFO)
+    try:
+        k.handle(
+            k.message(1, FORWARDER, "Dan bakes bread", forward_origin=k.origin(NORMAL)),
+            k.message(2, FORWARDER, "a stranger wrote this", forward_origin=k.hidden("Quill")),
+            k.message(3, FORGOTTEN, "my older line", forward_origin=k.origin(FORGOTTEN)),
+            k.message(4, FORGOTTEN, "my oldest line", forward_origin=k.hidden("Mio")),
+            k.message(5, FORWARDER, "the harbor job", forward_origin=k.origin(FORGOTTEN)),
+        )
+        got = [k.row(mid)["text"] for mid in range(1, 5)]
+        check("forward_of_the_others_is_stored_as_it_is",
+              got == ["Dan bakes bread", "a stranger wrote this", "my older line", "my oldest line"], got)
+        for mid, uid in ((7, FORGOTTEN), (8, NORMAL)):
+            shared = k.message(mid - 3, FORWARDER, "a harbor job for me", forward_origin=k.origin(uid))
+            k.handle(k.message(mid, NORMAL, pinned_message=shared))
+            row = k.row(mid)
+            check(f"pin_of_a_forward_{uid}", row["kind"] == "event" and "Bea" in row["text"]
+                  and ("harbor" in row["text"]) is (uid == NORMAL), row)
+        edited = k.message(5, FORWARDER, "the harbor job!", forward_origin=k.origin(FORGOTTEN))
+        asyncio.run(core._handle_edit(k.ctx, edited))
+        check("forward_edit_does_not_bring_the_words_back", "harbor" not in k.row(5)["text"], k.row(5))
+        asyncio.run(core._handle_edit(k.ctx, k.message(1, FORWARDER, "Dan bakes rye", forward_origin=k.origin(NORMAL))))
+        check("forward_edit_of_another_is_stored", k.row(1)["text"] == "Dan bakes rye", k.row(1))
+        k.store.forgetme.set(FORGOTTEN, False)
+        k.handle(k.message(6, FORWARDER, "the harbor job again", forward_origin=k.origin(FORGOTTEN)))
+        told = [record.getMessage() for record in records if "Forward stored without" in record.getMessage()]
+        check("forward_without_its_content_has_one_log_line", len(told) == 1 and "message=5 " in told[0], told)
+        lines = [r["text"] for r in k.store.messages.visible(k.group, 30, read="proactive")]
+        check("forward_after_rememberme_needs_no_repair",
+              lines.count(i18n_t("tag_forward_hidden")) == 1 and lines[-1] == "the harbor job again", lines)
+    finally:
+        core.log.removeHandler(keep)
+        core.log.setLevel(level)
+        k.close()
+
+
+def test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service() -> None:
+    """A photo and a voice message of Mio, forwarded: no description, no transcript, also when Mio uses /forgetme
+    while the transcript is made."""
+    print("\n--- A forwarded photo and voice message ---")
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.types import PhotoSize, Voice
+
+    for when in ("before", "during", "never"):
+        k = _forward_kit(forgotten=when == "before")
+        try:
+            async def transcribe(*_args, _k=k, _when=when):
+                if _when == "during":
+                    _k.store.forgetme.set(FORGOTTEN, True)
+                return "I sail from the harbor"
+
+            photo = [PhotoSize(file_id="p", file_unique_id="p", width=9, height=9)]
+            voice = Voice(file_id="v", file_unique_id="v", duration=3)
+            with patch("app.handlers.core._transcribe_voice_attachment", side_effect=transcribe) as heard:
+                k.handle(k.message(1, FORWARDER, voice=voice, forward_origin=k.origin(FORGOTTEN)))
+            check(f"forward_voice_{when}_asks_the_speech_service", heard.await_count == (when != "before"), heard.await_count)
+            check(f"forward_voice_{when}_row", ("harbor" in k.row(1)["text"]) is (when == "never"), k.row(1))
+            seen = AsyncMock(return_value="a boat")
+            with patch("app.handlers.batching.describe_cached", seen):
+                prompt = k.reply(k.message(2, FORWARDER, private=True, photo=photo, caption="the harbor", forward_origin=k.origin(FORGOTTEN)))
+            check(f"forward_photo_{when}_is_described", seen.await_count == (when == "never"), seen.await_count)
+            check(f"forward_photo_{when}_is_kept", len(k.ctx.state(FORWARDER).recent_photos) == (when == "never"))
+            check(f"forward_photo_{when}_caption", bool(prompt) and ("the harbor" in prompt) is (when == "never"), prompt[-500:])
+        finally:
+            k.close()
+
+
+def test_an_answer_to_the_words_of_a_forgotten_member() -> None:
+    """Bea answers a message of Mio in another chat, and Dan answers the message that Bea forwarded. The row of Bea is an
+    answer to Mio, as in the same chat. The quoted words are in no row and in no prompt."""
+    print("\n--- An answer to words from another chat, and to a forward ---")
+    from aiogram.types import Document, ExternalReplyInfo, PhotoSize, TextQuote
+
+    quote = TextQuote(text="I start at the harbor", position=0)
+    paper = Document(file_id="d", file_unique_id="d", file_name="harbor contract.pdf")
+    photo = [PhotoSize(file_id="p", file_unique_id="p", width=9, height=9)]
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            k = _forward_kit(forgotten=forgotten)
+            try:
+                origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                away = {"external_reply": ExternalReplyInfo(origin=origin, document=paper), "quote": quote}
+                k.handle(k.message(1, FORWARDER, "congrats, plum tart for you", **away))
+                lines = repr(k.store.messages.visible(k.group, 30, read="proactive"))
+                check(f"answer_away_{kind}_{who}_line", ("plum tart" in lines) is not forgotten, lines)
+                check(f"answer_away_{kind}_{who}_row", k.row(1)["text"] == "congrats, plum tart for you"
+                      and ("harbor" in k.row(1)["reply_to_text"]) is not forgotten, k.row(1))
+                prompt = k.reply(k.message(2, FORWARDER, "congrats, plum tart for you", private=True, **away))
+                check(f"answer_away_{kind}_{who}_reply", "plum tart" in prompt and ("harbor" in prompt) is not forgotten, prompt[-500:])
+                k.store.forgetme.set(FORGOTTEN, False)
+                lines = repr(k.store.messages.visible(k.group, 30, read="proactive"))
+                check(f"answer_away_{kind}_{who}_after_rememberme", "plum tart" in lines, lines)
+            finally:
+                k.close()
+        k = _forward_kit(forgotten=False)
+        try:
+            shared = k.message(3, FORWARDER, None, private=True, caption="I start at the harbor", photo=photo, forward_origin=k.origin(FORGOTTEN))
+            k.reply(shared)
+            if forgotten:
+                k.store.forgetme.set(FORGOTTEN, True)
+            k.ctx.state(FORWARDER).pending.clear()
+            k.store.messages.mark_context_reset(FORWARDER, time.time())
+            got = k.reply(k.message(4, FORWARDER, "看看这个怎么样", private=True, reply_to_message=shared, quote=quote))
+            row = next(r for r in k.store.messages.recent(FORWARDER, 9) if r["message_id"] == 4)
+            check(f"answer_to_a_forward_{who}_row", ("harbor" in row["reply_to_text"]) is not forgotten
+                  and row["reply_to_id"] == 3 and row["reply_to_name"] == "Bea", row)
+            check(f"answer_to_a_forward_{who}_reply", "看看这个" in got and ("harbor" in got) is not forgotten, got[-500:])
+        finally:
+            k.close()
+
+
 def test_s47_a_poll_is_not_echoed_and_its_options_do_not_call_her() -> None:
     """A poll does not feed the repeat echo, and her name in an option is not a call. (Synthetic IDs.)"""
     print("\n--- Section 47: A poll is not echoed; an option is not a call ---")
@@ -14982,7 +15215,7 @@ def _check_lines_during_a_reply() -> None:
     test_s46_a_failed_first_bubble_is_not_started()
 
 
-def _check_echo_voice_and_inline() -> None:
+def _check_echo_voice_inline_and_forwards() -> None:
     test_n62_an_echo_obeys_the_rate_window()
     test_n62_an_echo_rechecks_after_the_pause()
     test_n62_echo_reset_and_storage_errors()
@@ -14995,6 +15228,10 @@ def _check_echo_voice_and_inline() -> None:
     test_sticker_she_keeps_what_a_member_says()
     test_sticker_each_word_in_a_line_can_be_taken_back()
     test_inline_search_is_for_an_owner_and_shows_public_memories()
+    test_a_forward_of_a_forgotten_member_keeps_no_words()
+    test_what_a_forward_of_a_forgotten_member_does_not_change()
+    test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service()
+    test_an_answer_to_the_words_of_a_forgotten_member()
 
 
 def main() -> int:
@@ -15185,7 +15422,7 @@ def main() -> int:
     test_s930_the_debug_log_of_the_start_has_the_date_and_zone()
     test_s930_a_turn_logs_its_input_and_prompt_text()
     test_s930_the_reply_logs_its_context_and_guards()
-    _check_echo_voice_and_inline()
+    _check_echo_voice_inline_and_forwards()
 
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")

@@ -597,6 +597,7 @@
     "tag_animation_tags": "[GIF {tags}]",
     "tag_voice_transcript": "[ボイス：{text}]",
     "tag_message": "[メッセージ]",
+    "tag_forward_hidden": "[転送されたメッセージ、読めない]",
     "prompt_voice_long": "（長めのボイスメッセージを送ってきた）",
     "prompt_voice_short": "（ボイスメッセージ）",
     "tag_dice_outcome": "（{outcome}）",
