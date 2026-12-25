@@ -3041,13 +3041,15 @@ def test_o1_a_synthetic_day() -> None:
     check("o1_the_last_visit_agrees", counts["last_visit_hours_after_she_wakes"]["max"]
           == round((visits[-1]["start"] - day["wake"]) / 3600, 1))
     text = od.show(result)
-    check("o1_the_timeline_has_each_event", sum(line[:6] == f"{e['clock']} " for e, line in zip(
-        events, [one for one in text.splitlines() if one[2:3] == ":"], strict=True)) == len(events))
+    check("o1_the_timeline_has_each_event", [line[:5] for line in text.splitlines() if line[2:3] == ":"]
+          == [e["clock"] for e in events])
     check("o1_the_gates_are_counted", day["stopped"]["world"].get("asleep", 0) > 0 and "asleep=" in text, str(day["stopped"]))
     # `--set` reaches the gates, and a call of the fake model counts for her private chat (the think cap).
     capped = od.simulate(dataclasses.replace(options, sets=("proactive_think_cap=1",)))["days"][0]
-    check("o1_a_setting_reaches_the_gate", day["calls"]["proactive"] > 1 and capped["calls"]["proactive"] == 1
-          and capped["stopped"]["owner"].get("think_cap", 0) > 0, f"{day['calls']} {capped['stopped']}")
+    # This cap counts the calendar day, so the hours after midnight are not in the check.
+    thoughts = [[e["clock"] for e in one["events"] if e["kind"] == "owner" and e["clock"] > "04:00"] for one in (day, capped)]
+    check("o1_a_setting_reaches_the_gate", len(thoughts[0]) > 1 and len(thoughts[1]) == 1
+          and capped["stopped"]["owner"].get("think_cap", 0) > 0, f"{thoughts} {capped['stopped']['owner']}")
     other = od.simulate(od.Options(days=1, seed=2))
     check("o1_another_seed_gives_another_day", other["days"][0]["events"] != result["days"][0]["events"])
 
@@ -3079,7 +3081,9 @@ def test_o2_a_planted_fault_is_seen() -> None:
 
     with patch.object(wt, "closed_gate", broken):
         result = od.simulate(options)
-    check("o2_an_error_of_a_loop_is_a_problem", any("World tick" in one for one in result["problems"]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = od.main(["--days", "1"])
+    check("o2_an_error_of_a_loop_is_a_problem", code == 1 and any("World tick" in one for one in result["problems"]))
     result = od.simulate(od.Options(days=2, seed=1, rounds=(1, 1), max_requests=100))
     check("o2_the_request_limit_stops_the_run", sum(result["ledger"].values()) == 100 and len(result["days"]) == 1,
           f"{result['ledger']} {len(result['days'])}")

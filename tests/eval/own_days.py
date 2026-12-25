@@ -649,12 +649,9 @@ def _by_day(facts: list[dict[str, Any]], ran: dict[str, Any], settings: Any) -> 
 
 
 # ---------------------------------------------------------------- the counts
-def _overlap(one: dict[str, Any], two: dict[str, Any]) -> bool:
-    """Whether two activities are at the same time. A rest has no length: it is one moment."""
-    if one["start"] == two["start"]:
-        return True
-    first, second = sorted((one, two), key=lambda event: event["start"])
-    return second["start"] < first["end"]
+def _overlap(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Whether two activities are at the same time. `first` starts first. A rest has no length: it is one moment."""
+    return second["start"] == first["start"] or second["start"] < first["end"]
 
 
 def _longest(flags: list[bool]) -> int:
@@ -678,10 +675,9 @@ def counts(days: list[dict[str, Any]]) -> dict[str, Any]:
     pairs: Counter = Counter()
     for n, one in enumerate(flat):
         for two in flat[n + 1:]:
-            if _overlap(one, two):
-                pairs["+".join(sorted((one["kind"], two["kind"]), key=ACTIVITIES.index))] += 1
-            elif two["start"] >= one["end"]:
-                break
+            if not _overlap(one, two):
+                break  # `flat` is in the order of the starts, so no later one overlaps
+            pairs["+".join(sorted((one["kind"], two["kind"]), key=ACTIVITIES.index))] += 1
     calls = [sum(day["calls"].values()) for day in days]
     kinds = sorted({kind for day in days for kind in day["calls"]})
     share = Counter(one["kind"] for one in flat).most_common(1)
