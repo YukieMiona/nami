@@ -31,7 +31,15 @@ from typing import Any
 
 from .config import REPLY_MODEL_STYLES
 from .i18n import current_locale
-from .llm_types import LLMError, OnText, ReplyUsage, ToolCall, session_headers
+from .llm_types import (
+    LLMError,
+    OnText,
+    ReplyUsage,
+    ThoughtsInText,
+    ToolCall,
+    cut_in_a_tag,
+    session_headers,
+)
 from .model_json import Refused, parse_arguments
 from .prompt_files import prompt_text, with_output_language
 from .trace import text as trace_text
@@ -350,7 +358,7 @@ def _answer_text(message: Any) -> str:
     for block in getattr(message, "content", None) or []:
         if getattr(block, "type", "") == "text" and isinstance(getattr(block, "text", None), str):
             parts.append(block.text)
-    return "".join(parts).strip()
+    return "".join(parts)
 
 
 # Tokens added to a caller's max_tokens for the model's thinking, which counts against the limit.
@@ -404,6 +412,8 @@ class AnthropicReply:
         self.totals = ReplyTotals()
         # The world calls count apart: the panel counts the direct replies only.
         self.world_totals = ReplyTotals()
+        # The API of Anthropic gives the thoughts in blocks of their own. Another server can leave them in the text.
+        self.thoughts = ThoughtsInText(clean=None if base_url else True)
         if transport_error is None:
             # The HTTP library of the SDK: its errors while a streamed body is read are not
             # wrapped by the SDK (ReadError, RemoteProtocolError, ReadTimeout).
@@ -495,7 +505,9 @@ class AnthropicReply:
         response with calls and no text is an answer; with none, no text is a failure."""
         params = self._params(messages, limit, tools, max_tokens, json_mode, world)
         started = time.monotonic()
-        shown = ""
+        shown = last = ""
+        on_screen = False
+        clean = self.thoughts.clean
         try:
             async with asyncio.timeout(max(0.01, limit)):
                 if on_text is None:
@@ -508,16 +520,18 @@ class AnthropicReply:
                             if not isinstance(piece, str) or not piece:
                                 continue
                             pieces.append(piece)
-                            text = "".join(pieces).strip()
-                            if not text:
-                                continue
-                            try:
-                                if await on_text(text):
-                                    shown = text
-                            except chat_errors as exc:
-                                # As the push of the primary stream (llm.py): the chat can refuse an
-                                # edit, and the answer still goes on and is sent at the end.
-                                log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            raw = "".join(pieces)
+                            text = self.thoughts.so_far(raw, clean=clean).strip()
+                            if text and text != last:
+                                last = text
+                                try:
+                                    on_screen = await on_text(text)
+                                except chat_errors as exc:
+                                    # As the push of the primary stream (llm.py): the chat can refuse an
+                                    # edit, and the answer still goes on and is sent at the end.
+                                    log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            # The text to keep when the stream fails now: none when it was a thought, or can be one.
+                            shown = text if on_screen and not cut_in_a_tag(raw) else ""
                         message = await stream.get_final_message()
         except TimeoutError as exc:
             self._fail("timeout", world)
@@ -538,7 +552,9 @@ class AnthropicReply:
         usage = usage_of(message)
         self._note(usage, world)
         stop = getattr(message, "stop_reason", None)
-        text = _answer_text(message)
+        text = self.thoughts.words(
+            _answer_text(message), complete=stop in ("end_turn", "tool_use", "stop_sequence"), clean=clean, json_mode=json_mode,
+        )
         took = int((time.monotonic() - started) * 1000)
         if stop == "refusal":
             (self.world_totals if world else self.totals).refusals += 1
