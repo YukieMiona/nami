@@ -3144,7 +3144,8 @@ def test_a_page_is_read_from_the_address_that_was_checked() -> None:
 
 def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
     """The garbage collector can run at each level of a deep answer, and it calls finalizers and callbacks. A reader that
-    was at the recursion limit made them fail, and Python wrote `RecursionError` for each one. Here it runs at each level."""
+    was at the recursion limit made them fail, and Python wrote `RecursionError` for each one. Here it runs at each level, and
+    each reader starts at 6 depths of the stack: at some depths the reader itself fails first."""
     print("\n--- Section 22: a deep answer leaves room for the garbage collector ---")
     import gc
     import io
@@ -3163,26 +3164,31 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
         ("tool_arguments", lambda: isinstance(asyncio.run(
             tools.run_tool(settings, -100123, "search_chat", {"query": json.loads(nested)}, store=store, user_id=111)).text, str)),
         ("parsed_arguments", lambda: parse_arguments(json.loads(nested)) == Refused("not_json")),
+        ("arguments_as_text", lambda: parse_arguments(nested) == Refused("not_json")),
     )
     collections: list[str] = []
 
     def callback(phase: str, _info: dict) -> None:
         collections.append(phase)
 
+    def deeper(frames: int, call) -> bool:
+        return deeper(frames - 1, call) if frames else call()
+
     before = gc.get_threshold()
     gc.callbacks.append(callback)
     try:
         for name, call in calls:
             collections.clear()
-            printed = io.StringIO()
-            with contextlib.redirect_stderr(printed):
-                gc.set_threshold(1, 1_000_000, 1_000_000)
-                try:
-                    usual = call()
-                except RecursionError:
-                    usual = False
-                finally:
-                    gc.set_threshold(*before)
+            printed, usual = io.StringIO(), True
+            for frames in range(6):
+                with contextlib.redirect_stderr(printed):
+                    gc.set_threshold(1, 1_000_000, 1_000_000)
+                    try:
+                        usual = deeper(frames, call) and usual
+                    except RecursionError:
+                        usual = False
+                    finally:
+                        gc.set_threshold(*before)
             check(f"s22_{name}_gives_the_usual_refusal", usual)
             check(f"s22_{name}_no_callback_of_the_collector_fails", len(collections) > 50 and "RecursionError" not in printed.getvalue(),
                   f"{len(collections)} {printed.getvalue()[:200]}")
@@ -3202,6 +3208,8 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
     except RecursionError as exc:
         got = str(exc)
     check("s22_101_levels_are_refused", got == "more than 100 levels", repr(got)[:80])
+    got = whole_text({"\ud800": {"b\udfff": 1}})
+    check("s22_the_keys_are_read_too", got == {"?": {"b?": 1}}, repr(got))
 
 
 def main() -> int:

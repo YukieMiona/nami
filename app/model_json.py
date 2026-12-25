@@ -46,15 +46,14 @@ def _no_constant(_name: str) -> float:
     raise _NotFinite
 
 
-def _null_float(text: str) -> float | None:
-    value = float(text)
-    return value if math.isfinite(value) else None
+def _finite_or_none(value: Any) -> Any:
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def _loads(text: str, *, null_non_finite: bool = False) -> Any:
     """json.loads that raises _NotFinite, or ValueError for text that is not JSON."""
     if null_non_finite:
-        return json.loads(text, parse_float=_null_float, parse_constant=lambda _name: None)
+        return _copy(_finite_or_none, json.loads(text))
     return json.loads(text, parse_float=_finite_float, parse_constant=_no_constant)
 
 
@@ -116,14 +115,14 @@ def parse_arguments(raw: Any) -> dict[str, Any] | Refused:
     if not isinstance(raw, (dict, str)):
         return Refused("not_an_object")
     try:
-        value = null_non_finite(raw) if isinstance(raw, dict) else _loads(raw, null_non_finite=True)
+        value = _copy(_finite_or_none, raw if isinstance(raw, dict) else json.loads(raw))
     except (ValueError, RecursionError):
         return Refused("not_json")
     return value if isinstance(value, dict) else Refused("not_an_object")
 
 
 #: The levels of objects and lists that a copy of a parsed value has at most. The deepest text that a caller reads is at
-#: level 7 (a paragraph of an article in a quoted post on X). The arguments of each tool have 1 level.
+#: level 7 (a paragraph of an article in a quoted post on X). The arguments of a tool have 2 levels at most.
 MAX_LEVELS = 100
 
 
@@ -140,11 +139,6 @@ def _copy(change: Callable[[Any], Any], value: Any, levels: int = MAX_LEVELS) ->
     if isinstance(value, dict):
         return {change(k): _copy(change, v, levels - 1) for k, v in value.items()}
     return [_copy(change, v, levels - 1) for v in value]
-
-
-def null_non_finite(value: Any) -> Any:
-    """A parsed JSON value with None in the place of each number that is not finite. It raises as `_copy` does."""
-    return _copy(lambda v: None if isinstance(v, float) and not math.isfinite(v) else v, value)
 
 
 def whole_text(value: Any) -> Any:
