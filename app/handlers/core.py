@@ -2449,8 +2449,9 @@ async def _decide_reply(
     )
     _note_line(state, message, direct=direct, now=now, sent_at=sent_at)
 
-    # 3.9 Zero-token casual game interception guards.
-    if await _check_instant_interceptors(
+    # 3.9 Zero-token casual game interception guards. Each of them answers one line at once, so a line that waited for
+    # the start goes to the one answer of its chat.
+    if not waited and await _check_instant_interceptors(
         bot,
         message,
         state,

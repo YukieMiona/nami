@@ -2786,10 +2786,14 @@ def _s16_waited_private_messages() -> None:
     finally:
         store.close()
 
-    # A move to her in a private chat is a new message too: one answer of the game, and none of the model.
-    move = said("石头", 111, 40, 1)
-    got = run(move)
-    check("s16_waited_game_move_to_her_is_played", move.reply.await_count == 1 and got.calls == 0, move.reply.await_args_list)
+    # A game answers each move at once. Moves that waited are lines as the others: one answer for all of them.
+    moves = [said("石头", 111, 40, 1), said("布", 111, 30, 2), said("我到家了。", 111, 20, 3)]
+    got = run(*moves)
+    check("s16_waited_game_moves_get_one_answer", got.texts == ["来啦"] and got.calls == 1
+          and all(move.reply.await_count == 0 for move in moves), (got.texts, got.calls, [m.reply.await_count for m in moves]))
+    move = said("石头", 111, 0, 1)
+    run(move)
+    check("s16_a_new_game_move_is_played", move.reply.await_count == 1, move.reply.await_args_list)
 
 
 def _s16_waited_group_messages() -> None:
