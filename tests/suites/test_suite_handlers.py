@@ -9472,7 +9472,8 @@ def test_the_daily_budget_texts_have_the_language_of_the_reader() -> None:
     def at_the_budget(*, bot: str, group: str = "", private: str = "", gate: str = "on", text: str | None = "") -> tuple[str, str]:
         """(the text in the group, the text to the owner) of one direct line, with COST_ALERT_GROUP_TEXT=`text`."""
         env = {"BOT_LOCALE": bot, **({} if text is None else {"COST_ALERT_GROUP_TEXT": text})}
-        with patch.dict(os.environ, env):
+        # In the working hours of Beijing each price is doubled, so the hour of the test run is fixed.
+        with patch.dict(os.environ, env), patch("app.db.llm_ledger.is_peak", return_value=False):
             if text is None:
                 os.environ.pop("COST_ALERT_GROUP_TEXT", None)
             settings = dataclasses.replace(
