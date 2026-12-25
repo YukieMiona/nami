@@ -69,8 +69,8 @@ RUN if [ "$WITH_ADB" = "1" ]; then \
         && rm -rf /var/lib/apt/lists/*; \
     fi
 
-COPY requirements.txt constraints.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
+COPY requirements.txt requirements-lock.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c requirements-lock.txt
 
 # The test image: the runtime above, the tools of requirements-dev.txt (pytest, ruff) and git.
 # It has no code: mount the checkout at /app (docker run -v "$PWD:/app" -w /app nami-dev:local ...).
@@ -80,7 +80,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements-dev.txt ./
-RUN pip install --no-cache-dir -r requirements-dev.txt -c constraints.txt
+RUN pip install --no-cache-dir -r requirements-dev.txt -c requirements-lock.txt
 
 FROM runtime
 

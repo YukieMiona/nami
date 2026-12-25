@@ -217,7 +217,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
    ```bash
    python3 -m venv .venv
    . .venv/bin/activate
-   pip install -r requirements.txt -c constraints.txt
+   pip install -r requirements.txt -c requirements-lock.txt
    python -m app.main
    ```
 
@@ -226,7 +226,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
    ```powershell
    py -3.12 -m venv .venv
    .venv\Scripts\Activate.ps1
-   pip install -r requirements.txt -c constraints.txt
+   pip install -r requirements.txt -c requirements-lock.txt
    python -m app.main
    ```
 

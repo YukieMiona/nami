@@ -10,8 +10,10 @@ updates:
       - "docker"
 
   # Maintain Python dependencies defined in requirements.txt
-  # Note: When a pip dependency update lands, constraints.txt must be regenerated
-  # via 'docker run --rm <image> pip freeze > constraints.txt' to preserve exact byte reproducibility.
+  # The name of requirements-lock.txt matters: the dependency graph of GitHub (and so its security alerts) reads
+  # `requirements*.txt`, and it does not read `constraints.txt`.
+  # Note: When a pip dependency update lands, requirements-lock.txt must be regenerated
+  # via 'docker run --rm <image> pip freeze > requirements-lock.txt' to preserve exact byte reproducibility.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
