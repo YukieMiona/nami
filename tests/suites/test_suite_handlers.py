@@ -14807,7 +14807,11 @@ def _late_voices() -> SimpleNamespace:
                 out.at_text = SimpleNamespace(asked=len(asked), texts=[s.text for s in out.bot.sends], voices=len(out.bot.voices), locked=out.state.busy.locked(),
                                               tasks=len(bg._bg_tasks))
                 if between is not None:
-                    await real_sleep(0.01)  # The task has started.
+                    # The task knows who used /forgetme before, and it waits for the engine.
+                    for _ in range(2000):
+                        if answers[0] in slept:
+                            break
+                        await real_sleep(0.001)
                     await between(out)
                 await settled()
             finally:
@@ -15155,6 +15159,18 @@ def test_voice_of_her_own_message_comes_after_the_text() -> None:
     check("own_late_voice_after_a_forgetme_of_a_note_that_she_did_not_tell", out.spoke and len(out.bot.voices) == 1, out.reasons)
     out = own(earlier=lambda out: setattr(out.state, "told_quiet_until", time.time() + 500))
     check("own_late_voice_when_quiet_was_asked_before", out.spoke and len(out.bot.voices) == 1, out.reasons)
+
+    def quiet_at_her_text(out) -> None:
+        send = out.bot.send_message
+
+        async def send_message(*args, **kwargs):
+            await quiet(out)
+            return await send(*args, **kwargs)
+
+        out.bot.send_message = send_message
+
+    out = own(earlier=quiet_at_her_text)
+    check("own_late_voice_stopped_by_silence_during_her_text", out.spoke and not out.bot.voices and out.reasons == ["silence"], (out.bot.voices, out.reasons))
     # The limit joins the text next to the call to her words: that message says more than the sound.
     out = own(content="晚点再聊", changes={"proactive_max_segments": 1})
     check("own_late_voice_only_after_its_own_words", out.spoke and [s.text for s in out.bot.sends] == [f"{words}，晚点再聊"] and not out.bot.voices and len(out.asked) == 1,
