@@ -14956,6 +14956,13 @@ def _check_focused_replies() -> None:
     test_focused_ack_reaction_is_small()
 
 
+def _check_commands() -> None:
+    test_s0_commands_reach_their_handlers()
+    test_s0_a_forward_starts_no_command()
+    test_s0_pacing_change_is_owner_only()
+    test_s1_command_dispatch()
+
+
 def _check_delivered_notes() -> None:
     test_s42_a_note_only_after_a_delivered_reply()
     test_s42_no_note_row_after_a_forgetme_between_check_and_save()
@@ -14994,10 +15001,7 @@ def main() -> int:
     _check_reply_properties()
     print("=== Domain Test Suite: Handlers and Interaction (test_suite_handlers.py) ===")
     _check_focused_replies()
-    test_s0_commands_reach_their_handlers()
-    test_s0_a_forward_starts_no_command()
-    test_s0_pacing_change_is_owner_only()
-    test_s1_command_dispatch()
+    _check_commands()
     test_s2_inline_panel_and_callbacks()
     test_s3_ack_reactions_and_debounce()
     test_s4_outbound_formatting_and_pangu()
