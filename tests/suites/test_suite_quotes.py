@@ -356,8 +356,8 @@ def test_s4_a_price_or_a_day_in_brackets() -> None:
     for alone in ("(每人 40)", "（现在已经是周六凌晨 3 点）", "（笑）（每人 40）"):
         got = parse_reply(f"嗯嗯|||{alone}")[0]
         check(f"s4_a_bubble_of_only_brackets_goes_{alone}", got == ["嗯嗯"], got, raise_on_fail=False)
-    got = parse_reply("一共 120(每人 40)|||每人 40")[0]
-    check("s4_the_next_bubble_can_say_it_again", got == ["一共 120(每人 40)", "每人 40"], got, raise_on_fail=False)
+    got = parse_reply("明天见（下周三 19:30）|||下周三 19:30 见")[0]
+    check("s4_the_next_bubble_can_say_it_again", got == ["明天见（下周三 19:30）", "下周三 19:30 见"], got, raise_on_fail=False)
 
 
 def test_s4_media_tags_recognised_in_every_locale() -> None:
