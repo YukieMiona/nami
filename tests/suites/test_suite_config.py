@@ -924,7 +924,7 @@ def test_s13_live_rows_and_refused_values() -> None:
             sent.append(json)
             return MagicMock(status_code=200, json=lambda: {"choices": [{"message": {"content": "ok"}}], "usage": {}})
 
-        client._client.post = post
+        client._primary._client.post = post
         path.unlink(missing_ok=True)
         ctx, _ = fresh()
         ctx.llm = client
@@ -1726,8 +1726,8 @@ def test_s14_the_key_routes() -> None:
             check("s862_the_key_file_has_the_mode_600", key_file.stat().st_mode & 0o777 == 0o600
                   and _key_file(key_file) == {"primary": key_one} and _key_hosts(key_file) == {"primary": model_settings.host_of(ctx.settings.llm_base_url)}, oct(key_file.stat().st_mode))
             check("s862_the_key_is_live", ctx.settings.llm_api_key == key_one and ctx.llm._api_key == key_one
-                  and ctx.llm._client.headers["Authorization"] == f"Bearer {key_one}"
-                  and ctx.llm._auth_headers(ctx.llm._client, "chat") == {"Authorization": f"Bearer {key_one}"}, "")
+                  and ctx.llm._primary._client.headers["Authorization"] == f"Bearer {key_one}"
+                  and ctx.llm._auth_headers(ctx.llm._primary, "") == {"Authorization": f"Bearer {key_one}"}, "")
             check("s862_a_start_reads_the_stored_key", Settings.load().llm_api_key == key_one, "")
 
             # A provider of MODEL_PROVIDERS with no key in the environment: its stored key makes an order valid.
@@ -1745,10 +1745,10 @@ def test_s14_the_key_routes() -> None:
             ask("POST", "/api/models/use/background", {"reset": True})
 
             # The fallback: a stored key goes to its client at once.
-            ctx.llm._get_fallback_client()
+            ctx.llm._get_fallback().client
             fell = ask("POST", "/api/models/key/fallback", {"key": key_three})
             check("s862_the_fallback_key_is_live", fell[0] == 200 and ctx.llm._fallback_api_key == key_three
-                  and ctx.llm._fallback_client.headers["Authorization"] == f"Bearer {key_three}", fell)
+                  and ctx.llm._get_fallback()._client.headers["Authorization"] == f"Bearer {key_three}", fell)
 
             # DELETE: the key of the environment again, live; a provider with no key in the environment has none.
             back = ask("DELETE", "/api/models/key/primary")
@@ -1759,7 +1759,7 @@ def test_s14_the_key_routes() -> None:
             check("s862_after_delete_the_environment_key_is_used", back == (200, {"ok": True, "provider": "primary", "key_set": True,
                                                                                    "key_source": "environment", "key_end": "0001", "live": True, "test": "ok"})
                   and ctx.settings.llm_api_key == env_primary and ctx.llm._api_key == env_primary
-                  and ctx.llm._client.headers["Authorization"] == f"Bearer {env_primary}" and back_test == ("primary", env_primary), back)
+                  and ctx.llm._primary._client.headers["Authorization"] == f"Bearer {env_primary}" and back_test == ("primary", env_primary), back)
             check("s862_a_delete_with_no_environment_key", gone[0] == 200 and gone[1]["key_set"] is False and gone[1]["test"] == "no_key"
                   and ctx.llm._fallback_api_key == "synthetic-fallback-env" and not key_file.exists()
                   and again == (200, {"ok": True, "provider": "primary", "key_set": True, "key_source": "environment", "key_end": "0001",

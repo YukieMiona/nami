@@ -32,6 +32,7 @@ Messages format). No request goes to a provider that the owner did not configure
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -193,13 +194,13 @@ class _HttpModel:
         timeout: float = 60.0,
         max_tokens: int = MAX_TOKENS,
         provider: str = "",
-        effort: str = "",
+        effort: str | None = "",
         client: httpx.AsyncClient | None = None,
         headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.model = model
         self.provider = provider
-        # "" sends no effort field.
+        # "" sends no effort field. None (the primary with LLM_REASONING_FIELDS=false): no field for reasoning.
         self.effort = effort
         self._max_tokens = max_tokens
         self._client = client if client is not None else httpx.AsyncClient(
@@ -466,13 +467,19 @@ class OpenAIChatModel(_HttpModel):
     format = OPENAI_CHAT
     path = "/chat/completions"
 
+    def named(self, model: str) -> OpenAIChatModel:
+        """The model `model` (a name of a plan) on the same connection; "" keeps the name."""
+        other = copy.copy(self)
+        other.model = model or self.model
+        return other
+
     def payload(
         self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool, *,
-        model: str = "", temperature: float | None = None, penalty: float = 0.0, reasoning: dict[str, Any] | None = None,
+        temperature: float | None = None, penalty: float = 0.0, reasoning: dict[str, Any] | None = None,
     ) -> dict:
-        """The body of a request. The four named values are for `LLMClient`: a model name of the plan, two fields that are
-        not sent by default, and the reasoning fields of the LLM_* settings in the place of `reasoning_effort`."""
-        payload: dict[str, Any] = {"model": model or self.model, "messages": messages, "max_tokens": limit}
+        """The body of a request. The three named values are for `LLMClient`: two fields that are not sent by default, and
+        the reasoning fields of the LLM_* settings in the place of `reasoning_effort`."""
+        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": limit}
         if temperature is not None:
             payload["temperature"] = temperature
         payload["stream"] = stream
