@@ -599,6 +599,7 @@
     "tag_animation_tags": "[动图 {tags}]",
     "tag_voice_transcript": "[语音: {text}]",
     "tag_message": "[消息]",
+    "tag_forward_hidden": "[转发的消息，读不到内容]",
     "prompt_voice_long": "（群友发来了一段长语音倾诉）",
     "prompt_voice_short": "（语音交流）",
     "tag_dice_outcome": "（{outcome}）",

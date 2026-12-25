@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from .config import zone_of
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
+from .names import name_to_show
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_TONE, core_persona
 from .reply_parse import QUIET_MINUTES_MAX, QUIET_MINUTES_MIN
 from .system_prompt import SystemPrompt, join_system_prompt
@@ -565,7 +566,7 @@ TRANSCRIPT_NO_NAME = "某人"
 
 def _reply_prefix(row: dict) -> str:
     """`（回复 老王：…）` for a row that was itself a reply."""
-    name = (row.get("reply_to_name") or "").strip()
+    name = name_to_show(row.get("reply_to_name") or "")
     text = (row.get("reply_to_text") or "").strip()
     if not name and not text:
         return ""

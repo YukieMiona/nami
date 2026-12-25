@@ -82,6 +82,9 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
+    without_forgotten_answered,
+    without_forgotten_forward,
+    without_forgotten_pin,
 )
 from ..names import mask_muted
 from ..near_text import repeats_topic
@@ -1705,7 +1708,7 @@ async def _handle_edit(ctx: AppContext, message: Message) -> None:
         return
     _note_newest(ctx.state(message.chat.id), message, edited=True)
     text = (message.text or message.caption or "").strip()
-    if not text:
+    if not text or without_forgotten_forward(message, ctx.store.forgetme) is not message:
         return
     message_id = int(getattr(message, "message_id", 0) or 0)
     if not message_id:
@@ -2453,6 +2456,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         # Service messages from auto-pinned channel posts have empty from_user; handle prior to early exit.
         # Pass service event to evaluate unpin logic.
         await maybe_unpin_channel_post(ctx, bot, int(chat.id), pinned, service=message)
+        message = without_forgotten_pin(message, store.forgetme)
 
     # Telegram automatically pins forwarded channel posts in discussion groups.
     # Unpin forwarded channel post immediately upon arrival.
@@ -2498,23 +2502,33 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     display = display_name(message)
     user_id = getattr(user, "id", 0) if user else int(getattr(sender_chat, "id", 0) or 0)
     username = getattr(user, "username", "") or (getattr(sender_chat, "username", "") or "")
-    read = await _read_line(
-        ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_catchup=is_catchup,
-        message_id=message_id,
-    )
+    shown = without_forgotten_forward(message, store.forgetme)
+    if shown is message:
+        read = await _read_line(
+            ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_catchup=is_catchup,
+            message_id=message_id,
+        )
+        # The transcript of a voice message is a wait: the writer of the forward can use /forgetme in it.
+        shown = without_forgotten_forward(message, store.forgetme)
+    if shown is not message:
+        message, read = shown, LineRead("", i18n_t("tag_forward_hidden"), "media", "", None)
+        log_event(log, "Forward stored without its content chat=%s message=%s reason=writer_used_forgetme", chat_id, message_id)
     if read is None:
         return
     # After the transcript of a voice message: a member can use /forgetme in that wait, and the stored line that this
     # message answers then changes (`Stickers.take_out_of_lines`).
+    message, writer = without_forgotten_answered(message, store.forgetme)
     quote = build_quote(message, bot_id=ctx.bot_id)
     reply_kwargs: dict = {}
     if quote is not None:
         origin = message.reply_to_message
         origin_mid = int(origin.message_id) if origin is not None else 0
-        quote = enrich_quote_from_store(store, chat_id, quote, origin_mid)
+        if writer is None:
+            # A row from before the /forgetme can have the words of a forward, so it does not fill a quote without them.
+            quote = enrich_quote_from_store(store, chat_id, quote, origin_mid)
         reply_kwargs = {
             "reply_to_id": origin_mid,
-            "reply_to_name": quote.author,
+            "reply_to_name": writer or quote.author,
             "reply_to_text": quote.text,
         }
 

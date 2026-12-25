@@ -27,6 +27,15 @@ _COMMON_NAME_WORDS = frozenset({
 _WHOLE_MARK = "\x00"
 
 
+def name_to_show(name: str) -> str:
+    """The name of an answered person for a prompt or a member, or "" when it is only a user ID (`用户<id>`).
+
+    `reply_to_name` of a row can have the ID, because `Forgetme.drop_lines` needs it. Nobody must read it.
+    """
+    clean = str(name or "").strip()
+    return "" if re.fullmatch(r"用户\d+", clean) else clean
+
+
 def whole_name(name: str) -> str:
     """`name` marked so that names_in_text matches it only as the whole name, not by its parts.
 
