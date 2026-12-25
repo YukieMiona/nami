@@ -110,13 +110,12 @@ def get_project_temp_container(source_root: Path | None = None) -> Path | None:
     return None
 
 
-def get_system_runner_container(base_dir: Path | str | None = None) -> Path:
+def get_system_runner_container() -> Path:
     """Return canonical system runner container base directory ('tg_bot_runner_runs').
 
     PURE function: performs NO filesystem creation (no mkdir).
     """
-    base = Path(base_dir or tempfile.gettempdir()).resolve()
-    return (base / RUNNER_CONTAINER_NAME).resolve()
+    return (Path(tempfile.gettempdir()).resolve() / RUNNER_CONTAINER_NAME).resolve()
 
 
 def get_default_sandbox_base(source_root: Path | None = None) -> Path:

@@ -135,7 +135,7 @@ def test_s3_celebration_hook_in_reply_necessity() -> None:
     check("s3_celebration_terms_present", len(_CELEBRATION_SELF_TERMS) > 0)
 
     score_normal = reply_necessity(text="今天星期三", affinity=50)
-    score_celeb = reply_necessity(text="今天我过生日啦！", affinity=50, has_celebration=True)
+    score_celeb = reply_necessity(text="今天我过生日啦！", affinity=50)
     check("s3_celebration_boosts_reply_necessity", score_celeb > score_normal, f"{score_celeb} vs {score_normal}")
 
 
@@ -3321,7 +3321,7 @@ def test_s28_the_first_message_goes_through_the_prompt_builder() -> None:
     check("s28_no_tools", built.tools == (), built.tools)
     check("s28_no_rules_no_section", pb.MODE_RULES_SECTION not in dict(bare.sizes), bare.sizes)
     # The builder has the rules of each mode: a caller gives no rules, and each mode has the no-lookup rule.
-    for mode in pb.OWN_MODES:
+    for mode in pb.MODE_RULES:
         own = pb.build_own(mode, "", pb.OwnParts(chat_id=111, bot_name="Nami", task="x"), settings=settings)
         check(f"s28_{mode}_has_the_no_lookup_rule", own.messages[0]["content"].endswith("\n\n" + pb.NO_LOOKUP_NOTE),
               own.messages[0]["content"][-120:])

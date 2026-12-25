@@ -386,20 +386,13 @@ def test_s5_owner_panel_config_mutation() -> None:
     check("s5_original_settings_immutable", s.llm_max_tokens != 2048)
 
 
-def test_s7_bot_id_and_secret_mask() -> None:
+def test_s7_bot_id() -> None:
     print("--- Section 7: Config Precedence, Provenance & Bot ID Audit (OPT-05) ---")
-    from app.config import (
-        extract_bot_id,
-        mask_secret,
-    )
+    from app.config import extract_bot_id
 
-    # 1. extract_bot_id and mask_secret contracts
     check("s7_extract_bot_id_valid", extract_bot_id("123456789:ABCdefGHIjk-lmnOPQ") == 123456789)
     check("s7_extract_bot_id_invalid", extract_bot_id("invalid_token") is None)
     check("s7_extract_bot_id_empty", extract_bot_id("") is None)
-    check("s7_mask_secret_masks_middle", mask_secret("123456789:abcdefghijklmn") == "1234...klmn")
-    check("s7_mask_secret_empty", mask_secret("") == "<empty>")
-    check("s7_mask_secret_short", mask_secret("short") == "***")
 
 
 def test_s7_the_override_file_wins_over_the_environment() -> None:
@@ -4086,7 +4079,7 @@ def main() -> int:
     test_s2_memory_recent_fill_has_one_reader()
     test_s4_name_list_and_short_names()
     test_s5_owner_panel_config_mutation()
-    test_s7_bot_id_and_secret_mask()
+    test_s7_bot_id()
     test_s7_the_override_file_wins_over_the_environment()
     test_s7_an_override_cannot_change_the_token()
     test_s7_the_timeout_settings()

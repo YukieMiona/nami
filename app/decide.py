@@ -252,7 +252,6 @@ def reply_necessity(
     affinity: int = 50,
     chat_silence_seconds: float = 0.0,
     has_slang_hit: bool = False,
-    has_celebration: bool = False,
 ) -> int:
     """Score one line. Zero means no reason at all, 80 or more is a clear yes."""
     body = " ".join((text or "").split())
@@ -291,7 +290,7 @@ def reply_necessity(
         content += 20
     if any(term in body for term in _OPINION_TERMS):
         content += 20
-    if has_celebration or any(term in body for term in _CELEBRATION_SELF_TERMS):
+    if any(term in body for term in _CELEBRATION_SELF_TERMS):
         content += 25
     if len(body) >= 120:
         content += 15

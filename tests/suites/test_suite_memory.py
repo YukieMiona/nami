@@ -966,10 +966,11 @@ def test_privacy_tiers_avoidance_and_injection_defense() -> None:
         )
 
         # Non-owner blocked from on_memories
-        from app.canned import PHRASES
+        from app.i18n import CANNED_I18N
+        not_owner = CANNED_I18N["en"]["not_owner"]
         msg_stranger = MockCmdMsg("/memories", user_id=12345)
         asyncio.run(handlers.on_memories(msg_stranger, ctx_mem))
-        check("s7_memories_non_owner_blocked", any(p in msg_stranger.replies[0][0] for p in PHRASES["not_owner"]))
+        check("s7_memories_non_owner_blocked", any(p in msg_stranger.replies[0][0] for p in not_owner))
 
         # Owner allowed on_memories
         msg_owner = MockCmdMsg("/memories", user_id=88888888)
@@ -979,7 +980,7 @@ def test_privacy_tiers_avoidance_and_injection_defense() -> None:
         # Non-owner blocked from on_forget_id
         msg_forget_stranger = MockCmdMsg("/forget_id 1", user_id=12345)
         asyncio.run(handlers.on_forget_id(msg_forget_stranger, ctx_mem))
-        check("s7_forget_id_non_owner_blocked", any(p in msg_forget_stranger.replies[0][0] for p in PHRASES["not_owner"]))
+        check("s7_forget_id_non_owner_blocked", any(p in msg_forget_stranger.replies[0][0] for p in not_owner))
 
         # Owner allowed on_forget_id
         msg_forget_owner = MockCmdMsg("/forget_id 1", user_id=88888888)
@@ -1026,8 +1027,8 @@ def test_privacy_tiers_avoidance_and_injection_defense() -> None:
 
 def test_vector_embedding_retrieval_and_rrf() -> None:
     print("\n--- Section 9: Vector Embedding Retrieval & Hybrid RRF Fusion ---")
-    from app.db.vectors import bytes_to_vector, vector_to_bytes
-    from app.embedding import cosine_similarity
+    from app.db.vectors import vector_to_bytes
+    from app.embedding import cosine_scorer
 
     # 1. Cosine similarity mathematical contracts
     v_a = [1.0, 0.0, 0.0]
@@ -1035,15 +1036,11 @@ def test_vector_embedding_retrieval_and_rrf() -> None:
     v_c = [0.0, 1.0, 0.0]
     v_d = [-1.0, 0.0, 0.0]
 
-    check("cosine_identity", abs(cosine_similarity(v_a, v_b) - 1.0) < 1e-5)
-    check("cosine_orthogonal", abs(cosine_similarity(v_a, v_c) - 0.0) < 1e-5)
-    check("cosine_opposite", abs(cosine_similarity(v_a, v_d) - (-1.0)) < 1e-5)
-
-    # Binary pack/unpack roundtrip
-    packed = vector_to_bytes(v_a)
-    unpacked = bytes_to_vector(packed)
-    check("vector_binary_roundtrip", unpacked == v_a)
-    check("cosine_bytes_input", abs(cosine_similarity(packed, vector_to_bytes(v_b)) - 1.0) < 1e-5)
+    score = cosine_scorer(v_a)
+    check("cosine_identity", abs(score(vector_to_bytes(v_b)) - 1.0) < 1e-5)
+    check("cosine_orthogonal", abs(score(vector_to_bytes(v_c)) - 0.0) < 1e-5)
+    check("cosine_opposite", abs(score(vector_to_bytes(v_d)) - (-1.0)) < 1e-5)
+    check("cosine_bytes_input", abs(cosine_scorer(vector_to_bytes(v_a))(vector_to_bytes(v_b)) - 1.0) < 1e-5)
 
     # 2. Database vector persistence and vector_search
     tmp = tempfile.mkdtemp(prefix="test_vector_mem_")
@@ -1200,11 +1197,9 @@ def test_long_term_vector_recall_and_model_isolation() -> None:
         exp_hits = recall.vector_search(store, chat_id, q_target, limit=5, min_similarity=0.5)
         check("s10_vector_expired_fact_excluded", not any("已过期临时事实" in str(h["content"]) for h in exp_hits))
 
-        # 6. Unembedded memories extraction & count
+        # 6. Unembedded memories extraction
         store.memories.add(chat_id, "未嵌入测试文本 1")
         store.memories.add(chat_id, "未嵌入测试文本 2")
-        unembedded_count = store.memories.count_unembedded(chat_id)
-        check("s10_unembedded_count_positive", unembedded_count >= 2)
         unembedded_rows = store.memories.unembedded(chat_id, limit=10)
         check("s10_unembedded_rows_fetched", any("未嵌入测试文本 1" in r["content"] for r in unembedded_rows))
 
@@ -1487,7 +1482,7 @@ def test_b04_quiet_lull_and_b05_per_chat_pending_isolation() -> None:
 def test_vector_nan_inf_sanitization() -> None:
     print("\n--- Section 13: Vector NaN/Inf Quality & Sanitization ---")
     import struct
-    from app.db.vectors import bytes_to_vector, is_finite_vector, vector_to_bytes
+    from app.db.vectors import is_finite_vector, vector_to_bytes
 
     # 1. Finite vector verification
     check("s13_finite_vector_valid", is_finite_vector([1.0, 2.0, 3.0]) is True)
@@ -1500,13 +1495,8 @@ def test_vector_nan_inf_sanitization() -> None:
     check("s13_vector_to_bytes_rejects_nan", vector_to_bytes([1.0, float("nan"), 2.0]) == b"")
     check("s13_vector_to_bytes_rejects_inf", vector_to_bytes([1.0, float("inf"), 2.0]) == b"")
 
-    # 3. Binary unpacking rejects corrupt NaN/Inf byte buffers
-    nan_bytes = struct.pack("3f", 1.0, float("nan"), 2.0)
+    # 3. Database storage sanitization: non-finite vectors are not stored as corrupt BLOBs
     inf_bytes = struct.pack("3f", 1.0, float("inf"), 2.0)
-    check("s13_bytes_to_vector_rejects_nan", bytes_to_vector(nan_bytes) == [])
-    check("s13_bytes_to_vector_rejects_inf", bytes_to_vector(inf_bytes) == [])
-
-    # 4. Database storage sanitization: non-finite vectors are not stored as corrupt BLOBs
     tmp = tempfile.mkdtemp(prefix="test_b31_sanitization_")
     db_path = os.path.join(tmp, "bot.db")
     try:
@@ -1997,11 +1987,12 @@ def test_b35_embedding_backfill() -> None:
 def test_b27_vector_scan_scorer_and_slow_log() -> None:
     print("\n--- Section 17: Vector Scan Scorer & Slow-Scan Log ---")
     import logging
+    import math
     import random
 
     import app.recall as recall_mod
     from app.db.vectors import vector_to_bytes
-    from app.embedding import cosine_scorer, cosine_similarity
+    from app.embedding import cosine_scorer
 
     rng = random.Random(7)
     same = True
@@ -2010,11 +2001,12 @@ def test_b27_vector_scan_scorer_and_slow_log() -> None:
         for query in (q, vector_to_bytes(q)):
             score = cosine_scorer(query)
             for _ in range(50):
-                row = vector_to_bytes([rng.uniform(-1, 1) for _ in range(dims)])
-                same = same and score(row) == cosine_similarity(query, row)
+                row = [rng.uniform(-1, 1) for _ in range(dims)]
+                expected = sum(x * y for x, y in zip(q, row)) / (math.hypot(*q) * math.hypot(*row))
+                same = same and abs(score(vector_to_bytes(row)) - expected) < 1e-6
             for bad in (b"", b"\0" * 4 * dims, b"\0\0\0", vector_to_bytes([1.0] * (dims + 1))):
-                same = same and score(bad) == cosine_similarity(query, bad)
-    check("s17_scorer_matches_cosine_similarity", same)
+                same = same and score(bad) == 0.0
+    check("s17_scorer_gives_the_cosine", same)
     check("s17_scorer_zero_query", cosine_scorer([0.0, 0.0])(vector_to_bytes([1.0, 2.0])) == 0.0)
 
     records: list[logging.LogRecord] = []
@@ -2364,10 +2356,12 @@ def test_m2c_profile_prompt_leaves_out_messages_with_forgotten_name() -> None:
     from app.memory import MemoryWorker
 
     prompts: list[str] = []
+    kinds: set[str] = set()
 
     class CaptureLLM:
         async def complete(self, system, prompt, **kwargs):
             prompts.append(str(prompt))
+            kinds.add(kwargs.get("kind", ""))
             return '{"note": "likes cats", "hidden_note": ""}'
 
     store = Store(":memory:")
@@ -2389,6 +2383,7 @@ def test_m2c_profile_prompt_leaves_out_messages_with_forgotten_name() -> None:
 
         text = prompt_now()
         check("m2c_message_with_name_sent_before_forgetme", "Mio is my best friend" in text, text[:300])
+        check("m2c_the_call_has_the_kind_remold", kinds == {"remold"}, str(kinds))
         store.forgetme.set(mio, True)
         text = prompt_now()
         check("m2c_message_with_name_left_out", "cat photo number 5" in text and "best friend" not in text, text[:300])
@@ -3458,7 +3453,7 @@ def test_qwen_embed_steady_backfill_and_dims() -> None:
     import asyncio
     import math
     from app.db.vectors import vector_to_bytes
-    from app.embedding import cosine_scorer, cosine_similarity, fit_dims
+    from app.embedding import cosine_scorer, fit_dims
 
     # fit_dims keeps a prefix and scales it to length 1; 0 keeps the vector.
     cut = fit_dims([3.0, 4.0, 12.0], 2)
@@ -3466,11 +3461,9 @@ def test_qwen_embed_steady_backfill_and_dims() -> None:
     check("qe_fit_dims_zero_keeps", fit_dims([1.0, 2.0], 0) == [1.0, 2.0])
     check("qe_fit_dims_none", fit_dims(None, 4) is None)
 
-    # The scorer and cosine_similarity still agree exactly and are correct.
     a, b = [0.1, 0.2, 0.3, 0.4], [0.4, 0.3, 0.2, 0.1]
     expected = sum(x * y for x, y in zip(a, b)) / (math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b)))
-    check("qe_cosine_value", abs(cosine_similarity(a, b) - expected) < 1e-12)
-    check("qe_scorer_matches", cosine_scorer(a)(vector_to_bytes(b)) == cosine_similarity(a, vector_to_bytes(b)))
+    check("qe_cosine_value", abs(cosine_scorer(a)(vector_to_bytes(b)) - expected) < 1e-6)
     store = Store(":memory:")
     try:
         for cid, text in ((-51, "Alice keeps bees on a rooftop"), (-51, "Bob sails on weekends"),
@@ -4176,9 +4169,9 @@ def test_p2_vectors_are_finite_float32() -> None:
     above the float32 maximum, or a JSON integer such as 10**400, made the pack raise."""
     import math
     import struct
-    from app.db.vectors import bytes_to_vector, vector_to_bytes
+    from app.db.vectors import vector_to_bytes
 
-    print("--- P2: a stored vector reads back finite, and the pack does not raise ---")
+    print("--- P2: a stored vector is finite, and the pack does not raise ---")
     number = st.one_of(
         st.floats(allow_nan=True, allow_infinity=True),
         st.integers(min_value=-(10**400), max_value=10**400),
@@ -4191,21 +4184,10 @@ def test_p2_vectors_are_finite_float32() -> None:
         if not vec or any(not -3.4028234663852886e38 <= x <= 3.4028234663852886e38 for x in vec):
             assert not blob, vec
             return
-        assert len(blob) == 4 * len(vec), vec
-        back = bytes_to_vector(blob)
-        assert len(back) == len(vec), (vec, back)
-        assert all(math.isfinite(x) for x in back), (vec, back)
-        expected = list(struct.unpack(f"{len(vec)}f", struct.pack(f"{len(vec)}f", *vec)))
-        assert back == expected, (vec, back)
-
-    @PROPS
-    @given(blob=st.binary(max_size=64))
-    def prop_unpack(blob: bytes) -> None:
-        back = bytes_to_vector(blob)
-        assert all(math.isfinite(x) for x in back), (blob, back)
+        assert blob == struct.pack(f"{len(vec)}f", *vec), vec
+        assert all(math.isfinite(x) for x in struct.unpack(f"{len(vec)}f", blob)), vec
 
     check("p2_vector_pack_roundtrip_finite_153_740", *property_result(prop_pack))
-    check("p2_vector_unpack_finite_153", *property_result(prop_unpack))
 
 
 def test_p28_replay_and_public_search() -> None:

@@ -434,7 +434,6 @@ SUPERSEDED_KEEP_DAYS = 30
 # at `retention` forever, so extraction stopped for good. It is now a message
 # id. On upgrade the new counter is seeded to the newest id already on disk, so
 # the switch costs no extra model call.
-_MEMORY_MARK = "memory_watermark"
 MEMORY_MARK_ID = "memory_mark_id"
 
 # How many times the vision tagger may fail on one sticker before it is left

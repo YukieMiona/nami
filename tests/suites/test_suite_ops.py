@@ -931,10 +931,7 @@ def test_s12_legacy_calls_cannot_alias_request_ids() -> None:
                     store.llm.record_call(kind="chat", model="sample", input_tokens=0, output_tokens=0,
                                           duration_ms=1, request_id=key, attempt=attempt)
             usage = store.llm.usage_since(0)
-            retries = store.llm.retry_stats_since(0)
-            check(f"legacy_distinct_{count}", usage["requests"] == retries["requests"] == count + 3
-                  and usage["attempts"] == retries["attempts"] == count + 6 and retries["retries"] == 3,
-                  (usage, retries))
+            check(f"legacy_distinct_{count}", usage["requests"] == count + 3 and usage["attempts"] == count + 6, usage)
 
 
 def test_s12_model_retry_cost_and_request_stats() -> None:
@@ -1027,10 +1024,10 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                 check("s12_requests_attempts_distinguished", stats["requests"] < stats["attempts"])
                 check("s12_failed_attempts_recorded", stats["failed"] >= 1)
 
-                # Test 2.2: Verify retry reasons in Store.llm.retry_stats_since
-                retry_stats = store.llm.retry_stats_since(since)
-                check("s12_retry_stats_has_reasons", "http_502" in retry_stats["reasons"])
-                check("s12_retry_stats_has_models", "deepseek-chat" in retry_stats["models"])
+                # Test 2.2: each row has the reason of its retry and its model
+                rows = store._conn.execute("SELECT model, retry_reason FROM llm_calls").fetchall()
+                check("s12_a_row_has_the_retry_reason", "http_502" in {r["retry_reason"] for r in rows})
+                check("s12_a_row_has_the_model", "deepseek-chat" in {r["model"] for r in rows})
 
                 # 3. Failover from primary to fallback provider
                 fb_client = client._get_fallback().client
@@ -1080,7 +1077,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     duration_ms=120,
                     request_id="",
                 )
-                legacy_stats = store.llm.retry_stats_since(since)
+                legacy_stats = store.llm.usage_since(since)
                 check("s12_legacy_record_without_request_id_aggregates", legacy_stats["requests"] >= 1)
 
                 # 7. Failed fallback does NOT trigger primary cooldown
@@ -1460,7 +1457,6 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
         q1 = MockQuery("who:refresh:-1001:77777", 77777, -1001)
         asyncio.run(app_whoami.on_whoami_callback(q1, ctx_remold))
         check("s16_remold_first_attempt_succeeds", len(mem_worker.calls) == 1)
-        check("s16_remold_uses_remold_kind", mem_worker.calls[0][1].get("kind") == "remold")
 
         q2 = MockQuery("who:refresh:-1001:77777", 77777, -1001)
         asyncio.run(app_whoami.on_whoami_callback(q2, ctx_remold))
@@ -9833,12 +9829,10 @@ def test_p35_attempts_and_unknown_usage() -> None:
             for cid in (0, chat, chat - 1, chat - 2):
                 selected = [i for i in range(cut, len(flags)) if not cid or chat - i % 2 == cid]
                 usage = store.llm.usage_since(start + cut, cid)
-                retries = store.llm.retry_stats_since(start + cut, cid)
-                assert usage["calls"] == usage["attempts"] == retries["attempts"] == len(selected)
+                assert usage["calls"] == usage["attempts"] == len(selected)
                 assert usage["input_tokens"] == sum(selected) and usage["output_tokens"] == len(selected)
                 assert usage["unknown_usage"] == sum(not flags[i] for i in selected)
-                assert usage["requests"] == retries["requests"] == len({i // 4 for i in selected})
-                assert retries["retries"] == sum(i % 4 != 0 for i in selected)
+                assert usage["requests"] == len({i // 4 for i in selected})
 
     check("p35_known_calls_and_attempt_windows", *property_result(prop))
 
