@@ -44,7 +44,7 @@ python -m pytest tests/test_suites.py -k no_such_suite --allow-empty
 
 ## 测试镜像
 
-测试镜像包含 `requirements.txt` 和 `requirements-dev.txt` 的包，以及 `ffmpeg`、`adb` 和 `git`。镜像里没有代码，运行时把检出目录挂载到 `/app`。它是 `Dockerfile` 的 `test` 目标：
+测试镜像包含 `requirements/requirements.txt` 和 `requirements/requirements-dev.txt` 的包，以及 `ffmpeg`、`adb` 和 `git`。镜像里没有代码，运行时把检出目录挂载到 `/app`。它是 `Dockerfile` 的 `test` 目标：
 
 ```bash
 docker build --target test -t nami-dev:local .
@@ -52,8 +52,8 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/run_all.py -j
 docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli.py say "在吗" --answer "在" --json
 ```
 
-- 修改 `requirements.txt`、`requirements-dev.txt` 或 `requirements-lock.txt` 后，必须重新构建镜像。
-- PR 修改 `Dockerfile`、依赖文件或 `requirements-lock.txt` 时，工作流 `.github/workflows/test-image.yml` 构建这个镜像，并在镜像里运行一次 `nami_cli.py say`。
+- 修改 `requirements/requirements.txt`、`requirements/requirements-dev.txt` 或 `requirements/requirements-lock.txt` 后，必须重新构建镜像。
+- PR 修改 `Dockerfile`、依赖文件或 `requirements/requirements-lock.txt` 时，工作流 `.github/workflows/test-image.yml` 构建这个镜像，并在镜像里运行一次 `nami_cli.py say`。
 - 不指定目标的 `docker build .` 构建生产镜像（最后一个阶段）。
 
 ## 对话测评
@@ -73,7 +73,7 @@ python tests/eval/talk_bench.py --dry-run    # 假模型：不联网，不需要
 
 ## 控制应用的页面
 
-`tests/eval/app_page_check.mjs` 在无头 Chrome 里加载控制应用，数据是 `tests/eval/app_page.py` 的合成数据。控制应用是 `web-miuix/` 在 `app/web/miuix/` 中的构建包：先用 `bash web-miuix/build.sh` 构建，再把 `web-miuix/build/dist/wasmJs/productionExecutable/` 复制到 `app/web/miuix/`。检查使用手机尺寸（400 x 860）和触摸输入。它需要 Node 22 或更新版本、Chrome 和 `requirements.txt` 的包。它不使用 npm 包。
+`tests/eval/app_page_check.mjs` 在无头 Chrome 里加载控制应用，数据是 `tests/eval/app_page.py` 的合成数据。控制应用是 `web-miuix/` 在 `app/web/miuix/` 中的构建包：先用 `bash web-miuix/build.sh` 构建，再把 `web-miuix/build/dist/wasmJs/productionExecutable/` 复制到 `app/web/miuix/`。检查使用手机尺寸（400 x 860）和触摸输入。它需要 Node 22 或更新版本、Chrome 和 `requirements/requirements.txt` 的包。它不使用 npm 包。
 
 ```bash
 node tests/eval/app_page_check.mjs                      # 在端口 18788 启动 app_page.py serve

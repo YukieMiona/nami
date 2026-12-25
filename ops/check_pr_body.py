@@ -183,7 +183,7 @@ def closes(body: str) -> list[tuple[str, bool]]:
 def title_problem(title: str) -> str:
     """What is wrong with the title of a PR, which becomes the subject of the commit; "" for a good one.
 
-    `scripts/changelog.py` skips a subject with a different form, and no line tells it."""
+    `ops/changelog.py` skips a subject with a different form, and no line tells it."""
     if not _TITLE.fullmatch(title):
         return f"the title must be <type>(<area>): <what changes>, with a type of {', '.join(TYPES)}: {title!r}"
     if len(title) > TITLE_CHARS:

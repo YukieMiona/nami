@@ -1,6 +1,6 @@
 # 隐私
 
-[English](PRIVACY.md) · [回到首页](../README_CN.md)
+[English](PRIVACY.md) · [回到首页](README_CN.md)
 
 这一页说明哪些数据去了哪里。它写给主人（运行机器人的人），也写给和她同群的每个成员。
 

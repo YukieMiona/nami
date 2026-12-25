@@ -44,7 +44,7 @@ You can also run one suite directly: `python tests/suites/test_suite_ops.py`. A 
 
 ## The test image
 
-The test image has the packages of `requirements.txt` and `requirements-dev.txt`, `ffmpeg`, `adb` and `git`. It has no code: mount the checkout at `/app`. It is the `test` target of the `Dockerfile`:
+The test image has the packages of `requirements/requirements.txt` and `requirements/requirements-dev.txt`, `ffmpeg`, `adb` and `git`. It has no code: mount the checkout at `/app`. It is the `test` target of the `Dockerfile`:
 
 ```bash
 docker build --target test -t nami-dev:local .
@@ -52,8 +52,8 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/run_all.py -j
 docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli.py say "在吗" --answer "在" --json
 ```
 
-- Build the image again after a change of `requirements.txt`, `requirements-dev.txt` or `requirements-lock.txt`.
-- The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `requirements-lock.txt`.
+- Build the image again after a change of `requirements/requirements.txt`, `requirements/requirements-dev.txt` or `requirements/requirements-lock.txt`.
+- The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `requirements/requirements-lock.txt`.
 - `docker build .` with no target builds the production image (the last stage).
 
 ## The conversation bench
@@ -73,7 +73,7 @@ python tests/eval/talk_bench.py --dry-run    # fake models: no network, no key, 
 
 ## The page of the control app
 
-`tests/eval/app_page_check.mjs` loads the control app in headless Chrome, with the synthetic data of `tests/eval/app_page.py`. The app is the bundle of `web-miuix/` in `app/web/miuix/`: build it first with `bash web-miuix/build.sh`, and copy `web-miuix/build/dist/wasmJs/productionExecutable/` to `app/web/miuix/`. The check uses the size of a phone (400 x 860) and touch input. It needs Node 22 or newer, Chrome and the packages of `requirements.txt`. It uses no npm package.
+`tests/eval/app_page_check.mjs` loads the control app in headless Chrome, with the synthetic data of `tests/eval/app_page.py`. The app is the bundle of `web-miuix/` in `app/web/miuix/`: build it first with `bash web-miuix/build.sh`, and copy `web-miuix/build/dist/wasmJs/productionExecutable/` to `app/web/miuix/`. The check uses the size of a phone (400 x 860) and touch input. It needs Node 22 or newer, Chrome and the packages of `requirements/requirements.txt`. It uses no npm package.
 
 ```bash
 node tests/eval/app_page_check.mjs                      # starts app_page.py serve on port 18788

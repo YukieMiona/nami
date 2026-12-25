@@ -2,7 +2,7 @@
 
 This file lists the changes that a person who runs the bot can see. Each version section has the groups Added, Changed and Fixed. A version is a git tag `v0.x.y`. The section "Unreleased" has the changes after the last tag.
 
-To add lines to "Unreleased" from the merged PRs since the last tag, run `python scripts/changelog.py --write`. To make a release, rename "Unreleased" to the version and the date, and add a new empty "Unreleased" section above it.
+To add lines to "Unreleased" from the merged PRs since the last tag, run `python ops/changelog.py --write`. To make a release, rename "Unreleased" to the version and the date, and add a new empty "Unreleased" section above it.
 
 ## Unreleased
 

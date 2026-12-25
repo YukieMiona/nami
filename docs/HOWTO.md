@@ -216,7 +216,7 @@ You need Python 3.15 and a clone of the repository.
    ```bash
    python3 -m venv .venv
    . .venv/bin/activate
-   pip install -r requirements.txt -c requirements-lock.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 
@@ -225,7 +225,7 @@ You need Python 3.15 and a clone of the repository.
    ```powershell
    py -3.15 -m venv .venv
    .venv\Scripts\Activate.ps1
-   pip install -r requirements.txt -c requirements-lock.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 

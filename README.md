@@ -2,7 +2,7 @@
 
 Nami is an AI that lives in your Telegram group as a member. She reads the talk, joins it when she has something to say, and remembers people. She has her own day, with plans, moods and sleep.
 
-[中文说明](README_CN.md)
+[中文说明](docs/README_CN.md)
 
 ## Set her up
 
@@ -165,7 +165,7 @@ The messages that she reads go to the AI model that you choose, because the mode
 | [How-to](docs/HOWTO.md) | A server, a proxy, more features, a different character, backups, your own image |
 | [Privacy](docs/PRIVACY.md) | Which data goes where |
 | [`.env.example`](.env.example) | Each setting, with its default |
-| [Changelog](CHANGELOG.md) | What changed in each version |
+| [Changelog](docs/CHANGELOG.md) | What changed in each version |
 | [AGENTS.md](AGENTS.md) and the [feature map](docs/FEATURES.md) | Change the code: the rules, and where each feature starts |
 
 ## License

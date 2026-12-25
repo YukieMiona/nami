@@ -69,7 +69,7 @@ RUN if [ "$WITH_ADB" = "1" ]; then \
         && rm -rf /var/lib/apt/lists/*; \
     fi
 
-COPY requirements.txt requirements-lock.txt ./
+COPY requirements/requirements.txt requirements/requirements-lock.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c requirements-lock.txt
 
 # The test image: the runtime above, the tools of requirements-dev.txt (pytest, ruff) and git.
@@ -79,7 +79,7 @@ FROM runtime AS test
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements-dev.txt ./
+COPY requirements/requirements-dev.txt ./
 RUN pip install --no-cache-dir -r requirements-dev.txt -c requirements-lock.txt
 
 FROM runtime

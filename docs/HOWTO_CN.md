@@ -1,6 +1,6 @@
 # 操作指南
 
-[English](HOWTO.md) · [回到首页](../README_CN.md)
+[English](HOWTO.md) · [回到首页](README_CN.md)
 
 每一节完成一件事。没有特别说明时，命令都在机器人的文件夹里运行（先输入 `cd ~/nami`）。
 
@@ -217,7 +217,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
    ```bash
    python3 -m venv .venv
    . .venv/bin/activate
-   pip install -r requirements.txt -c requirements-lock.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 
@@ -226,7 +226,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
    ```powershell
    py -3.15 -m venv .venv
    .venv\Scripts\Activate.ps1
-   pip install -r requirements.txt -c requirements-lock.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 

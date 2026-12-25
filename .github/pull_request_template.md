@@ -1,5 +1,5 @@
 <!--
-PR title (it becomes the subject of the commit, and `scripts/changelog.py` reads it):
+PR title (it becomes the subject of the commit, and `ops/changelog.py` reads it):
 
   <type>(<area>): <what changes, 72 characters or less, no period at the end>
 
