@@ -12,13 +12,18 @@ Her own phone (sections P1 to P12): `app/phone_time.py` with a fake phone (Porta
 fake model: the parse of a bad Portal answer, the argv and the base64 text of `AdbTransport`, the block list
 after an action and at the start, the refusal of a tap on a blocked label, the pages of Settings, the checks of
 her arguments, the step limit, no screen text at INFO, and `nami_cli.py phone`. No `adb` and no phone.
+
+The days of her own time (sections O1 to O4): `tests/eval/own_days.py`, which runs the loops of her visits, her pages,
+her diary and her first message on a simulated clock with a fake model.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -2989,6 +2994,178 @@ def test_p11_the_cli_phone_command() -> None:
     check("p11_cli_refuses_a_missing_file", code == 2 and bool(got["next"]), got)
 
 
+# ---- the days of her own time (tests/eval/own_days.py) ----------------------------------------------------------
+
+
+def _own_days():
+    from tests.eval import own_days
+
+    return own_days
+
+
+def _at_once(one: dict, two: dict) -> bool:
+    """A second way to see an overlap: a moment lasts 1 ms, and two half-open spans have a common part."""
+    ends = [max(e["end"], e["start"] + 0.001) for e in (one, two)]
+    return max(one["start"], two["start"]) < min(ends)
+
+
+def _overlaps(days: list[dict]) -> int:
+    did = [e for day in days for e in day["events"] if e["did"]]
+    return sum(_at_once(one, two) for n, one in enumerate(did) for two in did[:n])
+
+
+def test_o1_a_synthetic_day() -> None:
+    print("\n--- Section O1: one synthetic day of the four jobs of her own time ---")
+    od = _own_days()
+    options = od.Options(days=1, seed=1)
+    result = od.simulate(options)
+    again = od.simulate(options)
+    check("o1_the_same_seed_gives_the_same_day", json.dumps(result) == json.dumps(again))
+    # The variables of the shell do not reach the run: a setting of a deploy cannot change a comparison.
+    with patch.dict(os.environ, {"WORLD_VISITS_PER_DAY": "2", "BOT_LOCALE": "ja"}):
+        check("o1_the_shell_changes_nothing", json.dumps(od.simulate(options)) == json.dumps(result))
+    events = [e for day in result["days"] for e in day["events"]]
+    did = {e["kind"] for e in events if e["did"]}
+    check("o1_each_activity_is_in_the_day", did == set(od.ACTIVITIES), str(did))
+    check("o1_no_problem", result["problems"] == [], str(result["problems"]))
+    pages = [e["what"].split() for e in events if e["kind"] == "read" and e["did"]]
+    check("o1_a_page_has_its_kind_and_address", all(len(p) == 2 and p[1].startswith("https://") for p in pages), str(pages))
+    visits = [e for e in events if e["kind"] == "world"]
+    check("o1_a_visit_takes_1_to_4_minutes", bool(visits) and all(59 < e["end"] - e["start"] < 241 for e in visits))
+    day = result["days"][0]
+    check("o1_no_visit_while_she_sleeps", all(day["wake"] <= e["start"] < day["sleep"] for e in visits))
+    counts = result["counts"]
+    # A second way: the rows of `llm_calls`, and each pair of activities.
+    check("o1_the_calls_agree_with_the_ledger", day["calls"] == result["ledger"] and counts["calls_a_day"]["max"]
+          == sum(result["ledger"].values()) > 0, f"{day['calls']} {result['ledger']}")
+    check("o1_the_overlaps_agree", counts["overlaps"]["total"] == _overlaps(result["days"]), str(counts["overlaps"]))
+    check("o1_the_last_visit_agrees", counts["last_visit_hours_after_she_wakes"]["max"]
+          == round((visits[-1]["start"] - day["wake"]) / 3600, 1))
+    text = od.show(result)
+    check("o1_the_timeline_has_each_event", [line[:5] for line in text.splitlines() if line[2:3] == ":"]
+          == [e["clock"] for e in events])
+    check("o1_the_gates_are_counted", day["stopped"]["world"].get("asleep", 0) > 0 and "asleep=" in text, str(day["stopped"]))
+    # `--set` reaches the gates, and a call of the fake model counts for her private chat (the think cap).
+    capped = od.simulate(dataclasses.replace(options, sets=("proactive_think_cap=1",)))["days"][0]
+    # This cap counts the calendar day, so the hours after midnight are not in the check.
+    thoughts = [[e["clock"] for e in one["events"] if e["kind"] == "owner" and e["clock"] > "04:00"] for one in (day, capped)]
+    check("o1_a_setting_reaches_the_gate", len(thoughts[0]) > 1 and len(thoughts[1]) == 1
+          and capped["stopped"]["owner"].get("think_cap", 0) > 0, f"{thoughts} {capped['stopped']['owner']}")
+    other = od.simulate(od.Options(days=1, seed=2))
+    check("o1_another_seed_gives_another_day", other["days"][0]["events"] != result["days"][0]["events"]
+          and od.make_facts(1, 3, 0.0) == od.make_facts(1, 3, 0.0) != od.make_facts(2, 3, 0.0))
+
+
+def test_o2_a_planted_fault_is_seen() -> None:
+    print("\n--- Section O2: a change of a gate changes the counts ---")
+    od = _own_days()
+    options = od.Options(days=1, seed=1, rounds=(1, 1))
+    before = od.simulate(options)
+    gate = wt.closed_gate
+
+    async def no_gap(store, s, visits, now, **kwargs):
+        """The gate with no gap and no limit of the day: only her sleep stops a visit."""
+        return await gate(store, s, [], now, **kwargs)
+
+    with patch.object(wt, "closed_gate", no_gap):
+        after = od.simulate(options)
+    one, two = before["counts"], after["counts"]
+    check("o2_more_overlaps", two["overlaps"]["total"] > one["overlaps"]["total"]
+          and two["overlaps"]["total"] == _overlaps(after["days"]), f"{one['overlaps']} {two['overlaps']}")
+    check("o2_more_visits_than_the_limit", two["activities"]["world"] > 24 >= one["activities"]["world"] > 0,
+          str(two["activities"]))
+    changed = [line for line in od.compare(before, after).splitlines() if line.startswith("*")]
+    check("o2_the_comparison_marks_it", any("overlaps.total" in line for line in changed)
+          and not any(line.split()[1] == "days" for line in changed), str(changed))
+
+    # A plan of a day that exists before that day has the wrong hours after midnight.
+    two_days = od.simulate(od.Options(days=2, seed=1, rounds=(1, 1), sets=("world_visits_per_day=48",)))["days"]
+    late = [e["clock"] for e in two_days[0]["events"] if e["kind"] == "world" and e["start"] >= two_days[0]["sleep"]]
+    check("o2_her_sleep_after_midnight_is_in_the_plan_of_the_day_before", late == [] and two_days[1]["sleep"]
+          - two_days[0]["sleep"] > 25 * 3600, f"{late} {[one['awake'] for one in two_days]}")
+
+    async def broken(*_args, **_kwargs):
+        raise KeyError("synthetic")
+
+    with patch.object(wt, "closed_gate", broken):
+        result = od.simulate(options)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = od.main(["--days", "1"])
+    check("o2_an_error_of_a_loop_is_a_problem", code == 1 and any("World tick" in one for one in result["problems"]))
+    check("o2_the_turn_id_is_not_in_the_result", len(set(result["problems"])) == 1, str(result["problems"][:2]))
+    result = od.simulate(od.Options(days=2, seed=1, rounds=(1, 1), max_requests=100))
+    check("o2_the_request_limit_stops_the_run", sum(result["ledger"].values()) == 100 and len(result["days"]) == 1,
+          f"{result['ledger']} {len(result['days'])}")
+
+
+def _made_day(number: int, *events: tuple, calls: dict | None = None) -> dict:
+    """A day that she is awake from hour 8 to hour 24. An event is (kind, start hour, minutes)."""
+    base = number * 86400.0
+    rows = [{"kind": kind, "start": base + hour * 3600, "end": base + hour * 3600 + minutes * 60, "did": True, "what": ""}
+            for kind, hour, minutes in events]
+    return {"day": str(number), "wake": base + 8 * 3600, "sleep": base + 24 * 3600, "events": rows, "calls": calls or {}}
+
+
+def test_o3_the_counts_of_a_made_day() -> None:
+    print("\n--- Section O3: the counts of days that are made by hand ---")
+    od = _own_days()
+    first = _made_day(0, ("world", 9, 4), ("read", 9, 1), ("rest", 9.05, 0), ("world", 10, 3), ("owner", 10.05, 1),
+                      ("diary", 21, 1), ("world", 21.5, 3), calls={"world": 20, "hobby": 2})
+    first["events"].append({"kind": "chat", "start": 22 * 3600, "end": 22 * 3600 + 20, "did": False, "what": ""})
+    first["events"].append({"kind": "read", "start": 22 * 3600, "end": 22 * 3600 + 60, "did": False, "what": "nothing"})
+    second = _made_day(1, ("rest", 12, 0), ("world", 12, 2), ("world", 13, 2), ("world", 14, 2), calls={"world": 40})
+    third = _made_day(2, ("world", 15, 2), ("read", 20, 1), calls={"world": 6})
+    found = od.counts([first, second, third])
+    # At 9:00 a visit and a page start together, and the rest is in the visit. The message starts when the visit ends.
+    # On the second day a rest and a visit start together.
+    check("o3_overlaps", found["overlaps"] == {"total": 3, "world+read": 1, "world+rest": 2}, str(found["overlaps"]))
+    check("o3_calls", found["calls_a_day"] == {"mean": 22.7, "max": 40}
+          and found["calls_a_day_by_kind"]["hobby"] == {"mean": 0.7, "max": 2}, str(found["calls_a_day_by_kind"]))
+    check("o3_the_last_4_hours", found["days_with_a_visit_or_page_in_the_last_4_h_awake"] == 2)
+    check("o3_the_most_frequent", found["most_frequent"] == {"activity": "world", "percent": 54}, str(found["most_frequent"]))
+    # The visits of the second day, then the visit of the third.
+    check("o3_the_longest_run", found["longest_run"] == {"activity": "world", "length": 4}, str(found["longest_run"]))
+    other = od.counts([_made_day(0), _made_day(1, ("read", 9, 1)), _made_day(2, ("world", 4, 2), ("world", 8, 2), ("owner", 24, 1))])
+    check("o3_while_she_sleeps", other["while_she_sleeps"] == {"world": 1, "read": 0, "rest": 0, "diary": 0, "owner": 1},
+          str(other["while_she_sleeps"]))
+    apart = other["days_in_a_row"]
+    check("o3_days_in_a_row", found["days_in_a_row"] == {"no_read": 1, "no_diary": 2}
+          and apart == {"no_read": 1, "no_diary": 3}, f"{found['days_in_a_row']} {apart}")
+    check("o3_the_last_visit", found["last_visit_hours_after_she_wakes"] == {"median": 7.0, "min": 6.0, "max": 13.5}
+          and found["last_visit_hours_before_she_sleeps"] == {"median": 9.0, "min": 2.5, "max": 10.0})
+    check("o3_the_diary_and_her_sleep", found["diary_hours_before_she_sleeps"] == {"median": 3.0, "min": 3.0, "max": 3.0})
+    check("o3_after_the_diary_entry", found["after_the_diary_entry"] == {"evenings_with_more": 1, "chat": 1, "world": 1},
+          str(found["after_the_diary_entry"]))
+    check("o3_no_day_and_no_event", od.counts([])["days"] == 0 and od.counts([_made_day(0)])["most_frequent"] is None)
+
+
+def test_o4_the_command() -> None:
+    print("\n--- Section O4: the command of own_days.py ---")
+    od = _own_days()
+
+    def run(*args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = od.main(list(args))
+        return code, out.getvalue()
+
+    code, text = run("--days", "1", "--seed", "3", "--rounds", "1-1", "--json")
+    result = json.loads(text)
+    check("o4_json", code == 0 and result["counts"]["days"] == 1 and result["options"]["seed"] == 3)
+    with tempfile.TemporaryDirectory() as folder:
+        files = [os.path.join(folder, name) for name in ("a.json", "b.json")]
+        for path, visits in zip(files, (24, 12), strict=True):
+            result["counts"]["activities"]["world"] = visits
+            Path(path).write_text(json.dumps(result), encoding="utf-8")
+        code, text = run("--compare", *files)
+        check("o4_compare", code == 0 and any(line.split() == ["*", "activities.world", "24", "12"] for line in text.splitlines()), text)
+        code, text = run("--compare", files[0], os.path.join(folder, "none.json"))
+        check("o4_a_missing_file_has_a_next_step", code == 2 and "next" in json.loads(text))
+    with patch.dict(os.environ, {"LLM_BASE_URL": "", "LLM_API_KEY": ""}):
+        code, text = run("--real", "--days", "1", "--rounds", "1-1")
+    check("o4_real_needs_the_model_settings", code == 2 and "LLM_API_KEY" in text, text)
+
+
 def main() -> int:
     print("=== Domain Suite: her own time in her world (test_suite_world_time.py) ===")
     test_w1_happy_path()
@@ -3037,6 +3214,10 @@ def main() -> int:
     test_p10_unreadable_screen_and_phone_errors()
     test_p11_the_cli_phone_command()
     test_p12_the_network_stays()
+    test_o1_a_synthetic_day()
+    test_o2_a_planted_fault_is_seen()
+    test_o3_the_counts_of_a_made_day()
+    test_o4_the_command()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 
