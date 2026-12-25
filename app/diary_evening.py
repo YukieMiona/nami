@@ -485,10 +485,10 @@ class DiaryEvening:
         if not await self._on_store(self._evening, now, settings):
             return "not_yet"
         with take(DIARY_KIND, now) as free:
-            return await self._ask(now, settings, day_key, tries) if free else "busy"
+            return await self._ask(now, settings, day_key, day_start, tries) if free else "busy"
 
-    async def _ask(self, now: float, settings: Any, day_key: str, tries: int) -> str:
-        """The question and the entry of this evening, after `tries` tries."""
+    async def _ask(self, now: float, settings: Any, day_key: str, day_start: float, tries: int) -> str:
+        """The question and the entry of this evening, after `tries` tries. `day_start`: the start of her day (`her_day`)."""
         store = self.store
         # Set first: an error that is not listed here must not give a model call on each tick.
         self._next_try = now + RETRY_SECONDS
