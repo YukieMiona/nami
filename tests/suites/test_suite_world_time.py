@@ -67,6 +67,7 @@ class _State(SimpleNamespace):
 
     last_reply = property(lambda self: self.pacing.last_reply)
     since_reply = property(lambda self: self.pacing.since_reply)
+    told_quiet_until = 0.0
 
 PASS = 0
 FAIL = 0

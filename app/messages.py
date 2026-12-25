@@ -23,6 +23,13 @@ def is_anonymous_sender(message: Message) -> bool:
     return bool(user is not None and getattr(user, "id", 0) == ANONYMOUS_BOT_ID)
 
 
+def topic_of(message: Message) -> int:
+    """The ID of the forum topic of `message`, or 0. In a group with no topics, an answer has a thread ID too: that is no topic."""
+    if not getattr(message, "is_topic_message", False):
+        return 0
+    return int(getattr(message, "message_thread_id", 0) or 0)
+
+
 def display_name(message: Message) -> str:
     sender_chat = getattr(message, "sender_chat", None)
     if sender_chat is not None and getattr(sender_chat, "title", None):

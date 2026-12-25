@@ -3142,6 +3142,76 @@ def test_a_page_is_read_from_the_address_that_was_checked() -> None:
         check(f"pinned_no_connection_for_{name}", asked == [], asked)
 
 
+def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
+    """The garbage collector can run at each level of a deep answer, and it calls finalizers and callbacks. A reader that
+    was at the recursion limit made them fail, and Python wrote `RecursionError` for each one. Here it runs at each level, and
+    each reader starts at 6 depths of the stack: at some depths the reader itself fails first."""
+    print("\n--- Section 22: a deep answer leaves room for the garbage collector ---")
+    import gc
+    import io
+    import json
+
+    from app import link_digest as ld
+    from app import tools
+    from app.model_json import Refused, parse_arguments, whole_text
+
+    nested = '{"a": ' * 5000 + "1" + "}" * 5000
+    store = Store(":memory:")
+    settings = Settings.load()
+    calls = (
+        ("a_post", lambda: ld.parse_fxtwitter('{"status": {"text": "x", "quote": ' + nested + "}}") == ("", False, None)),
+        ("an_embed", lambda: ld.parse_tweet_oembed('{"html": "<p>x</p>", "more": ' + nested + "}") == ("", False)),
+        ("tool_arguments", lambda: isinstance(asyncio.run(
+            tools.run_tool(settings, -100123, "search_chat", {"query": json.loads(nested)}, store=store, user_id=111)).text, str)),
+        ("parsed_arguments", lambda: parse_arguments(json.loads(nested)) == Refused("not_json")),
+        ("arguments_as_text", lambda: parse_arguments(nested) == Refused("not_json")),
+    )
+    collections: list[str] = []
+
+    def callback(phase: str, _info: dict) -> None:
+        collections.append(phase)
+
+    def deeper(frames: int, call) -> bool:
+        return deeper(frames - 1, call) if frames else call()
+
+    before = gc.get_threshold()
+    gc.callbacks.append(callback)
+    try:
+        for name, call in calls:
+            collections.clear()
+            printed, usual = io.StringIO(), True
+            for frames in range(6):
+                with contextlib.redirect_stderr(printed):
+                    gc.set_threshold(1, 1_000_000, 1_000_000)
+                    try:
+                        usual = deeper(frames, call) and usual
+                    except RecursionError:
+                        usual = False
+                    finally:
+                        gc.set_threshold(*before)
+            check(f"s22_{name}_gives_the_usual_refusal", usual)
+            check(f"s22_{name}_no_callback_of_the_collector_fails", len(collections) > 50 and "RecursionError" not in printed.getvalue(),
+                  f"{len(collections)} {printed.getvalue()[:200]}")
+    finally:
+        gc.callbacks.remove(callback)
+        store.close()
+
+    def levels(count: int) -> object:
+        return [levels(count - 1)] if count else "A \ud800 b"
+
+    text = whole_text(levels(100))
+    while isinstance(text, list):
+        text = text[0]
+    check("s22_100_levels_are_read", text == "A ? b", repr(text))
+    try:
+        got = whole_text(levels(101))
+    except RecursionError as exc:
+        got = str(exc)
+    check("s22_101_levels_are_refused", got == "more than 100 levels", repr(got)[:80])
+    got = whole_text({"\ud800": {"b\udfff": 1}})
+    check("s22_the_keys_are_read_too", got == {"?": {"b?": 1}}, repr(got))
+
+
 def main() -> int:
     test_p12_page_charset_is_a_text_encoding()
     print("=== Domain Test Suite: Link Digest (test_suite_link_digest.py) ===")
@@ -3182,6 +3252,7 @@ def main() -> int:
     test_s21_complete_link_notes_share_the_history_budget()
     test_s21_a_long_post_in_a_small_history()
     test_a_page_is_read_from_the_address_that_was_checked()
+    test_s22_a_deep_answer_leaves_room_for_the_collector()
 
     print(f"\nLINK DIGEST DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1

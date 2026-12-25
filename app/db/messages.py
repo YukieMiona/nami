@@ -615,6 +615,15 @@ class Messages(TableGroup):
             )
             self._commit()
 
+    def mark_spoken(self, chat_id: int, message_id: int) -> None:
+        """She said the words of her text `message_id` aloud too: the voice message came after the text. The row then has the
+        kind of a voice message, and her prompt tells it. A second row would have the same words two times."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE messages SET kind = 'voice' WHERE chat_id = ? AND message_id = ?", (int(chat_id), int(message_id))
+            )
+            self._commit()
+
     def update_by_message_id(
         self, chat_id: int, message_id: int, text: str
     ) -> int:

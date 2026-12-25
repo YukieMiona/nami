@@ -1861,6 +1861,21 @@ def test_s733_model_json_parsers() -> None:
     check("s733_args_not_finite_is_null", parse_arguments('{"a": 1e999, "b": [NaN, 2.5], "c": {"d": -Infinity}}')
           == {"a": None, "b": [None, 2.5], "c": {"d": None}})
     check("s733_args_dict_not_finite_is_null", parse_arguments({"a": float("inf")}) == {"a": None})
+
+    # Some client libraries give an object that is already parsed. An object and a text have at most 100 levels.
+    def levels(count: int, last: object) -> object:
+        return {"a": levels(count - 1, last)} if count else last
+
+    check("s733_args_dict_of_100_levels", parse_arguments(levels(100, float("inf"))) == levels(100, None))
+    check("s733_args_text_of_100_levels", parse_arguments('{"a": ' * 100 + "1e999" + "}" * 100) == levels(100, None))
+    for count in (101, 900, 2000):
+        text = '{"a": ' * count + "1" + "}" * count
+        for form, given in (("dict", json.loads(text)), ("text", text)):
+            try:
+                got = parse_arguments(given)
+            except RecursionError as exc:
+                got = exc
+            check(f"s733_args_{form}_of_{count}_levels_is_refused", got == Refused("not_json"), repr(got)[:80])
     for raw, reason in (('Sure: {"query": "x"}', "not_json"), ("[1]", "not_an_object"), ("null", "not_an_object"),
                         ("[" * 100_000, "not_json"), (5, "not_an_object")):
         check(f"s733_args_refused_{str(raw)[:20]!r}", parse_arguments(raw) == Refused(reason), repr(parse_arguments(raw)))

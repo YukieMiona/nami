@@ -82,6 +82,7 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
+    topic_of,
     without_forgotten_answered,
     without_forgotten_forward,
     without_forgotten_pin,
@@ -314,6 +315,10 @@ class ChatState:
     # The ID and the text of the newest message of a member, "" for a message with no text (a photo, a sticker, a
     # poll). An echo goes out only while this is its line.
     newest: tuple[int, str] = (0, "")
+    # The ID of the newest message of a member in each forum topic (`topic_of`): a late voice message reads it.
+    newest_in: dict[int, int] = field(default_factory=dict)
+    # The ID of a voice message with no caption -> the ID of her text with its words (`voice.late_voice`). Unpersisted.
+    spoken: dict[int, int] = field(default_factory=dict)
     # Real-time emotional arousal and group vibe tracker measuring excitation levels.
     arousal_tracker: ArousalTracker = field(default_factory=ArousalTracker)
     # Timestamp of latest human message used for icebreaker silence detection.
@@ -416,6 +421,8 @@ class AppContext:
     embedding_session: Any = None
     # The address of the control app (PANEL_URL) when its server runs; else "". `control_api.start()` sets it.
     panel_app_url: str = ""
+    # The registry of the background tasks, for a worker in a layer below this package (`proactive`).
+    keep_task = staticmethod(keep_task)
 
     def state(self, chat_id: int) -> ChatState:
         state = self.states.get(chat_id)
@@ -1530,7 +1537,7 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
         state.silence_until = max(state.silence_until, time.time() + JOIN_PASS_SILENCE_SECONDS)
         record.record_reply(state, chat_id, record.ReplyExit.MOVED_ON, direct=direct)
         return
-    if not direct and segments and answer.voice is None:
+    if not direct and segments and (answer.voice is None or answer.voice.waking is not None):
         # The members did not see "typing" while she thought about it, because a join can end with no answer. Now she
         # has one. A cancel in this pause gives the turns back: nothing is sent yet.
         settings = ctx.settings
@@ -1763,6 +1770,8 @@ def _note_newest(state: ChatState, message: Message, *, edited: bool = False) ->
     if getattr(message.from_user, "is_bot", False) and not is_anonymous_sender(message):
         return
     message_id = int(getattr(message, "message_id", 0) or 0)
+    if not edited:
+        state.newest_in[topic_of(message)] = message_id
     if not edited or state.newest[0] == message_id:
         state.newest = (message_id, _written(message))
 
@@ -2523,9 +2532,11 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     if quote is not None:
         origin = message.reply_to_message
         origin_mid = int(origin.message_id) if origin is not None else 0
+        text_mid = ctx.state(chat_id).spoken.get(origin_mid, 0)
+        origin_mid = text_mid or origin_mid
         if writer is None:
             # A row from before the /forgetme can have the words of a forward, so it does not fill a quote without them.
-            quote = enrich_quote_from_store(store, chat_id, quote, origin_mid)
+            quote = enrich_quote_from_store(store, chat_id, quote, origin_mid, no_words=bool(text_mid))
         reply_kwargs = {
             "reply_to_id": origin_mid,
             "reply_to_name": writer or quote.author,
@@ -2624,8 +2635,10 @@ async def _handle_reaction(ctx: AppContext, event: MessageReactionUpdated) -> No
     if old == new:
         return
     user_id = int(getattr(user, "id", 0) or 0)
+    # A reaction to a voice message with no caption belongs to her line with its words.
+    message_id = ctx.state(event.chat.id).spoken.get(event.message_id, event.message_id)
     # Prevent duplicated reaction updates from inflating telemetry scores.
-    if reaction_repeat(ctx.store.reactions.for_message(event.chat.id, event.message_id), user_id, old, new):
+    if reaction_repeat(ctx.store.reactions.for_message(event.chat.id, message_id), user_id, old, new):
         log.info(
             "Reaction repeat skipped message=%s user=%s old=%s new=%s",
             event.message_id,
@@ -2636,7 +2649,7 @@ async def _handle_reaction(ctx: AppContext, event: MessageReactionUpdated) -> No
         return
     ctx.store.reactions.add(
         chat_id=event.chat.id,
-        message_id=event.message_id,
+        message_id=message_id,
         user_id=user_id,
         name=name,
         old_emoji=old,

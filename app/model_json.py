@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,15 +46,14 @@ def _no_constant(_name: str) -> float:
     raise _NotFinite
 
 
-def _null_float(text: str) -> float | None:
-    value = float(text)
-    return value if math.isfinite(value) else None
+def _finite_or_none(value: Any) -> Any:
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def _loads(text: str, *, null_non_finite: bool = False) -> Any:
     """json.loads that raises _NotFinite, or ValueError for text that is not JSON."""
     if null_non_finite:
-        return json.loads(text, parse_float=_null_float, parse_constant=lambda _name: None)
+        return _copy(_finite_or_none, json.loads(text))
     return json.loads(text, parse_float=_finite_float, parse_constant=_no_constant)
 
 
@@ -112,38 +112,39 @@ def parse_arguments(raw: Any) -> dict[str, Any] | Refused:
     """
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return {}
-    if isinstance(raw, dict):
-        return null_non_finite(raw)
-    if not isinstance(raw, str):
+    if not isinstance(raw, (dict, str)):
         return Refused("not_an_object")
     try:
-        value = _loads(raw, null_non_finite=True)
+        value = _copy(_finite_or_none, raw if isinstance(raw, dict) else json.loads(raw))
     except (ValueError, RecursionError):
         return Refused("not_json")
     return value if isinstance(value, dict) else Refused("not_an_object")
 
 
-def null_non_finite(value: Any) -> Any:
-    """A parsed JSON value with None in the place of each number that is not finite."""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
+#: The levels of objects and lists that a copy of a parsed value has at most. The deepest text that a caller reads is at
+#: level 7 (a paragraph of an article in a quoted post on X). The arguments of a tool have 2 levels at most.
+MAX_LEVELS = 100
+
+
+def _copy(change: Callable[[Any], Any], value: Any, levels: int = MAX_LEVELS) -> Any:
+    """A parsed JSON value with `change` applied to each key and to each value that is no object and no list.
+
+    A value with more than `MAX_LEVELS` levels raises RecursionError, as `json.loads` does for a deep text. The copy must
+    not go to the recursion limit of Python: the garbage collector can run there, and each finalizer and callback that
+    it calls then fails."""
+    if not isinstance(value, (dict, list)):
+        return change(value)
+    if levels == 0:
+        raise RecursionError(f"more than {MAX_LEVELS} levels")
     if isinstance(value, dict):
-        return {k: null_non_finite(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [null_non_finite(v) for v in value]
-    return value
+        return {change(k): _copy(change, v, levels - 1) for k, v in value.items()}
+    return [_copy(change, v, levels - 1) for v in value]
 
 
 def whole_text(value: Any) -> Any:
     """A parsed JSON value with `?` in the place of each half of a surrogate pair in its texts (`"\\ud800"` is JSON).
-    SQLite and an HTTP request cannot write such a half: they raise UnicodeEncodeError."""
-    if isinstance(value, str):
-        return value.encode("utf-8", "replace").decode("utf-8")
-    if isinstance(value, dict):
-        return {whole_text(k): whole_text(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [whole_text(v) for v in value]
-    return value
+    SQLite and an HTTP request cannot write such a half: they raise UnicodeEncodeError. It raises as `_copy` does."""
+    return _copy(lambda v: v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else v, value)
 
 
 def get_object(data: Any, key: str) -> dict[str, Any] | None:
