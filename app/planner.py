@@ -330,7 +330,9 @@ def plan_for_now(
         return plan, mood, slot_index
     if prev_plan and prev_plan.get("payload"):
         prev_mood = store.moods.get(prev_key)
-        if prev_mood and prev_mood.get("curve"):
+        # From `hour` on, only her sleep comes from the day before: a mood of the new day is there first.
+        new_mood = local_dt.hour >= hour and mood and mood.get("curve")
+        if prev_mood and prev_mood.get("curve") and not new_mood:
             return prev_plan, prev_mood, slot_index
         return prev_plan, mood, slot_index
 

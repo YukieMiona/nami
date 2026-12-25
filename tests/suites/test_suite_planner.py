@@ -1800,6 +1800,18 @@ def test_s36_she_sleeps_until_the_new_plan_is_there() -> None:
         finally:
             store.close()
 
+    store = Store(":memory:")
+    try:
+        store.plans.put("day", "2026-11-10", status="done", payload=before)
+        plan, _mood, _slot = plan_for_now(store, local_dt=datetime(2026, 11, 11, 0, 5, tzinfo=zone), hour=4)
+        check("s36_before_four_the_old_plan_tells_her_waking_hours_too", plan is not None and "yesterday" in str(plan), plan)
+        for key, base in (("2026-11-10", -0.8), ("2026-11-11", 0.8)):
+            store.moods.put(key, status="done", baseline=base, curve=_json.dumps([base] * 48))
+        moods = [plan_for_now(store, local_dt=datetime(2026, 11, 11, hour, 5, tzinfo=zone), hour=4)[1] for hour in (3, 4)]
+        check("s36_the_mood_of_the_new_day_is_used_from_four", [m["key"] if m else None for m in moods] == ["2026-11-10", "2026-11-11"], moods)
+    finally:
+        store.close()
+
 
 from hypothesis import example, given
 from hypothesis import strategies as st
