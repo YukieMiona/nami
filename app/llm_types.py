@@ -132,7 +132,8 @@ def sse_done(line: str) -> bool:
 _TAGGED_THOUGHTS = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
 _CUT_TAG = re.compile(r"</?(?:t|th|thi|thin|think)?\Z")
 _CHAT_COMPLETE = ("stop", "tool_calls", "function_call")
-_CHAT_CUT = ("length", "max_tokens", "content_filter", "error", "abort", "insufficient_system_resource")
+# The words in the reasons of a cut: `length`, `model_length`, `MAX_TOKENS`, `content_filter`, `network_error`, ...
+_CHAT_CUT = re.compile(r"length|max|exceeded|insufficient|filter|sensitive|error|abort|cancel", re.IGNORECASE)
 
 
 def chat_ended(finish: Any) -> bool | None:
@@ -140,7 +141,7 @@ def chat_ended(finish: Any) -> bool | None:
     answer was cut or has no reason. None for a reason of one server (`eos`): it tells neither."""
     if finish in _CHAT_COMPLETE:
         return True
-    return False if not finish or str(finish).lower() in _CHAT_CUT else None
+    return False if not finish or _CHAT_CUT.search(str(finish)) else None
 
 
 def without_thoughts(text: str, *, clean: bool | None) -> str:

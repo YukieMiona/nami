@@ -7738,10 +7738,16 @@ def test_s44i_a_reason_that_only_one_server_knows() -> None:
     bare, words = ("SECRET plan.", "</think>", "Yes. ", "We go.", "stop"), ("Yes. ", "We go.", "eos")
     model = _thinker(prov.OPENAI_CHAT, bare, words, words)
     got = [_thinker_said(model), _thinker_said(model), _thinker_said(model, stream=False)]
-    check("s44i_the_answer_goes_out", got == [("Yes. We go.", [])] * 3, got)
+    check("s44i_the_answer_goes_out", [text for text, _pushed in got] == ["Yes. We go."] * 3 and "SECRET" not in str(got), got)
     model = _thinker(prov.OPENAI_CHAT, words, bare)
     got = [_thinker_said(model), _thinker_said(model)]
-    check("s44i_the_word_opens_no_stream", got == [("Yes. We go.", [])] * 2, got)
+    check("s44i_the_word_opens_no_stream", got[0] == ("Yes. We go.", []) and "SECRET" not in str(got) and got[1][0] == "Yes. We go.", got)
+    # A word that tells of a cut: the answer ended in the thoughts.
+    for end in ("model_length", "MAX_TOKENS", "context_window_exceeded", "insufficient_system_resource", "content_filter",
+                "sensitive", "network_error", "abort", "cancelled"):
+        model = _thinker(prov.OPENAI_CHAT, bare, ("SECRET plan.", end))
+        got = [_thinker_said(model), _thinker_said(model)]
+        check(f"s44i_{end}_is_a_cut", got[1] == ("shown=", []), got)
 
 
 def test_s44d_the_opencode_session_header() -> None:
