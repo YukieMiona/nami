@@ -23,7 +23,8 @@
 //   above the sheet, or its connect button sends no POST /api/models/provider/<name> with the chosen format,
 //   the base URL of that format and the headers of the preset;
 //   23. the page Activity does not ask for /api/turns and /api/chats, a tap on its first row asks for
-//   no turn or opens no sheet, or a tap over the sheet does not close it.
+//   no turn or opens no sheet, or a tap over the sheet does not close it;
+//   24. the sheet of a provider of the environment sends no key, or its removal button (with its dialog) sends no DELETE.
 // It prints one line for each step and `PAGE CHECK passed` or `PAGE CHECK failed` at the end.
 //
 // The script of Telegram is not loaded from the network: Chrome gets a small double of
@@ -134,7 +135,7 @@ async function main() {
   let id = 0;
   const waiting = new Map();
   const open = new Map();
-  // The body of each POST to /api/ (the steps look for the value that the number field sent).
+  // Each POST to /api/ with its body, and each DELETE (the steps look for the value that a field sent).
   const posts = [];
   // The path and the query of each GET to /api/ (the step of the page Activity looks for its requests).
   const gets = [];
@@ -176,6 +177,7 @@ async function main() {
         problems.push(`${where()}: ${p.request.method} ${path} has no initData`);
       }
       if (p.request.method === "POST" && path.startsWith("/api/")) { posts.push(`${path} ${p.request.postData || ""}`); }
+      if (p.request.method === "DELETE" && path.startsWith("/api/")) { posts.push(`DELETE ${path}`); }
       if (p.request.method === "GET" && path.startsWith("/api/")) { gets.push(path + new URL(p.request.url).search); }
       open.set(p.requestId, p.request.url.slice(0, 120));
       lastNetwork = Date.now();
@@ -436,6 +438,30 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
       problems.push(`miuix provider: the preset, the format and the connect button sent ${JSON.stringify(sent || "nothing")}`);
     }
     console.log(`step miuix provider: sent=${JSON.stringify(sent || "")}`);
+  }
+  // 24. The sheet of a provider that the control app did not add: only its key. A typed key and the connect button
+  // send POST /api/models/key/<name>; then the sheet has a button that removes the key, and its dialog asks first.
+  if (await open("miuix key", "?page=models&provider=fallback")) {
+    const before = posts.length;
+    await still();
+    await touch([{ x: 200, y: 742 }]);
+    await sleep(500);
+    await send("Input.insertText", { text: "synthetic-key-0001" });
+    await sleep(500);
+    await touch([{ x: 200, y: 812 }]);
+    await sleep(1500);
+    await settle();
+    await still();
+    await touch([{ x: 200, y: 800 }]);
+    await still();
+    await touch([{ x: 285, y: 800 }]);
+    await sleep(1500);
+    await settle();
+    const sent = posts.slice(before).filter((one) => one.includes("/api/models/key/"));
+    if (sent[0] !== '/api/models/key/fallback {"key":"synthetic-key-0001"}' || sent[1] !== "DELETE /api/models/key/fallback" || sent.length !== 2) {
+      problems.push(`miuix key: a typed key, the connect button and the removal sent ${JSON.stringify(sent)}`);
+    }
+    console.log(`step miuix key: sent=${JSON.stringify(sent)}`);
   }
   // 13 and 14. The first number of the group "conversation" (LLM_MAX_TOKENS, a whole number): the second row
   // of the page, under the choice row (each row is one line of 56 pixels). A tap on the row opens the

@@ -870,7 +870,8 @@ class LLMClient:
         # for a use, the primary answers its calls (`set_reply_model`).
         self._plans: dict[str, UsePlan] = {}
         # The models that left the plans (`set_plans`); `close_retired` and `aclose` close them.
-        self._retired: list[Any] = []
+        # One tuple for each time that a model left, so a model that came back and left again is a new entry.
+        self._retired: list[tuple[Any]] = []
         self._closing: set[asyncio.Task[None]] = set()
         # The seconds between a live change of the plans and the close of the models that left: the
         # longest time of one call (set after the timeouts below).
@@ -1342,10 +1343,11 @@ class LLMClient:
         if unknown:
             raise ValueError(f"unknown use of a model plan: {unknown}")
         kept = {id(model) for plan in plans.values() for model in plan.models}
+        self._retired = [entry for entry in self._retired if id(entry[0]) not in kept]
         for plan in self._plans.values():
             for model in plan.models:
-                if id(model) not in kept and all(model is not old for old in self._retired):
-                    self._retired.append(model)
+                if id(model) not in kept and all(model is not old for (old,) in self._retired):
+                    self._retired.append((model,))
         if plans.get("vision", _NO_PLAN) != self._plans.get("vision", _NO_PLAN):
             # The probe result is of the models before the change: unknown again, and the next image probes.
             # A probe that runs now sees the new count and does not write its result.
@@ -1381,16 +1383,16 @@ class LLMClient:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # no loop runs (a start, a tool): `aclose` closes the models that left
-        task = loop.create_task(self._close_retired_task())
+        task = loop.create_task(self._close_retired_task(list(self._retired)))
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
 
-    async def _close_retired_task(self) -> None:
-        """The task of `apply_model_settings` that closes the models that left the plans."""
+    async def _close_retired_task(self, entries: list[tuple[Any]]) -> None:
+        """The task of `apply_model_settings` that closes the models of `entries`, which left the plans at that change or before."""
         try:
             # A call that started before the change can still use such a model: wait for its deadline.
             await asyncio.sleep(self.retire_delay)
-            await self.close_retired()
+            await self.close_retired(entries)
         except Exception as exc:  # the one catch of this task: a close that fails must be told
             log.error("Model connections not closed error=%s", type(exc).__name__)
 
@@ -1399,11 +1401,13 @@ class LLMClient:
         """The plan of each use that has one (a copy)."""
         return dict(self._plans)
 
-    async def close_retired(self) -> None:
-        """Close the connections of the models that left the plans."""
-        retired, self._retired = self._retired, []
+    async def close_retired(self, entries: list[tuple[Any]] | None = None) -> None:
+        """Close the connections of the models that left the plans: of `entries` only, or of all (None). A model that
+        left at a later change stays open: a call that runs now can use it."""
+        retired = [entry for entry in self._retired if entries is None or any(entry is one for one in entries)]
+        self._retired = [entry for entry in self._retired if all(entry is not one for one in retired)]
         used = {id(model) for plan in self._plans.values() for model in plan.models}
-        for model in retired:
+        for (model,) in retired:
             close = getattr(model, "aclose", None)
             if id(model) not in used and callable(close):
                 await close()
