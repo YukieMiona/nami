@@ -539,7 +539,7 @@ def diary_records() -> dict[str, Any]:
     out: dict[str, Any] = {}
     with tempfile.TemporaryDirectory(prefix="pcmp-diary-") as folder:
         store = Store(":memory:")
-        answer = json.dumps({"write": True, "text": "今天看了新闻，还种了一棵树苗 cmp"}, ensure_ascii=False)
+        answer = json.dumps({"what": "树苗", "moved": 9, "text": "今天看了新闻，还种了一棵树苗 cmp"}, ensure_ascii=False)
         llm = RecLLM(answers=[answer])
         try:
             night = _REAL_DT(2026, 11, 12, 15, 30, 0, tzinfo=_dt_mod.UTC).timestamp()  # 23:30 at UTC+8
