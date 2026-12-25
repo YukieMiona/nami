@@ -32,6 +32,10 @@ CHAT = {"id": -1001234567890, "type": "supergroup", "title": "Trial group"}
 ANN = {"id": 1001, "is_bot": False, "first_name": "Ann", "language_code": "en"}
 ME = {"id": 1234567890, "is_bot": True, "first_name": "Nami", "username": "trial_nami_bot", "can_join_groups": True,
       "supports_inline_queries": False}
+# aiogram requires each field that the real getMe gives.
+ME.update(dict.fromkeys(("supports_guest_queries", "needs_inline_query_location", "can_connect_to_business", "has_main_web_app",
+                         "has_topics_enabled", "allows_users_to_create_topics", "has_topic_sidebar", "can_manage_bots",
+                         "supports_join_request_queries"), False))
 EVIL, EVE = {"id": -1009999999999, "type": "supergroup", "title": "Other group"}, {"id": 666, "is_bot": False, "first_name": "Eve"}
 reads, updates, sent, asked, lock = [False], [], [], [], threading.Lock()
 

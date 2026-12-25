@@ -1,6 +1,6 @@
-aiogram==3.33.0
-httpx==0.28.1
-edge-tts==7.3.1
-yt-dlp==2026.10.26
-holidays==0.108
+aiogram==3.34.0
+httpx==0.29.0
+edge-tts==7.4.2
+yt-dlp==2026.12.12
+holidays==0.111
 anthropic==1.17.0
