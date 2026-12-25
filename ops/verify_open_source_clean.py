@@ -330,6 +330,7 @@ def audit_repository(
             content = _extract_scannable_text(raw_bytes, lower_name)
 
             checked_files += 1
+            violations.extend(scan_text_content(rel, "tree:file-name", denylist_hmacs=resolved_denylist, hmac_salt=resolved_salt))
             violations.extend(
                 scan_text_content(
                     content,
@@ -388,6 +389,7 @@ def audit_staged(
         if kind:
             violations.append(f"{kind}:{rel}")
             continue
+        violations.extend(scan_text_content(rel, "staged:file-name", denylist_hmacs=resolved_denylist, hmac_salt=resolved_salt))
 
         # 3. Scan staged text blobs for credentials and null bytes
         try:
@@ -457,6 +459,8 @@ def audit_objects(
                 found = _name_violation(name)
                 if found:
                     violations.append(f"{found}:{short}:{name}")
+                # The label has no name: it can be the private value.
+                violations.extend(scan_text_content(name, f"{short}:file-name", denylist_hmacs=denylist_hmacs, hmac_salt=hmac_salt))
 
     return {"ok": len(violations) == 0, "checked_files": checked, "violations": violations}
 

@@ -438,6 +438,11 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
     def in_a_branch_name(r: _PushRepo) -> str:
         return f"main:refs/heads/{_DENY_NAME}"
 
+    def in_a_file_name(r: _PushRepo) -> str:
+        (r.work / _DENY_NAME).mkdir()
+        r.commit(f"{_DENY_NAME}/a.txt", "a\n")
+        return "main"
+
     def an_address(r: _PushRepo) -> str:
         r.commit("hosts.txt", f"host = {_DENY_IP}\n")
         return "main"
@@ -475,6 +480,7 @@ def test_s5_the_push_hook_refuses_private_data() -> None:
         ("a_name_in_the_author", in_the_author, "leaked_real_name:", ":message:"),
         ("a_name_in_a_tag_message", in_a_tag, "leaked_real_name:", ":message:"),
         ("a_name_in_a_branch_name", in_a_branch_name, "leaked_real_name:", ":ref:1"),
+        ("a_name_in_a_file_name", in_a_file_name, "leaked_real_name:", ":file-name:1"),
         ("an_ip_address", an_address, "leaked_private_ip:", ":hosts.txt:1"),
         ("an_env_file", env_file, "forbidden_env_file:", ":.env"),
         ("an_env_file_in_a_first_commit", env_file_in_a_first_commit, "forbidden_env_file:", ":.env"),
@@ -595,6 +601,13 @@ def test_s5_the_commit_hook_and_the_ci_scan_use_the_same_rules() -> None:
         check("s5_commit_reads_the_deny_list_file", code != 0 and "leaked_real_name:a.txt:1" in out, _quiet(out))
         repo.ok("reset", "-q", "--hard")
 
+        (repo.work / f"{_DENY_NAME}.txt").write_text("a\n", encoding="utf-8")
+        repo.ok("add", f"{_DENY_NAME}.txt")
+        code, out = repo.run(["git", "commit", "-m", "add"])
+        check("s5_commit_refuses_a_name_in_a_file_name", code != 0 and "leaked_real_name:staged:file-name:1" in out
+              and _DENY_NAME not in out, _quiet(out))
+        repo.ok("reset", "-q", "--hard")
+
         (repo.work / ".env").write_text("A=1\n", encoding="utf-8")
         repo.ok("add", "-f", ".env")
         code, out = repo.run(["git", "commit", "-m", "add"])
@@ -607,6 +620,16 @@ def test_s5_the_commit_hook_and_the_ci_scan_use_the_same_rules() -> None:
         found = audit_repository(repo.work, denylist_hmacs=frozenset(), hmac_salt=b"")["violations"]
         check("s5_tree_scan_refuses_an_env_file", found == ["forbidden_env_file:.env"], found)
         repo.ok("reset", "-q", "--hard")
+
+        import hashlib
+        import hmac
+
+        named = repo.work / f"{_DENY_NAME}.txt"
+        named.write_text("a\n", encoding="utf-8")
+        digest = hmac.new(_DENY_SALT.encode(), _DENY_NAME.encode(), hashlib.sha256).hexdigest()
+        found = audit_repository(repo.work, denylist_hmacs=frozenset({digest}), hmac_salt=_DENY_SALT.encode())["violations"]
+        check("s5_tree_scan_refuses_a_name_in_a_file_name", found == ["leaked_real_name:tree:file-name:1"], found)
+        named.unlink()
 
         repo.ok("checkout", "-q", "-b", "work")
         repo.commit("a.txt", "a\n")
