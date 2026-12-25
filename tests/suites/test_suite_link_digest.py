@@ -420,10 +420,11 @@ def test_s9_the_time_of_a_search() -> None:
     import app.web_text as web_text
 
     real = httpx.AsyncClient
-    limits = {"SEARCH_TIMEOUT": 0.8, "BACKUP_TIMEOUT": 0.5, "BOTH_TIMEOUT": 1.0}
 
-    def titles(searxng: float, backup: float, *, rows: bool) -> list[str]:
+    def titles(searxng: float, backup: float, *, rows: bool, both: float = 3.0) -> list[str]:
         """The titles of one search. SearXNG and the backup answer after these seconds; `rows`: SearXNG has a result."""
+        limits = {"SEARCH_TIMEOUT": 0.8, "BACKUP_TIMEOUT": 0.5, "BOTH_TIMEOUT": both}
+
         async def answer(request: httpx.Request) -> httpx.Response:
             first = request.url.host == "search.invalid"
             await asyncio.sleep(searxng if first else backup)
@@ -442,7 +443,7 @@ def test_s9_the_time_of_a_search() -> None:
     # 0.75 s is over the limit of the backup, and below the time of both.
     check("s9_time_backup_too_late", titles(0.0, 0.75, rows=False) == [])
     # 0.4 s is below the limit of the backup, and 0.7 s + 0.4 s is over the time of both.
-    check("s9_time_both_too_late", titles(0.7, 0.4, rows=False) == [])
+    check("s9_time_both_too_late", titles(0.7, 0.4, rows=False, both=1.0) == [])
 
 
 def test_s9_web_tools() -> None:
