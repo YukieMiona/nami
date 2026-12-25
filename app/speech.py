@@ -108,6 +108,8 @@ async def transcribe_voice(
         log.info("Voice transcription skipped reason=no_endpoint")
         return None
 
+    # Both come from the message. aiohttp refuses the whole upload when one has a control character.
+    filename, content_type = (re.sub(r"[\x00-\x1f\x7f]", "", text) for text in (filename, content_type))
     answered = False
     for target_url, key, target_model in endpoints:
         if target_url.endswith("/audio/transcriptions"):
