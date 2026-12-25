@@ -57,7 +57,7 @@ if [[ "${BUILD}" -eq 1 ]]; then
         exit 1
     fi
 else
-    if [[ -n "$(git status --porcelain -- app locales prompts web-miuix Dockerfile requirements.txt requirements-lock.txt 2>/dev/null || true)" ]]; then
+    if [[ -n "$(git status --porcelain -- app locales prompts web-miuix Dockerfile requirements/requirements.txt requirements/requirements-lock.txt 2>/dev/null || true)" ]]; then
         echo "Notice: this clone has changes that the published image does not have. To use them, run: bash deploy.sh --build"
     fi
     echo "Getting the image ${IMAGE_NAME}..."

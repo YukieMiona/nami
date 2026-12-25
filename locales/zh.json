@@ -1023,7 +1023,7 @@
     "setup_clock_day": "今天是几号：{days}？",
     "setup_clock_ok": "那么现在是 {clock}（{zone}），对吗？（回车 = 对，n = 不对）：",
     "setup_your_group": "你的群",
-    "setup_done": "\n✓ 都好了！Docker 现在启动小鲸，你会在下面看到：Container nami  Started\n等一分钟，然后在「{group}」里发：\n\n   @{user} 你好\n\n如果没有东西在启动，就在这个窗口输入：docker compose up -d\n如果过了 3 分钟她还没回答，看这里的「出了问题怎么办」：\nhttps://github.com/YukieMiona/nami/blob/main/README_CN.md",
+    "setup_done": "\n✓ 都好了！Docker 现在启动小鲸，你会在下面看到：Container nami  Started\n等一分钟，然后在「{group}」里发：\n\n   @{user} 你好\n\n如果没有东西在启动，就在这个窗口输入：docker compose up -d\n如果过了 3 分钟她还没回答，看这里的「出了问题怎么办」：\nhttps://github.com/YukieMiona/nami/blob/main/docs/README_CN.md",
     "setup_stopped": "停下了。你的回答都留着。想继续，就再运行一次同一行命令：按上箭头键，再按回车。",
     "setup_no_write": "我没办法在这个文件夹里写文件。从说明页重新复制完整的一行，里面要有 -u 0 。",
     "setup_bot_busy": "现在有另一个程序在用这个机器人。如果那就是小鲸，先让她停下：docker compose down\n然后再运行一次同一行命令。",

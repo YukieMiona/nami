@@ -2918,7 +2918,7 @@ def test_s23_turn_id_and_flight_recorder() -> None:
 
 def _changelog_module():
     import importlib.util
-    path = Path(ROOT) / "scripts" / "changelog.py"
+    path = Path(ROOT) / "ops" / "changelog.py"
     spec = importlib.util.spec_from_file_location("changelog_script", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -2926,7 +2926,7 @@ def _changelog_module():
 
 
 def test_s22_changelog_script_adds_the_pr_lines_since_the_last_tag() -> None:
-    print("\n--- S22: scripts/changelog.py adds the lines since the last tag to Unreleased ---")
+    print("\n--- S22: ops/changelog.py adds the lines since the last tag to Unreleased ---")
     import subprocess
     if shutil.which("git") is None:
         print("  git unavailable: the changelog script checks are skipped")
@@ -5720,7 +5720,7 @@ def test_s32_the_pr_body_check() -> None:
         check(f"s32_a_body_needs_no_issue_{text or 'none'}", found == [], (text, found))
     late = body_check.problems(body() + "\n## Reproduction\n")
     check("s32_the_first_section_of_a_name_counts", late == [], late)
-    # The title becomes the subject of the commit, and scripts/changelog.py skips a subject with a different form.
+    # The title becomes the subject of the commit, and ops/changelog.py skips a subject with a different form.
     long = "fix(chat): " + "x" * 62
     for name, title, code in (("good", "fix(chat)!: she answers one time", 0), ("two_areas", "test(ops,db): run the new tests", 0), ("none", "", 0),
                               ("a_different_type", "ops: check the text", 1), ("no_type", "She answers one time", 1), ("a_period", "fix: she answers.", 1),
