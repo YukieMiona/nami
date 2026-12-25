@@ -1039,7 +1039,7 @@ async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], li
 # A link in a context line of the last CONTEXT_LINK_SECONDS gets its digest, as a link of her turn
 # does: a member posts a post link, and the next message asks her about it. At most
 # CONTEXT_LINK_FETCHES URLs that need a request are fetched, at the same time, each with
-# the timeouts of `link_digest`: 4 s for X and 4 s for the fallback, so 8 s at most.
+# the timeouts of `link_digest`: 4 s for X, 2 s for t.co and 4 s for the fallback, so 10 s at most.
 CONTEXT_LINK_SECONDS = 600
 CONTEXT_LINK_FETCHES = 2
 
