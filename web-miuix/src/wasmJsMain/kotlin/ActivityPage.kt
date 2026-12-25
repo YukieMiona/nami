@@ -35,17 +35,18 @@ const val ACTIVITY_PAGE = "activity"
 fun ActivityPage(frame: Frame) {
     val texts = frame.texts
     var turns by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     var chats by remember { mutableStateOf<JsonElement?>(null) }
     var open by remember { mutableStateOf<JsonElement?>(null) }
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        call("GET", "/api/turns") { answer -> if (answer.status == 200) turns = answer.body else frame.tell("(${answer.status})") }
+        call("GET", "/api/turns") { answer -> if (answer.status == 200) turns = answer.body else problem = answer.status }
         // The names only: with no answer, a row shows the chat ID.
         call("GET", "/api/chats") { answer -> if (answer.status == 200) chats = answer.body }
     }
     val all = turns
     if (all == null) {
-        Loading()
+        Waiting(problem)
         return
     }
     val names = chats.list("chats").associate { it.long("id") to chatName(texts, it) }

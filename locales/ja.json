@@ -783,6 +783,7 @@
     "app_chat_reset_feeling": "リセット",
     "app_chat_reset_ask": "{name} を中立（50）に戻しますか？",
     "app_chat_feeling_line": "{delta} → {affinity} · {ago}",
+    "app_room": "彼女の部屋",
     "app_activity": "アクティビティ",
     "app_activity_reply": "返信",
     "app_activity_join": "割り込み",

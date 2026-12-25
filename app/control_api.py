@@ -35,6 +35,8 @@ and `/ui.json` have no data of the bot, so they need no `initData`; no other pat
     DELETE /api/chats/<ID>/memories/<NUMBER>  she does not use this memory again (as `/forget_id`)
     GET  /api/discover          today: the model use (all, for each kind, for each model), the newest
                                 failed attempts, and the outcomes of her own messages. Counts only
+    GET  /api/room              her room for the picture of the app: the size, the hour of her clock and
+                                the things with their place. 404 when ROOM_ENABLED is off
     GET  /api/status            is she well: the start time, the models and their order, the
                                 features that are on, the settings that wait for a restart
     GET  /api/turns             the newest turns of her replies, joins, own messages and follow-ups
@@ -102,7 +104,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
-from . import activity, chat_settings, model_settings, provider_keys
+from . import activity, chat_settings, model_settings, provider_keys, room
 from . import settings_table as table
 from .cost import KIND_LABEL, day_start, format_money
 from .events import log_event, raised_at
@@ -238,7 +240,7 @@ PAGE_TEXTS = {
     "memory_search": "app_memory_search", "memory_delete": "app_memory_delete", "memory_delete_ask": "app_memory_delete_ask",
     "memory_deleted": "app_memory_deleted", "not_changed": "toast_setting_refused", "more": "app_more",
     "chat_stickers_answered": "app_chat_stickers_answered", "chat_reactions_today": "app_chat_reactions_today",
-    "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
+    "room": "app_room", "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
     "activity_own": "app_activity_own", "activity_follow_up": "app_activity_follow_up",
     "activity_passed": "app_activity_passed", "activity_waited": "app_activity_waited",
     "activity_unknown": "app_activity_unknown", "activity_rule": "app_activity_rule", "activity_model": "app_activity_model",
@@ -568,6 +570,19 @@ def _clock(ts: int, tz: float) -> str:
     return time.strftime("%H:%M", time.gmtime(ts + tz * 3600))
 
 
+def room_view(ctx: Any, *, now: float) -> dict[str, Any]:
+    """`GET /api/room`: what the picture of her room needs. Her words about a thing go through `room.shown`, as in
+    `room_look`: not those from an answer to a member who used /forgetme (rule 1)."""
+    settings = ctx.settings
+    things = room.shown(room.load(settings), settings, hidden=room.opted_out_check(ctx.store))
+    return {
+        "x": room.ROOM_X, "y": room.ROOM_Y,
+        "hour": time.gmtime(now + float(getattr(settings, "tz_offset", 0.0) or 0.0) * 3600).tm_hour,
+        "things": [{**{key: thing[key] for key in ("id", "kind", "name", "note", "colour", "x", "y", "turn", "on")},
+                    "item": thing.get("item", "")} for thing in things],
+    }
+
+
 def discover_view(ctx: Any, locale: str, user_id: int, *, now: float | None = None) -> dict[str, Any]:
     """`GET /api/discover`: the facts of today (from 00:00 of TZ_OFFSET). Counts, kinds, model names
     and times only: no chat text, no chat ID, no title, and not the `error` field of a failed
@@ -599,6 +614,7 @@ def discover_view(ctx: Any, locale: str, user_id: int, *, now: float | None = No
                       "model": str(row.get("model") or ""), "attempt": int(row.get("attempt") or 1)}
                      for row in store.llm.recent_failures(since, FAILURES)],
         "own_messages": own,
+        "room": bool(getattr(settings, "room_enabled", False)),
     }
 
 
@@ -767,6 +783,14 @@ class Api:
                 return 200, discover_view(self.ctx, page_locale(self.ctx, user_id, language), user_id)
             except sqlite3.Error as exc:
                 log.warning("Discover view not read error=%s", type(exc).__name__)
+                return 503, {"error": "not_read"}
+        if path == "/api/room" and method == "GET":
+            if not getattr(self.ctx.settings, "room_enabled", False):
+                return 404, {"error": "no_room"}
+            try:
+                return 200, room_view(self.ctx, now=self.clock())
+            except (OSError, room.RoomUnreadable) as exc:
+                log.warning("Room not read error=%s", type(exc).__name__)
                 return 503, {"error": "not_read"}
         if path == "/api/status" and method == "GET":
             return 200, status_view(self.ctx, page_locale(self.ctx, user_id, language))

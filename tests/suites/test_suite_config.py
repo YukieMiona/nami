@@ -3242,6 +3242,73 @@ def test_s16_the_turns_of_the_page_activity() -> None:
             os.environ["TG_BOT_TOKEN"] = saved
 
 
+def test_s16_her_room_for_the_picture() -> None:
+    """`GET /api/room` gives the things of her room with their place, for an owner only. Her words from an answer
+    to a member who used /forgetme are not in it (rule 1), nor words with a muted name, and a file that is not a room gives 503."""
+    import json
+    import os
+    import tempfile
+    from types import SimpleNamespace
+
+    eval_dir = str(Path(__file__).resolve().parent.parent / "eval")
+    if eval_dir not in sys.path:
+        sys.path.insert(0, eval_dir)
+    import nami_cli
+
+    from app import control_api, room
+    from app.config import Settings
+    from app.db import Store
+
+    owner, gone, kai = 111, 503, 502
+    saved = {n: os.environ.get(n) for n in ("DATA_DIR", "TG_BOT_TOKEN")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["DATA_DIR"] = tmp
+            os.environ["TG_BOT_TOKEN"] = nami_cli.API_TOKEN
+            store = Store(str(Path(tmp) / "room.db"))
+            settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner}), tz_offset=8.0, room_enabled=True,
+                                           muted_names=frozenset({"Vanish"}))
+            ctx = SimpleNamespace(settings=settings, store=store, llm=SimpleNamespace(max_tokens=0), proactive=None, follow_up=None)
+            now = 1_800_000_000.0  # 08:00 UTC, 16:00 on her clock
+            api = control_api.Api(ctx, clock=lambda: now, ticks=lambda: 0.0)
+            head = f"tma {nami_cli.init_data(owner, lang='en', now=now)}"
+            check("s16_a_new_room_is_empty", api.answer("GET", "/api/room", head) == (200, {"x": 6.0, "y": 4.0, "hour": 16, "things": []}),
+                  api.answer("GET", "/api/room", head))
+            for user, thing in (
+                (kai, {"kind": "desk", "name": "oak desk", "x": 5, "y": 3, "turn": 90, "colour": "wood", "note": "by the window"}),
+                (gone, {"kind": "cup", "name": "cup of Gone", "on": "1", "colour": "red", "note": "a present"}),
+                (kai, {"kind": "book", "name": "poems", "on": "1", "colour": "blue", "note": "from Vanish"}),
+            ):
+                # The name became a muted one after she wrote the note.
+                done = room.change(dataclasses.replace(settings, muted_names=frozenset()), {"action": "place", **thing}, user_id=user)
+                assert done.startswith("Done"), done
+            store.forgetme.set(gone, True)
+            status, body = api.answer("GET", "/api/room", head)
+            check("s16_her_things_with_their_place_and_no_word_from_an_opted_out_member", status == 200 and body["things"] == [
+                {"id": 1, "kind": "desk", "name": "oak desk", "note": "by the window", "colour": "wood", "x": 5.0, "y": 3.0, "turn": 90,
+                 "on": "floor", "item": ""},
+                {"id": 2, "kind": "cup", "name": "cup", "note": "", "colour": "red", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""},
+                {"id": 3, "kind": "book", "name": "book", "note": "", "colour": "blue", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""}], body)
+            check("s16_a_member_gets_no_room", api.answer("GET", "/api/room", f"tma {nami_cli.init_data(222, now=now)}")
+                  == (401, {"error": "unauthorized"}), "")
+            told = api.answer("GET", "/api/discover", head)[1].get("room")
+            broken = []
+            for kind in ("sofa", ["bed"], {"bed": 1}):
+                (Path(tmp) / "room" / "room.json").write_text(json.dumps({"things": [{"kind": kind}]}), encoding="utf-8")
+                broken.append(api.answer("GET", "/api/room", head))
+            ctx.settings = dataclasses.replace(settings, room_enabled=False)
+            off = [api.answer("GET", "/api/room", head), api.answer("GET", "/api/discover", head)[1].get("room")]
+            check("s16_a_broken_file_and_a_room_that_is_off", told is True and broken == [(503, {"error": "not_read"})] * 3
+                  and off == [(404, {"error": "no_room"}), False], [told, broken, off])
+            store.close()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
     """`GET /api/chats/<ID>` gives the newest feeling events, the members she is cool toward and the
     counts of the chat; `{"reset_feeling": ID}` puts a cool member back to neutral. A member who used
@@ -3936,6 +4003,7 @@ def main() -> int:
     test_s15_only_a_chat_of_the_list_and_the_errors_of_the_store()
     test_s16_the_discover_view_of_the_control_api()
     test_s16_the_turns_of_the_page_activity()
+    test_s16_her_room_for_the_picture()
     test_s17_the_page_of_a_chat_has_her_feelings()
     test_s17_the_memories_of_a_chat()
     test_s18_the_files_of_the_miuix_app()

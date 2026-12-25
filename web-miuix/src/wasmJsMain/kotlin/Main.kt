@@ -102,13 +102,13 @@ fun App() {
     var problem by remember { mutableStateOf(0) }
     // A link can open a tab or a page: ?tab=chats, ?chat=-100123, ?group=models, ?page=models;
     // ?page=models&provider=new opens the sheet of a provider (Providers.kt); ?page=activity opens the page
-    // Activity of the tab Discover.
+    // Activity of the tab Discover, ?page=room her room.
     var tab by remember {
         mutableStateOf(
             when {
                 namiQuery("chat").isNotEmpty() -> 1
                 namiQuery("group").isNotEmpty() || namiQuery("page") == "models" -> 3
-                namiQuery("page") == ACTIVITY_PAGE -> 2
+                namiQuery("page") == ACTIVITY_PAGE || namiQuery("page") == ROOM_PAGE -> 2
                 else -> listOf("status", "chats", "discover", "settings").indexOf(namiQuery("tab")).coerceAtLeast(0)
             },
         )
@@ -120,6 +120,7 @@ fun App() {
                 when (namiQuery("page")) {
                     "models" -> MODELS_PAGE
                     ACTIVITY_PAGE -> ACTIVITY_PAGE
+                    ROOM_PAGE -> ROOM_PAGE
                     else -> null
                 }
             },
@@ -172,6 +173,7 @@ fun App() {
     val title = when {
         tab == 1 && page != null -> chatName.ifEmpty { null }
         tab == 2 && page == ACTIVITY_PAGE -> texts["activity"]
+        tab == 2 && page == ROOM_PAGE -> texts["room"]
         tab == 3 && page == MODELS_PAGE -> texts["models_row"]
         tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
         tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
