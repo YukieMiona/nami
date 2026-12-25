@@ -19,7 +19,7 @@ from .config import zone_of
 from .db import Store
 from .db.schema import MEMORY_MARK_ID
 from .db.vectors import is_finite_vector
-from .embedding import fit_dims, get_embedding, get_embeddings
+from .embedding import EmbeddingBatch, fit_dims, get_embedding, get_embeddings
 from .i18n import get_chat_locale, normalize_locale
 from .input_checks import SENSITIVE_WORDS, is_injection_memory, thought_text_blocked
 from .jev import is_sensitive_note
@@ -52,6 +52,9 @@ _EMBED_BACKFILL_BATCH = 10
 # in 2.7 s, 16 items with index 0-15, 256 values each. Half of the upper limit of
 # 32 rows keeps a margin to BACKFILL_EMBED_TIMEOUT.
 EMBED_BATCH_SIZE = 16
+# A memory that a working endpoint gives no vector for, alone in a request, this many times is left out until the next
+# start: the backfill asks the oldest rows first, so 16 such rows would stop it for all others.
+VECTOR_TRIES = 3
 # Seconds one steady-backfill embedding may take (a reply query keeps EMBEDDING_TIMEOUT_SECONDS).
 BACKFILL_EMBED_TIMEOUT = 20.0
 _PROFILE_MARK = "profile_watermark:"
@@ -310,6 +313,10 @@ class MemoryWorker:
         self._embedding_func = embedding_func
         # Seconds that an HTTP 429 of the last backfill step asked for.
         self.backfill_retry_after: float | None = None
+        # The backfill (`_learn_from`): the tries of each row with no vector, and the most rows of one request for each
+        # queue: the one of a chat (its ID), and the steady one of all chats (None).
+        self._vector_tries: dict[int, int] = {}
+        self._embed_rows: dict[int | None, int] = {}
         self._embedding_session = embedding_session
         self._embedding_timeout = max(0.1, float(embedding_timeout))
         self._embedding_dims = max(0, int(embedding_dims))
@@ -604,11 +611,10 @@ class MemoryWorker:
         if self._embedding_func is None and not self._embedding_base_url:
             return 0
         try:
-            rows = self._store.memories.unembedded(
-                chat_id, model=self._embedding_model, limit=_EMBED_BACKFILL_BATCH
-            )
-            found, _wait = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
-            vectors = {row["id"]: vec for row, vec in zip(rows, found, strict=True) if vec is not None}
+            rows = self._vector_queue(chat_id, _EMBED_BACKFILL_BATCH)
+            batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
+            await self._learn_from(chat_id, rows, batch)
+            vectors = {row["id"]: vec for row, vec in zip(rows, batch.vectors, strict=True) if vec is not None}
             return self._store.memories.backfill_embeddings(chat_id, vectors, model=self._embedding_model)
         except (*_STORE_ERRORS, *_EMBEDDING_ERRORS) as exc:
             log.warning("Embedding backfill failed chat=%s error=%s", chat_id, type(exc).__name__)
@@ -622,8 +628,30 @@ class MemoryWorker:
         """
         return max(self._embedding_timeout, BACKFILL_EMBED_TIMEOUT)
 
-    async def _embed_many(self, texts: list[str], *, timeout: float) -> tuple[list[object | None], float | None]:
-        """Vectors for `texts` in order (None for a failed text), and the Retry-After seconds of an HTTP 429.
+    def _vector_queue(self, chat_id: int | None, limit: int) -> list[dict]:
+        """The oldest memories with no vector, without the rows that get none (`_learn_from`). Blocking."""
+        skip = [row_id for row_id, tries in list(self._vector_tries.items()) if tries >= VECTOR_TRIES]
+        limit = min(limit, self._embed_rows.get(chat_id, limit))
+        return self._store.memories.unembedded(chat_id, self._embedding_model, limit, skip)
+
+    async def _learn_from(self, chat_id: int | None, rows: list[dict], batch: EmbeddingBatch) -> None:
+        """After a request for the queue of `chat_id`: find the rows that never get a vector, so that they do not stop the queue.
+
+        An answer with no vector at all (`EmbeddingBatch.answered`) does not tell which text is the reason: the next request
+        has half of the rows, down to one row. Then a request with one plain word tells if that row is the reason, or if the
+        endpoint has no vector for any text (a wrong model name): in that case all rows stay in the queue."""
+        if any(vec is not None for vec in batch.vectors):
+            self._embed_rows[chat_id] = min(EMBED_BATCH_SIZE, self._embed_rows.get(chat_id, EMBED_BATCH_SIZE) * 2)
+        elif batch.answered and len(rows) > 1:
+            self._embed_rows[chat_id] = len(rows) // 2
+        elif batch.answered and rows and (await self._embed_many(["hello"], timeout=self._backfill_timeout())).vectors[0] is not None:
+            row_id = int(rows[0]["id"])
+            self._vector_tries[row_id] = self._vector_tries.get(row_id, 0) + 1
+            if self._vector_tries[row_id] == VECTOR_TRIES:
+                log.warning("Memory left out of the vector index until the next start id=%d; keyword search finds it", row_id)
+
+    async def _embed_many(self, texts: list[str], *, timeout: float) -> EmbeddingBatch:
+        """Vectors for `texts` in order (None for a failed text), as `embedding.get_embeddings` gives them.
 
         The endpoint gets one request for all texts. An `embedding_func`
         gets one call for each text and stops at the first failure.
@@ -635,9 +663,9 @@ class MemoryWorker:
                 if not vec or not is_finite_vector(vec):
                     break
                 found[i] = vec
-            return found, None
+            return EmbeddingBatch(found)
         if not self._embedding_base_url or not texts:
-            return [None] * len(texts), None
+            return EmbeddingBatch([None] * len(texts))
         batch = await get_embeddings(
             texts,
             base_url=self._embedding_base_url,
@@ -647,7 +675,8 @@ class MemoryWorker:
             session=self._embedding_session,
             dimensions=self._embedding_dims,
         )
-        return [fit_dims(vec, self._embedding_dims) for vec in batch.vectors], batch.retry_after
+        batch.vectors[:] = [fit_dims(vec, self._embedding_dims) for vec in batch.vectors]
+        return batch
 
     async def backfill_step(self, limit: int = EMBED_BATCH_SIZE) -> int:
         """Embed up to `limit` memories without a vector, from any chat, in one request.
@@ -664,14 +693,12 @@ class MemoryWorker:
         if self._embedding_func is None and not self._embedding_base_url:
             return 0
         try:
-            rows = await asyncio.to_thread(
-                self._store.memories.unembedded, None, self._embedding_model, limit
-            )
-            found, self.backfill_retry_after = await self._embed_many(
-                [row["content"] for row in rows], timeout=self._backfill_timeout()
-            )
+            rows = await asyncio.to_thread(self._vector_queue, None, limit)
+            batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
+            self.backfill_retry_after = batch.retry_after
+            await self._learn_from(None, rows, batch)
             by_chat: dict[int, dict[int, object]] = {}
-            for row, vec in zip(rows, found, strict=True):
+            for row, vec in zip(rows, batch.vectors, strict=True):
                 if vec is not None:
                     by_chat.setdefault(int(row["chat_id"]), {})[int(row["id"])] = vec
             done = 0
@@ -729,6 +756,7 @@ class MemoryWorker:
         _EXTRACT_UNAVAILABLE: the model call itself failed (outage, timeout).
         _EXTRACT_MALFORMED: the model answered, but not with usable JSON.
         """
+        changes = self._store.forgetme.changes
         opted_out = {
             uid
             for uid in {int(r.get("user_id") or 0) for r in rows}
@@ -745,7 +773,8 @@ class MemoryWorker:
         # A line of another member that names a /forgetme member (the name matcher of the profile
         # path), or that answers a message of one, does not go to the prompt either.
         lines = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
-        transcript = "\n".join(f"[#{int(r['id'])}] {r['name']}：{r['text']}" for r in lines)
+        # One line for each message: with its own line ends, a message could have a line of another member in it.
+        transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['text'].split())}" for r in lines)
         if len(transcript) < 80:
             return 0
 
@@ -813,10 +842,18 @@ class MemoryWorker:
             )
             return _EXTRACT_MALFORMED
         speakers = {int(r.get("user_id") or 0) for r in rows} - opted_out - {0}
-        if self._any_opted_out(speakers):
+
+        def stale() -> bool:
+            """A /forgetme since the start: the prompt had a line of, about or to that member, who can be no speaker."""
+            return self._store.forgetme.changes != changes and (
+                self._any_opted_out(speakers)
+                or len(self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)) != len(lines)
+            )
+
+        if stale():
             # Someone opted out while the model was answering. Redo the chunk
             # without their lines; the excluded set only grows, so this ends.
-            log.info("Re-extracting chat=%s: a speaker opted out mid-call", chat_id)
+            log.info("Re-extracting chat=%s: a member opted out mid-call", chat_id)
             return await self._extract_rows(
                 chat_id,
                 chat_title,
@@ -873,9 +910,10 @@ class MemoryWorker:
 
         # Embed everything before writing anything, so the consent check below
         # follows the last await and a redo never meets half-stored facts.
-        vectors = [await self._embed(text) for text, _ in candidates]
-        if candidates and self._any_opted_out(speakers):
-            log.info("Re-extracting chat=%s: a speaker opted out while embedding", chat_id)
+        # No text of the chunk goes to the embedding service after a /forgetme: the chunk is redone.
+        vectors = [None if stale() else await self._embed(text) for text, _ in candidates]
+        if candidates and stale():
+            log.info("Re-extracting chat=%s: a member opted out while embedding", chat_id)
             return await self._extract_rows(
                 chat_id,
                 chat_title,
@@ -895,14 +933,6 @@ class MemoryWorker:
             )
             added += 1
 
-        if isinstance(parsed, dict) and not is_replay:
-            mark = shard_mark or initial_mark
-            fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
-            try:
-                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
-            except _STORE_ERRORS as exc:
-                log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
-
         # 自动术语与缩写发现入库：仅在尚未收录时自动写入
         if isinstance(slangs, list):
             existing_slangs = self._store.plans.list_slangs(chat_id)
@@ -919,6 +949,14 @@ class MemoryWorker:
             if slang_added:
                 log.info("Slang learned chat=%s added=%d", chat_id, slang_added)
 
+        if isinstance(parsed, dict) and not is_replay:
+            mark = shard_mark or initial_mark
+            fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
+            try:
+                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
+            except _STORE_ERRORS as exc:
+                log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
+
         if added:
             log.info("Memories added chat=%s added=%d", chat_id, added)
         return added
@@ -929,6 +967,14 @@ class MemoryWorker:
             return
         now = time.time()
         boundary = self._store.messages.context_reset_boundary(chat_id)
+
+        changes = self._store.forgetme.changes
+
+        def forgotten_since() -> bool:
+            """A member used /forgetme during this save. A thought can be about each member of the chat, by name or not, so
+            no other thought is kept."""
+            return self._store.forgetme.changes != changes
+
         for item in items[:3]:
             if not isinstance(item, dict):
                 continue
@@ -936,6 +982,9 @@ class MemoryWorker:
             # Without a known message, /forgetme could not find this thought later.
             sender = sender_of.get(source, 0)
             if not 4 <= len(text) <= 120 or sender in (0, self.bot_id) or is_injection_memory(text):
+                continue
+            # The model did not read a line of such a member, but it can give the ID of one.
+            if self._store.forgetme.opted_out(sender):
                 continue
             if str(item.get("privacy") or "").strip().lower() in ("avoid", "private"):
                 continue
@@ -951,18 +1000,23 @@ class MemoryWorker:
             hours_left = hours - int((now - said_at) // 3600)
             if hours_left <= 0:
                 continue
-            # Last, so a note that would be dropped anyway never leaves.
+            # Last, so a note that would be dropped anyway never leaves. A /forgetme can land during each
+            # await of this loop: no note leaves after it (`jev.ask` examines its own wait).
+            if forgotten_since():
+                return
             if await is_sensitive_note(text, self.jev_settings, chat_id, store=self._store):
                 continue
             # A topic of this member that she said in the last 24 hours. Before the checks below: no
             # await may come between them and the save.
+            if forgotten_since():
+                return
             if await notes.topic_said(self._store, self.jev_settings, chat_id, text, sender):
                 continue
             # A reset or /forgetme can land during the Jev calls.
             boundary = self._store.messages.context_reset_boundary(chat_id)
             if boundary.hides({"id": source, "ts": said_at}) or said_at <= boundary.ts:
                 continue
-            if any(self._store.forgetme.opted_out(uid) for uid in set(sender_of.values())):
+            if forgotten_since():
                 return
             motivation = _bounded_int(item.get("motivation"), 1, 5, 3)
             notes.add(
@@ -1020,8 +1074,9 @@ class MemoryWorker:
         for_trace = {"read": "profile_refresh", "chat_id": chat_id}
 
         def usable(found: list[dict]) -> list[dict]:
-            # A message that names or answers a /forgetme member does not go to the prompt.
-            texts = [r for r in found if (r.get("text") or "").strip()]
+            # A message that names or answers a /forgetme member does not go to the prompt. A poll line holds
+            # options, not the words of the member who sent it.
+            texts = [r for r in found if (r.get("text") or "").strip() and r.get("kind") != "poll"]
             return self._store.forgetme.drop_lines(texts, **for_trace)
 
         mine = usable([r for r in rows if r["user_id"] == user_id])
@@ -1030,7 +1085,7 @@ class MemoryWorker:
             if user_rows:
                 mine = user_rows
         long_mems = self._store.memories.sample_of_member(
-            chat_id, name, limit=28, user_id=user_id, with_date=True
+            chat_id, name, limit=28, user_id=user_id
         )
         if not mine and not long_mems:
             return None
@@ -1134,13 +1189,10 @@ class MemoryWorker:
         chat_id: int,
         user_id: int,
         name: str,
-        *,
-        reset_prior: bool = False,
-        kind: str = "remold",
     ) -> bool:
         """主动结合全历史跨期长期记忆与近期发言深度重塑群友印象，返回是否成功更新。"""
         async with self._lock(chat_id):
             rows = await self._store.run(self._store.messages.recent, chat_id, 60)
             return await self._refresh_from_rows(
-                chat_id, user_id, name, rows, reset_prior=reset_prior, kind=kind
+                chat_id, user_id, name, rows, reset_prior=True, kind="remold"
             )

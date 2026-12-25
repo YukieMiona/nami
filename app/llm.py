@@ -22,18 +22,20 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from . import model_settings
+from . import model_settings, providers
 from .cost import REPLY_KINDS
 from .llm_types import (
     TOKEN_COUNT_MAX,
     LLMError,
+    NoMoney,
     OnText,
     Picture,
     ReplyUsage,
     ToolCall,
     UsePlan,
+    chat_ended,
+    cut_in_a_tag,
     parse_tool_calls,
-    session_headers,
     sse_done,
     sse_payload,
     with_pictures,
@@ -317,6 +319,8 @@ _KNOWN_ERROR_CODES = frozenset(
         "image_not_read",
         "deadline_unreachable",
         "model_not_found",
+        "credit_balance_exhausted",
+        "Arrearage",
     }
 )
 # The answers of the primary that only a person can fix: a model name that the endpoint does not
@@ -327,6 +331,10 @@ _KNOWN_ERROR_CODES = frozenset(
 _CONFIG_REFUSAL_CODES = frozenset({"model_not_found"})
 _CONFIG_REFUSAL_STATUSES = frozenset({401, 403})
 _CONFIG_REFUSAL_LOG_EVERY = 3600.0
+# The account has no money: HTTP 402 (DeepSeek "Insufficient Balance", OpenRouter, Anthropic `billing_error`), or
+# one of these codes: OpenAI with HTTP 429, and Alibaba Model Studio with HTTP 400. A spend limit has another code: a
+# top-up does not end it. `insufficient_quota` is not here: Model Studio sends it for too many tokens in one minute.
+_NO_MONEY_CODES = frozenset({"credit_balance_exhausted", "Arrearage"})
 # HTTP 503 with one of these codes is a refusal: the primary is not tried first for
 # _PRIMARY_REFUSAL_COOLDOWN seconds. HTTP 429 starts it with any code.
 _REFUSAL_COOLDOWN_CODES = frozenset({"model_capacity_exhausted", "server_busy", "agy_unavailable"})
@@ -361,6 +369,17 @@ def _error_code(body: str) -> str:
         return "other"
 
 
+def _no_money(status: int, code: str) -> bool:
+    """True when the answer of a provider tells that its account has no money."""
+    return status == 402 or code in _NO_MONEY_CODES
+
+
+def _http_error(status: int, full_body: str, model: str) -> LLMError:
+    """The error for an HTTP status of a provider: `NoMoney`, or a plain `LLMError`."""
+    text = f"HTTP {status}, body {len(full_body[:400])} chars{_provider_message(full_body)}"
+    return NoMoney(text, model) if _no_money(status, _error_code(full_body)) else LLMError(text)
+
+
 def tool_messages(calls: list[Any], results: list[str], content: str = "") -> list[dict[str, Any]]:
     """The assistant turn with its calls, then one `tool` message per result."""
     assistant = {
@@ -388,8 +407,10 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 #
 # - Each request tries the primary first. With LLM_FALLBACK_COOLDOWN=0 (the
 #   default) no request skips the primary. A value above 0 starts a cooldown:
-# after a fallback answer, or after 3 primary failures in a row,
-#   the requests go to the fallback first for that many seconds.
+#   after a fallback answer, or after 3 primary failures in a row, the requests
+#   go to the next model first for that many seconds.
+# - A cooldown needs a next model: the fallback, or the reply or world model as
+#   the second model. With neither, each request asks the primary.
 # - When a request can use the fallback, a stream from the primary has
 #   LLM_PRIMARY_WAIT seconds (default: LLM_TIMEOUT) to give its first text
 #   (content, reasoning or a tool call). A stream that started keeps the
@@ -404,7 +425,7 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 # - HTTP 429, 503 and 504 from the primary are not tried again when the fallback can answer: a retry
 #   gives the same answer, so the fallback gets the request at once (`_primary_refusal`). HTTP 429, and
 #   503 with the code model_capacity_exhausted, server_busy or agy_unavailable, also start a cooldown
-#   of _PRIMARY_REFUSAL_COOLDOWN seconds: a request that can use the fallback goes there first.
+#   of _PRIMARY_REFUSAL_COOLDOWN seconds: a request with a next model goes there first.
 # - A reply call with a next model sends a deadline (`_reply_deadline_headers`: LLM_PRIMARY_WAIT in ms). HTTP 503 with the code
 #   deadline_unreachable is raised at once, with no retry and no refusal cooldown (`_primary_refusal`).
 # - The primary must not use the whole deadline. On 2026-11-12 (15:52 to
@@ -421,11 +442,12 @@ _FALLBACK_RESERVE_MAX_SHARE = 0.5
 # With a cooldown above 0: after this many primary failures in a row, the
 # primary goes into cooldown also when no fallback call succeeded.
 _PRIMARY_FAILURES_FOR_COOLDOWN = 3
-# With a fallback configured, the primary is "unreachable now" when a call
-# failed with no answer (a timeout, a transport error, HTTP 502/503/504) less
-# than this many seconds ago and no call succeeded since. Then a photo
-# description (the fallback cannot do it) gets LLM_PRIMARY_WAIT for its whole
-# call, not the whole deadline (11-13: a join waited 90 s).
+# With another model for a reply (the fallback or a reply model), the primary is
+# "unreachable now" when a call failed with no answer (a timeout, a transport
+# error, HTTP 502/503/504) less than this many seconds ago and no call succeeded
+# since. Then a photo description (the fallback cannot do it) gets
+# LLM_PRIMARY_WAIT for its whole call, not the whole deadline (11-13: a join
+# waited 90 s).
 _PRIMARY_FAILING_WINDOW = 300.0
 # A transport error that comes in faster than this gets one immediate retry at
 # the primary: a kept connection that the proxy closed fails at once.
@@ -498,6 +520,9 @@ USE_GROUPS: dict[str, str] = {
     "world": "world",
 }
 KEY_GROUPS: tuple[str, ...] = tuple(dict.fromkeys(USE_GROUPS.values()))
+
+# The temperature of her replies.
+REPLY_TEMPERATURE = 1.15
 
 
 def _is_header_value(value: str) -> bool:
@@ -593,17 +618,14 @@ def call_lane(kind: str) -> str:
 class PrimaryCooldown:
     """The cooldown state of the primary model for one lane. Each change of the state goes
     through a method of this object: the primary failures in a row, the last failure with no answer, and the
-    time until which a request that can use the fallback goes there first (after 3 failures in a row with
+    time until which a request with a next model goes there first (after 3 failures in a row with
     LLM_FALLBACK_COOLDOWN above 0, after an answer of the fallback or of the second model, or after a refusal
-    of the primary)."""
+    of the primary). `other` names the next model for the log line (`LLMClient._other_model`); with "" no
+    cooldown starts."""
 
-    def __init__(
-        self, *, model: str, fallback_model: str, has_fallback: bool, fallback_cooldown: float, lane: str = "reply",
-    ) -> None:
+    def __init__(self, *, model: str, fallback_cooldown: float, lane: str = "reply") -> None:
         self._lane = lane
         self._model = model
-        self._fallback_model = fallback_model
-        self._has_fallback = has_fallback
         self._fallback_cooldown = max(0.0, float(fallback_cooldown))
         self._until = 0.0
         # True while the cooldown was started by a refusal (the INFO line when it ends).
@@ -619,30 +641,25 @@ class PrimaryCooldown:
         """The primary failures in a row."""
         return self._failures
 
-    def set_has_fallback(self, has_fallback: bool) -> None:
-        """A live change of the fallback (its key was set or removed in the control app)."""
-        self._has_fallback = has_fallback
-
     def remaining(self) -> float:
-        """The seconds that are left of the cooldown; 0 with no fallback or no cooldown."""
-        left = self._until - time.monotonic()
-        return left if self._has_fallback and left > 0 else 0.0
+        """The seconds that are left of the cooldown; 0 with no cooldown."""
+        return max(0.0, self._until - time.monotonic())
 
-    def active(self, use_fallback: bool) -> bool:
-        """True if a request that can use the fallback goes there first now. One INFO line
+    def active(self, has_next: bool) -> bool:
+        """True if a request with a next model goes there first now. One INFO line
         when the cooldown of a refusal has ended: the primary is tried first again."""
         now = time.monotonic()
         if self._refusal_on and now >= self._until:
             self._refusal_on = False
             log.info("Primary model %s is tried again after a refusal cooldown lane=%s", self._model, self._lane)
-        return use_fallback and now < self._until
+        return has_next and now < self._until
 
-    def note_failure(self, exc: BaseException, *, may_cool_down: bool = True) -> None:
+    def note_failure(self, exc: BaseException, *, other: str = "") -> None:
         """Count a primary failure; warn on the 3rd in a row and every 20th after.
 
-        From the 3rd failure in a row, start the primary cooldown if a
-        fallback is configured and the primary is not in cooldown now. A call
-        that cannot use the fallback (may_cool_down=False) only counts.
+        From the 3rd failure in a row, start the primary cooldown if the call
+        has a next model (`other`) and the primary is not in cooldown now. A
+        call with no next model only counts.
         """
         if self._failures == 0:
             self._failing_since = time.time()
@@ -660,18 +677,17 @@ class PrimaryCooldown:
             )
         now = time.monotonic()
         if (
-            may_cool_down
-            and self._has_fallback
+            other
             and self._fallback_cooldown > 0
             and self._failures >= _PRIMARY_FAILURES_FOR_COOLDOWN
             and now >= self._until
         ):
             self._until = now + self._fallback_cooldown
             log.warning(
-                "Primary model %s in cooldown after %d failures; fallback %s is used for %.0fs lane=%s",
+                "Primary model %s in cooldown after %d failures; %s is used for %.0fs lane=%s",
                 self._model,
                 self._failures,
-                self._fallback_model,
+                other,
                 self._fallback_cooldown,
                 self._lane,
             )
@@ -684,49 +700,45 @@ class PrimaryCooldown:
         self._last_no_answer = 0.0
 
     def unreachable_now(self) -> bool:
-        """With a fallback configured: a primary call failed with no answer less
-        than _PRIMARY_FAILING_WINDOW seconds ago, and no primary call succeeded since."""
-        return (
-            self._has_fallback
-            and self._last_no_answer > 0.0
-            and time.monotonic() - self._last_no_answer < _PRIMARY_FAILING_WINDOW
-        )
+        """A primary call failed with no answer less than _PRIMARY_FAILING_WINDOW
+        seconds ago, and no primary call succeeded since."""
+        return self._last_no_answer > 0.0 and time.monotonic() - self._last_no_answer < _PRIMARY_FAILING_WINDOW
 
-    def end_after_fallback_failure(self, exc: BaseException, *, retry: bool) -> None:
-        """The fallback failed while the primary was in cooldown: end the cooldown,
-        so that the cooldown cannot send each request to a fallback that does not
+    def end_after_next_failure(self, other: str, error: str, *, retry: bool) -> None:
+        """No next model answered while the primary was in cooldown: end the cooldown,
+        so that the cooldown cannot send each request to a model that does not
         work. A failure of the primary retry does not start a new cooldown."""
         self._until = 0.0
         self._refusal_on = False
         log.warning(
-            "Fallback model %s failed in cooldown error=%s; cooldown ended retry_primary=%s lane=%s",
-            self._fallback_model,
-            error_text(exc),
+            "%s failed in cooldown error=%s; cooldown ended retry_primary=%s lane=%s",
+            other,
+            error,
             retry,
             self._lane,
         )
 
-    def start_refusal(self, status: int, code: str) -> None:
+    def start_refusal(self, status: int, code: str, other: str) -> None:
         """The primary refused the request on purpose (HTTP 429, or 503 with a known code): for
-        _PRIMARY_REFUSAL_COOLDOWN seconds the requests that can use the fallback go there first."""
-        if not self._has_fallback or _PRIMARY_REFUSAL_COOLDOWN <= 0:
+        _PRIMARY_REFUSAL_COOLDOWN seconds the requests with a next model go there first."""
+        if not other or _PRIMARY_REFUSAL_COOLDOWN <= 0:
             return
         now = time.monotonic()
         if now >= self._until:
             log.info(
-                "Primary model %s in cooldown after a refusal status=%d code=%s; fallback %s is used for %.0fs lane=%s",
+                "Primary model %s in cooldown after a refusal status=%d code=%s; %s is used for %.0fs lane=%s",
                 self._model,
                 status,
                 code,
-                self._fallback_model,
+                other,
                 _PRIMARY_REFUSAL_COOLDOWN,
                 self._lane,
             )
         self._until = max(self._until, now + _PRIMARY_REFUSAL_COOLDOWN)
         self._refusal_on = True
 
-    def after_fallback_answer(self) -> None:
-        """With LLM_FALLBACK_COOLDOWN above 0: a fallback answer starts or
+    def after_fallback_answer(self, other: str) -> None:
+        """With LLM_FALLBACK_COOLDOWN above 0: an answer of a next model starts or
         extends the cooldown. With 0 nothing changes: the next request tries the
         primary first."""
         if self._fallback_cooldown <= 0:
@@ -734,9 +746,9 @@ class PrimaryCooldown:
         now = time.monotonic()
         if now >= self._until:
             log.warning(
-                "Primary model %s in cooldown after a fallback answer; fallback %s is used for %.0fs lane=%s",
+                "Primary model %s in cooldown after a fallback answer; %s is used for %.0fs lane=%s",
                 self._model,
-                self._fallback_model,
+                other,
                 self._fallback_cooldown,
                 self._lane,
             )
@@ -749,7 +761,7 @@ class CallRoute:
 
     1. `first`: the models before the primary (the `first` models of the `UsePlan`); a failure goes on to the next one.
     2. The primary in its cooldown (`PrimaryCooldown.active`): the second model, the fallback, then
-       the primary one time when the fallback failed and time is left.
+       the primary one time when neither answered and time is left.
     3. Else: the primary, the second model, the fallback.
 
     `second`: the models that can answer after the primary (the reply model, the world model). `fallback`: the
@@ -836,9 +848,6 @@ class LLMClient:
             " ".join(f"{g}={'own' if g in self._group_keys else 'default'}" for g in KEY_GROUPS),
         )
         self._effort = effort
-        # False: no `effort` and no `thinking` field in a request of the primary (LLM_REASONING_FIELDS).
-        # Some endpoints (muse on OpenCode) refuse each request that has one with HTTP 400.
-        self._reasoning_fields = bool(reasoning_fields)
         # The token limit of an answer when a call gives none. A live change of LLM_MAX_TOKENS sets it
         # (`settings_table`).
         self.max_tokens = max_tokens
@@ -859,7 +868,8 @@ class LLMClient:
         # for a use, the primary answers its calls (`set_reply_model`).
         self._plans: dict[str, UsePlan] = {}
         # The models that left the plans (`set_plans`); `close_retired` and `aclose` close them.
-        self._retired: list[Any] = []
+        # One tuple for each time that a model left, so a model that came back and left again is a new entry.
+        self._retired: list[tuple[Any]] = []
         self._closing: set[asyncio.Task[None]] = set()
         # The seconds between a live change of the plans and the close of the models that left: the
         # longest time of one call (set after the timeouts below).
@@ -884,28 +894,20 @@ class LLMClient:
         self._image_total_timeout = max(self._total_timeout, self._image_timeout)
         self.retire_delay = self._image_total_timeout + 5.0
 
-        # Primary provider client instance
-        self._client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"),
-            timeout=httpx.Timeout(timeout, connect=15.0),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                **session_headers(base_url),
-            },
-            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+        # The primary is a model of a provider, as the models of the plans: it gives the connection and the body of a
+        # request. This client sends the request, because its retries, keys and stream limits are not in `providers`.
+        # Not with `providers.build_model`: it refuses an empty key or address, and this client accepts both.
+        # LLM_REASONING_FIELDS=false: some endpoints (muse on OpenCode) refuse each request with a reasoning field (HTTP 400).
+        self._primary = providers.OpenAIChatModel(
+            base_url=base_url, api_key=api_key, model=model, timeout=timeout, provider=model_settings.PRIMARY,
+            effort=effort if reasoning_fields else None,
         )
 
-        # Secondary provider settings and state (lazily initialized client)
+        # The fallback is a model of the same class. `_get_fallback` makes it for the first request that needs it.
         self._fallback_base_url = (fallback_base_url or "").strip().rstrip("/")
         self._fallback_model = (fallback_model or "").strip()
         self._fallback_api_key = (fallback_api_key or "").strip()
-        self._has_fallback = bool(
-            self._fallback_base_url
-            and self._fallback_model
-            and self._fallback_api_key
-        )
-        self._fallback_client: httpx.AsyncClient | None = None
+        self._fallback: providers.OpenAIChatModel | None = None
         # One cooldown for each lane: a failure of background work does not change the route of a reply.
         # A use with its own key adds one for its lane and group when it first needs it (`_cooldown`).
         self._fallback_cooldown = fallback_cooldown
@@ -928,7 +930,7 @@ class LLMClient:
         """The name of the `PrimaryCooldown` of a call of `kind`: its lane (`call_lane`), and
         `<lane>/<group>` when the kind has its own key. The uses on LLM_API_KEY share their lane."""
         lane = call_lane(kind)
-        group = self._own_key_group(self._client, kind)
+        group = self._own_key_group(self._primary, kind)
         return f"{lane}/{group}" if group else lane
 
     def _cooldown(self, name: str) -> PrimaryCooldown:
@@ -936,29 +938,32 @@ class LLMClient:
         cooldown = self._cooldowns.get(name)
         if cooldown is None:
             cooldown = self._cooldowns[name] = PrimaryCooldown(
-                model=self._model, fallback_model=self._fallback_model, has_fallback=self._has_fallback,
-                fallback_cooldown=self._fallback_cooldown, lane=name,
+                model=self._model, fallback_cooldown=self._fallback_cooldown, lane=name,
             )
         return cooldown
 
-    def _own_key_group(self, client: httpx.AsyncClient, kind: str) -> str:
-        """The group whose own key a request to `client` for `kind` uses; "" for the
-        fallback client and for a kind with no own key (then LLM_API_KEY is used)."""
-        if client is not self._client:
+    def _other_model(self, use: str) -> str:
+        """The model that can answer a call of `use` when the primary does not, for the log lines:
+        the fallback, or the second model of a use with no fallback. "": none, so no cooldown starts."""
+        plan = self._plan(use)
+        if self._has_fallback and (plan.fallback or not plan.second):
+            return f"fallback {self._fallback_model}"
+        return f"second model {self._model_name(plan.second)}" if plan.second else ""
+
+    def _own_key_group(self, target: providers.OpenAIChatModel, kind: str) -> str:
+        """The group whose own key a request to `target` for `kind` uses; "" for the
+        fallback and for a kind with no own key (then LLM_API_KEY is used)."""
+        if target.provider != model_settings.PRIMARY:
             return ""
         group = self._kind_groups.get(kind, "")
         return group if group in self._group_keys else ""
 
-    def _auth_headers(
-        self, client: httpx.AsyncClient, kind: str, *, default_key: bool = False, interactive: bool = False
-    ) -> dict[str, str] | None:
-        """The Authorization header of one primary request: the key of the group of
-        `kind`, or LLM_API_KEY (also after the endpoint refused the key of the group
-        for this request). With `interactive` (`_deadline_call`), also the deadline and
-        priority headers of a reply. None for the fallback client, which keeps its own key."""
-        if client is not self._client:
+    def _auth_headers(self, target: providers.OpenAIChatModel, group: str, *, interactive: bool = False) -> dict[str, str] | None:
+        """The Authorization header of one primary request: the key of `group` (`_own_key_group`),
+        or LLM_API_KEY for "". With `interactive` (`_deadline_call`), also the deadline and
+        priority headers of a reply. None for the fallback, which keeps its own key."""
+        if target.provider != model_settings.PRIMARY:
             return None
-        group = "" if default_key else self._own_key_group(client, kind)
         headers = {"Authorization": f"Bearer {self._group_keys[group] if group else self._api_key}"}
         if interactive:
             headers.update(self._reply_deadline_headers())
@@ -977,19 +982,20 @@ class LLMClient:
         return has_next and kind == "chat" and reply_kind(kind)
 
     @staticmethod
-    def _key_refused(status: int, group: str, default_key: bool) -> bool:
+    def _key_refused(status: int, group: str) -> bool:
         """True (and one WARN line) when the endpoint refused the key of a group
         (HTTP 401 or 403): the request is sent again one time with LLM_API_KEY."""
-        if default_key or not group or status not in (401, 403):
+        if not group or status not in (401, 403):
             return False
         log.warning("Model key refused group=%s status=%d; used LLM_API_KEY", group, status)
         return True
 
     def _note_config_refusal(self, status: int, code: str, model: str) -> None:
         """One ERROR line when the primary refused for a cause that only a person can fix
-        (`_CONFIG_REFUSAL_CODES`, `_CONFIG_REFUSAL_STATUSES`), at most one in
+        (`_CONFIG_REFUSAL_CODES`, `_CONFIG_REFUSAL_STATUSES`, `_no_money`), at most one in
         _CONFIG_REFUSAL_LOG_EVERY seconds for each status, code and model. The model name is a setting."""
-        if code not in _CONFIG_REFUSAL_CODES and status not in _CONFIG_REFUSAL_STATUSES:
+        no_money = _no_money(status, code)
+        if not no_money and code not in _CONFIG_REFUSAL_CODES and status not in _CONFIG_REFUSAL_STATUSES:
             return
         now = time.monotonic()
         last = self._config_refusal_logged.get((status, code, model))
@@ -997,7 +1003,8 @@ class LLMClient:
             return
         self._config_refusal_logged[(status, code, model)] = now
         log.error(
-            "Primary model refused for a configuration cause status=%d code=%s model=%s every=%ds",
+            "%s status=%d code=%s model=%s every=%ds",
+            "Primary model account has no money, top it up" if no_money else "Primary model refused for a configuration cause",
             status,
             code,
             model,
@@ -1005,10 +1012,10 @@ class LLMClient:
         )
 
     def _primary_refusal(
-        self, status: int, full_body: str, *, primary: bool, fail_fast: bool, started: float, model: str, kind: str,
+        self, status: int, full_body: str, target: providers.OpenAIChatModel, *, fail_fast: bool, started: float, kind: str,
     ) -> LLMError | None:
         """The error to raise at once for an answer of the primary, or None when the usual
-        retry rules apply. By HTTP status, with the code of the body as detail:
+        retry rules apply (always for the fallback). By HTTP status, with the code of the body as detail:
         - 400 `image_input_not_supported`: the same request cannot work. Raise.
         - 502 `image_not_read`: the answer is discarded. Raise ImageNotRead.
         - 503 `deadline_unreachable`: only a call with a next model sends a deadline. A retry sees the
@@ -1018,16 +1025,16 @@ class LLMClient:
         - 429, 503, 504 with `fail_fast` (the fallback can answer): a retry gives the same answer.
           Raise, so that the fallback gets the request. 429, and 503 with a known code, also
           start the refusal cooldown of `kind` (`_cooldown_name`; also with no fail_fast: an image description).
+          429 for an account with no money: raise, also with no fallback.
         A cause that only a person can fix also writes one ERROR line (`_note_config_refusal`).
         The code is logged only as a known word, and no part of the body."""
-        if not primary:
+        if target.provider != model_settings.PRIMARY:
             return None
         code = _error_code(full_body)
-        self._note_config_refusal(status, code, model)
-        text = f"HTTP {status}, body {len(full_body[:400])} chars{_provider_message(full_body)}"
-        err: LLMError
+        self._note_config_refusal(status, code, target.model)
+        err = _http_error(status, full_body, target.model)
         if status == 400 and code == "image_input_not_supported":
-            action, err = "raise", LLMError(text)
+            action = "raise"
         elif status == 502 and code == "image_not_read":
             action, err = "raise", ImageNotRead(f"Image not read by the model (HTTP {status})")
         elif status == 503 and code == "deadline_unreachable":
@@ -1035,10 +1042,11 @@ class LLMClient:
             action, err = "next_model", DeadlineUnreachable(f"Deadline {deadline_ms} ms unreachable (HTTP {status})")
         elif status in (429, 503, 504):
             if status == 429 or (status == 503 and code in _REFUSAL_COOLDOWN_CODES):
-                self._cooldown(self._cooldown_name(kind)).start_refusal(status, code)
-            if not fail_fast:
+                other = self._other_model(self._use(kind)[0])
+                self._cooldown(self._cooldown_name(kind)).start_refusal(status, code, other)
+            if not fail_fast and not isinstance(err, NoMoney):
                 return None
-            action, err = "fallback", LLMError(text)
+            action = "fallback" if fail_fast else "raise"
         else:
             return None
         log.warning(
@@ -1080,41 +1088,39 @@ class LLMClient:
         primary = (primary or "").strip()
         if primary and primary != self._api_key:
             self._api_key = primary
-            self._client.headers["Authorization"] = f"Bearer {primary}"
+            self._primary.client.headers["Authorization"] = f"Bearer {primary}"
         fallback = (fallback or "").strip()
         if fallback != self._fallback_api_key:
             self._fallback_api_key = fallback
-            if self._fallback_client is not None:
-                self._fallback_client.headers["Authorization"] = f"Bearer {fallback}"
-            has_fallback = bool(self._fallback_base_url and self._fallback_model and fallback)
-            if has_fallback != self._has_fallback:
-                self._has_fallback = has_fallback
-                for cooldown in self._cooldowns.values():
-                    cooldown.set_has_fallback(has_fallback)
+            if self._fallback is not None:
+                self._fallback.client.headers["Authorization"] = f"Bearer {fallback}"
         log.info("Model keys changed primary=%s fallback=%s", "set" if self._api_key else "none",
                  "set" if self._has_fallback else "none")
 
-    def _get_fallback_client(self) -> httpx.AsyncClient:
-        """Lazily initialize secondary provider client."""
-        if self._fallback_client is None:
-            self._fallback_client = httpx.AsyncClient(
-                base_url=self._fallback_base_url,
-                timeout=httpx.Timeout(self._timeout, connect=15.0),
-                headers={
-                    "Authorization": f"Bearer {self._fallback_api_key}",
-                    "Content-Type": "application/json",
-                    **session_headers(self._fallback_base_url),
-                },
-                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+    @property
+    def _has_fallback(self) -> bool:
+        """True when the three settings of the fallback have a value."""
+        return bool(self._fallback_base_url and self._fallback_model and self._fallback_api_key)
+
+    def _get_fallback(self) -> providers.OpenAIChatModel:
+        """The fallback; the first call makes it."""
+        if self._fallback is None:
+            self._fallback = providers.OpenAIChatModel(
+                base_url=self._fallback_base_url, api_key=self._fallback_api_key, model=self._fallback_model,
+                timeout=self._timeout, provider=model_settings.FALLBACK, effort=self._effort,
             )
-        return self._fallback_client
+        return self._fallback
 
     def provider_status(self) -> dict[str, Any]:
         """Retrieve current provider health status and circuit breaker cooldown metrics."""
         now = time.monotonic()
         # The reply lane: the route of a reply now. The background lane: its longest cooldown, of LLM_API_KEY
         # or of a use with its own key.
-        cooldown_left = self._cooldown(self._cooldown_name("chat")).remaining()
+        # With no next model a reply asks the primary, so it is in no cooldown.
+        reply_cooldown = self._cooldown(self._cooldown_name("chat"))
+        other = self._other_model("reply")
+        cooldown_left = reply_cooldown.remaining() if other else 0.0
+        next_model = self._fallback_model if other.startswith("fallback ") else self._model_name(self._plan("reply").second)
         background_left = max(
             cd.remaining() for name, cd in self._cooldowns.items() if name.partition("/")[0] == "background"
         )
@@ -1123,7 +1129,7 @@ class LLMClient:
             "model": self._model,
             "fallback_configured": self._has_fallback,
             "fallback_model": self._fallback_model if self._has_fallback else "",
-            "active_model": self._fallback_model if primary_in_cooldown else self._model,
+            "active_model": next_model if primary_in_cooldown else self._model,
             # The model that writes the direct replies first; "" when the primary does (no reply
             # model, or REPLY_MODEL_ORDER=second). `second_model`: the reply model in the order second.
             "reply_model": self._model_name(self._plan("reply").first),
@@ -1146,32 +1152,54 @@ class LLMClient:
 
     async def ping_provider(self, *, use_fallback: bool = False) -> tuple[bool, float, str]:
         """Probe provider endpoint connectivity, returning (success, duration_ms, error)."""
-        started = time.monotonic()
-        target_client = self._get_fallback_client() if use_fallback else self._client
-        target_model = self._fallback_model if use_fallback else self._model
-        payload: dict[str, Any] = {
-            "model": target_model,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 5,
-            "stream": False,
-        }
-        self._add_reasoning_fields(payload, target_client, thinking=False)
+        target = self._get_fallback() if use_fallback else self._primary
+        payload = target.payload(
+            [{"role": "user", "content": "ping"}], None, 5, False, False, reasoning=self._reasoning(target, thinking=False),
+        )
+        return await self._ping(target, payload)
 
+    async def ping_reply(
+        self, *, stream: bool = True, thinking: bool = True, tools: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Ask the primary one short question with the fields of a reply of hers, and no other field. Gives "" for an
+        answer, else the error. For the setup: a provider can answer `ping_provider` and refuse one of these fields.
+
+        `stream` as a reply with no tools, `stream=False` with `tools` as a tool round, and `stream=False` with
+        `thinking=False` as a background call. A model can refuse the 5 tokens of `ping_provider` as too few."""
+        messages = [
+            {"role": "system", "content": "You are a member of a chat."},
+            {"role": "user", "content": "Say hi, with one word."},
+        ]
+        payload = self._payload(
+            self._primary, messages, stream=stream, max_tokens=None, temperature=REPLY_TEMPERATURE,
+            thinking=thinking, tools=tools,
+        )
+        ok, _ms, error = await self._ping(self._primary, payload)
+        return "" if ok else error or "no answer"
+
+    async def _ping(self, target: providers.OpenAIChatModel, payload: dict[str, Any]) -> tuple[bool, float, str]:
+        """Send one request one time. Gives (success, duration_ms, error)."""
+        started = time.monotonic()
         try:
-            resp = await target_client.post("/chat/completions", json=payload)
+            resp = await target.client.post("/chat/completions", json=payload)
             duration_ms = (time.monotonic() - started) * 1000.0
-            if resp.status_code == 200:
-                return True, duration_ms, ""
-            return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
+            if resp.status_code != 200:
+                return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
+            # A wrong address can answer 200 with a web page.
+            with contextlib.suppress(ValueError):
+                answers = map(sse_payload, resp.text.splitlines()) if payload["stream"] else [resp.json()]
+                if any(isinstance(answer, dict) and answer.get("choices") for answer in answers):
+                    return True, duration_ms, ""
+            return False, duration_ms, "HTTP 200, but not the answer of a model: examine the address"
         except Exception as exc:
             duration_ms = (time.monotonic() - started) * 1000.0
             return False, duration_ms, str(exc)[:150]
 
     async def aclose(self) -> None:
         """Close the HTTP connection pools, and the client of the reply model."""
-        await self._client.aclose()
-        if self._fallback_client is not None:
-            await self._fallback_client.aclose()
+        await self._primary.aclose()
+        if self._fallback is not None:
+            await self._fallback.aclose()
         await self.close_retired()
         closed: set[int] = set()
         for plan in self._plans.values():
@@ -1181,20 +1209,37 @@ class LLMClient:
                     closed.add(id(model))
                     await close()
 
+    def _payload(
+        self,
+        target: providers.OpenAIChatModel,
+        messages: list[dict],
+        *,
+        stream: bool,
+        max_tokens: int | None,
+        temperature: float,
+        thinking: bool,
+        json_mode: bool = False,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """The body of a chat request to the primary or the fallback. A stream has a penalty only with `thinking`."""
+        return target.payload(
+            messages, tools, max_tokens or self.max_tokens, json_mode, stream, temperature=temperature,
+            penalty=self._penalty if thinking or not stream else 0.0, reasoning=self._reasoning(target, thinking=thinking),
+        )
+
     # ------------------------------------------------------------------ reasoning
 
-    def _add_reasoning_fields(self, payload: dict[str, Any], client: Any, *, thinking: bool) -> None:
-        """Put `effort` and a `thinking` switch in `payload`, unless the primary must not get them.
+    @staticmethod
+    def _reasoning(target: providers.OpenAIChatModel, *, thinking: bool) -> dict[str, Any]:
+        """The fields `effort` and `thinking` (a switch) of a request.
 
-        With LLM_REASONING_FIELDS=false a request to the primary client has neither field. A request to the
-        fallback client keeps them: the fallback is a different endpoint.
+        With LLM_REASONING_FIELDS=false a request to the primary has neither field. A request to the
+        fallback keeps them: the fallback is a different endpoint.
         """
-        if not self._reasoning_fields and client is self._client:
-            return
-        if self._effort:
-            payload["effort"] = self._effort
-        if not thinking:
-            payload["thinking"] = {"type": "disabled"}
+        if target.effort is None:
+            return {}
+        fields: dict[str, Any] = {"effort": target.effort} if target.effort else {}
+        return fields if thinking else {**fields, "thinking": {"type": "disabled"}}
 
     def _thinking_enabled(self, thinking: bool) -> bool:
         """Whether reasoning may be paid for on this request.
@@ -1261,10 +1306,11 @@ class LLMClient:
         if unknown:
             raise ValueError(f"unknown use of a model plan: {unknown}")
         kept = {id(model) for plan in plans.values() for model in plan.models}
+        self._retired = [entry for entry in self._retired if id(entry[0]) not in kept]
         for plan in self._plans.values():
             for model in plan.models:
-                if id(model) not in kept and all(model is not old for old in self._retired):
-                    self._retired.append(model)
+                if id(model) not in kept and all(model is not old for (old,) in self._retired):
+                    self._retired.append((model,))
         if plans.get("vision", _NO_PLAN) != self._plans.get("vision", _NO_PLAN):
             # The probe result is of the models before the change: unknown again, and the next image probes.
             # A probe that runs now sees the new count and does not write its result.
@@ -1278,15 +1324,11 @@ class LLMClient:
     def build_model_plans(self, settings: Settings) -> Any:
         """The plans of the model settings of `settings`, built and not installed (`providers.build`). This
         client does not change: `install_model_plans` installs them."""
-        from .providers import build
-
-        return build(self, settings)
+        return providers.build(self, settings)
 
     def install_model_plans(self, settings: Settings, built: Any) -> None:
         """Install the plans of `build_model_plans`; the models that left the plans close after `retire_delay`."""
-        from .providers import install
-
-        install(self, settings, built)
+        providers.install(self, settings, built)
         self._close_retired_later()
 
     def apply_model_settings(self, settings: Settings) -> None:
@@ -1300,16 +1342,16 @@ class LLMClient:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # no loop runs (a start, a tool): `aclose` closes the models that left
-        task = loop.create_task(self._close_retired_task())
+        task = loop.create_task(self._close_retired_task(list(self._retired)))
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
 
-    async def _close_retired_task(self) -> None:
-        """The task of `apply_model_settings` that closes the models that left the plans."""
+    async def _close_retired_task(self, entries: list[tuple[Any]]) -> None:
+        """The task of `apply_model_settings` that closes the models of `entries`, which left the plans at that change or before."""
         try:
             # A call that started before the change can still use such a model: wait for its deadline.
             await asyncio.sleep(self.retire_delay)
-            await self.close_retired()
+            await self.close_retired(entries)
         except Exception as exc:  # the one catch of this task: a close that fails must be told
             log.error("Model connections not closed error=%s", type(exc).__name__)
 
@@ -1318,11 +1360,13 @@ class LLMClient:
         """The plan of each use that has one (a copy)."""
         return dict(self._plans)
 
-    async def close_retired(self) -> None:
-        """Close the connections of the models that left the plans."""
-        retired, self._retired = self._retired, []
+    async def close_retired(self, entries: list[tuple[Any]] | None = None) -> None:
+        """Close the connections of the models that left the plans: of `entries` only, or of all (None). A model that
+        left at a later change stays open: a call that runs now can use it."""
+        retired = [entry for entry in self._retired if entries is None or any(entry is one for one in entries)]
+        self._retired = [entry for entry in self._retired if all(entry is not one for one in retired)]
         used = {id(model) for plan in self._plans.values() for model in plan.models}
-        for model in retired:
+        for (model,) in retired:
             close = getattr(model, "aclose", None)
             if id(model) not in used and callable(close):
                 await close()
@@ -1431,7 +1475,7 @@ class LLMClient:
         first_reason: str = "",
     ) -> tuple[Any, tuple[str, bool] | None]:
         """Send one request on the route after its `first` models: the primary, the second model and the
-        fallback, in the order of `CallRoute`. `call(client, model, deadline=, reason=, ...)` sends one
+        fallback, in the order of `CallRoute`. `call(target, deadline=, reason=, ...)` sends one
         request to the primary or the fallback; `ask_second(reason)` asks the second model; `shown()` tells
         if a bubble of the answer is on the screen (a stream): then no other model answers.
 
@@ -1439,41 +1483,48 @@ class LLMClient:
         second model (it wrote its own route). `first_reason` is the retry reason of the first request."""
         dl = deadline
         cooldown = self._cooldown(route.lane)
-        primary_model = route.model or self._model
-        fallback_model = route.fallback_model or self._fallback_model
-        if cooldown.active(route.fallback):
+        primary = self._primary.named(route.model)
+        other = self._other_model(route.use) if route.has_next else ""
+        # An image goes to the primary also in a cooldown: the result of the colour probe holds for each next image, and
+        # most of them go to the primary.
+        if cooldown.active(route.has_next and route.use != "vision"):
             # REPLY_MODEL_ORDER=second: the reply model comes before the fallback.
             second = await ask_second("primary_in_cooldown")
             if second is not None:
                 return second, None
-            client = self._get_fallback_client()
-            try:
-                out = await call(
-                    client, fallback_model, deadline=dl, reason=first_reason or "primary_in_cooldown", last_model=False,
-                )
-                return out, (fallback_model, True)
-            except _FALLBACK_EXCEPTIONS as fb_exc:
-                # The fallback does not work: end the cooldown, and try the primary one time in this
-                # request if time is left. Text that the chat already shows is not sent again.
-                retry = not shown() and time.monotonic() < dl
-                cooldown.end_after_fallback_failure(fb_exc, retry=retry)
-                if not retry:
-                    raise
+            if route.fallback:
+                fallback = self._get_fallback().named(route.fallback_model)
                 try:
-                    out = await call(self._client, primary_model, deadline=dl, reason="fallback_failed_in_cooldown")
-                except _FALLBACK_EXCEPTIONS as exc:
-                    cooldown.note_failure(exc, may_cool_down=False)
-                    raise
-                cooldown.note_ok()
-                return out, (primary_model, False)
+                    out = await call(fallback, deadline=dl, reason=first_reason or "primary_in_cooldown", last_model=False)
+                    return out, (fallback.model, True)
+                except _FALLBACK_EXCEPTIONS as fb_exc:
+                    # The fallback does not work: end the cooldown, and try the primary one time in this
+                    # request if time is left. Text that the chat already shows is not sent again.
+                    retry = not shown() and time.monotonic() < dl
+                    cooldown.end_after_next_failure(f"Fallback model {fallback.model}", error_text(fb_exc), retry=retry)
+                    if not retry:
+                        raise
+                    reason = "fallback_failed_in_cooldown"
+            else:
+                # The second model was the only next model: the primary is the last one, also for a
+                # bubble that the second model cut, which its answer writes over. With no time left
+                # the call raises.
+                cooldown.end_after_next_failure(f"Second model {self._model_name(route.second)}", "no answer", retry=True)
+                reason = "second_failed_in_cooldown"
+            try:
+                out = await call(primary, deadline=dl, reason=reason)
+            except _FALLBACK_EXCEPTIONS as exc:
+                cooldown.note_failure(exc)
+                raise
+            cooldown.note_ok()
+            return out, (primary.model, False)
 
         primary_started = time.monotonic()
         try:
             # With a next model (the fallback, or the reply model as the second model) the primary has its
             # part of the time. Its retries stay as with no second model.
             out = await call(
-                self._client,
-                primary_model,
+                primary,
                 deadline=self._primary_deadline(dl, route.has_next),
                 reason=first_reason,
                 retry_no_answer=not route.fallback,
@@ -1482,9 +1533,9 @@ class LLMClient:
                 last_model=not route.has_next,
             )
             cooldown.note_ok()
-            return out, (primary_model, False)
+            return out, (primary.model, False)
         except _FALLBACK_EXCEPTIONS as exc:
-            cooldown.note_failure(exc, may_cool_down=route.fallback)
+            cooldown.note_failure(exc, other=other)
             if not shown():
                 # REPLY_MODEL_ORDER=second: the reply model answers before the fallback, also with
                 # no fallback configured.
@@ -1492,14 +1543,15 @@ class LLMClient:
                 if second is not None:
                     # As after an answer of the fallback: with LLM_FALLBACK_COOLDOWN above 0 the
                     # next requests do not wait for the primary first.
-                    cooldown.after_fallback_answer()
+                    cooldown.after_fallback_answer(other)
                     return second, None
             if shown() or not route.fallback or time.monotonic() >= dl:
                 raise
-            self._note_fallback_used(exc, time.monotonic() - primary_started, fallback_model)
-            out = await call(self._get_fallback_client(), fallback_model, deadline=dl, reason="primary_failover")
-            cooldown.after_fallback_answer()
-            return out, (fallback_model, True)
+            self._note_fallback_used(exc, time.monotonic() - primary_started, route.fallback_model)
+            fallback = self._get_fallback().named(route.fallback_model)
+            out = await call(fallback, deadline=dl, reason="primary_failover")
+            cooldown.after_fallback_answer(other)
+            return out, (fallback.model, True)
 
     async def _second_answer(
         self,
@@ -1577,8 +1629,8 @@ class LLMClient:
         fallback). After a failure, the rest of this direct reply skips the models of the plan; a model
         of another use is skipped for `_WORLD_MODEL_COOLDOWN` seconds. `second` (REPLY_MODEL_ORDER=second)
         is the reason why the primary did not answer before this call. The call can then use the time that
-        is left of `deadline`; with a fallback configured it uses half of that time at most, so the fallback
-        can still answer. The route of its answer has fallback=True: the primary did not write it (read
+        is left of `deadline`; with a fallback configured, or in a cooldown of the primary, it uses half of that time at most, so the
+        next model can still answer. The route of its answer has fallback=True: the primary did not write it (read
         `model=` to know which model did). `last`: no model comes after this one, so it has all the time
         that is left.
 
@@ -1605,7 +1657,9 @@ class LLMClient:
             limit = min(attempt, deadline - started)
         elif second:
             left = deadline - started
-            limit = min(attempt, left * _SECOND_MODEL_SHARE if self._has_fallback else left)
+            # In a cooldown the primary comes after it, so a second model that hangs must not use all the time.
+            follows = self._has_fallback or second == "primary_in_cooldown"
+            limit = min(attempt, left * _SECOND_MODEL_SHARE if follows else left)
         else:
             limit = min(attempt, self._primary_deadline(deadline, True) - started)
         if limit < _REPLY_MODEL_MIN_SECONDS:
@@ -1737,9 +1791,9 @@ class LLMClient:
 
     async def _post(
         self,
+        target: providers.OpenAIChatModel,
         payload: dict[str, Any],
         *,
-        client: httpx.AsyncClient | None = None,
         retries: int = 2,
         kind: str = "chat",
         request_id: str = "",
@@ -1749,7 +1803,7 @@ class LLMClient:
         retry_no_answer: bool = True,
         attempt_limit: float | None = None,
         interactive: bool = False,
-    ) -> tuple[dict, str, int, str, float]:
+    ) -> tuple[dict, int, str, float]:
         """POST one request with retries.
 
         `retry_no_answer=False`: a timeout is not tried again, and a transport
@@ -1760,10 +1814,8 @@ class LLMClient:
         """
         limit = self._timeout if attempt_limit is None else attempt_limit
         quick_retry_left = True
-        target_client = client or self._client
-        target_model = str(payload.get("model") or self._model)
         last: Exception | None = None
-        default_key = False
+        group = self._own_key_group(target, kind)
         attempt_i = -1
         while attempt_i < retries:
             attempt_i += 1
@@ -1787,10 +1839,10 @@ class LLMClient:
             wait: float | None = None
             retry_reason = initial_retry_reason if attempt_i == 0 else f"retry_after_{last}"
             try:
-                post_coro = target_client.post(
+                post_coro = target.client.post(
                     "/chat/completions",
                     json=payload,
-                    headers=self._auth_headers(target_client, kind, default_key=default_key, interactive=interactive),
+                    headers=self._auth_headers(target, group, interactive=interactive),
                     timeout=httpx.Timeout(req_timeout, connect=min(15.0, req_timeout)),
                 )
                 if deadline is not None:
@@ -1808,7 +1860,7 @@ class LLMClient:
                         status="error",
                         error=err_msg,
                         usage={},
-                        model=target_model,
+                        model=target.model,
                         request_id=request_id,
                         attempt=curr_attempt,
                         retry_reason="timeout_budget_exceeded",
@@ -1825,7 +1877,7 @@ class LLMClient:
                     status="error",
                     error=f"Attempt timeout after {req_timeout:.1f}s",
                     usage={},
-                    model=target_model,
+                    model=target.model,
                     request_id=request_id,
                     attempt=curr_attempt,
                     retry_reason="timeout",
@@ -1842,7 +1894,7 @@ class LLMClient:
                     status="error",
                     error=str(exc)[:200],
                     usage={},
-                    model=target_model,
+                    model=target.model,
                     request_id=request_id,
                     attempt=curr_attempt,
                     retry_reason=reason,
@@ -1875,7 +1927,7 @@ class LLMClient:
                         status="error",
                         error=err_msg,
                         usage=late_usage,
-                        model=target_model,
+                        model=target.model,
                         request_id=request_id,
                         attempt=curr_attempt,
                         retry_reason="timeout_budget_exceeded",
@@ -1885,7 +1937,7 @@ class LLMClient:
                 if resp.status_code == 200:
                     try:
                         data = resp.json()
-                        return data, target_model, curr_attempt, retry_reason, attempt_started
+                        return data, curr_attempt, retry_reason, attempt_started
                     except json.JSONDecodeError as exc:
                         err_text = f"{_QUOTING_ERROR_STARTS[1]}: {resp.text[:200]}"
                         self._record(
@@ -1894,7 +1946,7 @@ class LLMClient:
                             status="error",
                             error=err_text,
                             usage={},
-                            model=target_model,
+                            model=target.model,
                             request_id=request_id,
                             attempt=curr_attempt,
                             retry_reason="invalid_json",
@@ -1910,29 +1962,28 @@ class LLMClient:
                     status="error",
                     error=f"HTTP {resp.status_code}: {body}"[:200],
                     usage={},
-                    model=target_model,
+                    model=target.model,
                     request_id=request_id,
                     attempt=curr_attempt,
                     retry_reason=reason,
                 )
-                if self._key_refused(resp.status_code, self._own_key_group(target_client, kind), default_key):
+                if self._key_refused(resp.status_code, group):
                     # The same request again at once, with LLM_API_KEY; it is no attempt.
-                    default_key = True
+                    group = ""
                     attempt_i -= 1
                     continue
                 refusal = self._primary_refusal(
                     resp.status_code,
                     full_body,
-                    primary=target_client is self._client,
+                    target,
                     fail_fast=not retry_no_answer,
                     started=attempt_started,
-                    model=target_model,
                     kind=kind,
                 )
                 if refusal is not None:
                     raise refusal
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt_i < retries:
-                    last = LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                    last = _http_error(resp.status_code, full_body, target.model)
                     backoff = 1.2 * (attempt_i + 1)
                     told = _retry_after(resp.headers.get("Retry-After"))
                     wait = told if resp.status_code == 429 and told else backoff
@@ -1940,7 +1991,7 @@ class LLMClient:
                         "LLM HTTP %s retry_in=%.1fs body_chars=%d", resp.status_code, wait, len(body)
                     )
                 else:
-                    raise LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                    raise _http_error(resp.status_code, full_body, target.model)
 
             if attempt_i < retries:
                 sleep_wait = wait if wait is not None else 1.2 * (attempt_i + 1)
@@ -1955,8 +2006,7 @@ class LLMClient:
 
     async def _do_chat(
         self,
-        client: httpx.AsyncClient,
-        model: str,
+        target: providers.OpenAIChatModel,
         messages: list[dict],
         *,
         max_tokens: int | None,
@@ -1974,29 +2024,19 @@ class LLMClient:
         attempt_limit: float | None = None,
         interactive: bool = False,
     ) -> tuple[str, dict[str, Any], bool]:
-        """Send a non-streaming completion request to the specified client.
+        """Send a non-streaming completion request to `target` (the primary or the fallback).
 
         Returns (content, usage, retry_without_thinking). With `tools`, any
         function calls the model makes are appended to `tool_calls_out`.
         """
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens or self.max_tokens,
-            "temperature": temperature,
-            "stream": False,
-        }
-        self._add_reasoning_fields(payload, client, thinking=thinking)
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        elif self._penalty:
-            payload["frequency_penalty"] = self._penalty
-        if tools:
-            payload["tools"] = tools
+        payload = self._payload(
+            target, messages, stream=False, max_tokens=max_tokens, temperature=temperature, thinking=thinking,
+            json_mode=json_mode, tools=tools,
+        )
 
-        data, target_model, used_attempt, success_reason, attempt_started = await self._post(
+        data, used_attempt, success_reason, attempt_started = await self._post(
+            target,
             payload,
-            client=client,
             kind=kind,
             request_id=request_id,
             attempt_tracker=attempt_tracker,
@@ -2016,7 +2056,7 @@ class LLMClient:
                 status="error",
                 error=err_msg,
                 usage=usage,
-                model=target_model,
+                model=target.model,
                 request_id=request_id,
                 attempt=used_attempt,
                 retry_reason="no_choices",
@@ -2027,11 +2067,12 @@ class LLMClient:
         content = (message.get("content") or "").strip()
         reasoning = (message.get("reasoning_content") or "").strip()
 
-        # Sanitize <think>...</think> and standalone </think> closing tags from content
-        if "<think>" in content:
-            content = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", content).strip()
-        if "</think>" in content:
-            content = re.sub(r"^[\s\S]*?</think>", "", content).strip()
+        finish = choices[0].get("finish_reason")
+        # With no stream, no lost connection can cut an answer that gives no reason.
+        content = target.thoughts.words(
+            content, complete=chat_ended(finish) if finish else None, clean=bool(reasoning) or target.thoughts.clean,
+            json_mode=json_mode,
+        )
 
         calls = parse_tool_calls(message) if tools else []
         if content or calls:
@@ -2041,7 +2082,7 @@ class LLMClient:
                 status="ok",
                 error="",
                 usage=usage,
-                model=target_model,
+                model=target.model,
                 request_id=request_id,
                 attempt=used_attempt,
                 retry_reason=success_reason,
@@ -2050,16 +2091,15 @@ class LLMClient:
                 tool_calls_out.extend(calls)
             return content, usage, False
 
-        # If content is empty but reasoning was returned
-        raw_msg_content = str(message.get("content") or "")
-        if reasoning or "<think>" in raw_msg_content or "</think>" in raw_msg_content:
+        # If content is empty but reasoning was returned (in its own field, or as the whole text)
+        if reasoning or str(message.get("content") or "").strip():
             self._record(
                 kind=kind,
                 started=attempt_started,
                 status="ok",
                 error="reasoning_only",
                 usage=usage,
-                model=target_model,
+                model=target.model,
                 request_id=request_id,
                 attempt=used_attempt,
                 retry_reason="reasoning_only",
@@ -2073,7 +2113,6 @@ class LLMClient:
                 self._note_reasoning_empty()
                 return "", usage, False
 
-        finish = choices[0].get("finish_reason")
         log.warning("Model gave an empty reply finish_reason=%s usage=%s", finish, data.get("usage"))
         self._record(
             kind=kind,
@@ -2081,7 +2120,7 @@ class LLMClient:
             status="ok",
             error="empty_content",
             usage=usage,
-            model=target_model,
+            model=target.model,
             request_id=request_id,
             attempt=used_attempt,
             retry_reason="empty_content",
@@ -2093,7 +2132,7 @@ class LLMClient:
         messages: list[dict],
         *,
         max_tokens: int | None = None,
-        temperature: float = 1.15,
+        temperature: float = REPLY_TEMPERATURE,
         json_mode: bool = False,
         thinking: bool = True,
         kind: str = "chat",
@@ -2131,7 +2170,7 @@ class LLMClient:
         thinking = self._thinking_enabled(thinking)
 
         async def call(
-            client: httpx.AsyncClient, model: str, *, deadline: float, reason: str,
+            target: providers.OpenAIChatModel, *, deadline: float, reason: str,
             retry_no_answer: bool = True, interactive: bool = False, first_wait: float | None = None,
             last_model: bool = True,
         ) -> tuple[str, dict[str, Any], bool]:
@@ -2139,7 +2178,7 @@ class LLMClient:
             # come with the whole answer, so `first_wait` (LLM_PRIMARY_WAIT) cannot tell a slow
             # primary from a dead one here: it is not used. `last_model` is for a stream: not used.
             return await self._do_chat(
-                client, model, messages, max_tokens=max_tokens, temperature=temperature, json_mode=json_mode,
+                target, messages, max_tokens=max_tokens, temperature=temperature, json_mode=json_mode,
                 thinking=thinking, kind=kind, request_id=req_id, attempt_tracker=tracker, deadline=deadline,
                 tools=tools, tool_calls_out=tool_calls_out, attempt_limit=limit, initial_retry_reason=reason,
                 retry_no_answer=retry_no_answer, interactive=interactive,
@@ -2191,8 +2230,7 @@ class LLMClient:
 
     async def _do_stream(
         self,
-        client: httpx.AsyncClient,
-        model: str,
+        target: providers.OpenAIChatModel,
         messages: list[dict],
         *,
         on_text: Callable[[str], Awaitable[None]] | None,
@@ -2211,7 +2249,7 @@ class LLMClient:
         interactive: bool = False,
         last_model: bool = True,
     ) -> tuple[str, dict[str, Any], int]:
-        """Send a streaming completion request to the specified client.
+        """Send a streaming completion request to `target` (the primary or the fallback).
 
         Returns (answer, usage, reasoning_chars).
         Retries network and status errors with exponential backoff. When a bubble of the answer
@@ -2224,22 +2262,13 @@ class LLMClient:
         `interactive`: send the deadline headers of a reply (`_deadline_call`).
         `last_model`: no model comes after this one, so an answer that ended early is kept when no retry is left.
         """
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens or self.max_tokens,
-            "temperature": temperature,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        self._add_reasoning_fields(payload, client, thinking=thinking)
-        if thinking and self._penalty:
-            payload["frequency_penalty"] = self._penalty
+        payload = self._payload(
+            target, messages, stream=True, max_tokens=max_tokens, temperature=temperature, thinking=thinking,
+        )
 
         last: Exception | None = None
         quick_retry_left = [True]
-        # [0]: the endpoint refused the key of the group; this request uses LLM_API_KEY from now on.
-        default_key = [False]
+        group = self._own_key_group(target, kind)
         key_refused = [False]
         attempt_i = -1
         while attempt_i < retries:
@@ -2265,9 +2294,10 @@ class LLMClient:
             reasoning_chars = 0
             # Content can carry inline reasoning that is only closed later by a
             # bare `</think>`; text pushed before that tag cannot be retracted.
-            # It is safe to stream early only when thinking is off or the
-            # provider delivers reasoning in its own field.
-            content_clean = [not thinking]
+            # It is safe to stream early only when thinking is off (and no answer
+            # of the model had a bare tag) or the provider delivers reasoning in
+            # its own field. False: the model is known to leave a bare tag.
+            content_clean: list[bool | None] = [target.thoughts.clean is not False and (not thinking or None)]
             usage: dict[str, Any] = {}
             wait: float | None = None
             retry_reason = initial_retry_reason if attempt_i == 0 else f"retry_after_{last}"
@@ -2282,17 +2312,18 @@ class LLMClient:
                 content_clean=content_clean,
                 on_answer=None,
             ):
-                nonlocal reasoning_chars, usage, last, wait
+                nonlocal reasoning_chars, usage, last, wait, group
                 # A stream is complete only when the provider says so, with a
                 # finish_reason or [DONE]. A connection that just stops after some
                 # content would otherwise pass for a normal, finished answer.
                 completed = False
+                finish: Any = None
                 stream_error: str | None = None
-                async with client.stream(
+                async with target.client.stream(
                     "POST",
                     "/chat/completions",
                     json=payload,
-                    headers=self._auth_headers(client, kind, default_key=default_key[0], interactive=interactive),
+                    headers=self._auth_headers(target, group, interactive=interactive),
                     timeout=httpx.Timeout(req_timeout, connect=min(15.0, req_timeout)),
                 ) as resp:
                     if resp.status_code != 200:
@@ -2307,29 +2338,28 @@ class LLMClient:
                             status="error",
                             error=f"HTTP {resp.status_code}: {body}"[:200],
                             usage={},
-                            model=model,
+                            model=target.model,
                             request_id=request_id,
                             attempt=curr_attempt,
                             retry_reason=f"http_{resp.status_code}",
                         )
                         # The status comes before any text, so no text was sent yet.
-                        if self._key_refused(resp.status_code, self._own_key_group(client, kind), default_key[0]):
-                            default_key[0] = True
+                        if self._key_refused(resp.status_code, group):
+                            group = ""
                             key_refused[0] = True
                             return None
                         refusal = self._primary_refusal(
                             resp.status_code,
                             full_body,
-                            primary=client is self._client,
+                            target,
                             fail_fast=not retry_no_answer,
                             started=attempt_started,
-                            model=model,
                             kind=kind,
                         )
                         if refusal is not None:
                             raise refusal
                         if resp.status_code in (429, 500, 502, 503, 504) and attempt_i < retries:
-                            last = LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                            last = _http_error(resp.status_code, full_body, target.model)
                             backoff = 1.2 * (attempt_i + 1)
                             told = _retry_after(resp.headers.get("Retry-After"))
                             wait = told if resp.status_code == 429 and told else backoff
@@ -2342,7 +2372,7 @@ class LLMClient:
                             )
                             return None
                         else:
-                            raise LLMError(f"HTTP {resp.status_code}, body {len(body)} chars{_provider_message(full_body)}")
+                            raise _http_error(resp.status_code, full_body, target.model)
 
                     async for line in resp.aiter_lines():
                         if deadline is not None and time.monotonic() >= deadline:
@@ -2353,7 +2383,7 @@ class LLMClient:
                                 status="error",
                                 error=err_msg,
                                 usage=usage,
-                                model=model,
+                                model=target.model,
                                 request_id=request_id,
                                 attempt=curr_attempt,
                                 retry_reason="timeout_budget_exceeded",
@@ -2370,8 +2400,8 @@ class LLMClient:
                             # A code that only a person can fix gets its ERROR line here too:
                             # the HTTP status of such a stream is 200.
                             stream_error = _code_of(chunk)
-                            if client is self._client:
-                                self._note_config_refusal(resp.status_code, stream_error, model)
+                            if target.provider == model_settings.PRIMARY:
+                                self._note_config_refusal(resp.status_code, stream_error, target.model)
                             break
                         if on_answer is not None and any(
                             (c.get("delta") or {}).get(k)
@@ -2386,6 +2416,7 @@ class LLMClient:
                         for choice in chunk.get("choices") or []:
                             if choice.get("finish_reason"):
                                 completed = True
+                                finish = choice["finish_reason"]
                             delta = choice.get("delta") or {}
                             note = delta.get("reasoning_content") or ""
                             if note:
@@ -2397,35 +2428,22 @@ class LLMClient:
                             pieces.append(piece)
                             if on_text is not None:
                                 try:
+                                    # "" while the text can still be a thought: the caller sends
+                                    # an answer with no tag in one piece at the end.
                                     full_text = "".join(pieces)
-                                    l_strip = full_text.lstrip()
-                                    if "<think>" in full_text and "</think>" not in full_text:
-                                        # Active unclosed <think> tag: suppress all content
-                                        filtered_text = ""
-                                    elif l_strip and len(l_strip) < 7 and "<think>".startswith(l_strip):
-                                        filtered_text = ""
-                                    elif not content_clean[0] and "</think>" not in full_text:
-                                        # Possibly closing-only reasoning: hold until the
-                                        # tag arrives or the stream ends (caller then sends
-                                        # the final answer in one piece).
-                                        filtered_text = ""
-                                    else:
-                                        filtered_text = full_text
-                                        if "<think>" in filtered_text:
-                                            filtered_text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", filtered_text).strip()
-                                        if "</think>" in filtered_text:
-                                            filtered_text = re.sub(r"^[\s\S]*?</think>", "", filtered_text).strip()
+                                    filtered_text = target.thoughts.so_far(full_text, clean=content_clean[0]).lstrip()
                                     if filtered_text:
                                         await on_text(filtered_text)
+                                    if shown() and (not filtered_text or cut_in_a_tag(full_text)):
+                                        # The text on the screen was a thought, or can be one: it is no answer to keep.
+                                        await on_text("")
                                 except Exception as exc:
                                     log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
 
                     raw_answer = "".join(pieces).strip()
-                    answer = raw_answer
-                    if "<think>" in answer:
-                        answer = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", answer).strip()
-                    if "</think>" in answer:
-                        answer = re.sub(r"^[\s\S]*?</think>", "", answer).strip()
+                    answer = target.thoughts.words(
+                        raw_answer, complete=chat_ended(finish), clean=content_clean[0] or target.thoughts.clean,
+                    )
 
                     status = "ok"
                     if stream_error is not None and not completed and not shown() and not retry_no_answer:
@@ -2437,7 +2455,7 @@ class LLMClient:
                             status="error",
                             error=_STREAM_ERROR_EVENT,
                             usage=usage,
-                            model=model,
+                            model=target.model,
                             request_id=request_id,
                             attempt=curr_attempt,
                             retry_reason="stream_error_event",
@@ -2459,7 +2477,7 @@ class LLMClient:
                                 status="error",
                                 error=_STREAM_INCOMPLETE,
                                 usage=usage,
-                                model=model,
+                                model=target.model,
                                 request_id=request_id,
                                 attempt=curr_attempt,
                                 retry_reason="stream_incomplete",
@@ -2491,7 +2509,7 @@ class LLMClient:
                         status=status,
                         error="" if status == "ok" else _STREAM_INCOMPLETE,
                         usage=usage,
-                        model=model,
+                        model=target.model,
                         request_id=request_id,
                         attempt=curr_attempt,
                         retry_reason=retry_reason,
@@ -2539,7 +2557,7 @@ class LLMClient:
                         status="error",
                         error=err_msg,
                         usage={},
-                        model=model,
+                        model=target.model,
                         request_id=request_id,
                         attempt=curr_attempt,
                         retry_reason="first_wait_timeout",
@@ -2553,7 +2571,7 @@ class LLMClient:
                     status="error",
                     error=err_msg,
                     usage=usage,
-                    model=model,
+                    model=target.model,
                     request_id=request_id,
                     attempt=curr_attempt,
                     retry_reason="timeout_budget_exceeded",
@@ -2568,7 +2586,7 @@ class LLMClient:
                     status="error",
                     error=str(exc)[:200],
                     usage={},
-                    model=model,
+                    model=target.model,
                     request_id=request_id,
                     attempt=curr_attempt,
                     retry_reason=reason,
@@ -2615,7 +2633,7 @@ class LLMClient:
         *,
         on_text: OnText | None = None,
         max_tokens: int | None = None,
-        temperature: float = 1.15,
+        temperature: float = REPLY_TEMPERATURE,
         thinking: bool = True,
         kind: str = "chat",
         request_id: str | None = None,
@@ -2634,8 +2652,9 @@ class LLMClient:
             async def _on_text_wrapper(text: str) -> None:
                 nonlocal on_screen
                 # True until `on_text` answers: a send that the deadline stops can still arrive in the chat.
-                on_screen = True
-                on_screen = await on_text(text)
+                on_screen = bool(text)
+                if text:
+                    on_screen = await on_text(text)
 
             stream_on_text = _on_text_wrapper
 
@@ -2647,14 +2666,14 @@ class LLMClient:
         thinking = self._thinking_enabled(thinking)
 
         async def call(
-            client: httpx.AsyncClient, model: str, *, deadline: float, reason: str,
+            target: providers.OpenAIChatModel, *, deadline: float, reason: str,
             retry_no_answer: bool = True, interactive: bool = False, first_wait: float | None = None,
             last_model: bool = True,
         ) -> tuple[str, dict[str, Any], int, str]:
             # With a fallback: LLM_PRIMARY_WAIT for the first text, and no second attempt after a
             # timeout (one quick retry after a fast transport error).
             return await self._do_stream(
-                client, model, messages, on_text=stream_on_text, shown=lambda: on_screen, max_tokens=max_tokens,
+                target, messages, on_text=stream_on_text, shown=lambda: on_screen, max_tokens=max_tokens,
                 temperature=temperature, thinking=thinking, kind=kind, request_id=req_id, attempt_tracker=tracker, deadline=deadline,
                 initial_retry_reason=reason, first_wait=first_wait, retry_no_answer=retry_no_answer,
                 interactive=interactive, last_model=last_model,
@@ -2675,8 +2694,8 @@ class LLMClient:
             return out
         answer, _usage, reasoning_chars, raw_answer = out
         note_answer_route(*by)
-        has_reasoning = bool(reasoning_chars or ("<think>" in raw_answer) or ("</think>" in raw_answer))
-        if not answer and has_reasoning and thinking and not on_screen:
+        # A text with no words in it has only thoughts.
+        if not answer and (reasoning_chars or raw_answer) and thinking and not on_screen:
             log.warning("Stream gave only reasoning chars=%d; a retry without thinking follows", reasoning_chars)
             self._cool_down_thinking()
             return await self.stream(
@@ -2721,14 +2740,17 @@ class LLMClient:
     async def describe_image(
         self, *, system: str, prompt: str, data_url: str, max_tokens: int = 200
     ) -> str:
-        # The fallback cannot describe an image. With a fallback configured and
-        # the primary unreachable now (a failure with no answer in the last 300 s),
+        # The fallback cannot describe an image. When another model can write the reply (the
+        # fallback or a reply model) and the primary is unreachable now (a failure with no answer in
+        # the last 300 s),
         # the call has LLM_PRIMARY_WAIT in all, not the whole deadline: on 11-13 a
         # join waited 90 s for a description that did not come. A failure in that
         # wait raises PrimaryUnavailable, so the caller does not keep the empty result.
         deadline = None
         # A failure of each lane counts: the primary is the same model for replies and background work.
-        short = any(cd.unreachable_now() for cd in self._cooldowns.values())
+        # With no fallback and a model of its own for images, that model keeps its usual time.
+        other_writer = self._has_fallback or bool(self._plan("reply").models and not self._plan("vision").models)
+        short = other_writer and any(cd.unreachable_now() for cd in self._cooldowns.values())
         if short:
             deadline = time.monotonic() + self._primary_wait
             log.warning(

@@ -1,14 +1,9 @@
 <!--
-Commit message and PR title convention (aligned with .gitmessage):
+PR title (it becomes the subject of the commit, and `scripts/changelog.py` reads it):
 
-  <type>(<scope>): <English summary <= 72 chars, imperative verb, no trailing period>
+  <type>(<area>): <what changes, 72 characters or less, no period at the end>
 
-  type   : feat | fix | refactor | perf | test | docs | chore | build | ci | style
-  scope  : chat | persona | memory | llm | db | deploy | tests | docs | config | proactive | summary
-  summary: imperative mood, lowercase, no trailing period, <= 72 characters
-
-  Do not put internal schedule numbers in the title; describe only the change itself.
-  Add `!` after type for breaking changes, and include `BREAKING CHANGE: <impact and migration>` in the body.
+  type: feat | fix | refactor | perf | test | docs | chore | build | ci. Put `!` after it if something breaks.
 
 The five sections below are the sections of AGENTS.md, "Commits and pull requests".
 The repository is public. Write for a reader who does not know this project: AGENTS.md, "Write for a public reader".
@@ -44,4 +39,4 @@ The repository is public. Write for a reader who does not know this project: AGE
 
 Fixes #
 
-<!-- `Fixes #<issue>` closes the task issue at the merge. Use `Refs #<issue>` if the task continues. -->
+<!-- `Fixes #<issue>` closes the issue at the merge. Use `Refs #<issue>` if the task continues. Delete the line if there is no issue. -->

@@ -37,16 +37,14 @@ def load_summary_prompt(locale: str | None = None) -> str:
     return with_output_language(text, loc, "the summary", follow_chat=True)
 
 
-_SUMMARY_SYSTEM = _DEFAULT_SUMMARY_SYSTEM_EN
-
-
 def _transcript(rows: list[dict]) -> str:
+    """One line for each message, also for a message with several lines: a member cannot write a line of another one."""
     lines: list[str] = []
     for row in rows:
-        text = str(row.get("text") or "").strip()
+        text = " ".join(str(row.get("text") or "").split())
         if not text:
             continue
-        lines.append(f"{row.get('name') or '?'}：{text}")
+        lines.append(f"{' '.join(str(row.get('name') or '?').split())}：{text}")
     return "\n".join(lines)
 
 

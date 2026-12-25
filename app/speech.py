@@ -19,7 +19,7 @@ from collections.abc import Callable
 import aiohttp
 
 from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT
-from .config import JA_STYLES
+from .config import JA_STYLES, default_stt_model
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ async def transcribe_voice(
     content_type: str = "audio/ogg",
     base_url: str | None = None,
     api_key: str | None = None,
-    model: str = "whisper-large-v3",
+    model: str | None = None,
     fallback_base_url: str | None = None,
     fallback_api_key: str | None = None,
     fallback_model: str | None = None,
@@ -98,16 +98,18 @@ async def transcribe_voice(
 
     endpoints = []
     if base_url:
-        endpoints.append((base_url.rstrip("/"), api_key, model))
+        endpoints.append((base_url.rstrip("/"), api_key, model or default_stt_model(base_url)))
     if fallback_base_url:
         # The fallback is a different provider, so the primary model name must not leak into it.
-        target_fallback = (fallback_model or "").strip() or "whisper-large-v3"
+        target_fallback = (fallback_model or "").strip() or default_stt_model(fallback_base_url)
         endpoints.append((fallback_base_url.rstrip("/"), fallback_api_key, target_fallback))
 
     if not endpoints:
         log.info("Voice transcription skipped reason=no_endpoint")
         return None
 
+    # Both come from the message. aiohttp refuses the whole upload when one has a control character.
+    filename, content_type = (re.sub(r"[\x00-\x1f\x7f]", "", text) for text in (filename, content_type))
     answered = False
     for target_url, key, target_model in endpoints:
         if target_url.endswith("/audio/transcriptions"):
@@ -125,7 +127,8 @@ async def transcribe_voice(
         form.add_field("file", io.BytesIO(audio_bytes), filename=filename, content_type=content_type)
         form.add_field("model", target_model)
         if language and language.strip().lower() not in ("auto", "none"):
-            form.add_field("language", language.strip())
+            # This model of OpenAI takes a list of languages, and no field `language`.
+            form.add_field("languages[]" if target_model == "gpt-transcribe" else "language", language.strip())
         if prompt and prompt.strip():
             form.add_field("prompt", prompt.strip())
 
@@ -170,7 +173,6 @@ def build_ssml(
     tone: str = "normal",
     rate: str | None = None,
     pitch: str | None = None,
-    lang: str = "zh-CN",
 ) -> str:
     """Construct standard W3C SSML markup tailored to Little Whale's dynamic persona tone."""
     profile = _PROSODY_PROFILES.get(tone, _PROSODY_PROFILES["normal"])
@@ -183,7 +185,7 @@ def build_ssml(
     escaped = re.sub(r"([，,])\s*", r'\1<break time="80ms"/>', escaped)
 
     return (
-        f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{lang}">'
+        '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">'
         f'<voice name="{voice}">'
         f'<prosody rate="{target_rate}" pitch="{target_pitch}">'
         f"{escaped}"
@@ -396,7 +398,6 @@ async def synthesize_edge_tts(
     tone: str = "normal",
     rate: str | None = None,
     pitch: str | None = None,
-    proxy: str | None = None,
     timeout: float = 30.0,
 ) -> bytes | None:
     """Synthesize speech using embedded Microsoft Edge-TTS with zero external infrastructure."""
@@ -423,7 +424,6 @@ async def synthesize_edge_tts(
             voice=target_voice,
             rate=rate_str,
             pitch=pitch_str,
-            proxy=proxy,
         )
         audio = bytearray()
         async with asyncio.timeout(timeout):
@@ -446,7 +446,6 @@ async def synthesize_speech(
     api_key: str | None = None,
     model: str = "tts-1",
     voice: str = "alloy",
-    response_format: str = "opus",
     tone: str = "normal",
     ssml: bool = False,
     rate: str | None = None,
@@ -482,7 +481,7 @@ async def synthesize_speech(
         "model": model,
         "input": speech_input,
         "voice": voice,
-        "response_format": response_format,
+        "response_format": "opus",
     }
 
     try:

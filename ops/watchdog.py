@@ -44,7 +44,6 @@ RESTART_TIMEOUT_SECONDS = 60.0
 DEFAULT_CONTAINER = "nami"
 DEFAULT_HEARTBEAT = "/opt/nami/data/heartbeat"
 DEFAULT_ENV_FILE = "/opt/nami/.env"
-DEFAULT_RUN_DIR = "/opt/nami/run"
 DEFAULT_STATE = "/opt/nami/run/watchdog_state.json"
 DEFAULT_LOG = "/var/log/nami_watchdog.log"
 DEFAULT_LOCK = "/opt/nami/run/watchdog.lock"
@@ -53,9 +52,6 @@ BACKUP_NAME_RE = re.compile(r"^bot-(\d{8})-(\d{4})\.db$")
 BACKUP_MAX_AGE_HOURS = 30.0
 BACKUP_ALERT_REPEAT_SECONDS = 3600.0
 ALERT_RETRY_INTERVAL_SECONDS = 60.0
-DEFAULT_BACKUP_MIN_BYTES = 512
-DEFAULT_BACKUP_MANIFEST = "backup_manifest.json"
-DEFAULT_FALLBACK_ALERT_LOG = "/var/log/nami_alert_fallback.log"
 
 
 @dataclass
@@ -94,8 +90,6 @@ class BackupCheckDetails:
     latest_file: str | None = None
     age_seconds: float | None = None
     size_bytes: int = 0
-    manifest_present: bool = False
-    manifest_valid: bool = False
     integrity_ok: bool = False
     stage_timings: dict[str, float] = field(default_factory=dict)
 
@@ -405,8 +399,6 @@ def check_sqlite_integrity(path: str | os.PathLike[str]) -> bool:
 def read_and_validate_manifest(
     dest_dir: str | os.PathLike[str],
     now: float,
-    *,
-    manifest_name: str | None = None,
 ) -> ManifestValidationResult:
     """Read and validate backup manifest file."""
     dest_path = Path(dest_dir)
@@ -414,16 +406,11 @@ def read_and_validate_manifest(
         return ManifestValidationResult(present=False, valid=True, reason="Backup directory does not exist")
 
     target_manifest: Path | None = None
-    if manifest_name:
-        candidate = dest_path / manifest_name
+    for name in ("backup_manifest.json", "manifest.json"):
+        candidate = dest_path / name
         if candidate.is_file():
             target_manifest = candidate
-    else:
-        for name in ("backup_manifest.json", "manifest.json"):
-            candidate = dest_path / name
-            if candidate.is_file():
-                target_manifest = candidate
-                break
+            break
 
     if target_manifest is None:
         return ManifestValidationResult(present=False, valid=True, reason="Manifest file not provided")
@@ -521,7 +508,6 @@ def verify_backup_freshness(
     max_age_hours: float = BACKUP_MAX_AGE_HOURS,
     min_bytes: int = 0,
     check_integrity: bool = True,
-    manifest_name: str | None = None,
 ) -> BackupCheckDetails:
     """Comprehensive validation of backup freshness and integrity."""
     dest_path = Path(dest_dir)
@@ -537,7 +523,7 @@ def verify_backup_freshness(
 
     # Phase 1: Read and validate manifest
     t0 = time.perf_counter()
-    manifest_res = read_and_validate_manifest(dest_dir, now, manifest_name=manifest_name)
+    manifest_res = read_and_validate_manifest(dest_dir, now)
     manifest_seconds = max(0.0, time.perf_counter() - t0)
     scan_seconds = 0.0
     integrity_seconds = 0.0
@@ -559,8 +545,6 @@ def verify_backup_freshness(
             latest_file=latest_file,
             age_seconds=age_seconds,
             size_bytes=size_bytes,
-            manifest_present=manifest_res.present,
-            manifest_valid=manifest_res.valid,
             integrity_ok=integrity_ok,
             stage_timings={
                 "manifest_seconds": manifest_seconds,

@@ -506,6 +506,14 @@ def locale_from_text(text: str | None, client: str | None = None) -> str | None:
     return None
 
 
+def her_name(bot_name: str, locale: str) -> str:
+    """Her name in the language `locale`. `bot_name` is her Telegram name, one name for all chats: at each start it gets the
+    catalog name of BOT_LOCALE, and each language has its own (`小鲸`, `Nami`). Another name is one that a person gave
+    her: it is her name in each language."""
+    home = resolve_locale(os.environ.get("BOT_LOCALE")) or DEFAULT_LOCALE
+    return t("bot_name_fallback", locale=locale) if bot_name in ("", t("bot_name_fallback", locale=home)) else bot_name
+
+
 def current_locale() -> str:
     """Return active locale, prioritizing runtime override then environment with dialect normalization."""
     return normalize_locale()
@@ -522,6 +530,13 @@ def t(key: str, locale: str | None = None, **kwargs: Any) -> str:
         except Exception:
             return template
     return template
+
+
+def her_names(bot_name: str, settings: Any) -> set[str]:
+    """Her names: her Telegram name, her persona name in each locale, BOT_NAMES and SELF_ALIASES. The parse of an answer
+    takes such a name off the start of a bubble (`Nami：`), and with names it keeps another label (`提醒：`)."""
+    persona_names = {t("bot_name_fallback", locale=loc) for loc in SUPPORTED_LOCALES}
+    return {bot_name, *persona_names, *settings.bot_names, *settings.self_names}
 
 
 def template_variants(key: str) -> tuple[str, ...]:
@@ -547,7 +562,7 @@ MEDIA_TAG_KEYS: tuple[str, ...] = (
     "quote_venue_title", "quote_venue_full", "quote_contact", "quote_contact_name", "quote_poll",
     "quote_poll_q", "quote_poll_full", "quote_dice", "quote_dice_val", "quote_fallback_body",
     "tag_photo", "tag_image", "tag_image_note", "tag_animation", "tag_animation_tags",
-    "tag_voice_transcript", "tag_message",
+    "tag_voice_transcript", "tag_message", "tag_forward_hidden",
 )
 
 

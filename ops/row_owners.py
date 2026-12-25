@@ -47,6 +47,8 @@ OWNERS: dict[str, str] = {
     "config_override": "app.settings_table",
     # The format ({"ts", "max_id"}) and the read of the boundary are in the same module.
     "chat_context_reset": "app.db.messages",
+    # The new ID of a moved group gives access: one writer.
+    "group_moved": "app.db.store",
 }
 
 #: (module, kind) -> the reason that the module reads the rows of a kind that it does not own. Only

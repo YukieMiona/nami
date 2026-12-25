@@ -39,7 +39,7 @@ class Activities(TableGroup):
             return int(cur.lastrowid or 0)
 
     @staticmethod
-    def _kinds_sql(kinds: Sequence[str] | None, not_kinds: Sequence[str] | None) -> tuple[str, list[str]]:
+    def _kinds_sql(kinds: Sequence[str] | None, not_kinds: Sequence[str] | None) -> tuple[str, list[str | int]]:
         """The SQL and the values for a filter by kind (None: no filter)."""
         sql, values = "", []
         if kinds is not None:
@@ -54,17 +54,21 @@ class Activities(TableGroup):
         self,
         since: float,
         *,
+        before: float | None = None,
         limit: int = 50,
         kinds: Sequence[str] | None = None,
         not_kinds: Sequence[str] | None = None,
     ) -> list[dict]:
-        """Activities that started at or after `since`, newest first (a rest is a row too).
+        """Activities that started at or after `since` (and before `before`), newest first (a rest is a row too).
 
         `kinds` keeps only rows of these kinds and `not_kinds` leaves these out, so that rows of
         another kind (her visits to her world can be 48 a day) do not fill the limit. The rows
         have no member data, so no /forgetme filter applies (AGENTS.md rule 1).
         """
         where, values = self._kinds_sql(kinds, not_kinds)
+        if before is not None:
+            where += " AND started_at < ?"
+            values.append(int(before))
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, kind, source_url, observed, felt, started_at, expires_at FROM activities"

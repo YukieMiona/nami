@@ -330,11 +330,8 @@ def test_h8_where_and_wants() -> None:
             check("h8_in_bed_without_a_summary", "in bed, in your home" in build(
                 store, settings(world_enabled=True), now=NOW, parts=WORLD_PARTS).where)
             her_record.remember(_summary())
-            her_record.visit_began(STAMP - 120)
-            try:
+            with her_record.take(her_record.WORLD_KIND, STAMP - 120):
                 busy = build(store, on, now=NOW, parts=WORLD_PARTS).where
-            finally:
-                her_record.visit_ended()
             check("h8_visit_beats_bed", "in your own world of blocks" in busy and "in bed" not in busy, busy)
         finally:
             her_state.sleep_state = real_sleep
@@ -347,11 +344,8 @@ def test_h8_where_and_wants() -> None:
         check("h8_no_summary_is_empty", none.where == "" and none.wants == "", none.render())
         # A visit that runs now: she is there, and the line does not say what she does.
         her_record.remember(_summary())
-        her_record.visit_began(STAMP - 120)
-        try:
+        with her_record.take(her_record.WORLD_KIND, STAMP - 120):
             there = build(store, on, now=NOW, parts=WORLD_PARTS)
-        finally:
-            her_record.visit_ended()
         check("h8_where_during_a_visit", "in your own world of blocks (you came 2 minutes ago)" in there.where
               and "Old oak" not in there.where and there.where.count("\n") == 0
               and len(there.where) <= her_record.WHERE_CHARS, there.where)
@@ -581,7 +575,7 @@ class WallLLM:
     async def complete(self, system, user, **kwargs):
         self._keep([{"content": system}, {"content": user}])
         if kwargs.get("kind") == "diary":
-            return json.dumps({"write": True, "text": "今天在自己的世界里看了看。"}, ensure_ascii=False)
+            return json.dumps({"what": "", "moved": 9, "text": "今天在自己的世界里看了看。"}, ensure_ascii=False)
         return json.dumps({"observed": "The page says that a patch came out today.", "felt": "nice"})
 
 
@@ -594,7 +588,7 @@ def test_h12_the_wall() -> None:
     from app.world_time import WorldWorker
 
     markers = ("WALL-CHAT-5521", "WALL-MEM-5522", "WALL-NOTE-5523", "WALL-THOUGHT-5524", "WallAnn", "WALL-OWNER-5525")
-    night = datetime(2026, 11, 10, 22, 30, tzinfo=TZ8).timestamp()
+    night = datetime(2026, 11, 10, 23, 30, tzinfo=TZ8).timestamp()
     page = "A patch came out today with many fixes. " * 20
     with tempfile.TemporaryDirectory() as folder:
         s = own_settings(world_enabled=True, world_dir=os.path.join(folder, "world"), data_dir=folder,
@@ -709,10 +703,10 @@ def test_h14_task_text_from_a_prompt_file() -> None:
     check("h14_hobby_task_has_the_subject", "to look at the patch notes of a game h14." in page, page)
     check("h14_hobby_braces_of_the_file", 'write {"observed": ""}.' in page, page)
     check("h14_hobby_ends_with_the_language", page.splitlines()[-2:][0] == "Output language:"
-          and page.splitlines()[-1].startswith("Write both values in "), page[-200:])
+          and page.splitlines()[-1].startswith('Write the values of "observed" and "felt" in '), page[-200:])
     diary = evening_prompt("zh", "Nami", own=own)
     check("h14_diary_head_then_task", (head + "\n\nThis is your own time in the evening.") in diary, diary[:600])
-    check("h14_diary_braces_of_the_file", '{"write": true, "text": "your entry"} or {"write": false}.' in diary, diary)
+    check("h14_diary_braces_of_the_file", '{"what": "the thing, in a few words, or empty", "moved": a number from 0 to 10,' in diary, diary)
     check("h14_diary_ends_with_the_language", diary.splitlines()[-2:][0] == "Output language:"
           and diary.splitlines()[-1].startswith("Write the text in "), diary[-200:])
     try:
@@ -787,6 +781,12 @@ def test_h17_a_linked_address() -> None:
               her_state.without_tracking(kept))
     check("h17_fragment_is_kept", her_state.without_tracking("https://example.org/p?utm_source=x#/r") ==
           "https://example.org/p#/r", her_state.without_tracking("https://example.org/p?utm_source=x#/r"))
+    # The front page of a site shows other things some hours later: she tells what she read there with no link.
+    for page, given in (("https://example.org", False), ("https://example.org/", False), ("https://example.org/?lang=en", False),
+                        ("https://example.org/?utm_source=feed&hl=de", False), ("https://example.org/?p=12", True),
+                        ("https://example.org/?lang=en&id=3", True), ("https://example.org/#/news/3", True), ("https://example.org/en", True)):
+        links = her_state.activity_links([{**row, "source_url": page}], now=now)
+        check(f"h17_front_page_{page[19:] or 'bare'}", bool(links) == given, str(links))
     # She wrote the address with its tracking keys herself: the page is not added a second time.
     own = "看https://example.org/p?utm_source=x&x=1了 h17"
     out, chosen = her_state.attach_link([own], f"{own}[[link:a7]]", [("a7", "https://example.org/p?x=1")],

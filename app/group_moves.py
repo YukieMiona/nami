@@ -1,0 +1,119 @@
+"""A group that becomes a supergroup gets a new chat ID: she goes on in the new chat.
+
+Telegram turns a basic group into a supergroup when an admin changes some settings (a public link, the
+history for new members). It tells the change with a service message in each of the two chats:
+`migrate_to_chat_id` in the old one and `migrate_from_chat_id` in the new one. A member cannot write
+these fields. A bot can get one or both, in any order. When it was off for too long, it gets none: then the
+refusal of its next message to the old chat has the new ID.
+
+- `Store.move_group` gives the rows of the group the new ID and keeps the pair of IDs (`Store.group_moves`),
+  in one transaction. So the data and the permission move together, or nothing moves.
+- `with_moves` puts the new ID in the place of the old one in each setting that lists groups, at the change and
+  at each start. The settings themselves (`.env`, the override file) keep the old ID. The override file wins over
+  `.env`, so with a copy of the list in it, a group that the owner removes from `.env` keeps its access.
+- Only a group that is allowed now can move. The new chat gets only the permission of the old one.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
+from typing import Any
+
+from aiogram.exceptions import TelegramMigrateToChat
+
+from .access import BaseMiddleware, TelegramObject, chat_allowed
+from .config import Settings
+from .events import log_event
+from .settings_table import share_settings
+
+log = logging.getLogger("tgbot")
+
+# Telegram gives a basic group an ID from -999999999999 to -1, and a supergroup an ID below -1000000000000.
+_SUPERGROUP_BELOW = -(10**12)
+#: The settings that list groups.
+_GROUP_LISTS = ("allowed_chat_ids", "proactive_chat_ids", "auto_unpin_chat_ids")
+
+
+def with_moves(settings: Settings, moves: Mapping[int, int]) -> Settings:
+    """`settings` with the new ID of each moved group in the place of its old ID (`moves`: old ID -> new ID)."""
+    if not moves:
+        return settings
+    lists = {name: frozenset(moves.get(chat, chat) for chat in getattr(settings, name)) for name in _GROUP_LISTS}
+    return replace(settings, **lists, moved_groups=tuple(sorted(moves.items())))
+
+
+def moved_ids(message: Any) -> tuple[int, int] | None:
+    """(old ID, new ID) of a service message that tells a change from a basic group to a supergroup, else None."""
+    chat = getattr(getattr(message, "chat", None), "id", None)
+    to, source = getattr(message, "migrate_to_chat_id", None), getattr(message, "migrate_from_chat_id", None)
+    return _pair(chat, to) if to is not None else _pair(source, chat)
+
+
+def _pair(old: Any, new: Any) -> tuple[int, int] | None:
+    """(old, new) when they are the ID of a basic group and the ID of a supergroup, else None."""
+    if not isinstance(old, int) or not isinstance(new, int):
+        return None
+    return (old, new) if new < _SUPERGROUP_BELOW < old < 0 else None
+
+
+def move(ctx: Any, old: int, new: int) -> bool:
+    """Go on in the supergroup `new` in place of the group `old`. True when that is done, now or before.
+
+    False changes nothing: the group is not allowed, `new` has rows of its own, or the database gave an error."""
+    try:
+        if ctx.store.group_moves().get(old) == new:
+            return True
+        if not chat_allowed(ctx.settings, old, is_private=False):
+            return False
+        rows = ctx.store.move_group(old, new)
+        moves = ctx.store.group_moves()
+    except sqlite3.Error as exc:
+        log.error("Group not moved to its supergroup old=%s new=%s error=%s", old, new, type(exc).__name__)
+        return False
+    if rows is None:
+        log.warning("Group not moved to its supergroup old=%s new=%s reason=new_chat_has_rows", old, new)
+        return False
+    ctx.settings = with_moves(ctx.settings, moves)
+    share_settings(ctx)
+    log_event(log, "Group became a supergroup old=%s new=%s rows=%d", old, new, rows)
+    return True
+
+
+def move_on_refusal(ctx: Any) -> Callable[..., Awaitable[Any]]:
+    """A middleware for the requests of the bot: Telegram refuses a message to the old chat and names the new one. The
+    caller gets the error as before, and the next message goes to the new chat."""
+
+    async def follow(make_request: Callable[..., Awaitable[Any]], bot: Any, method: Any) -> Any:
+        try:
+            return await make_request(bot, method)
+        except TelegramMigrateToChat as exc:
+            ids = _pair(getattr(method, "chat_id", None), exc.migrate_to_chat_id)
+            if ids is not None:
+                move(ctx, *ids)
+            raise
+
+    return follow
+
+
+class GroupMoveMiddleware(BaseMiddleware):
+    """Reads the two service messages before the access guard: the guard does not know the new chat yet.
+
+    `move` runs on the event loop: a member line that comes just after the change must find the new ID allowed."""
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__()
+        self._ctx = ctx
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        ids = moved_ids(event)
+        if ids is not None and move(self._ctx, *ids):
+            return None
+        return await handler(event, data)

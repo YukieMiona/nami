@@ -57,7 +57,7 @@ if [[ "${BUILD}" -eq 1 ]]; then
         exit 1
     fi
 else
-    if [[ -n "$(git status --porcelain -- app locales prompts web-miuix Dockerfile requirements.txt constraints.txt 2>/dev/null || true)" ]]; then
+    if [[ -n "$(git status --porcelain -- app locales prompts web-miuix Dockerfile requirements.txt requirements-lock.txt 2>/dev/null || true)" ]]; then
         echo "Notice: this clone has changes that the published image does not have. To use them, run: bash deploy.sh --build"
     fi
     echo "Getting the image ${IMAGE_NAME}..."
@@ -89,22 +89,16 @@ if [[ -f "./data/bot.db" && -f "./ops/backup_db.py" ]]; then
     for i in {1..10}; do
         BACKUP_RC=0
         BACKUP_OUT=$(python3 ./ops/backup_db.py --src ./data/bot.db --dest ./data/backups 2>&1) || BACKUP_RC=$?
-        if [[ "${BACKUP_OUT}" =~ "尚未结束" || "${BACKUP_OUT}" =~ "锁被占用" ]]; then
-            echo "Concurrent backup in progress; waiting for lock release (attempt ${i}/10)..."
-            sleep 2
-        elif [[ ${BACKUP_RC} -eq 0 && ("${BACKUP_OUT}" =~ "备份完成" || "${BACKUP_OUT}" =~ "Backup complete" || "${BACKUP_OUT}" =~ "已生成") ]]; then
+        if [[ ${BACKUP_RC} -eq 0 ]]; then
             BACKUP_OK=1
             echo "Backup completed: ${BACKUP_OUT}"
             break
-        elif [[ ${BACKUP_RC} -eq 0 ]]; then
-            # Tolerate standard success output
-            BACKUP_OK=1
-            echo "Backup command succeeded: ${BACKUP_OUT}"
-            break
+        elif [[ ${BACKUP_RC} -eq 3 ]]; then   # EXIT_BUSY of backup_db.py: there is no copy of this moment
+            echo "Concurrent backup in progress; waiting for lock release (attempt ${i}/10)..."
         else
             echo "Backup execution exception (exit code ${BACKUP_RC}): ${BACKUP_OUT}" >&2
-            sleep 2
         fi
+        sleep 2
     done
     if [[ ${BACKUP_OK} -ne 1 ]]; then
         echo "[error] Pre-deployment hot backup failed or snapshot unconfirmed; aborting release to protect data." >&2

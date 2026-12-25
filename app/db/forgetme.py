@@ -39,6 +39,9 @@ class Forgetme(TableGroup):
         self._hide_of_member = hide_of_member
         # (opt-out records, time read, names, all names) of names().
         self._forgotten_cache: tuple[tuple, float, frozenset[str], frozenset[str]] | None = None
+        # How many times a member used /forgetme or /rememberme since the start. A caller that waits between its choice
+        # of texts and their send compares it: another value means that the choice is old.
+        self.changes = 0
 
     def opted_out(self, user_id: int) -> bool:
         """Whether this user asked the bot to stop keeping notes about them.
@@ -331,7 +334,24 @@ class Forgetme(TableGroup):
                                 (note, hidden_note, ts, int(chat_id), uid),
                             )
                             count += int(cur.rowcount or 0)
+        self.changes += 1
         return count
+
+    def move_stash(self, old: int, new: int) -> None:
+        """Give the set-aside notes of the group `old` its new ID (`Store.move_group`, which holds the transaction)."""
+        for key, payload in self._conn.execute(
+            "SELECT key, payload FROM plans WHERE kind = ?", (self._OPTOUT_STASH_KIND,)
+        ).fetchall():
+            try:
+                stash = json.loads(payload or "[]")
+            except ValueError:
+                continue  # /rememberme cannot read it either (`set`)
+            moved = [[new if int(chat_id) == old else chat_id, *notes] for chat_id, *notes in stash]
+            if moved != stash:
+                self._conn.execute(
+                    "UPDATE plans SET payload = ? WHERE kind = ? AND key = ?",
+                    (json.dumps(moved, ensure_ascii=False), self._OPTOUT_STASH_KIND, key),
+                )
 
     def purge_stash(self, *, now: float | None = None) -> int:
         """Finish /forgetme once the undo window has passed.

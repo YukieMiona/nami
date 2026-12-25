@@ -4,9 +4,12 @@ Her own time writes the record and her state reads it, so the dependency has one
 writes here, and `her_state.build` reads here and imports no world job.
 
 - `WORLD_KIND`: the kind of an `activities` row from a visit to her world (app/world_time.py writes it).
+- `DIARY_KIND`: the row that she wrote in her diary in the evening (app/diary_evening.py writes it, with no text).
 - `COCOA_KIND` and `cocoa_line`: the row of her cup of hot cocoa (app/cocoa.py writes it), and its line for her state.
-- The visit that runs now: `visit_began` and `visit_ended` (`WorldWorker.visit`), `visit_running` (a reply and
-  world_look). Only in process memory.
+- The one thing that she does now on her own: a visit, a page or a rest, her diary, a turn on her phone, or a first
+  message.
+  Each of these jobs does its work in `take`. `visit_running` gives the visit to a reply and to world_look. Only in
+  process memory.
 - The summary of her world: `world_chat.keep_summary` makes a `Summary` of the world file
   after the first read and after each save, and keeps it here with `remember`. `her_state.build` reads it with
   `summary` for the parts `where` and `wants`, so a reply reads no world file. Only in process memory.
@@ -20,6 +23,8 @@ only the limits and the words that it shares with the world engine (`app/world_f
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +43,11 @@ from .world_facts import (
 
 # The kind of a row from her time in her world (app/world_time.py).
 WORLD_KIND = "world"
+
+
+# The kind of a row of an evening diary entry (app/diary_evening.py). It has no text of the entry: each reader of
+# `activities` can show the row to a group, and the diary has its own rules (`diary.group_may_read`).
+DIARY_KIND = "diary"
 
 
 # The kind of a row of her cup of hot cocoa (app/cocoa.py writes it): her state gives it its own line.
@@ -64,25 +74,34 @@ def cocoa_line(rows: list[dict], *, now: float) -> str:
     )
 
 
-# ---------------------------------------------------------------- the visit that runs now
-# The start time of the visit that runs now in this process (0.0: no visit). Only in memory: the
-# worker of her own time sets it at the start of a visit and clears it at the end; a reply reads it.
-_visit_now = [0.0]
+# ---------------------------------------------------------------- the one thing that she does now
+# What she does now on her own, and since when ("": nothing). Only in memory, and only the event loop changes it.
+_now: list[tuple[str, float]] = [("", 0.0)]
 
 
-def visit_began(now: float) -> None:
-    """A visit started at `now` in this process (WorldWorker.visit)."""
-    _visit_now[0] = float(now)
+@contextmanager
+def take(kind: str, now: float) -> Iterator[bool]:
+    """She does `kind` in the `with` block, when she does nothing else of her own: a visit, a page or a rest, her diary, a
+    turn on her phone, or a first message. The value is False when she does another thing now: then the caller does nothing.
 
-
-def visit_ended() -> None:
-    """The visit of this process ended (WorldWorker.visit, in its `finally`)."""
-    _visit_now[0] = 0.0
+    The check and the start are one step, so nothing can start between them. The end of the block is the end of the
+    thing, also after an error or a cancel. A job that gets False counts nothing and sets no wait of its own, so its
+    next tick asks again. A reply to a person never asks.
+    """
+    if _now[0][0]:
+        yield False
+        return
+    _now[0] = (kind, float(now))
+    try:
+        yield True
+    finally:
+        _now[0] = ("", 0.0)
 
 
 def visit_running() -> float:
     """The start time of the visit that runs now, or 0.0 when she is not in her world."""
-    return _visit_now[0]
+    kind, since = _now[0]
+    return since if kind == WORLD_KIND else 0.0
 
 
 # ---------------------------------------------------------------- the summary of her world
@@ -217,8 +236,9 @@ RECENT_ACTIVITIES = 2
 
 
 def activities_on(settings: object) -> bool:
-    """Whether her prompts read the activity record: the hobby job or her world writes it."""
-    return bool(getattr(settings, "hobby_enabled", False) or getattr(settings, "world_enabled", False))
+    """Whether her prompts read the activity record: the hobby job, her world or her evening diary writes it."""
+    diary = getattr(settings, "diary_enabled", False) and getattr(settings, "diary_evening_enabled", True)
+    return bool(getattr(settings, "hobby_enabled", False) or getattr(settings, "world_enabled", False) or diary)
 
 
 def activity_ago(seconds: float) -> str:

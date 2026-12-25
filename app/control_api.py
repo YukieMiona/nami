@@ -30,8 +30,13 @@ and `/ui.json` have no data of the bot, so they need no `initData`; no other pat
                                 is cool toward; names go to the owner only) and the counts of the chat
     POST /api/chats/<ID>        one change of a chat of that list: {"tone": ...}, {"pacing": ...},
                                 {"proactive_paused": ...}, {"language": ...} or {"reset_feeling": <user ID>}
+    GET  /api/chats/<ID>/memories  the newest memories of a chat of that list, with their number and day.
+                                `?q=<text>`: only those with this text. `?limit=<n>`: at most `MEMORIES_MAX`
+    DELETE /api/chats/<ID>/memories/<NUMBER>  she does not use this memory again (as `/forget_id`)
     GET  /api/discover          today: the model use (all, for each kind, for each model), the newest
                                 failed attempts, and the outcomes of her own messages. Counts only
+    GET  /api/room              her room for the picture of the app: the size, the hour of her clock and
+                                the things with their place. 404 when ROOM_ENABLED is off
     GET  /api/status            is she well: the start time, the models and their order, the
                                 features that are on, the settings that wait for a restart
     GET  /api/turns             the newest turns of her replies, joins, own messages and follow-ups
@@ -99,7 +104,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
-from . import activity, chat_settings, model_settings, provider_keys
+from . import activity, chat_settings, model_settings, provider_keys, room
 from . import settings_table as table
 from .cost import KIND_LABEL, day_start, format_money
 from .events import log_event, raised_at
@@ -198,7 +203,8 @@ PAGE_TEXTS = {
     "models_model_typed": "app_models_model_typed", "models_add": "app_models_add", "models_remove": "app_models_remove",
     "models_up": "app_models_up", "models_down": "app_models_down", "models_load_names": "app_models_load_names",
     "models_names_failed": "app_models_names_failed", "models_key_set": "app_models_key_set",
-    "models_key_missing": "app_models_key_missing", "models_key_note": "app_models_key_note",
+    "models_key_missing": "app_models_key_missing", "models_key_here": "app_models_key_here", "models_key_remove": "app_models_key_remove",
+    "models_key_remove_ask": "app_models_key_remove_ask",
     "models_refused": "app_models_refused", "replaced": "panel_table_replaced",
     "models_providers_note": "app_models_providers_note", "models_provider_add": "app_models_provider_add",
     "models_name": "app_models_name",
@@ -231,8 +237,10 @@ PAGE_TEXTS = {
     "felt_warm": "app_felt_warm", "felt_tease": "app_felt_tease", "felt_rude": "app_felt_rude",
     "felt_hurt": "app_felt_hurt", "felt_other": "app_felt_other", "chat_counts": "app_chat_counts",
     "chat_messages": "app_chat_messages", "chat_memories": "app_chat_memories", "chat_stickers": "app_chat_stickers",
+    "memory_search": "app_memory_search", "memory_delete": "app_memory_delete", "memory_delete_ask": "app_memory_delete_ask",
+    "memory_deleted": "app_memory_deleted", "not_changed": "toast_setting_refused", "more": "app_more",
     "chat_stickers_answered": "app_chat_stickers_answered", "chat_reactions_today": "app_chat_reactions_today",
-    "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
+    "room": "app_room", "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
     "activity_own": "app_activity_own", "activity_follow_up": "app_activity_follow_up",
     "activity_passed": "app_activity_passed", "activity_waited": "app_activity_waited",
     "activity_unknown": "app_activity_unknown", "activity_rule": "app_activity_rule", "activity_model": "app_activity_model",
@@ -243,7 +251,7 @@ PAGE_TEXTS = {
 PAGE_NOTICES = {"start_failed": "app_notice_start_failed"}
 #: If the app started on a device, or why it did not: the value of `GET /ui.json?seen=<value>`
 #: that `bridge.js` sends. Only these fixed words are logged; any other value is not.
-UI_SEEN = frozenset({"started", "start_timeout", "script_error", "rejection"})
+UI_SEEN = frozenset({"started", "start_timeout", "old_browser", "memory", "download", "graphics", "script_error", "rejection"})
 #: The minimum time between two log lines of the same value (the path needs no initData).
 UI_SEEN_GAP = 60.0
 _ui_seen_at: dict[str, float] = {}
@@ -431,6 +439,11 @@ MODEL_PRESETS_PATH = "/api/models/presets"
 MODEL_PROVIDER_PATH = "/api/models/provider/"
 #: The turns of the page Activity: `GET /api/turns[?chat=<id>]` and `GET /api/turns/<id>`.
 TURNS_PATH = "/api/turns"
+#: The memories of a chat: `GET .../memories[?q=<text>&limit=<n>]` and `DELETE .../memories/<number>`.
+MEMORIES_PATH = re.compile(r"/api/chats/(-?[0-9]{1,20})/memories(?:/([0-9]{1,18}))?")
+MEMORIES_STEP = 50
+MEMORIES_MAX = 500
+MEMORIES_QUERY_CHARS = 100
 _HTTP_STATUS = re.compile(r"HTTP (\d{3})\b")
 
 
@@ -474,8 +487,8 @@ def presets_view() -> dict[str, Any]:
 def provider_rows(settings: Any) -> list[dict[str, Any]]:
     """The providers of `settings` for an answer: name, format, `source` (`built_in`: the old settings;
     `environment`: MODEL_PROVIDERS; `app`: the control app), base URL and headers (not for a built-in
-    provider; header values are not secret), the NAME of the key variable, and where the key comes from
-    (`key_view`). No key."""
+    provider; header values are not secret), the NAME of the key variable, if it has a value (`key_env_set`: with no
+    stored key, that key is used), and where the key comes from (`key_view`). No key."""
     from_env, from_app, _problems = model_settings.provider_lists(settings)
     env_names = {spec.name for spec in from_env}
     specs = {spec.name: spec for spec in model_settings.all_providers(from_env, from_app)}
@@ -484,11 +497,12 @@ def provider_rows(settings: Any) -> list[dict[str, Any]]:
     for name, provider in known.items():
         spec = specs.get(name)
         source = "built_in" if spec is None else "environment" if name in env_names else "app"
+        key_env = spec.key_env if spec is not None else OLD_KEY_ENV.get(name, "")
         rows.append({
             "name": name, "format": provider.format, "built_in": spec is None, "source": source,
             "base_url": spec.base_url if spec is not None else "",
             "headers": dict(spec.headers) if spec is not None else {},
-            "key_env": spec.key_env if spec is not None else OLD_KEY_ENV.get(name, ""),
+            "key_env": key_env, "key_env_set": bool(key_env and os.environ.get(key_env, "").strip()),
             "model": provider.model, **key_view(settings, name, known),
         })
     return rows
@@ -496,8 +510,8 @@ def provider_rows(settings: Any) -> list[dict[str, Any]]:
 
 def models_view(ctx: Any, locale: str) -> dict[str, Any]:
     """`GET /api/models`: the providers (`provider_rows`) and the models of each use, as plain data.
-    No key is in the answer. The providers of the environment cannot be changed in the page;
-the providers of the control app can."""
+    No key is in the answer. Of a provider of the environment, the page can change only the key;
+    a provider of the control app can change in full."""
     settings = ctx.settings
     providers = provider_rows(settings)
     uses = []
@@ -556,6 +570,19 @@ def _clock(ts: int, tz: float) -> str:
     return time.strftime("%H:%M", time.gmtime(ts + tz * 3600))
 
 
+def room_view(ctx: Any, *, now: float) -> dict[str, Any]:
+    """`GET /api/room`: what the picture of her room needs. Her words about a thing go through `room.shown`, as in
+    `room_look`: not those from an answer to a member who used /forgetme (rule 1)."""
+    settings = ctx.settings
+    things = room.shown(room.load(settings), settings, hidden=room.opted_out_check(ctx.store))
+    return {
+        "x": room.ROOM_X, "y": room.ROOM_Y,
+        "hour": time.gmtime(now + float(getattr(settings, "tz_offset", 0.0) or 0.0) * 3600).tm_hour,
+        "things": [{**{key: thing[key] for key in ("id", "kind", "name", "note", "colour", "x", "y", "turn", "on")},
+                    "item": thing.get("item", "")} for thing in things],
+    }
+
+
 def discover_view(ctx: Any, locale: str, user_id: int, *, now: float | None = None) -> dict[str, Any]:
     """`GET /api/discover`: the facts of today (from 00:00 of TZ_OFFSET). Counts, kinds, model names
     and times only: no chat text, no chat ID, no title, and not the `error` field of a failed
@@ -587,6 +614,7 @@ def discover_view(ctx: Any, locale: str, user_id: int, *, now: float | None = No
                       "model": str(row.get("model") or ""), "attempt": int(row.get("attempt") or 1)}
                      for row in store.llm.recent_failures(since, FAILURES)],
         "own_messages": own,
+        "room": bool(getattr(settings, "room_enabled", False)),
     }
 
 
@@ -738,6 +766,14 @@ class Api:
             return self._set_language(body, user_id)
         if path == "/api/chats" and method == "GET":
             return self._chats(user_id, language)
+        memories = MEMORIES_PATH.fullmatch(path)
+        if memories is not None:
+            chat_id, number = int(memories[1]), memories[2]
+            if number is None and method == "GET":
+                return self._memories(chat_id, query, user_id)
+            if number is not None and method == "DELETE":
+                return self._forget_memory(chat_id, int(number), user_id)
+            return 404, {"error": "not_found"}
         if path.startswith("/api/chats/") and method == "GET":
             return self._chat(path[len("/api/chats/"):], user_id, language)
         if path.startswith("/api/chats/") and method == "POST":
@@ -747,6 +783,14 @@ class Api:
                 return 200, discover_view(self.ctx, page_locale(self.ctx, user_id, language), user_id)
             except sqlite3.Error as exc:
                 log.warning("Discover view not read error=%s", type(exc).__name__)
+                return 503, {"error": "not_read"}
+        if path == "/api/room" and method == "GET":
+            if not getattr(self.ctx.settings, "room_enabled", False):
+                return 404, {"error": "no_room"}
+            try:
+                return 200, room_view(self.ctx, now=self.clock())
+            except (OSError, room.RoomUnreadable) as exc:
+                log.warning("Room not read error=%s", type(exc).__name__)
                 return 503, {"error": "not_read"}
         if path == "/api/status" and method == "GET":
             return 200, status_view(self.ctx, page_locale(self.ctx, user_id, language))
@@ -992,12 +1036,48 @@ class Api:
             now = self.clock()
             felt = chat_settings.feelings(store, chat_id, now=now)
             counts = store.chat_totals(chat_id, day_start(now, float(getattr(settings, "tz_offset", 0.0) or 0.0)))
+            # The number of the memory page: without the memories that lapsed.
+            counts["memories_live"] = store.memories.page(chat_id, limit=1)[0]
         except sqlite3.Error as exc:
             log.warning("Chat page not read chat=%s error=%s", chat_id, type(exc).__name__)
             return 503, {"error": "not_read"}
         for event in felt["events"]:
             event["ago"] = _plain_text(chat_settings.ago(event.pop("minutes"), locale))
         return 200, {"id": chat_id, **felt, "counts": {key: int(value or 0) for key, value in counts.items()}}
+
+    def _memories(self, chat_id: int, query: str, user_id: int) -> tuple[int, dict[str, Any]]:
+        """The memories of one chat of the list, newest first. The chat ID and the query are untrusted input."""
+        asked = dict(parse_qsl(query, keep_blank_values=True))
+        limit = asked.get("limit", "")
+        count = int(limit) if re.fullmatch(r"[0-9]{1,4}", limit) else MEMORIES_STEP
+        store, offset = self.ctx.store, float(getattr(self.ctx.settings, "tz_offset", 0.0) or 0.0) * 3600
+        try:
+            if chat_id not in chat_settings.chat_ids(self.ctx.settings, store, user_id):
+                return 404, {"error": "not_a_chat"}
+            total, rows = store.memories.page(
+                chat_id, limit=min(count, MEMORIES_MAX), query=asked.get("q", "")[:MEMORIES_QUERY_CHARS])
+        except sqlite3.Error as exc:
+            log.warning("Memories not read chat=%s error=%s", chat_id, type(exc).__name__)
+            return 503, {"error": "not_read"}
+        return 200, {"total": total, "max": MEMORIES_MAX, "memories": [
+            {"id": int(row["id"]), "text": str(row["content"] or ""),
+             "day": time.strftime("%Y-%m-%d", time.gmtime(int(row["observed"] or 0) + offset))} for row in rows]}
+
+    def _forget_memory(self, chat_id: int, number: int, user_id: int) -> tuple[int, dict[str, Any]]:
+        """Retire one memory of a chat of the list. The log has its number and never its text."""
+        store = self.ctx.store
+        try:
+            if chat_id not in chat_settings.chat_ids(self.ctx.settings, store, user_id):
+                return 404, {"error": "not_a_chat"}
+            # The list of the page can be old: a row with a newer wording is not a delete of the fact.
+            done = store.memories.invalidate(chat_id, number, live=True)
+        except sqlite3.Error as exc:
+            log.warning("Memory not retired chat=%s id=%d error=%s", chat_id, number, type(exc).__name__)
+            return 503, {"error": "not_stored"}
+        if not done:
+            return 404, {"error": "not_a_memory"}
+        log_event(log, "Memory retired chat=%s id=%d by=%s from=app", chat_id, number, user_id)
+        return 200, {"ok": True}
 
     def _change_chat(self, name: str, body: bytes, user_id: int) -> tuple[int, dict[str, Any]]:
         """One change of one chat. The chat ID of the path and the body are untrusted input."""
@@ -1137,6 +1217,33 @@ def build_app(ctx: Any, *, clock: Any = time.time, restart: Any = None) -> Any:
     return app
 
 
+def _without_the_request(record: logging.LogRecord) -> bool:
+    """aiohttp writes an ERROR line with the text of the exception, and that text can quote the request (a header, a login).
+    Keep the type and the place. A stranger can send a request that cannot be read, so its line is a WARN line."""
+    from aiohttp.http_exceptions import HttpProcessingError
+    from aiohttp.web_protocol import RequestPayloadError
+
+    exc = record.exc_info[1] if record.exc_info else None
+    if exc is None:
+        return True
+    record.msg, record.args = "Control API request failed error=%s at=%s", (type(exc).__name__, raised_at(exc))
+    record.exc_info = record.exc_text = None
+    if isinstance(exc, (HttpProcessingError, RequestPayloadError)):
+        record.msg = "Control API request not read error=%s at=%s"
+        if record.levelno > logging.WARNING:
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+    return True
+
+
+def make_runner(ctx: Any) -> Any:
+    """The runner of the server, with no port yet."""
+    from aiohttp import web
+
+    logging.getLogger("aiohttp.server").addFilter(_without_the_request)
+    # The default of aiohttp keeps an idle connection for about an hour, also the one of a stranger.
+    return web.AppRunner(build_app(ctx), access_log=None, keepalive_timeout=75)
+
+
 async def start(ctx: Any) -> Any:
     """Start the server when `PANEL_PORT` is not 0. Returns the runner (give it to `stop()` at the
     stop of the bot), or None. A port that cannot be opened does not stop the bot."""
@@ -1151,7 +1258,7 @@ async def start(ctx: Any) -> Any:
     from aiohttp import web
 
     host = str(getattr(settings, "panel_host", "") or "127.0.0.1")
-    runner = web.AppRunner(build_app(ctx), access_log=None)
+    runner = make_runner(ctx)
     try:
         await runner.setup()
         await web.TCPSite(runner, host, port).start()

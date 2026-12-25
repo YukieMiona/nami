@@ -15,7 +15,7 @@ This directory holds the test suites, the runner, and the offline guard.
 | `conftest.py` | pytest setup: the `--allow-empty` and `--allow-skips` options, `BOT_ROOT`, and the offline guard. |
 | `suites/` | The suites. |
 | `doubles/` | The test doubles that the suites and the tools of `eval/` share: `replykit.py` (one reply through the real reply path) and `fake_anthropic.py` (a fake `anthropic` SDK). Import them as `tests.doubles.<module>`. |
-| `eval/` | The tools for agents (`nami_cli.py`, `app_page.py`), the check of the page of the control app (`app_page_check.mjs`), the prompt comparison and the programs that call a real model. |
+| `eval/` | The tools for agents (`nami_cli.py`, `app_page.py`), the first page of the README on a clean host (`first_page.py`), the check of the page of the control app (`app_page_check.mjs`), the prompt comparison and the programs that call a real model. |
 
 ## Run the tests
 
@@ -52,9 +52,24 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/run_all.py -j
 docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli.py say "在吗" --answer "在" --json
 ```
 
-- Build the image again after a change of `requirements.txt`, `requirements-dev.txt` or `constraints.txt`.
-- The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `constraints.txt`.
+- Build the image again after a change of `requirements.txt`, `requirements-dev.txt` or `requirements-lock.txt`.
+- The workflow `.github/workflows/test-image.yml` builds the image and runs one `nami_cli.py say` in it, for each PR that changes the `Dockerfile`, a requirements file or `requirements-lock.txt`.
 - `docker build .` with no target builds the production image (the last stage).
+
+## The conversation bench
+
+`tests/eval/talk_bench.py` puts each case of `tests/eval/talk_cases.json` through the real reply path with the real reply model. Code checks what it can (language, bubbles, tool calls, numbers that must be there, words that must not be there), and a judge model reads the rubric of the case. Run it in the test image, with the model settings of a deploy in the environment:
+
+```bash
+python tests/eval/talk_bench.py --runs 2 --judge anthropic:claude-opus-5-5 --votes 3 --out /tmp/bench/main.json
+python tests/eval/talk_bench.py --compare /tmp/bench/main.json /tmp/bench/branch.json
+python tests/eval/talk_bench.py --dry-run    # fake models: no network, no key, no score
+```
+
+- `--judge <provider>:<model>` gives the judge. The providers are `primary`, `fallback`, `anthropic` and each name of `MODEL_PROVIDERS`. With no `--judge`, the judge is the primary model, which favours its own answers when it is also the model under test.
+- `--votes N` asks the judge N times. A rubric line passes by majority, so use an odd N.
+- The result file keeps the judge and each vote. `--compare` prints the judge of each file and the share of lines with a split vote.
+- A photo, the text of a post and the voice engine come from the case or from a fake. The docstring of the program gives the form of a case.
 
 ## The page of the control app
 

@@ -288,7 +288,6 @@ def audit_repository(
 
 
 def audit_staged(
-    repo_root: str | Path | None = None,
     denylist_hmacs: frozenset[str] | None = None,
     hmac_salt: bytes | None = None,
 ) -> dict[str, Any]:
@@ -297,17 +296,14 @@ def audit_staged(
     Reads staged filenames and object blobs via git diff --cached,
     skipping untracked and unstaged working tree assets.
     """
-    if repo_root is None:
-        try:
-            top_out = subprocess.check_output(
-                ["git", "rev-parse", "--show-toplevel"],
-                stderr=subprocess.PIPE,
-            ).decode("utf-8", errors="replace").strip()
-            root = Path(top_out).resolve()
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            raise RuntimeError(f"Failed to determine git repository root: {e}") from e
-    else:
-        root = Path(repo_root).resolve()
+    try:
+        top_out = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"],
+            stderr=subprocess.PIPE,
+        ).decode("utf-8", errors="replace").strip()
+        root = Path(top_out).resolve()
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        raise RuntimeError(f"Failed to determine git repository root: {e}") from e
 
     try:
         raw = subprocess.check_output(
@@ -393,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(__file__).resolve().parents[1]
     if args.staged:
         try:
-            report = audit_staged(None, denylist_hmacs=denylist_hmacs, hmac_salt=active_salt)
+            report = audit_staged(denylist_hmacs=denylist_hmacs, hmac_salt=active_salt)
         except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
             print(f"[ERROR] Staged audit failed: {exc}", file=sys.stderr)
             return 1

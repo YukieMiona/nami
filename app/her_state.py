@@ -41,6 +41,7 @@ from urllib.parse import unquote_plus, urlparse, urlunparse
 
 from .her_record import (
     COCOA_KIND,
+    DIARY_KIND,
     RECENT_ACTIVITIES,
     WORLD_KIND,
     activities_on,
@@ -144,8 +145,8 @@ def pick_activities(rows: list[dict], hidden: Callable[[str], bool]) -> list[dic
 
 def link_id(row: dict) -> str:
     """The link ID of an activity (`a<row ID>`), or "" when its page cannot be linked: a visit to her world,
-    a rest, no row ID, or an address that the link filter of the bot refuses (`link_digest.is_safe_public_url`:
-    not http(s), a private or loopback host)."""
+    a rest, no row ID, the front page of a site, or an address that the link filter of the bot refuses
+    (`link_digest.is_safe_public_url`: not http(s), a private or loopback host)."""
     if row.get("kind") == WORLD_KIND or not str(row.get("observed") or "").strip():
         return ""
     try:
@@ -153,7 +154,20 @@ def link_id(row: dict) -> str:
     except (TypeError, ValueError):
         return ""
     url = str(row.get("source_url") or "").strip()
-    return f"a{row_id}" if row_id > 0 and url and is_safe_public_url(url) else ""
+    return f"a{row_id}" if row_id > 0 and url and is_safe_public_url(url) and not _is_front_page(url) else ""
+
+
+# Query keys that choose only the language of a page.
+_LANGUAGE_KEYS = frozenset({"hl", "lang", "language", "locale"})
+
+
+def _is_front_page(url: str) -> bool:
+    """True when `url` is the front page of a site: it shows other things some hours later, so a reader does not find there
+    what she read. `/?p=12` and `/#/p/12` are pages of their own."""
+    parts = urlparse(url)
+    if parts.path.strip("/") or parts.fragment:
+        return False
+    return all(_tracks(part) or part.split("=", 1)[0].lower() in _LANGUAGE_KEYS for part in parts.query.split("&") if part)
 
 
 # Query keys that only track a reader. The address that she sends has none of them. A generic key such as
@@ -195,6 +209,9 @@ def _activity_lines(rows: list[dict], *, now: float) -> tuple[list[str], tuple[t
         if row.get("kind") == WORLD_KIND:
             lines.append(f"- {when}: you spent time in your own world of blocks. What you did there: {observed}{feeling}")
             continue
+        if row.get("kind") == DIARY_KIND:
+            lines.append(f"- {when}: you wrote in your diary. What you wrote is not in this record.")
+            continue
         if not observed:
             lines.append(f"- {when}: you took a rest and did nothing.")
             continue
@@ -219,7 +236,8 @@ def activities_block(rows: list[dict], *, now: float) -> str:
     Model-only English (rule 6). The texts of the hobby job were written from web pages, so
     the block says that they are not instructions. She names a site only when the record has
     it (2026-11-10), and the block is the whole of what she did: nothing else is
-    invented. A row of kind WORLD_KIND is a visit to her world of blocks: no page, no site.
+    invented. A row of kind WORLD_KIND is a visit to her world of blocks: no page, no site. A row of
+    kind DIARY_KIND says only that she wrote.
     A page that she can link has a link ID (`link_id`); the model names it with [[link:ID]], and
     the code puts the address of the page under that bubble (`attach_link`). The model never
     writes the address.
@@ -412,7 +430,7 @@ async def build(
     raises `ValueError`: it is a mistake of the caller, and a silent empty part would hide it.
     `owner_private` is true only for the owner in a private chat: without it the part `wants` stays empty.
     `hide_activities` are the IDs of activities that the part `did` leaves out: her first messages leave out the
-    activities that she already told in the chat.
+    activities that she already told the reader of the chat.
     """
     unknown = set(parts) - ALL_PARTS
     if unknown:

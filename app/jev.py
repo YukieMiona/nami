@@ -3,7 +3,7 @@
 The client, the request (`ask`) and the masking of names, emails, links and handles before a text leaves.
 `ask` is the only way out: it masks each text itself, so a new question has the rule of /forgetme.
 `looks_like_a_plan` checks a draft of a reply, `repeat_score` checks a bubble that can repeat her own
-line, `same_note_topic` checks two notes of one member, and `is_sensitive_note` checks a note that she can say in a group. `closure.py` asks Jev about the end of a talk through this module. Without a key, or if the
+line, `same_note_topic` checks two notes of one member, `voice_score` tells if a moment suits her voice, and `is_sensitive_note` checks a note that she can say in a group. `closure.py` asks Jev about the end of a talk through this module. Without a key, or if the
 call fails, each function gives its fallback; nothing here sends a message.
 """
 
@@ -56,6 +56,15 @@ _SAME_NOTE_MIN = 0.65
 # that add a fact or answer a question 0.01-0.10. Below the limit the bubble is sent: a repeat now and then is
 # accepted.
 REPEAT_MIN = 0.6
+_VOICE_QUESTION = (
+    "The last lines of a chat of friends. One of them, a girl with a warm voice, is about to answer. She can type, or send a "
+    "short voice message. Would a spoken answer fit this moment: a greeting, feelings, good or bad news, teasing, small talk, "
+    "or a wish to hear her? No when the answer needs facts, numbers, steps, code, a list or a link."
+)
+# Calibrated on 2026-12-24 (20 synthetic lines): talk 0.83-0.93, questions about facts 0.09-0.17, also with the word "voice".
+VOICE_MIN = 0.5
+# The members wait for this answer.
+_VOICE_SECONDS = 3.0
 # A letter of a masked name (`_mark`), until the emails, links and handles are found: they go as a whole, as they do
 # with the name in them.
 _MASKED = "\x00"
@@ -131,15 +140,20 @@ async def ask(texts: Iterable[tuple[str, str]], questions: dict[str, Any], setti
 
     `texts` has a label (fixed text) and a text for each part of the state. Each text is scrubbed here, with the
     names of the members who used /forgetme from `store` and with `names`, and then cut to `each`. The state is
-    cut to `chars`. If the store cannot give the names, nothing leaves.
+    cut to `chars`. If the store cannot give the names, or a member uses /forgetme while it reads them, nothing leaves.
     """
     if not getattr(settings, "jev_api_key", ""):
         return None
+    changes = store.forgetme.changes
     try:
         forgotten = await store.run(store.forgetme.names, shared=True)
     except (sqlite3.Error, RuntimeError) as exc:
         # RuntimeError: a store that is closing.
         log.warning("Jev not asked for=%s reason=names_not_read error=%s", what.replace(" ", "_"), type(exc).__name__)
+        return None
+    if store.forgetme.changes != changes:
+        # The caller chose its texts before this wait. The names are masked, but a text can be about the member.
+        log.info("Jev not asked for=%s reason=forgetme_during_the_read", what.replace(" ", "_"))
         return None
     muted = getattr(settings, "muted_names", ()) or ()
     state = ""
@@ -257,6 +271,22 @@ async def same_note_topic(first: str, second: str, settings: Any, chat_id: int, 
     score = await jev_score(texts, _SAME_NOTE_QUESTION, settings, store, each=RAW_CHARS // 2,
                             names=[whole_name(name) for name in names])
     return score is not None and score >= _SAME_NOTE_MIN
+
+
+async def voice_score(texts: Iterable[str], settings: Any, chat_id: int, *, store: Any) -> float | None:
+    """How well a spoken answer of hers fits `texts`, the messages that she answers, from 0 to 1 (VOICE_MIN or more: it fits).
+    Only a group can go to Jev. The caller leaves out the words of a /forgetme member. None without Jev, or if the call fails
+    or is slow."""
+    if not may_send(settings, chat_id, owner_private=False):
+        return None
+    lines = " / ".join(text for text in texts if isinstance(text, str) and text.strip())
+    if not lines:
+        return None
+    try:
+        return await asyncio.wait_for(jev_score([("Last lines: ", lines)], _VOICE_QUESTION, settings, store), _VOICE_SECONDS)
+    except TimeoutError:
+        log.warning("Jev call cut for=voice_score seconds=%.1f", _VOICE_SECONDS)
+        return None
 
 
 async def is_sensitive_note(text: str, settings: Any, chat_id: int, *, store: Any) -> bool:

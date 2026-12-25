@@ -10,7 +10,7 @@ no `SUMMARY` line was taken for a pass).
     python ops/check_pr_body.py --pr 564        # reads the body with `gh pr view`
     python ops/check_pr_body.py < body.md       # reads the body from stdin
 
-With `PR_BODY` in the environment and no `--pr`, the program reads that variable.
+With `PR_BODY` in the environment and no `--pr`, the program reads that variable, and the title from `PR_TITLE`.
 It prints one line for each problem and ends with code 1. With no problem it prints
 `PR body: 5 sections present` and ends with code 0. Run it before each merge.
 
@@ -22,8 +22,7 @@ filler phrases of FILLER, and must not give a person as the source of a rule (AT
 It also prints `PR body: the merge closes #N` for each issue that GitHub closes at the merge
 (the words close, fix and resolve in each form, before `#N`). A close word in a line with
 other text is a problem: GitHub closes the issue there too ("Fixes #519 is not claimed" closed #519).
-A body with no close word and no `Refs #N` line is a problem too: the merge then closes nothing and links
-to no issue, and the issue stays open.
+A body with no issue is correct: `Why` tells the reason.
 """
 
 from __future__ import annotations
@@ -34,6 +33,10 @@ import re
 import subprocess
 import sys
 
+#: The types of a commit subject (Conventional Commits) and its longest text.
+TYPES = ("feat", "fix", "refactor", "perf", "test", "docs", "chore", "build", "ci")
+TITLE_CHARS = 72
+_TITLE = re.compile(rf"(?:{'|'.join(TYPES)})(?:\([a-z0-9_,/-]+\))?!?: \S.*[^.\s]")
 SECTIONS = ("Why", "What", "Reproduction", "Verification", "Uncertainty")
 #: The shortest reason that `Not applicable:` accepts, in characters.
 REASON_CHARS = 10
@@ -48,8 +51,6 @@ _CLOSE = re.compile(
     r"(?<![\w/-])(close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+((?:[\w.-]+/[\w.-]+)?#(\d+))\b", re.IGNORECASE)
 # Code: a fenced block or a code span (not read for close words).
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
-# A reference to the task issue that does not close it: `Refs #N` at the start of a line.
-_REFS = re.compile(r"^[ \t]*[-*]?[ \t]*Refs:?[ \t]+(?:[\w.-]+/[\w.-]+)?#\d+", re.MULTILINE | re.IGNORECASE)
 _TRAILER = re.compile(r"^[ \t]*(?:(?:Fixes|Refs|Closes)[ \t]+#\d*.*|\U0001F916.*)$", re.MULTILINE | re.IGNORECASE)
 
 
@@ -140,10 +141,7 @@ def problems(body: str) -> list[str]:
                 "`## Verification`: give the `SUMMARY pass=<n> fail=<n>` line of each suite run, "
                 "or write `Not applicable: <reason>`"
             )
-    closed = closes(body)
-    if not closed and not _REFS.search(_CODE.sub(" ", _COMMENT.sub("", body or ""))):
-        out.append("no `Fixes #<n>` and no `Refs #<n>` line: name the task issue on its own line")
-    for issue, own_line in closed:
+    for issue, own_line in closes(body):
         if not own_line:
             out.append(f"a close word before {issue} in a line with other text closes {issue} at the merge: put "
                        f"`Fixes {issue}` on its own line, or write the issue with no close word")
@@ -182,14 +180,26 @@ def closes(body: str) -> list[tuple[str, bool]]:
     return out
 
 
-def _body_of(pr: int) -> str:
+def title_problem(title: str) -> str:
+    """What is wrong with the title of a PR, which becomes the subject of the commit; "" for a good one.
+
+    `scripts/changelog.py` skips a subject with a different form, and no line tells it."""
+    if not _TITLE.fullmatch(title):
+        return f"the title must be <type>(<area>): <what changes>, with a type of {', '.join(TYPES)}: {title!r}"
+    if len(title) > TITLE_CHARS:
+        return f"the title has {len(title)} characters (at most {TITLE_CHARS})"
+    return ""
+
+
+def _title_and_body_of(pr: int) -> tuple[str, str]:
     done = subprocess.run(
-        ["gh", "pr", "view", str(pr), "--json", "body", "--jq", ".body"],
+        ["gh", "pr", "view", str(pr), "--json", "title,body", "--jq", ".title, .body"],
         capture_output=True, text=True, check=False,
     )
     if done.returncode != 0:
         raise SystemExit(f"cannot read PR {pr} with gh (code {done.returncode}); give the body on stdin")
-    return done.stdout
+    title, _, body = done.stdout.partition("\n")
+    return title, body
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -197,12 +207,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr", type=int, default=0, help="the number of the PR; the body comes from `gh pr view`")
     args = parser.parse_args(argv)
     if args.pr:
-        body = _body_of(args.pr)
+        title, body = _title_and_body_of(args.pr)
     elif "PR_BODY" in os.environ:
-        body = os.environ["PR_BODY"]
+        title, body = os.environ.get("PR_TITLE", ""), os.environ["PR_BODY"]
     else:
-        body = sys.stdin.read()
+        title, body = "", sys.stdin.read()
     found = problems(body)
+    if title and (wrong := title_problem(title)):
+        found.append(wrong)
     for issue, _ in closes(body):
         print(f"PR body: the merge closes {issue}")
     for line in found:

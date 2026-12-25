@@ -25,7 +25,7 @@ import os
 import re
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,6 +58,7 @@ from app.handlers.core import _compute_same_speaker_burst_bonus
 from app.handlers.bg import is_channel_pin
 from app.handlers.games import on_choose_command
 from app.handlers.gates import check_early_dismiss
+from app.i18n import t as i18n_t
 from app.pacing import Pacing
 from app.reply_parse import pangu, parse_reply
 
@@ -120,7 +121,7 @@ def _set_pacing(state, **values) -> None:
 def test_s0_commands_reach_their_handlers() -> None:
     """The root router sends each command to its handler (it replaces a search of the source text)."""
     print("--- Section 0: Command routes ---")
-    from aiogram.filters import Command
+    from app.handlers.commands import Command
 
     def walk(router):
         yield router
@@ -153,6 +154,61 @@ def test_s0_commands_reach_their_handlers() -> None:
     }
     for cmd, target in expected.items():
         check(f"s0_route_{cmd}", routes.get(cmd) == target, f"got {routes.get(cmd)!r}")
+
+
+def test_s0_a_forward_starts_no_command() -> None:
+    """A forwarded command is a text of the chat: a forward of /new does not end the talk. Each command of each router is
+    examined, so a new one is too."""
+    print("--- Section 0: a forward starts no command ---")
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.filters import Command as AnyCommand  # noqa: TID251
+    from aiogram.types import Chat, Message, MessageOriginChannel, MessageOriginHiddenUser, MessageOriginUser, User
+    from app.handlers import core
+
+    now, member, other = datetime.now(UTC), User(id=5550002, is_bot=False, first_name="Bea"), User(id=5550001, is_bot=False, first_name="Mio")
+    origins = {
+        "another_member": MessageOriginUser(type="user", date=now, sender_user=other),
+        "herself": MessageOriginUser(type="user", date=now, sender_user=member),
+        "a_hidden_user": MessageOriginHiddenUser(type="hidden_user", date=now, sender_user_name="Mio"),
+        "a_channel": MessageOriginChannel(type="channel", date=now, chat=Chat(id=-1005550003, type="channel"), message_id=1),
+    }
+
+    def message(text: str, origin: object = None) -> Message:
+        return Message(message_id=7, date=now, chat=Chat(id=-1005550000, type="supergroup"), from_user=member, text=text, forward_origin=origin)
+
+    def walk(router):
+        yield router
+        for sub in router.sub_routers:
+            yield from walk(sub)
+
+    async def run() -> None:
+        bot, wrong, count = AsyncMock(), [], 0
+        for router in walk(handlers.router):
+            for handler in router.message.handlers:
+                for found in (getattr(f, "callback", f) for f in handler.filters):
+                    for name in found.commands if isinstance(found, AnyCommand) else ():
+                        count += 1
+                        plain = await found(message(f"/{name}"), bot)
+                        passed = [key for key, origin in origins.items() if await found(message(f"/{name}", origin), bot)]
+                        if not plain or passed:
+                            wrong.append((name, bool(plain), passed))
+        check("s0_each_command_ignores_a_forward", count > 30 and wrong == [], (count, wrong))
+
+        store = Store(":memory:")
+        try:
+            ctx = SimpleNamespace(store=store, settings=Settings.load(), bot_name="Nami", bot_id=1001)
+            with patch.object(core, "_handle", AsyncMock()) as chat:
+                store.messages._add(-1005550000, user_id=member.id, name="Bea", text="the talk of now", kind="chat", message_id=5)
+                forward = message("/new", origins["another_member"]).as_(bot)
+                await handlers.router.propagate_event("message", forward, bot=bot, ctx=ctx)
+            check("s0_a_forward_of_new_ends_no_talk", store.plans.get("chat_context_reset", "-1005550000") is None)
+            check("s0_a_forward_of_a_command_is_a_message_of_the_chat", chat.await_count == 1 and chat.await_args.args[2] is forward, chat.await_args)
+        finally:
+            store.close()
+
+    asyncio.run(run())
 
 
 def test_s0_pacing_change_is_owner_only() -> None:
@@ -274,6 +330,8 @@ def test_s1_command_dispatch() -> None:
 
 def test_s2_inline_panel_and_callbacks() -> None:
     print("\n--- Section 2: Inline panel and callbacks ---")
+    from unittest.mock import AsyncMock
+
     store = Store(":memory:")
     try:
         settings = Settings.load()
@@ -311,24 +369,34 @@ def test_s2_inline_panel_and_callbacks() -> None:
         store.counters.bump(-100999, f"proactive_failed_{today_ts}", step=2)
         store.thoughts._add(-100999, "私密念头内容绝对不可泄露", motivation=3, source_user_id=101, hours=24)
 
-        text_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status", is_owner=True)
+        text_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status", counts=True)
         check("s2_panel_owner_sees_proactive_metrics", "今日主动统计" in text_owner and "发送 3" in text_owner and "跳过 5" in text_owner and "未结念头 1 个" in text_owner, text_owner)
         check("s2_panel_never_leaks_thought_text", "私密念头内容" not in text_owner)
 
-        text_non_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status", is_owner=False)
+        text_non_owner, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="status")
         check("s2_panel_non_owner_hides_proactive_metrics", "今日主动统计" not in text_non_owner, text_non_owner)
+        # By the buttons, the owner sees the counts in the private chat only: a member of the group can read a panel there.
+        seen = {}
+        for where, data, handler in ((-100999, "pnl:page:-100999:status", handlers.panel.on_panel_callback), (88888888, "pnl:page:-100999:status", handlers.panel.on_panel_callback),
+                                     (-100999, "hub:status:-100999", handlers.hub.on_hub_callback), (88888888, "hub:status:-100999", handlers.hub.on_hub_callback)):
+            edit = AsyncMock()
+            tap = SimpleNamespace(data=data, from_user=SimpleNamespace(id=88888888, full_name="Mio", username="mio", language_code="zh"), answer=AsyncMock(), bot=None,
+                                  message=SimpleNamespace(chat=SimpleNamespace(id=where, type="private" if where > 0 else "supergroup", title="", full_name="Mio"), message_id=5, edit_text=edit))
+            asyncio.run(handler(tap, ctx, None))
+            seen[data[:3], where > 0] = "今日主动统计" in edit.await_args.args[0]
+        check("s2_the_counts_are_in_a_private_panel_only", seen == {("pnl", False): False, ("pnl", True): True, ("hub", False): False, ("hub", True): True}, seen)
 
         # The hit rate is the cached part of the input tokens, which hold the cached ones already: 500 of 1000 is 50 %.
         store.llm.record_call(kind="chat", model="m", input_tokens=1000, output_tokens=10, cached_tokens=500, duration_ms=1, chat_id=-100999)
         msg_stats = MockMessage("/stats", user_id=88888888, chat_id=-100999)
         asyncio.run(handlers.on_stats(msg_stats, None, ctx))
-        ops_page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="ops", show_stats=True, is_owner=True)
+        ops_page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="ops", show_stats=True)
         shares = [re.findall(r"(\d+\.\d)%", text) for text in (msg_stats.replies[0][0], ops_page)]
         check("s2_hit_rate_is_the_cached_part_of_the_input", all(s and set(s) == {"50.0"} for s in shares), (shares, msg_stats.replies, ops_page))
 
         # A stored tone that this version does not know: the panel shows its name, not the key of a missing text.
         store.plans.put("chat_tone", "-100999", payload="opera")
-        page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="settings", is_owner=True)
+        page, _ = handlers.panel.build_panel_content(ctx, -100999, "测试社群", page="settings")
         check("s2_panel_shows_the_name_of_an_unknown_tone", "opera" in page and "tone_desc_" not in page, page)
     finally:
         store.close()
@@ -376,6 +444,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
         ctx_react = SimpleNamespace(
             settings=SimpleNamespace(reaction_enabled=True),
             store=store_react,
+            state=lambda chat_id: SimpleNamespace(spoken={}),
         )
 
         asyncio.run(_handle_reaction(ctx_react, mock_event))
@@ -464,7 +533,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
                     turn = PendingTurn(message=msg, row_id=1, direct=True, quote=None, media_kind="", text=text, stored=text, at=_time.time())
                     await _core._handle_direct_turn(
                         ctx, None, turn, state,
-                        chat_id=chat_id, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(),
+                        chat_id=chat_id, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(), waited=False,
                     )
                 await _asyncio.sleep(0)  # a cancelled timer is done only after the loop runs once
                 waiting = state.flush_task is not None and not state.flush_task.done()
@@ -495,7 +564,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
         turn = PendingTurn(message=msg, row_id=2, direct=True, quote=None, media_kind="", text="然后", stored="然后", at=_time.time())
         seen: list[float] = []
         with _patch.object(_core, "_schedule_flush", lambda c, b, cid, delay=None: seen.append(delay)):
-            _asyncio.run(_core._handle_direct_turn(ctx, None, turn, state, chat_id=4242, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time()))
+            _asyncio.run(_core._handle_direct_turn(ctx, None, turn, state, chat_id=4242, user_id=4242, user=msg.from_user, is_anon=False, now=_time.time(), waited=False))
         return seen[0]
 
     check("s3_private_hold_capped_by_max_wait", held_delay(18.0) < 2.5 and abs(held_delay(1.0) - 8.0) < 0.1, f"{held_delay(18.0)} {held_delay(1.0)}")
@@ -1361,7 +1430,7 @@ def test_n83_the_lists_of_who_writes_most_leave_out_a_forgetme_member() -> None:
 
         def named() -> dict[str, list[str]]:
             texts = {h: build_rank_content(ctx, chat, "Test Group", h)[0] for h in ("week", "month", "all")}
-            texts["status"] = build_panel_content(ctx, chat, "Test Group", page="status", show_roster=True, is_owner=True)[0]
+            texts["status"] = build_panel_content(ctx, chat, "Test Group", page="status", show_roster=True)[0]
             return {where: re.findall(r"Member\d\d", text) for where, text in texts.items()}
 
         first = [name for _, name in members]
@@ -1624,8 +1693,9 @@ def test_n86_one_good_night_in_a_night() -> None:
     async def an_hour_later(_ctx, _bot, _state):
         clock[0] = 3600.0
 
+    after_noon = message("晚安", 112, date=datetime.now(UTC) + timedelta(hours=1))
     with patch("time.time", lambda: real_time() + clock[0]):
-        got = scene(message("晚安", 111), message("晚安", 112), thinking=an_hour_later, tz_offset=kit.noon_offset() - 1.0)[0]
+        got = scene(message("晚安", 111), after_noon, thinking=an_hour_later, tz_offset=kit.noon_offset() - 1.0)[0]
     check("n86_the_night_is_the_one_of_the_message", got == [["晚安喵"], ["晚安喵"]], got)
 
     # A night goes from noon to noon on her clock.
@@ -1644,7 +1714,7 @@ def test_n86_one_good_night_in_a_night() -> None:
 
 def test_sub_routers_mounting_and_zero_duplicate_commands() -> None:
     print("\n--- Section: Sub-routers mounting & zero duplicate commands ---")
-    from aiogram.filters import Command
+    from app.handlers.commands import Command
     from app.handlers.core import router as core_router
 
     def _collect(root):
@@ -2126,6 +2196,7 @@ def test_s14_core_exception_narrowing_and_boundary_resilience() -> None:
     mock_bot.send_message.side_effect = aiohttp.ClientConnectionError("Alert drop")
     mock_state = SimpleNamespace(group_cost_alerted=False, cost_alert_at=0.0)
     mock_ctx = SimpleNamespace(
+        store=SimpleNamespace(plans=SimpleNamespace(get=lambda *_key: None)),
         settings=SimpleNamespace(cost_gate=0.0, cost_alert_window_seconds=300, cost_alert_enabled=True, owner_ids=[12345], cost_alert_group_text="alert"),
     )
     asyncio.run(gates.cost_alert(mock_ctx, mock_bot, -1001, mock_state, spent=10.0, budget=5.0, blocked=True))
@@ -2280,7 +2351,7 @@ def _s16_kit():
 
     store = Store(":memory:")
     chat_id = -10099
-    started_at = 2000000.0
+    started_at = time.time() - 100.0
 
     class MockUser:
         def __init__(self, uid=101, is_bot=False, username="alice"):
@@ -2350,10 +2421,16 @@ def test_s16_restart_catchup_process_start_guard() -> None:
     k = _s16_kit()
     _s16_backlog_messages(k)
     _s16_records_and_live_messages(k)
+    _s16_outage_backlog()
+    _s16_waited_private_messages()
+    _s16_waited_group_messages()
+    _s16_waited_media()
+    _s16_waited_commands()
+    _s16_wrong_host_clock()
 
 
 def _s16_backlog_messages(k) -> None:
-    """1 to 9: messages from before the process start are saved, and start no reply, command or paid step."""
+    """1 to 9: messages from more than 10 minutes before the start are saved, and start no reply, command or paid step."""
     from unittest.mock import AsyncMock, patch
     from types import SimpleNamespace
     from aiogram.enums import ChatType
@@ -2361,14 +2438,15 @@ def _s16_backlog_messages(k) -> None:
 
     store, chat_id, started_at, MockUser, MockChat, MockMsg, mock_llm, settings, ctx, mock_bot = (
         k.store, k.chat_id, k.started_at, k.MockUser, k.MockChat, k.MockMsg, k.mock_llm, k.settings, k.ctx, k.mock_bot)
+    old = started_at - core.BACKLOG_AGE_SECONDS
 
     # 1. An old message (dated before process start) is saved to history with real timestamp
-    old_msg = MockMsg(1001, "Hello @NamiBot from before restart", date_ts=started_at - 100.0)
+    old_msg = MockMsg(1001, "Hello @NamiBot from before restart", date_ts=old - 100.0)
     asyncio.run(core._handle(ctx, mock_bot, old_msg))
 
     msgs = store.messages.recent(chat_id, 10)
     check("s16_old_msg_saved_to_history", len(msgs) == 1 and msgs[0]["text"] == "Hello @NamiBot from before restart", msgs)
-    check("s16_old_msg_accurate_timestamp", msgs[0]["ts"] == int(started_at - 100.0), f"ts={msgs[0]['ts']}")
+    check("s16_old_msg_accurate_timestamp", msgs[0]["ts"] == int(old - 100.0), f"ts={msgs[0]['ts']}")
     state = ctx.state(chat_id)
     check("s16_old_msg_no_reply_scheduled", len(state.pending) == 0 and state.flush_task is None)
     check("s16_old_msg_bot_not_called", mock_bot.send_message.await_count == 0)
@@ -2380,14 +2458,14 @@ def _s16_backlog_messages(k) -> None:
 
     # 3. Catch-up message from user without username does not crash with UnboundLocalError
     no_username_user = MockUser(uid=102, username="")
-    old_no_user_msg = MockMsg(1002, "Message without username", date_ts=started_at - 90.0, user=no_username_user)
+    old_no_user_msg = MockMsg(1002, "Message without username", date_ts=old - 90.0, user=no_username_user)
     asyncio.run(core._handle(ctx, mock_bot, old_no_user_msg))
     msgs_no_user = store.messages.recent(chat_id, 10)
     check("s16_no_username_saved_safely", any(m["message_id"] == 1002 for m in msgs_no_user))
 
     # 4. Catch-up message from channel (from_user=None, sender_chat set) does not crash
     anon_sender_chat = MockChat(cid=-100888, ctype=ChatType.CHANNEL, username="mychannel")
-    old_channel_msg = MockMsg(1003, "Channel post", date_ts=started_at - 80.0, user=False, sender_chat=anon_sender_chat)
+    old_channel_msg = MockMsg(1003, "Channel post", date_ts=old - 80.0, user=False, sender_chat=anon_sender_chat)
     old_channel_msg.from_user = None
     asyncio.run(core._handle(ctx, mock_bot, old_channel_msg))
     msgs_channel = store.messages.recent(chat_id, 10)
@@ -2401,7 +2479,7 @@ def _s16_backlog_messages(k) -> None:
         return "handled"
 
     cmd_guard = core.CommandCatchupMiddleware(ctx)
-    old_say_msg = MockMsg(2001, "/say hello", date_ts=started_at - 25.0)
+    old_say_msg = MockMsg(2001, "/say hello", date_ts=old - 25.0)
     asyncio.run(cmd_guard(dummy_say_handler, old_say_msg, {"command": SimpleNamespace(command="say")}))
     check("s16_catchup_say_command_not_run", say_cmd_called is False)
 
@@ -2412,7 +2490,7 @@ def _s16_backlog_messages(k) -> None:
         forget_cmd_called = True
         return "handled"
 
-    old_forget_msg = MockMsg(2002, "/forgetme", date_ts=started_at - 20.0)
+    old_forget_msg = MockMsg(2002, "/forgetme", date_ts=old - 20.0)
     asyncio.run(cmd_guard(dummy_forget_handler, old_forget_msg, {"command": SimpleNamespace(command="forgetme")}))
     check("s16_catchup_forgetme_command_executed", forget_cmd_called is True)
 
@@ -2422,13 +2500,13 @@ def _s16_backlog_messages(k) -> None:
         remember_cmd_called = True
         return "handled"
 
-    old_remember_msg = MockMsg(2003, "/rememberme", date_ts=started_at - 15.0)
+    old_remember_msg = MockMsg(2003, "/rememberme", date_ts=old - 15.0)
     asyncio.run(cmd_guard(dummy_remember_handler, old_remember_msg, {"command": SimpleNamespace(command="rememberme")}))
     check("s16_catchup_rememberme_command_executed", remember_cmd_called is True)
 
     # 7. A batch of 50 old messages produces zero model calls
     for i in range(50):
-        m = MockMsg(3000 + i, f"Catchup backlog #{i} @NamiBot", date_ts=started_at - 30.0)
+        m = MockMsg(3000 + i, f"Catchup backlog #{i} @NamiBot", date_ts=old - 30.0)
         asyncio.run(core._handle(ctx, mock_bot, m))
     check(
         "s16_fifty_old_msgs_zero_model_calls",
@@ -2439,19 +2517,19 @@ def _s16_backlog_messages(k) -> None:
     # 8. Old voice message is saved to history without invoking speech-to-text
     mock_voice = SimpleNamespace(file_id="voice_123", duration=5)
     with patch("app.handlers.core._transcribe_voice_attachment", new_callable=AsyncMock) as mock_stt:
-        old_voice_msg = MockMsg(4001, None, date_ts=started_at - 5.0, voice=mock_voice)
+        old_voice_msg = MockMsg(4001, None, date_ts=old - 5.0, voice=mock_voice)
         asyncio.run(core._handle(ctx, mock_bot, old_voice_msg))
         check("s16_old_voice_saved_without_stt", mock_stt.await_count == 0)
         voice_rows = store.messages.recent(chat_id, 10)
         check("s16_old_voice_row_saved", any(r.get("message_id") == 4001 for r in voice_rows))
 
     # 9. Old photo skips recent_photos append
-    old_photo_msg = MockMsg(4002, "old photo", date_ts=started_at - 20.0)
+    old_photo_msg = MockMsg(4002, "old photo", date_ts=old - 20.0)
     old_photo_msg.photo = [SimpleNamespace(file_id="photo_1")]
     asyncio.run(core._handle(ctx, mock_bot, old_photo_msg))
     check("s16_old_photo_skips_recent_photos", len(state.recent_photos) == 0, f"len={len(state.recent_photos)}")
     # A sticker of now is kept for the next line of the member; an old one is not.
-    for mid, at, kept in ((4003, started_at - 20.0, []), (4004, time.time(), [4004])):
+    for mid, at, kept in ((4003, old - 20.0, []), (4004, time.time(), [4004])):
         sticker_msg = MockMsg(mid, None, date_ts=at)
         sticker_msg.sticker = SimpleNamespace(file_id="s1", file_unique_id="s1", emoji="", set_name="catpack", is_animated=False, is_video=False, thumbnail=None)
         asyncio.run(core._handle(ctx, mock_bot, sticker_msg))
@@ -2467,17 +2545,18 @@ def _s16_records_and_live_messages(k) -> None:
 
     store, chat_id, started_at, MockUser, MockChat, MockMsg, mock_llm, settings, ctx, mock_bot = (
         k.store, k.chat_id, k.started_at, k.MockUser, k.MockChat, k.MockMsg, k.mock_llm, k.settings, k.ctx, k.mock_bot)
+    old = started_at - core.BACKLOG_AGE_SECONDS
     state = ctx.state(chat_id)
 
     # A sender with no username and a sender with no from_user reach the record step.
-    nameless = MockMsg(4010, "no username", date_ts=started_at - 20.0, user=MockUser(uid=104, username=""))
+    nameless = MockMsg(4010, "no username", date_ts=old - 20.0, user=MockUser(uid=104, username=""))
     asyncio.run(core._handle(ctx, mock_bot, nameless))
     rows = store.messages.recent(chat_id, 40)
     check("s16_no_username_row_saved", any(r.get("message_id") == 4010 for r in rows))
-    check("s16_catchup_keeps_send_time", next(r for r in rows if r.get("message_id") == 4010)["ts"] == int(started_at - 20.0))
+    check("s16_catchup_keeps_send_time", next(r for r in rows if r.get("message_id") == 4010)["ts"] == int(old - 20.0))
 
     # Redelivery after a crash saves nothing new.
-    asyncio.run(core._handle(ctx, mock_bot, MockMsg(4010, "no username", date_ts=started_at - 20.0, user=MockUser(uid=104, username=""))))
+    asyncio.run(core._handle(ctx, mock_bot, MockMsg(4010, "no username", date_ts=old - 20.0, user=MockUser(uid=104, username=""))))
     saved = [r for r in store.messages.recent(chat_id, 40) if r.get("message_id") == 4010]
     check("s16_redelivered_message_not_saved_twice", len(saved) == 1, f"rows={len(saved)}")
 
@@ -2492,12 +2571,12 @@ def _s16_records_and_live_messages(k) -> None:
     # Backlog stickers and animations start no paid tagging. Pins still unpin: it is free.
     with patch.object(core, "spawn_sticker_tag") as tag, patch.object(core, "harvest_sticker"), patch.object(core, "harvest_animation"), patch.object(core, "sticker_line", return_value="[sticker]"):
         for mid, attr in ((4012, "sticker"), (4013, "animation")):
-            media = MockMsg(mid, None, date_ts=started_at - 20.0)
+            media = MockMsg(mid, None, date_ts=old - 20.0)
             setattr(media, attr, SimpleNamespace(file_unique_id="u", file_id="f", emoji="", set_name=""))
             asyncio.run(core._handle(ctx, mock_bot, media))
         check("s16_backlog_media_not_tagged", tag.call_count == 0)
     with patch.object(core, "maybe_unpin_channel_post", AsyncMock()) as unpin:
-        pin = MockMsg(4014, None, date_ts=started_at - 20.0)
+        pin = MockMsg(4014, None, date_ts=old - 20.0)
         pin.pinned_message = SimpleNamespace(message_id=1)
         asyncio.run(core._handle(ctx, mock_bot, pin))
         check("s16_backlog_pin_still_unpins", unpin.await_count == 1)
@@ -2509,7 +2588,7 @@ def _s16_records_and_live_messages(k) -> None:
 
     # Backlog newcomers enter the roster, and get no welcome.
     with patch.object(core, "_welcome_newcomers", AsyncMock()) as welcome:
-        joined = MockMsg(4016, None, date_ts=started_at - 20.0)
+        joined = MockMsg(4016, None, date_ts=old - 20.0)
         joined.new_chat_members = [SimpleNamespace(id=106, is_bot=False, username="", first_name="Dan", last_name="", full_name="Dan")]
         asyncio.run(core._handle(ctx, mock_bot, joined))
         check("s16_backlog_join_gets_no_welcome", welcome.await_count == 0)
@@ -2522,7 +2601,7 @@ def _s16_records_and_live_messages(k) -> None:
     async def next_handler(event, data):
         called.append(data["command"].command)
 
-    old_cmd = MockMsg(4017, "/x", date_ts=started_at - 20.0)
+    old_cmd = MockMsg(4017, "/x", date_ts=old - 20.0)
     for name in ("say", "new", "forgetme", "rememberme", "forget_id"):
         asyncio.run(guard(next_handler, old_cmd, {"command": SimpleNamespace(command=name)}))
     check("s16_stale_commands_dropped_privacy_kept", called == ["forgetme", "rememberme", "forget_id"], repr(called))
@@ -2534,6 +2613,345 @@ def _s16_records_and_live_messages(k) -> None:
     if state.flush_task:
         state.flush_task.cancel()
     state.pending.clear()
+
+
+def _s16_outage_backlog() -> None:
+    """The process runs for hours: the lines that a long network outage held are backlog."""
+    import io
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.handlers import core
+
+    k = _s16_kit()
+    store, chat_id, ctx, bot, MockMsg = k.store, k.chat_id, k.ctx, k.mock_bot, k.MockMsg
+    now = time.time()
+    ctx.started_at = now - 6 * 3600
+
+    asyncio.run(core._handle(ctx, bot, MockMsg(1101, "@NamiBot 中午吃什么", date_ts=now - 7200)))
+    lines = [(m["message_id"], m["ts"]) for m in store.messages.recent(chat_id, 10)]
+    check("s16_outage_line_stored_with_its_own_time", lines == [(1101, int(now - 7200))], lines)
+    state = ctx.state(chat_id)
+    check("s16_outage_line_gets_no_reply",
+          bot.send_message.await_count == 0 and not state.pending and state.flush_task is None)
+
+    ran: list[str] = []
+
+    async def run(event, data):
+        ran.append(data["command"].command)
+
+    guard = core.CommandCatchupMiddleware(ctx)
+    for mid, name in ((1102, "say"), (1103, "forgetme")):
+        old = MockMsg(mid, f"/{name}", date_ts=now - 7200)
+        asyncio.run(guard(run, old, {"command": SimpleNamespace(command=name)}))
+    check("s16_outage_command_dropped_privacy_runs", ran == ["forgetme"], ran)
+
+    # One WARN line tells it, not one for each message: with a clock that is ahead, each message is late.
+    warned = io.StringIO()
+    watch = logging.StreamHandler(warned)
+    logging.getLogger("app.handlers.core").addHandler(watch)
+    try:
+        ctx.late_warned_at = 0.0
+        for mid, age in ((1111, 660), (1112, 7200)):
+            asyncio.run(core._handle(ctx, bot, MockMsg(mid, "@NamiBot 还在吗", date_ts=time.time() - age)))
+    finally:
+        logging.getLogger("app.handlers.core").removeHandler(watch)
+    check("s16_outage_line_of_11_minutes_gets_no_reply", bot.send_message.await_count == 0 and not state.pending)
+    check("s16_outage_is_one_warn_line", warned.getvalue().count("Messages come late") == 1, warned.getvalue())
+
+    # A voice message that the outage held: no answer, and its words are in the history. One from before the start is not read again.
+    for mid, age, want in ((1121, 660, "午饭好吃"), (1122, 7 * 3600, "")):
+        said = MockMsg(mid, None, date_ts=now - age)
+        said.voice = SimpleNamespace(duration=5, file_size=1000, file_id="v", file_unique_id="u")
+        with patch.object(core, "_transcribe_voice_attachment", AsyncMock(return_value="午饭好吃")) as heard:
+            asyncio.run(core._handle(ctx, bot, said))
+        kept = [m["text"] for m in store.messages.recent(chat_id, 20) if m["message_id"] == mid]
+        check(f"s16_outage_voice_message_{mid}", heard.await_count == bool(want) and len(kept) == 1 and want in kept[0]
+              and bot.send_message.await_count == 0 and not state.pending, (heard.await_count, kept))
+
+    # A held sticker is not one of the last stickers of the talk.
+    held = MockMsg(1123, None, date_ts=now - 660)
+    held.sticker = SimpleNamespace(file_id="s", file_unique_id="su", emoji="x", set_name="", is_animated=False, is_video=False, width=1, height=1, file_size=1)
+    with patch.object(core, "spawn_sticker_tag") as tag:
+        asyncio.run(core._handle(ctx, bot, held))
+    check("s16_outage_sticker_is_not_recent", not state.recent_stickers and tag.call_count == 0, state.recent_stickers)
+
+    # The clock of the host is one hour ahead: the lines of now look older than the start. One WARN line tells it, not in the first minute.
+    for after, want in ((5, 0), (120, 1)):
+        ctx.started_at, ctx.late_warned_at = time.time() - after, 0.0
+        with patch.object(core.log, "warning") as warning:
+            for mid in (1131 + after, 1132 + after):
+                asyncio.run(core._handle(ctx, bot, MockMsg(mid, "@NamiBot 在吗", date_ts=time.time() - 3600)))
+        late = [call for call in warning.call_args_list if "Messages come late" in call.args[0]]
+        check(f"s16_clock_ahead_{after}_seconds_after_the_start", len(late) == want, warning.call_args_list)
+    ctx.started_at = now - 6 * 3600
+
+    # An outage of some minutes: the answer still fits.
+    asyncio.run(core._handle(ctx, bot, MockMsg(1104, "@NamiBot 在吗", date_ts=time.time() - 500)))
+    check("s16_line_after_a_short_outage_gets_a_reply", bot.send_message.await_count >= 1)
+    if state.flush_task:
+        state.flush_task.cancel()
+
+
+def _s16_waited_kit():
+    """`run`: messages that Telegram held until the start arrive together, as aiogram gives them (one task for each)."""
+    import logging
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.db import Store
+    from app.handlers import bg, core
+    from tests.doubles import replykit as kit
+
+    def said(text, chat_id, ago, mid, uid=111, **fields):
+        """A message of `ago` seconds before now. In a group, `@NamiBot` at its start is a mention."""
+        if text and text.startswith("@NamiBot"):
+            fields["entities"] = [SimpleNamespace(type="mention", offset=0, length=8, user=None)]
+        sent = datetime.fromtimestamp(time.time() - ago, UTC)
+        return kit.fake_message(text, kit.chat(chat_id, "Hall"), uid, f"M{uid}", message_id=mid, date=sent, **fields)
+
+    def run(*messages, store=None, up=3.0, apart=0.0, **overrides):
+        """`up`: how long ago the process started. `apart`: the time from one arrival to the next. `texts` are the bubbles, `lines` the log lines of the handlers."""
+        settings = kit.settings(**{"owner_ids": frozenset({111}), "allowed_chat_ids": frozenset(), "aggregate_delay": 0.3,
+                                   "ack_reactions": ("\U0001f44d",), "interject_probability": 1.0, **overrides})
+        llm, bot, own = kit.FakeLLM("来啦"), kit.FakeBot(), store is None
+        store = Store(":memory:") if own else store
+        ctx = core.AppContext(store=store, llm=llm, memory=AsyncMock(), settings=settings, bot_id=kit.BOT_ID,
+                              bot_name="Nami", bot_username="NamiBot", started_at=time.time() - up)
+        lines = kit._Lines()
+        logger = logging.getLogger("app.handlers.core")
+        level = logger.level
+
+        async def go() -> None:
+            async def arrive(number, one):
+                await asyncio.sleep(number * apart)
+                await core._handle(ctx, bot, one)
+
+            await asyncio.gather(*(arrive(number, one) for number, one in enumerate(messages)))
+            for _ in range(3):
+                await bg.drain_background()
+
+        logger.addHandler(lines)
+        logger.setLevel(logging.INFO)
+        try:
+            with (patch.object(core, "spawn_sticker_tag") as tag, patch.object(core, "_spawn_pre_ack") as pre_ack,
+                  patch.object(core, "spawn_closure")):
+                asyncio.run(go())
+            chat_id = messages[0].chat.id
+            return SimpleNamespace(
+                texts=[s.text for s in bot.sends], sends=bot.sends, reactions=bot.reactions, state=ctx.state(chat_id), ctx=ctx,
+                user=kit._role_text(llm.prompts, "user"), calls=len(llm.prompts), tagged=tag.call_count, early=pre_ack.call_count,
+                lines=[x for x in lines.bare if "atch-up" in x], all_lines=lines.bare, rows=store.messages.recent(chat_id, 100))
+        finally:
+            logger.removeHandler(lines)
+            logger.setLevel(level)
+            if own:
+                store.close()
+
+    return SimpleNamespace(run=run, said=said)
+
+
+def _s16_waited_private_messages() -> None:
+    """A private message that waited for the start gets an answer, and only one."""
+    from app.db import Store
+    from app.handlers import core
+
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+
+    got = run(said("在吗，我到家了。", 111, 40, 1))
+    check("s16_waited_private_message_gets_one_answer", got.texts == ["来啦"], (got.texts, got.all_lines))
+    check("s16_waited_message_keeps_its_time", time.time() - got.rows[0]["ts"] > 38, got.rows)
+    check("s16_waited_message_has_a_log_line", len(got.lines) == 1 and " id=1 " in got.lines[0] and "gets a turn" in got.lines[0]
+          and " age=4" in got.lines[0], got.lines)
+    got = run(*(said(line, 111, ago, mid) for mid, (line, ago) in enumerate((("在吗", 45), ("我刚下班。", 40), ("好累啊！", 12)), 1)))
+    check("s16_three_waited_lines_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
+    check("s16_the_answer_reads_all_waited_lines", all(line in got.user for line in ("在吗", "我刚下班", "好累啊")), got.user[-400:])
+    check("s16_waited_lines_get_no_early_sign", got.early == 0 and got.reactions == [], (got.early, got.reactions))
+    got = run(said("我刚下班。", 111, 40, 1), said("好累啊！", 111, 0, 2))
+    check("s16_a_new_line_takes_the_waited_one_along", got.texts == ["来啦"] and "我刚下班" in got.user, (got.texts, got.user[-300:]))
+
+    got = run(said("我刚下班。", 111, 45, 1), said("好累啊！", 111, 40, 2), apart=0.1)
+    check("s16_waited_lines_that_arrive_apart_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
+
+    # The limit is the one of a running process.
+    for ago, want in ((core.BACKLOG_AGE_SECONDS - 20, 1), (core.BACKLOG_AGE_SECONDS + 20, 0)):
+        got = run(said("在吗，我到家了。", 111, ago, 1))
+        check(f"s16_message_of_{ago:.0f}_seconds_gets_{want}_answers", len(got.texts) == want, got.texts)
+    check("s16_old_message_has_its_reason", "reason=old" in got.lines[0] and "without reply" in got.lines[0], got.lines)
+
+    # The process before stored it: it answered, or it ended before the answer. Telegram delivers it again.
+    store = Store(":memory:")
+    try:
+        for mid, ago in ((1, 40), (2, 2000)):
+            store.messages.record(111, 111, "Mio", "在吗，我到家了。", message_id=mid)
+            got = run(said("在吗，我到家了。", 111, ago, mid), store=store)
+            check(f"s16_second_delivery_{ago}_gets_no_answer", got.texts == [] and got.calls == 0, got.texts)
+            check(f"s16_second_delivery_{ago}_has_a_log_line", len(got.lines) == 1 and "reason=stored_before" in got.lines[0], got.lines)
+    finally:
+        store.close()
+
+    # A game answers each move at once. Moves that waited are lines as the others: one answer for all of them.
+    moves = [said("石头", 111, 40, 1), said("布", 111, 30, 2), said("我到家了。", 111, 20, 3)]
+    got = run(*moves)
+    check("s16_waited_game_moves_get_one_answer", got.texts == ["来啦"] and got.calls == 1
+          and all(move.reply.await_count == 0 for move in moves), (got.texts, got.calls, [m.reply.await_count for m in moves]))
+    move = said("石头", 111, 0, 1)
+    run(move)
+    check("s16_a_new_game_move_is_played", move.reply.await_count == 1, move.reply.await_args_list)
+
+
+def _s16_waited_group_messages() -> None:
+    """In a group, only the messages to her get an answer, and all of them get one. The rest is context."""
+    from types import SimpleNamespace
+
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+    group = -100123
+
+    calls = [said(f"@NamiBot 问题{n}", group, 60 - n, n, uid=200 + n) for n in range(1, 7)]
+    chatter = [said(f"闲聊{n}", group, 60 - n, n, uid=200 + n) for n in range(7, 10)]
+    got = run(*calls, *chatter)
+    check("s16_six_waited_mentions_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
+    check("s16_waited_mentions_get_no_reaction", got.reactions == [] and got.early == 0, (got.reactions, got.early))
+    kwargs = got.sends[0].kwargs
+    answered = kwargs.get("reply_to_message_id") or getattr(kwargs.get("reply_parameters"), "message_id", 0)
+    check("s16_the_answer_is_at_the_newest_mention", answered == 6, kwargs)
+    check("s16_each_waited_line_has_one_log_line", len(got.lines) == 9 and sum("reason=not_to_her" in x for x in got.lines) == 3
+          and sum("gets a turn" in x for x in got.lines) == 6, got.lines)
+    check("s16_all_waited_lines_are_stored", len([r for r in got.rows if r["user_id"] > 200 and r["user_id"] < 300]) == 9, got.rows)
+
+    # Not to her: no answer, no join, no echo, no game move.
+    move = said("石头", group, 30, 4, uid=204)
+    got = run(*(said("今天好热", group, 40 - n, n, uid=200 + n) for n in (1, 2, 3)), move)
+    check("s16_waited_group_lines_stay_context", got.texts == [] and got.calls == 0 and not got.state.pending
+          and got.reactions == [] and move.reply.await_count == 0, (got.texts, got.calls, got.state.pending))
+    got = run(*(said("今天好热", group, 0, n, uid=200 + n) for n in (1, 2, 3)))
+    check("s16_the_same_lines_as_new_ones_get_something", got.texts != [], got.all_lines)
+
+    # A newcomer enters the roster and gets no welcome.
+    dan = SimpleNamespace(id=106, is_bot=False, username="", first_name="Dan", last_name="", full_name="Dan")
+    got = run(said(None, group, 40, 1, new_chat_members=[dan]), welcome_enabled=True)
+    check("s16_waited_newcomer_gets_no_welcome", got.texts == [] and "reason=not_to_her" in got.lines[0], (got.texts, got.lines))
+    got = run(said(None, group, 0, 1, new_chat_members=[dan]), welcome_enabled=True)
+    check("s16_new_newcomer_gets_a_welcome", len(got.texts) == 1, got.all_lines)
+
+    # The burst clock counts a line at the time when it was sent.
+    got = run(*(said(f"@NamiBot 问题{n}", group, 100 - n, n, uid=200 + n) for n in range(1, 6)))
+    check("s16_waited_lines_are_no_burst_of_now", not got.state.is_chat_burst(3) and len(got.state.human_msg_times) == 5,
+          got.state.human_msg_times)
+
+
+def _s16_waited_media() -> None:
+    """A picture, a sticker and a voice message that waited are read, at the time when they were sent."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.db import Store
+    from app.handlers import batching, core
+
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+    group = -100123
+
+    sticker = SimpleNamespace(file_id="s", file_unique_id="su", emoji="\U0001f642", set_name="catpack", is_animated=False,
+                              is_video=False, thumbnail=None, width=1, height=1, file_size=1)
+    # A sticker alone, as an answer to her own message.
+    hers = SimpleNamespace(message_id=5, text="到家了吗", caption=None, from_user=SimpleNamespace(id=999, is_bot=True, first_name="Nami",
+                           last_name="", full_name="Nami", username="NamiBot"), sender_chat=None)
+    with patch.object(batching, "describe_cached", AsyncMock(return_value="一只点头的猫")) as seen:
+        got = run(said(None, 111, 40, 9, sticker=sticker, reply_to_message=hers))
+    check("s16_waited_sticker_is_read_and_answered", got.texts == ["来啦"] and seen.await_count == 1 and "一只点头的猫" in got.user,
+          (got.texts, got.user[-400:]))
+    check("s16_waited_sticker_is_tagged", got.tagged == 1, got.tagged)
+    kept = [(m.message_id, round(time.time() - at)) for m, _, at in got.state.recent_stickers]
+    check("s16_waited_sticker_has_its_own_time", len(kept) == 1 and kept[0][0] == 9 and kept[0][1] >= 40, kept)
+
+    # A member sends a photo to the group and asks her 25 seconds later. The question does not name the photo.
+    photo = said(None, group, 60, 1, photo=[SimpleNamespace(file_id="p", file_unique_id="pu", width=1, height=1, file_size=1)])
+    with patch.object(batching, "describe_recent_photo", AsyncMock(return_value="一碗面")) as looked:
+        got = run(photo, said("@NamiBot 猜猜谁做的", group, 35, 2))
+    check("s16_waited_photo_belongs_to_the_question_after_it", looked.await_count == 1 and "一碗面" in got.user, got.user[-300:])
+
+    # A voice message: heard one time, and not again when Telegram delivers it a second time.
+    voice = SimpleNamespace(duration=5, file_size=1000, file_id="v", file_unique_id="vu")
+    store = Store(":memory:")
+    try:
+        with patch.object(core, "_transcribe_voice_attachment", AsyncMock(return_value="晚上吃什么")) as heard:
+            got = run(said(None, 111, 40, 3, voice=voice), store=store)
+            check("s16_waited_voice_message_is_heard", heard.await_count == 1 and got.texts == ["来啦"] and "晚上吃什么" in got.user,
+                  (heard.await_count, got.texts))
+            got = run(said(None, 111, 45, 3, voice=voice), store=store)
+            check("s16_waited_voice_message_is_heard_once", heard.await_count == 1 and got.texts == [], (heard.await_count, got.texts))
+    finally:
+        store.close()
+
+
+def _s16_waited_commands() -> None:
+    """A command that waited for the start runs in a private chat when it only shows something."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.handlers import core
+    from app.handlers.commands import Command
+
+    k = _s16_waited_kit()
+    ctx = k.run(k.said("在吗，我到家了。", 111, 0, 1)).ctx
+    ran: list[str] = []
+
+    async def handler(event, data):
+        ran.append(data["command"].command)
+
+    def deliver(chat_id, ago, names):
+        ran.clear()
+        for mid, name in enumerate(names, 1):
+            asyncio.run(core.CommandCatchupMiddleware(ctx)(handler, k.said(f"/{name}", chat_id, ago, mid),
+                                                           {"command": SimpleNamespace(command=name)}))
+        return list(ran)
+
+    showing = ["start", "help", "menu", "ping", "id", "status", "whoami", "stats", "panel"]
+    privacy = ["forgetme", "rememberme", "forget_id"]
+    acting = ["say", "new", "clear", "tone", "pacing", "lang", "taboo", "slang", "probe", "optimize", "game", "guess", "fortune", "choose"]
+    with patch.object(core, "log_event") as told:
+        got = deliver(111, 40, showing + acting + privacy)
+    check("s16_waited_commands_in_a_private_chat", got == showing + privacy, got)
+    lines = [call.args[1] % call.args[2:] for call in told.call_args_list]
+    check("s16_each_waited_command_has_a_log_line", len(lines) == len(showing + acting + privacy)
+          and sum(x.startswith("Ran catch-up command") for x in lines) == len(got), lines)
+    got = deliver(-100123, 40, showing + acting + privacy)
+    check("s16_waited_commands_in_a_group", got == privacy, got)
+    got = deliver(111, core.BACKLOG_AGE_SECONDS + 20, showing + acting + privacy)
+    check("s16_old_commands_in_a_private_chat", got == privacy, got)
+    names = {name for router in (core.router, *core.router.sub_routers) for one in router.message.handlers
+             for rule in one.filters or () if isinstance(rule.callback, Command) for name in rule.callback.commands}
+    check("s16_each_showing_command_exists", core._SHOWING_COMMANDS <= names, core._SHOWING_COMMANDS - names)
+
+
+def _s16_wrong_host_clock() -> None:
+    """`date` is the time of Telegram, and the other times are of the host."""
+    k = _s16_waited_kit()
+    run, said = k.run, k.said
+
+    # The host is one day behind, and the stop lasted a day: all of it looks as if it comes from the future.
+    day = [said(f"第{n}句话。", 111, 1800 * n - 86400, n) for n in range(1, 47)]
+    got = run(*day)
+    check("s16_clock_behind_answers_no_day_of_backlog", got.texts == [] and got.calls == 0, (got.texts, got.calls))
+    check("s16_clock_behind_is_one_warn_line", sum("Host clock is behind" in x for x in got.all_lines) == 1, got.all_lines)
+    late = [r["ts"] for r in got.rows if r["ts"] > time.time() + 1]
+    check("s16_clock_behind_stores_no_future_time", len(got.rows) == 46 and not late, late)
+    # After the first minute she answers with that clock too, as before.
+    got = run(said("在吗，我到家了。", 111, -3600, 1), up=90.0)
+    check("s16_clock_behind_answers_after_the_first_minute", got.texts == ["来啦"], got.all_lines)
+    # Some minutes behind or ahead: a message of now gets its answer from the first second.
+    for ago in (-300, 300):
+        got = run(said("在吗，我到家了。", 111, ago, 1))
+        check(f"s16_clock_off_by_{ago}_seconds_answers", got.texts == ["来啦"], got.all_lines)
+    # The clock was ahead at the start and is right now: the start is in the future, and she answers.
+    got = run(said("在吗，我到家了。", 111, 1, 1), up=-86400.0)
+    check("s16_clock_set_back_after_the_start_answers", got.texts == ["来啦"], got.all_lines)
+
 
 def test_s18_join_or_pass() -> None:
     from types import SimpleNamespace
@@ -5097,6 +5515,30 @@ def _s27_the_action(store, owner, member, tea, hall, name, settings, call) -> No
     # A mark of a reply is not text for the people in that chat.
     out = act(owner, owner, "Tea Room", "<think>想一下</think>大家好")
     check("s27_reasoning_is_not_sent", out.startswith("Sent") and said == [(tea, "大家好")], f"{out} {said}")
+    out = act(owner, owner, "Tea Room", "大家好[react:👍]")
+    check("s27_a_directive_in_another_form_is_not_sent", out.startswith("Sent") and said == [(tea, "大家好")], f"{out} {said}")
+    # A label of hers stays, and her own name at the start of the line goes.
+    out = act(owner, owner, "Tea Room", "提醒：明天降温")
+    check("s27_a_label_is_sent", out.startswith("Sent") and said == [(tea, "提醒：明天降温")], f"{out} {said}")
+    out = act(owner, owner, "Tea Room", "Nami：明天降温")
+    check("s27_her_name_is_not_sent", out.startswith("Sent") and said == [(tea, "明天降温")], f"{out} {said}")
+    # A name that the model copied from a line of this chat, of the other one or of a third one does not go there.
+    store.messages._add(owner, 222, "Alice", "a synthetic line", message_id=9101)
+    store.messages._add(tea, 223, "阿明", "a synthetic line", message_id=9102)
+    store.messages._add(hall, 224, "Carol", "a synthetic line", message_id=9103)
+    for speaker in ("Alice", "阿明", "Carol"):
+        out = act(owner, owner, "Tea Room", f"{speaker}：明天降温")
+        check(f"s27_the_name_of_a_speaker_is_not_sent_{speaker}", out.startswith("Sent") and said == [(tea, "明天降温")], f"{out} {said}")
+    # With no names from the database, the line stays here and she knows it.
+    import sqlite3
+
+    def no_names(chat_id):
+        raise sqlite3.OperationalError("synthetic")
+
+    store.messages.speaker_names = no_names
+    out = act(owner, owner, "Tea Room", "Alice：明天降温")
+    check("s27_no_line_without_the_names", out.startswith(refused) and not said, f"{out} {said}")
+    del store.messages.speaker_names
     # Her other chats show a title with a muted name masked and cut to 32 characters.
     store.group_titles.remember(hall, "Zed fan club " + "x" * 40)
     out = act(owner, owner, "Outside Yard", "大家好")
@@ -6950,12 +7392,11 @@ def test_s37_the_prompt_builder_order() -> None:
     check("s37_tools_and_line_numbers", list(built.tools) == list(spec) and set(built.by_mid) == {810, 811, 812},
           f"{built.tools} {sorted(built.by_mid)}")
 
-    # No user line from the caller: the builder makes it from the speaker, the text and the picture note.
-    made = pb.build(pb.ReplyState(), dataclasses.replace(parts, user_line="", incoming="看这个 s37", photo_note="一只猫 s37",
-                                                         around=(), rows=(), tools=()), settings=settings)
+    # No user line from the caller: the builder makes it from the speaker and the text.
+    made = pb.build(pb.ReplyState(), dataclasses.replace(parts, user_line="", incoming="看这个 s37", around=(), rows=(), tools=()), settings=settings)
     last = str(made.messages[-1]["content"])
     check("s37_user_line_is_made", made.messages[-1]["role"] == "user" and "Mio" in last and "看这个 s37" in last
-          and "一只猫 s37" in last and "[Game Hall]" in last, last)
+          and "[Game Hall]" in last, last)
 
 
 def test_s38b_rendered_history_fits_after_a_pause() -> None:
@@ -7557,10 +7998,10 @@ def test_s36_the_stages_pass_on_what_they_read() -> None:
           and "出去玩" not in capped.out.bubbles[0], str(capped.out.bubbles))
 
     composed, llm = _compose_once(-100801, "好看 s36", incoming="这是哪里 s36",
-                                  quote=Quote(author="Ren", text="海边的照片 s36"), photo_note="一片沙滩 s36")
+                                  quote=Quote(author="Ren", text="海边的照片 s36"))
     user = llm.prompts[0][-1].get("content") if llm.prompts else ""
     check("s36_prompt_builds_the_user_line",
-          isinstance(user, str) and all(part in user for part in ("这是哪里 s36", "海边的照片 s36", "一片沙滩 s36")),
+          isinstance(user, str) and all(part in user for part in ("这是哪里 s36", "海边的照片 s36")),
           str(user)[-300:])
     check("s36_compose_without_user_line_answers", composed.segments == ["好看 s36"], str(composed.segments))
 
@@ -7916,6 +8357,77 @@ def test_stream_shows_only_the_start_of_the_sent_bubble() -> None:
                   f"screen={refused} rows={refused_rows} first={first!r}")
 
 
+def test_a_thought_of_the_model_is_never_a_bubble() -> None:
+    """A model that leaves its thoughts in the text with only a closing tag, or with none when the answer is cut. Before
+    the change, a member saw the first line of the thoughts, and after a cut the thoughts were the reply and her row.
+    The real model client with a fake endpoint. (Synthetic IDs and text.)"""
+    print("\n--- Stream: a thought of the model is never a bubble ---")
+    import json as _json
+
+    import httpx
+
+    from app import providers as prov
+    from app.llm import LLMClient
+    from app.llm_types import UsePlan
+    from tests.doubles import replykit as kit
+
+    thought = "SECRET 这件事她在私聊里说过，现在还不能告诉群里的其他人，所以我在这里先不要提起来。"
+    clean = (f"{_STREAM_BODY}|||", "十点见", "stop")
+
+    class Chat(kit.FakeBot):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen: list[str] = []
+
+        async def send_message(self, *args, **kwargs):
+            result = await super().send_message(*args, **kwargs)
+            self.seen.append(self.sends[-1].text)
+            return result
+
+        async def edit_message_text(self, *, text, **kwargs):
+            self.seen.append(text)
+            return True
+
+    def run(*answers: tuple[str, ...]) -> tuple[list[str], list[str]]:
+        """One reply for each answer of the first model; the primary gives `clean`. Returns what the chat of the last
+        reply showed, and her rows of it."""
+        left = list(answers)
+
+        def body(parts: tuple[str, ...]) -> httpx.Response:
+            *texts, end = parts
+            events = [{"choices": [{"delta": {"content": text}}]} for text in texts]
+            events += [] if end == "breaks" else [{"choices": [{"delta": {}, "finish_reason": end}]}]
+            return httpx.Response(200, content="".join(f"data: {_json.dumps(e)}\n\n" for e in events).encode())
+
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="p", timeout=3.0, total_timeout=9.0)
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(lambda _req: body(clean)))
+        client.set_plans({"reply": UsePlan(first=(prov.build_model(
+            prov.Provider("x", prov.OPENAI_CHAT, "https://m.mock", "k"), "m",
+            client=httpx.AsyncClient(base_url="https://m.mock", transport=httpx.MockTransport(lambda _req: body(left.pop(0))))),))})
+
+        class Real(kit.FakeLLM):
+            async def stream(self, messages, **kwargs):
+                return await client.stream(messages, **kwargs)
+
+        config = kit.settings(owner_ids=frozenset({111}), allowed_chat_ids=frozenset({-100123}), allow_any_chat=False,
+                              sticker_enabled=False, tools_enabled=False, stream_enabled=True)
+        for _ in answers:
+            bot = Chat()
+            got = kit.reply_once(config, kit.chat(-100123, "Words"), [kit.turn("在吗", 111, message_id=501)], bot=bot, llm=Real(), rows_of=(-100123,))
+        return bot.seen, [row["text"] for row in got.rows[-100123] if int(row["message_id"]) >= 9000]
+
+    want = [_STREAM_BODY, "十点见"]
+    for name, end in (("a_closing_tag_only", ("</think>", *clean)), ("cut_by_max_tokens", ("length",)), ("a_stream_that_breaks", ("breaks",))):
+        seen, rows = run((f"{thought}\n", "SECRET 就回一句。", *end))
+        check(f"thought_{name}_is_not_shown", "SECRET" not in str(seen) and rows == want, (seen, rows))
+    # After a reply with no tag, the stream shows the first line at once: the thoughts of a model that changes can show
+    # until its closing tag comes. They do not stay, also when the stream breaks after the tag.
+    for name, end in (("a_late_tag", ("</think>", *clean)), ("a_late_tag_and_a_break", ("</think>", "breaks")),
+                      ("a_break_in_the_tag", ("</thi", "breaks")), ("a_cut_in_the_tag", ("</", "length"))):
+        seen, rows = run(clean, (f"{thought}\n", "SECRET 就回一句。", *end))
+        check(f"thought_{name}_does_not_stay", seen == [thought, *want] and rows == want, (seen, rows))
+
+
 def test_stream_work_per_answer_is_bounded_by_bubbles() -> None:
     """The sink of the model call does one guard and one parse for each bubble that a separator closes, not one for
     each chunk of the answer: the parse runs in the event loop, so a long answer cost more with each chunk.
@@ -8016,7 +8528,7 @@ def test_stream_that_ends_early_with_nothing_on_the_screen() -> None:
     def reply(primary: Endpoint, fallback: Endpoint, writer: Endpoint | None = None) -> list[str]:
         llm = LLMClient(api_key="k", base_url="https://model.mock", model="pm", timeout=5.0, total_timeout=9.0,
                         fallback_base_url="https://model.mock", fallback_model="fb", fallback_api_key="fk")
-        llm._client, llm._fallback_client = primary.client, fallback.client
+        llm._primary._client, llm._get_fallback()._client = primary.client, fallback.client
         if writer is not None:
             llm.set_plans({"reply": UsePlan(first=(OpenAIChatModel(
                 client=writer.client, base_url="https://model.mock", api_key="synthetic", model="m-reply", provider="p1"),))})
@@ -9004,7 +9516,7 @@ def test_s39_world_command_route_and_caption_cut() -> None:
         for sub in router.sub_routers:
             yield from walk(sub)
 
-    from aiogram.filters import Command
+    from app.handlers.commands import Command
 
     for router in walk(handlers.router):
         for h in router.message.handlers:
@@ -9265,6 +9777,153 @@ def test_s40_reply_sent_names_the_model_that_answered() -> None:
     check("s40_no_record_uses_the_route", " model=fb-model fallback=True " in got.sent, got.sent)
 
 
+def test_an_account_with_no_money_tells_the_owner() -> None:
+    """The provider refuses each request because the account has no money: the third failure sends each owner one
+    private text in plain words, in the language of the owner and not of the group. The group and /stats show no raw
+    error. (The real model client with doubles of the HTTP endpoints; synthetic IDs, names and texts.)"""
+    print("\n--- An account with no money tells the owner ---")
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    from app.handlers import core
+    from app.handlers.stats import _stats_overall
+    from app.llm import LLMClient
+    from tests.doubles import replykit as kit
+
+    owner, other, hall = 111, 112, -100784
+    settings = kit.settings(
+        owner_ids=frozenset({owner, other}), allowed_chat_ids=frozenset({hall}), allow_any_chat=False,
+        segment_delay_min=0.0, segment_delay_max=0.0, sticker_enabled=False, stream_enabled=False, reply_delay_enabled=False,
+    )
+    deepseek = (402, {"error": {"message": "Insufficient Balance", "type": "unknown_error", "param": None, "code": "invalid_request_error"}})
+    model_studio = (400, {"error": {"message": "Access denied, please make sure your account is in good standing.", "code": "Arrearage"}})
+    openai = (429, {"error": {"message": "The balance is depleted", "type": "insufficient_quota", "code": "credit_balance_exhausted"}})
+    busy = (400, {"error": {"message": "Synthetic refusal", "code": "other"}})
+    health = core.HEALTH
+    saved = dict(vars(health))
+
+    def endpoint(got):
+        return httpx.MockTransport(lambda _request: httpx.Response(got[0], json=got[1]))
+
+    def model(fallback):
+        extra = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"} if fallback else {}
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="pm-synthetic", timeout=2.0, total_timeout=6.0, **extra)
+        if fallback:
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=endpoint(fallback))
+        return client
+
+    def ask(store, client, answer):
+        """One direct line of a member in the group, with a primary that gives `answer`."""
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=endpoint(answer))
+        # No pause before each of the 30 calls. The runner reads the line "failed 3 times" of the client as a failed check.
+        with patch("app.handlers.core._pre_typing", new=AsyncMock()), patch.object(logging.getLogger("app.llm"), "disabled", True):
+            return kit.reply_once(settings, kit.chat(hall, "Game Hall"), [kit.turn("在吗", 222, "Ren")], llm=client, store=store)
+
+    ok = (200, {"choices": [{"message": {"content": "在呀"}, "finish_reason": "stop"}]})
+    try:
+        for name, answer, fallback, no_money in (
+            ("deepseek_402", deepseek, None, "pm-synthetic"),
+            ("openai_credit_balance", openai, None, "pm-synthetic"),
+            ("model_studio_arrearage", model_studio, None, "pm-synthetic"),
+            # The fallback fails for another reason: the primary answers again after a top-up.
+            ("primary_and_a_broken_fallback", deepseek, busy, "pm-synthetic"),
+            ("broken_primary_and_the_fallback", busy, deepseek, "fb"),
+            ("another_error", busy, None, ""),
+        ):
+            vars(health).update(failures=0, last_error="", last_alert_at=0.0, alerted=False)
+            store, client = Store(":memory:"), model(fallback)
+            try:
+                store.plans.put("chat_locale", str(hall), payload="ja")
+                store.plans.put("chat_locale", str(other), payload="en")
+                outs = [ask(store, client, answer) for _ in range(4)]
+                notes = [note for out in outs for note in out.elsewhere]
+                shown = "\n".join(text for out in outs for text in out.bubbles)
+                told = dict(notes)
+                check(f"no_money_{name}_each_owner_gets_one_text", [chat for chat, _text in notes] == [owner, other], notes)
+                if no_money:
+                    check(f"no_money_{name}_the_text_is_in_plain_words",
+                          "没钱" in told.get(owner, "") and "充值" in told[owner] and no_money in told[owner]
+                          and "no money" in told.get(other, "") and "Top it up" in told[other]
+                          and not any(raw in text for text in told.values() for raw in ("HTTP", "Error", "body ")), notes)
+                else:
+                    check(f"no_money_{name}_keeps_the_alert_with_the_error", f"HTTP {answer[0]}" in told.get(owner, "")
+                          and "充值" not in told[owner], notes)
+                check(f"no_money_{name}_the_group_gets_a_short_line", all(len(out.bubbles) == 1 for out in outs)
+                      and not re.search(r"HTTP|Error|402|429|Balance|quota", shown), shown)
+                stats = _stats_overall(SimpleNamespace(store=store, settings=settings), 0, 0.0)
+                check(f"no_money_{name}_stats", ("没钱" in stats and "HTTP" not in stats) if no_money else "HTTP" in stats, stats[-160:])
+                again = ask(store, client, ok)
+                check(f"no_money_{name}_the_owners_read_that_it_works_again", [chat for chat, _text in again.elsewhere] == [owner, other]
+                      and "恢复" in dict(again.elsewhere).get(owner, "") and "recovered" in dict(again.elsewhere).get(other, ""), again.elsewhere)
+            finally:
+                store.close()
+    finally:
+        vars(health).clear()
+        vars(health).update(saved)
+
+
+def test_the_daily_budget_texts_have_the_language_of_the_reader() -> None:
+    """At the daily budget the group reads the text of the settings, or with no value a text in the language of the
+    group. The private warning has the language of the owner. (Synthetic IDs and texts.)"""
+    print("\n--- The daily budget texts have the language of the reader ---")
+    from unittest.mock import patch
+
+    from tests.doubles import replykit as kit
+
+    owner, hall = 111, -100785
+    old_default = "今天有点累了，先歇会儿，晚点再来。"
+
+    def at_the_budget(*, bot: str, group: str = "", private: str = "", gate: str = "on", text: str | None = "") -> tuple[str, str]:
+        """(the text in the group, the text to the owner) of one direct line, with COST_ALERT_GROUP_TEXT=`text`."""
+        env = {"BOT_LOCALE": bot, **({} if text is None else {"COST_ALERT_GROUP_TEXT": text})}
+        # In the working hours of Beijing each price is doubled, so the hour of the test run is fixed.
+        with patch.dict(os.environ, env), patch("app.db.llm_ledger.is_peak", return_value=False):
+            if text is None:
+                os.environ.pop("COST_ALERT_GROUP_TEXT", None)
+            settings = dataclasses.replace(
+                Settings.load(), owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({hall}), cost_gate=gate,
+                cost_budget_daily=1.0, cost_prices={"m-budget": (1e6, 1e6, 1e6)}, cost_alert_enabled=True, stream_enabled=False,
+                sticker_enabled=False, segment_delay_min=0.0, segment_delay_max=0.0, reply_delay_enabled=False,
+            )
+            store = Store(":memory:")
+            try:
+                store.llm.record_call(kind="chat", model="m-budget", input_tokens=5, output_tokens=0, duration_ms=1)
+                for chat, locale in ((hall, group), (owner, private)):
+                    if locale:
+                        store.plans.put("chat_locale", str(chat), payload=locale)
+                out = kit.reply_once(settings, kit.chat(hall, "Game Hall"), [kit.turn("在吗", 222, "Ren")], store=store)
+            finally:
+                store.close()
+        return "\n".join(out.bubbles), "\n".join(note for _chat, note in out.elsewhere)
+
+    han, kana = re.compile(r"[\u4e00-\u9fff]"), re.compile(r"[\u3040-\u30ff]")
+    said, warned = at_the_budget(bot="en")
+    check("budget_an_english_bot_writes_english", bool(said and warned) and not han.search(said + warned) and "5.00" in warned and "1.00" in warned,
+          (said, warned))
+    said, warned = at_the_budget(bot="ja", text=None)
+    check("budget_a_japanese_bot_writes_japanese", bool(kana.search(said) and kana.search(warned)), (said, warned))
+    said, warned = at_the_budget(bot="zh")
+    check("budget_a_chinese_bot_keeps_its_texts", said == old_default
+          and warned == "超预算提醒：今日模型花费 5.00 元，已达上限 1.00 元。已拦下这条回复。", (said, warned))
+    said, warned = at_the_budget(bot="en", group="ja")
+    check("budget_the_group_and_the_owner_have_their_own_language", bool(kana.search(said) and warned and not (han.search(warned) or kana.search(warned))),
+          (said, warned))
+    said, warned = at_the_budget(bot="en", private="zh-tw")
+    check("budget_the_owner_chose_a_language", not han.search(said) and warned.startswith("超預算提醒"), (said, warned))
+    for value in ("Back tomorrow.", old_default):
+        said, _warned = at_the_budget(bot="ja", text=value)
+        check(f"budget_a_value_of_the_owner_stays[{value[:4]}]", said == value, said)
+    said, warned = at_the_budget(bot="en", gate="shadow")
+    check("budget_with_no_gate_only_the_owner_reads_it", "5.00" in warned and not han.search(warned) and said == "嗯", (said, warned))
+
+
+def _check_owner_chat() -> None:
+    test_an_account_with_no_money_tells_the_owner()
+    test_the_daily_budget_texts_have_the_language_of_the_reader()
+    test_s608_the_menu_button_of_the_owners()
+
+
 _S41_OWNER, _S41_HALL = 111, -100996
 
 
@@ -9341,7 +10000,7 @@ def _s41_entry(settings, chat_id, lines, *, llm=None, bot=None, patches=(), stor
             await core._flush_and_assess(ctx, bot, chat_id)
             return
         await core._handle_direct_turn(ctx, bot, turn, ctx.state(chat_id), chat_id=chat_id, user_id=_S41_OWNER,
-                                       user=message.from_user, is_anon=False, now=time.time())
+                                       user=message.from_user, is_anon=False, now=time.time(), waited=False)
 
     async def go() -> None:
         await asyncio.gather(*(arrive(*line[:2], 700 + i, *line[2:]) for i, line in enumerate(lines)))
@@ -10524,6 +11183,70 @@ def test_s42_when_no_note_is_kept() -> None:
           and not any("Watch thought task stopped" in x for x in lines), _s42_watch_lines(lines)[-2:])
 
 
+def _note_rows(store) -> int:
+    with store._lock:
+        return store._conn.execute("SELECT COUNT(*) FROM thoughts WHERE source_user_id = ?", (_S42_MEMBER,)).fetchone()[0]
+
+
+def _forgetme_during_the_check(store) -> tuple[list, list[int]]:
+    """Make the next opt-out check of `store` answer, and then let the /forgetme of the member come from another
+    thread, as the button does on the event loop. Returns that thread, and the note rows that the /forgetme found."""
+    import threading
+
+    check_now, threads, found = store.forgetme.opted_out, [], []
+
+    def forget():
+        store.forgetme.set(_S42_MEMBER, True)
+        found.append(_note_rows(store))
+
+    def opted_out(user_id):
+        answer = check_now(user_id)
+        if not threads:
+            threads.append(threading.Thread(target=forget))
+            threads[0].start()
+            # A write that holds the store lock keeps the /forgetme back until it is saved.
+            threads[0].join(0.2)
+        return answer
+
+    store.forgetme.opted_out = opted_out
+    return threads, found
+
+
+def test_s42_no_note_row_after_a_forgetme_between_check_and_save() -> None:
+    """A /forgetme that comes after the opt-out check of a note (a watch note, a reminder) waits for the insert: no
+    row is added after it. (Synthetic IDs and text.)"""
+    from app.reminders import save_reminder
+
+    group = -100123
+
+    async def watched():
+        store = Store(":memory:")
+        try:
+            hooks: list = []
+            await _s42_flush(store, group, [_S42_LINK],
+                             after=lambda s, _state: hooks.append(_forgetme_during_the_check(s)))
+            threads, found = hooks[0]
+            for thread in threads:
+                thread.join(5)
+            return found, _note_rows(store)
+        finally:
+            store.close()
+
+    found, rows = asyncio.run(watched())
+    check("s42_no_watch_note_row_after_a_forgetme", found == [rows], (found, rows))
+
+    store = Store(":memory:")
+    try:
+        threads, found = _forgetme_during_the_check(store)
+        save_reminder(store, _s42_settings(), group, _S42_MEMBER, "ask about the exam", int(time.time()) + 3600)
+        for thread in threads:
+            thread.join(5)
+        rows = _note_rows(store)
+        check("s42_no_reminder_row_after_a_forgetme", found == [rows], (found, rows))
+    finally:
+        store.close()
+
+
 def test_s42_a_note_only_after_a_delivered_reply() -> None:
     """The note task starts only when a reply went out: after the send, after a streamed bubble and
     a failed model call, and not when nothing was delivered. (Synthetic IDs and text.)"""
@@ -10943,6 +11666,339 @@ def _poll_message(chat, mid, poll, **fields):
         None, chat, 111, "Mio", message_id=mid, poll=poll, video=None, video_note=None, quote=None,
         external_reply=None, forward_origin=None, media_group_id=None, **fields,
     )
+
+
+FORGOTTEN, FORWARDER, NORMAL = 5550001, 5550002, 5550003
+
+
+def _forward_kit(*, forgotten: bool = True) -> SimpleNamespace:
+    """A group with a Store in a file: Mio (FORGOTTEN, who used /forgetme when `forgotten`), Bea (FORWARDER) and Dan
+    (NORMAL). `handle` gives one real aiogram message to `core._handle`; `reads` gives what each later read makes of the
+    rows. (Synthetic IDs, names and text.)"""
+    import tempfile
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.types import Chat, Message, MessageOriginHiddenUser, MessageOriginUser, User
+    from tests.doubles import replykit as kit
+
+    from app import summaries
+    from app.handlers import core
+    from app.memory import MemoryWorker
+
+    folder = tempfile.TemporaryDirectory()
+    store, now = Store(f"{folder.name}/bot.db"), datetime.now(UTC)
+    group, names = -100964, {FORGOTTEN: "Mio", FORWARDER: "Bea", NORMAL: "Dan"}
+    users = {uid: User(id=uid, is_bot=False, first_name=name) for uid, name in names.items()}
+    for uid, name in names.items():
+        store.profiles.touch(group, uid, name, "")
+    if forgotten:
+        store.forgetme.set(FORGOTTEN, True)
+    llm = kit.FakeLLM("好哦", complete_answer='{"memories": []}')
+    ctx = core.AppContext(
+        store=store, llm=llm, memory=AsyncMock(), settings=kit.settings(aggregate_delay=0.0, direct_cooldown=0.0), bot_id=kit.BOT_ID,
+        bot_username="NamiBot", started_at=time.time() - 100.0,
+    )
+    k = SimpleNamespace(store=store, ctx=ctx, llm=llm, group=group, folder=folder, users=users)
+    k.origin = lambda uid: MessageOriginUser(date=now, sender_user=users[uid])
+    k.hidden = lambda name: MessageOriginHiddenUser(date=now, sender_user_name=name)
+
+    def message(mid: int, uid: int, text: str | None = None, *, private: bool = False, **fields) -> Message:
+        chat = Chat(id=uid, type="private", first_name=names[uid]) if private else Chat(id=group, type="supergroup", title="Hall")
+        return Message(message_id=mid, date=datetime.now(UTC), chat=chat, from_user=users[uid], text=text, **fields)
+
+    def reads() -> dict[str, str]:
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=50)
+        rows = store.messages.after(group, 0, 50)
+        got = {}
+        for name, call in (
+            ("memory", lambda: worker._extract_rows(group, "Hall", rows)),
+            ("profile", lambda: worker._refresh_from_rows(group, FORWARDER, "Bea", rows)),
+            ("summary", lambda: summaries.maybe_summarize(store, llm, ctx.settings, group, rows)),
+        ):
+            llm.completes.clear()
+            asyncio.run(call())
+            got[name] = "\n".join(user for _, user in llm.completes)
+        got["her_own_message"] = repr([r["text"] for r in store.messages.visible(group, 30, read="proactive")])
+        got["search"] = repr(store.messages.search(group, "harbor", limit=10, since_ts=0))
+        return got
+
+    def reply(*messages: Message) -> str:
+        """The user messages of each prompt of the reply path, for messages that get an answer."""
+        async def run() -> None:
+            k.bot = bot = kit.FakeBot()
+            for one in messages:
+                await core._handle(ctx, bot, one)
+                await core._flush(ctx, bot, one.chat.id)
+
+        llm.prompts.clear()
+        with patch("app.handlers.core.PRIVATE_SHORT_LINE_WAIT", 0.0):
+            asyncio.run(run())
+        return kit._role_text(llm.prompts, "user")
+
+    def close() -> None:
+        store.close()
+        folder.cleanup()
+
+    k.message, k.reads, k.reply, k.close = message, reads, reply, close
+    k.handle = lambda *messages: [_handle_one(ctx, one) for one in messages]
+    k.row = lambda mid: next(r for r in store.messages.recent(group, 50) if r["message_id"] == mid)
+    return k
+
+
+def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
+    """Bea forwards words of Mio. When Mio used /forgetme, no later read has them; else each read has them as before."""
+    print("\n--- A forwarded message of a member who used /forgetme ---")
+    words = "I start a new job at the harbor on Monday"
+    plain = [f"my own line number {n} about bread with rye flour" for n in range(6)]
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            k = _forward_kit(forgotten=forgotten)
+            try:
+                origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                for n, line in enumerate(plain):
+                    k.handle(k.message(10 + n, FORWARDER, line))
+                k.handle(k.message(20, FORWARDER, words, forward_origin=origin))
+                for name, text in k.reads().items():
+                    check(f"forward_{kind}_{who}_{name}", ("harbor" in text) is not forgotten and "Mio" not in text
+                          and (name == "search" or "rye flour" in text), text)
+                row = k.row(20)
+                check(f"forward_{kind}_{who}_row", row["text"] == (i18n_t("tag_forward_hidden") if forgotten else words)
+                      and row["user_id"] == FORWARDER, row)
+                prompt = k.reply(k.message(30, FORWARDER, words, private=True, forward_origin=origin))
+                check(f"forward_{kind}_{who}_reply", bool(prompt) and ("harbor" in prompt) is not forgotten
+                      and ("转发自" in prompt) is not forgotten and (i18n_t("tag_forward_hidden") in prompt) is forgotten,
+                      prompt[-600:])
+                prompt = k.reply(k.message(31, FORWARDER, "你怎么看这件事呢", private=True))
+                check(f"forward_{kind}_{who}_history", "你怎么看" in prompt and ("harbor" in prompt) is not forgotten,
+                      prompt[-600:])
+            finally:
+                k.close()
+
+
+def test_what_a_forward_of_a_forgotten_member_does_not_change() -> None:
+    """The forwards of other members, of Mio herself, a /rememberme, and an edit."""
+    print("\n--- The other forwards, /rememberme and an edit ---")
+    from app.handlers import core
+    from app.handlers.quoting import strip_synthetic_tags
+
+    labels = [i18n_t("tag_forward_hidden", locale=locale) for locale in ("en", "zh", "zh-tw", "ja")]
+    check("forward_label_is_no_text_to_quote", len(set(labels)) == 4 and not any(map(strip_synthetic_tags, labels)), labels)
+    records: list = []
+    keep = logging.Handler()
+    keep.emit = records.append
+    k, level = _forward_kit(), core.log.level
+    core.log.addHandler(keep)
+    core.log.setLevel(logging.INFO)
+    try:
+        k.handle(
+            k.message(1, FORWARDER, "Dan bakes bread", forward_origin=k.origin(NORMAL)),
+            k.message(2, FORWARDER, "a stranger wrote this", forward_origin=k.hidden("Quill")),
+            k.message(3, FORGOTTEN, "my older line", forward_origin=k.origin(FORGOTTEN)),
+            k.message(4, FORGOTTEN, "my oldest line", forward_origin=k.hidden("Mio")),
+            k.message(5, FORWARDER, "the harbor job", forward_origin=k.origin(FORGOTTEN)),
+        )
+        got = [k.row(mid)["text"] for mid in range(1, 5)]
+        check("forward_of_the_others_is_stored_as_it_is",
+              got == ["Dan bakes bread", "a stranger wrote this", "my older line", "my oldest line"], got)
+        for mid, uid in ((7, FORGOTTEN), (8, NORMAL)):
+            shared = k.message(mid - 3, FORWARDER, "a harbor job for me", forward_origin=k.origin(uid))
+            k.handle(k.message(mid, NORMAL, pinned_message=shared))
+            row = k.row(mid)
+            check(f"pin_of_a_forward_{uid}", row["kind"] == "event" and "Bea" in row["text"]
+                  and ("harbor" in row["text"]) is (uid == NORMAL), row)
+        for mid, writer, pinner in ((9, FORGOTTEN, NORMAL), (10, FORGOTTEN, FORGOTTEN), (11, FORWARDER, NORMAL)):
+            k.handle(k.message(mid, pinner, pinned_message=k.message(1, writer, "a harbor job for me")))
+            row = k.row(mid)
+            check(f"pin_of_a_message_of_{writer}_by_{pinner}", row["kind"] == "event" and k.users[writer].first_name in row["text"]
+                  and ("harbor" in row["text"]) is (mid != 9), row)
+        for mid, writer, words in ((12, FORGOTTEN, False), (13, FORWARDER, True)):
+            for at, extra in ((mid, {}), (mid + 10, {"forward_origin": k.origin(writer)})):
+                pinned = k.message(1, FORWARDER if extra else writer, "a harbor job for me", **extra)
+                k.handle(k.message(at, FORWARDER, "why this pin?", reply_to_message=k.message(at + 20, NORMAL, pinned_message=pinned)))
+                row = k.row(at)
+                check(f"answer_to_the_pin_of_{writer}_{'forward' if extra else 'message'}", row["text"] == "why this pin?"
+                      and row["reply_to_id"] == at + 20 and "Dan" in row["reply_to_name"] and ("harbor" in row["reply_to_text"]) is words, row)
+        edited = k.message(5, FORWARDER, "the harbor job!", forward_origin=k.origin(FORGOTTEN))
+        asyncio.run(core._handle_edit(k.ctx, edited))
+        check("forward_edit_does_not_bring_the_words_back", "harbor" not in k.row(5)["text"], k.row(5))
+        asyncio.run(core._handle_edit(k.ctx, k.message(1, FORWARDER, "Dan bakes rye", forward_origin=k.origin(NORMAL))))
+        check("forward_edit_of_another_is_stored", k.row(1)["text"] == "Dan bakes rye", k.row(1))
+        k.store.forgetme.set(FORGOTTEN, False)
+        k.handle(k.message(6, FORWARDER, "the harbor job again", forward_origin=k.origin(FORGOTTEN)))
+        told = [record.getMessage() for record in records if "Forward stored without" in record.getMessage()]
+        check("forward_without_its_content_has_one_log_line", len(told) == 1 and "message=5 " in told[0], told)
+        lines = [r["text"] for r in k.store.messages.visible(k.group, 30, read="proactive")]
+        check("forward_after_rememberme_needs_no_repair",
+              lines.count(i18n_t("tag_forward_hidden")) == 1 and lines[-1] == "the harbor job again", lines)
+    finally:
+        core.log.removeHandler(keep)
+        core.log.setLevel(level)
+        k.close()
+
+
+def test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service() -> None:
+    """A photo and a voice message of Mio, forwarded: no description, no transcript, also when Mio uses /forgetme
+    while the transcript is made."""
+    print("\n--- A forwarded photo and voice message ---")
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.types import PhotoSize, Voice
+
+    for when in ("before", "during", "never"):
+        k = _forward_kit(forgotten=when == "before")
+        try:
+            async def transcribe(*_args, _k=k, _when=when):
+                if _when == "during":
+                    _k.store.forgetme.set(FORGOTTEN, True)
+                return "I sail from the harbor"
+
+            photo = [PhotoSize(file_id="p", file_unique_id="p", width=9, height=9)]
+            voice = Voice(file_id="v", file_unique_id="v", duration=3)
+            with patch("app.handlers.core._transcribe_voice_attachment", side_effect=transcribe) as heard:
+                k.handle(k.message(1, FORWARDER, voice=voice, forward_origin=k.origin(FORGOTTEN)))
+            check(f"forward_voice_{when}_asks_the_speech_service", heard.await_count == (when != "before"), heard.await_count)
+            check(f"forward_voice_{when}_row", ("harbor" in k.row(1)["text"]) is (when == "never"), k.row(1))
+            seen = AsyncMock(return_value="a boat")
+            with patch("app.handlers.batching.describe_cached", seen):
+                prompt = k.reply(k.message(2, FORWARDER, private=True, photo=photo, caption="the harbor", forward_origin=k.origin(FORGOTTEN)))
+            check(f"forward_photo_{when}_is_described", seen.await_count == (when == "never"), seen.await_count)
+            check(f"forward_photo_{when}_is_kept", len(k.ctx.state(FORWARDER).recent_photos) == (when == "never"))
+            check(f"forward_photo_{when}_caption", bool(prompt) and ("the harbor" in prompt) is (when == "never"), prompt[-500:])
+        finally:
+            k.close()
+
+
+def test_an_answer_to_the_words_of_a_forgotten_member() -> None:
+    """Bea answers a message of Mio in another chat, and Dan answers the message that Bea forwarded. The row of Bea is an
+    answer to Mio, as in the same chat. The quoted words are in no row and in no prompt."""
+    print("\n--- An answer to words from another chat, and to a forward ---")
+    from aiogram.types import Document, ExternalReplyInfo, PhotoSize, TextQuote
+
+    quote = TextQuote(text="I start at the harbor", position=0)
+    paper = Document(file_id="d", file_unique_id="d", file_name="harbor contract.pdf")
+    photo = [PhotoSize(file_id="p", file_unique_id="p", width=9, height=9)]
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            k = _forward_kit(forgotten=forgotten)
+            try:
+                origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                away = {"external_reply": ExternalReplyInfo(origin=origin, document=paper), "quote": quote}
+                k.handle(k.message(1, FORWARDER, "congrats, plum tart for you", **away))
+                lines = repr(k.store.messages.visible(k.group, 30, read="proactive"))
+                check(f"answer_away_{kind}_{who}_line", ("plum tart" in lines) is not forgotten, lines)
+                check(f"answer_away_{kind}_{who}_row", k.row(1)["text"] == "congrats, plum tart for you"
+                      and ("harbor" in k.row(1)["reply_to_text"]) is not forgotten, k.row(1))
+                prompt = k.reply(k.message(2, FORWARDER, "congrats, plum tart for you", private=True, **away))
+                check(f"answer_away_{kind}_{who}_reply", "plum tart" in prompt and ("harbor" in prompt) is not forgotten, prompt[-500:])
+                for mid, state in ((3, "now"), (4, "after_rememberme")):
+                    prompt = k.reply(k.message(mid, FORWARDER, "你怎么看这件事呢", private=True))
+                    check(f"answer_away_{kind}_{who}_history_{state}", "plum tart" in prompt and str(FORGOTTEN) not in prompt
+                          and (kind == "hidden_user" or "回复 某人" in prompt), prompt[-600:])
+                    k.store.forgetme.set(FORGOTTEN, False)
+                lines = repr(k.store.messages.visible(k.group, 30, read="proactive"))
+                check(f"answer_away_{kind}_{who}_after_rememberme", "plum tart" in lines, lines)
+            finally:
+                k.close()
+        k = _forward_kit(forgotten=False)
+        try:
+            shared = k.message(3, FORWARDER, None, private=True, caption="I start at the harbor", photo=photo, forward_origin=k.origin(FORGOTTEN))
+            k.reply(shared)
+            if forgotten:
+                k.store.forgetme.set(FORGOTTEN, True)
+            k.ctx.state(FORWARDER).pending.clear()
+            k.store.messages.mark_context_reset(FORWARDER, time.time())
+            got = k.reply(k.message(4, FORWARDER, "看看这个怎么样", private=True, reply_to_message=shared, quote=quote))
+            row = next(r for r in k.store.messages.recent(FORWARDER, 9) if r["message_id"] == 4)
+            check(f"answer_to_a_forward_{who}_row", ("harbor" in row["reply_to_text"]) is not forgotten
+                  and row["reply_to_id"] == 3 and row["reply_to_name"] == "Bea", row)
+            check(f"answer_to_a_forward_{who}_reply", "看看这个" in got and ("harbor" in got) is not forgotten, got[-500:])
+        finally:
+            k.close()
+
+
+def test_an_answer_away_from_a_forum_topic() -> None:
+    """Bea is in a topic of a forum and quotes a message of Mio from another chat or another topic. Telegram then also
+    gives the first message of the topic as the answered one. The row is as the one with no topic."""
+    print("\n--- A quote from another chat, in a forum topic ---")
+    from aiogram.types import Chat, ExternalReplyInfo, ForumTopicCreated, TextQuote
+
+    quote = TextQuote(text="I start at the harbor", position=0)
+    hall = Chat(id=-100964, type="supergroup", title="Hall", is_forum=True)
+    away = Chat(id=-100965, type="supergroup", title="Elsewhere")
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            answered = []
+            for place, source in (("no_topic", away), ("another_chat", away), ("another_topic", hall)):
+                k = _forward_kit(forgotten=forgotten)
+                try:
+                    root = k.message(5, NORMAL, message_thread_id=5, is_topic_message=True,
+                                     forum_topic_created=ForumTopicCreated(name="work", icon_color=1))
+                    topic = {} if place == "no_topic" else {"reply_to_message": root, "message_thread_id": 5, "is_topic_message": True}
+                    origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                    prompt = k.reply(k.message(
+                        20, FORWARDER, "@NamiBot plum tart for you", quote=quote,
+                        external_reply=ExternalReplyInfo(origin=origin, chat=source, message_id=3), **topic,
+                    ))
+                    name = f"answer_in_a_topic_{kind}_{who}_{place}"
+                    check(f"{name}_reply", "plum tart" in prompt and ("harbor" in prompt) is not forgotten, prompt[-500:])
+                    row = k.row(20)
+                    answered.append([row[key] for key in ("reply_to_id", "reply_to_name", "reply_to_text", "reply_to_user_id")])
+                    check(f"{name}_row", ("harbor" in row["reply_to_text"]) is not forgotten
+                          and (answered[-1] == answered[0] if forgotten else row["reply_to_id"] == (5 if topic else 0)), answered)
+                    lines = [line["message_id"] for line in k.store.messages.visible(k.group, 30, read="proactive")]
+                    check(f"{name}_line", (20 in lines) is not forgotten, lines)
+                finally:
+                    k.close()
+
+
+def test_a_forward_without_its_words_is_still_a_forward() -> None:
+    """The lines that wait for one answer have a forward: the service outside the reply gets none of them, also when the
+    forward has no words. A line of Bea about it can tell the same."""
+    print("\n--- A forward without its words, and the service outside the reply ---")
+    from app.handlers.batching import own_lines
+
+    for who, forgotten in (("forgotten", True), ("normal", False)):
+        for kind in ("user", "hidden_user"):
+            k = _forward_kit(forgotten=forgotten)
+            try:
+                origin = k.origin(FORGOTTEN) if kind == "user" else k.hidden("Mio")
+                waiting = k.ctx.state(FORWARDER).pending
+                k.handle(k.message(1, FORWARDER, "so the harbor on Monday, wow", private=True))
+                got = [row["text"] for row in own_lines(waiting)]
+                check(f"own_lines_{kind}_{who}_without_a_forward", got == ["so the harbor on Monday, wow"], got)
+                k.handle(k.message(2, FORWARDER, "my job at the harbor", private=True, forward_origin=origin))
+                check(f"own_lines_{kind}_{who}_with_a_forward", len(waiting) == 2 and own_lines(waiting) == [], own_lines(waiting))
+            finally:
+                k.close()
+
+
+def test_a_forward_without_its_words_stays_in_its_place() -> None:
+    """A forward of words of Mio, sent in the name of a channel, in a topic, as an answer to her: the row and her reply have
+    the answered message, the topic and the name of the channel."""
+    print("\n--- The place of a forward without its words ---")
+    from aiogram.types import Chat, User
+    from tests.doubles import replykit as kit
+
+    from app.messages import without_forgotten_forward
+
+    k = _forward_kit()
+    try:
+        hers = k.message(7, NORMAL, "who has news?").model_copy(update={"from_user": User(id=kit.BOT_ID, is_bot=True, first_name="Nami")})
+        shared = k.message(
+            20, FORWARDER, "the harbor job", forward_origin=k.origin(FORGOTTEN), reply_to_message=hers, message_thread_id=5,
+            is_topic_message=True, sender_chat=Chat(id=-100966, type="channel", title="Bakery"),
+        )
+        prompt = k.reply(shared)
+        check("hidden_forward_keeps_the_answered_message", k.row(20)["reply_to_id"] == 7 and "who has news?" in k.row(20)["reply_to_text"],
+              k.row(20))
+        check("hidden_forward_keeps_the_sender_chat", "[Hall] Bakery" in prompt and "harbor" not in prompt, prompt[-500:])
+        threads = [sent.kwargs.get("message_thread_id") for sent in k.bot.sends]
+        check("hidden_forward_keeps_the_topic", bool(threads) and set(threads) == {5}, threads)
+        # `Message.answer` of aiogram goes to the topic only for a message with both fields.
+        thread = without_forgotten_forward(shared, k.store.forgetme).answer("ok").message_thread_id
+        check("hidden_forward_keeps_the_topic_mark", thread == 5, thread)
+    finally:
+        k.close()
 
 
 def test_s47_a_poll_is_not_echoed_and_its_options_do_not_call_her() -> None:
@@ -12264,14 +13320,14 @@ def _s588_a_tap_changes_a_setting(p) -> None:
     # only. The database gets no `config_override` row.
     from app.handlers.panel import _apply_panel_config, _reset_panel_config
     tap(ctx, f"pnl:tv:{owner}:{tokens}:2048")
-    _apply_panel_config(ctx, owner, "tokens", "512")
-    _apply_panel_config(ctx, owner, "interject", "0.40")
+    _apply_panel_config(ctx, "tokens", "512")
+    _apply_panel_config(ctx, "interject", "0.40")
     stored = json.loads(path.read_text(encoding="utf-8"))
     check("s588_the_old_button_writes_the_file", stored.get("LLM_MAX_TOKENS") == "512" and Settings.load().llm_max_tokens == 512
           and ctx.settings.llm_max_tokens == 512 and old_rows == {}, f"{stored} {old_rows}")
     check("s588_the_join_chance_stays_after_a_start", ctx.settings.interject_probability == 0.40
           and Settings.load().interject_probability == 0.40 and "INTERJECT_PROBABILITY" in stored, stored)
-    _reset_panel_config(ctx, owner)
+    _reset_panel_config(ctx)
     stored = json.loads(path.read_text(encoding="utf-8"))
     check("s588_the_old_reset_removes_the_overrides", "LLM_MAX_TOKENS" not in stored and "INTERJECT_PROBABILITY" not in stored
           and ctx.settings.interject_probability == Settings.load().interject_probability and old_rows == {}, f"{stored} {old_rows}")
@@ -12292,6 +13348,27 @@ def _s588_a_tap_changes_a_setting(p) -> None:
     check("s588_a_page_that_is_not_shown_gets_a_line", quiet == 0 and warned.call_count == 1
           and warned.call_args.args[0].startswith("Panel page not shown") and warned.call_args.args[-1] == "ClientConnectionError",
           warned.call_args)
+
+
+def _s588_a_refused_tap_speaks_the_language_of_the_member() -> None:
+    """A member who taps a setting reads the refusal in the language of the chat, else in the language of the client."""
+    from unittest.mock import AsyncMock
+
+    from tests.doubles import replykit as kit
+
+    from app import chat_settings, i18n
+    from app.handlers import core
+    from app.handlers.panel import on_panel_callback
+
+    store = Store(":memory:")
+    ctx = core.AppContext(store=store, llm=None, memory=None, settings=kit.settings(owner_ids=frozenset({111})), bot_id=kit.BOT_ID, bot_username="NamiBot", started_at=0.0)
+    chat_settings.set_locale(store, -100124, "zh-tw")
+    for chat_id, client, want in ((-100123, "ja", "ja"), (-100123, "en", "en"), (-100124, "ja", "zh-tw")):
+        query = SimpleNamespace(data=f"pnl:lang:{chat_id}", from_user=SimpleNamespace(id=222, language_code=client), message=None, answer=AsyncMock())
+        asyncio.run(on_panel_callback(query, ctx, None))
+        said = query.answer.await_args.args[0]
+        check(f"s588_refusal_in_{want}_for_{client}", said == i18n.t("toast_admin_required", locale=want), said, raise_on_fail=False)
+    store.close()
 
 
 def _s588_only_an_owner_and_the_limit_of_a_button(p) -> None:
@@ -12395,6 +13472,7 @@ def _s588_the_restart(p) -> None:
 
 def test_s588_the_tap_command_of_the_agent_tool() -> None:
     """`nami_cli.py tap` gives the taps to `on_panel_callback` and tells the page, the toast and the file."""
+    _s588_a_refused_tap_speaks_the_language_of_the_member()
     import os
     import sys
     from pathlib import Path
@@ -13374,10 +14452,10 @@ def _voice_answers() -> SimpleNamespace:
                         segment_delay_min=0.0, segment_delay_max=0.0)
 
     def one(line: str = "我回来啦", *, chat: int = den, content: str = "", audio: bytes | None = b"OggS-1", script=None, fresh: bool = True,
-            errors=(), earlier=(), translation: str = "", wait: int = 0, store=None, **changes):
+            errors=(), earlier=(), translation: str = "", wait: int = 0, store=None, bot_name: str = "小鲸", **changes):
         if fresh:
             voice._SENT.clear()
-            voice._ENGINE_REST["until"] = 0.0
+            voice._ENGINE_REST.update(until=0.0, failed=0)
         args = {"text": spoken, "caption": words, "style": "calm", **changes.pop("args", {})}
         llm = kit.FakeLLM("好呀", script=script if script is not None else [(content, [ToolCall(id="v1", name="send_voice", arguments=args)])],
                           complete_answer=translation)
@@ -13388,13 +14466,136 @@ def _voice_answers() -> SimpleNamespace:
         engine.side_effect = (lambda *_, on_wait=lambda seconds: None, **__: on_wait(wait)) if wait else None
         with patch("app.voice.synthesize_ja", new=engine):
             return kit.reply_once(dataclasses.replace(base, **changes), kit.chat(chat, "Cat Den"),
-                                  [kit.turn(line, 222, "Ann")], llm=llm, bot=bot, earlier=earlier, rows_of=(chat,), store=store)
+                                  [kit.turn(line, 222, "Ann")], llm=llm, bot=bot, earlier=earlier, rows_of=(chat,), store=store, bot_name=bot_name)
 
     engine = AsyncMock()
     hers = lambda out: [(r["text"], r["kind"]) for r in out.rows[out.chat_id] if int(r["user_id"]) == kit.BOT_ID]  # noqa: E731
     # What the model read in all rounds, also the results of its calls.
     read = lambda out: "\n".join(str(m.get("content") or "") for prompt in out.llm.prompts for m in prompt)  # noqa: E731
     return SimpleNamespace(den=den, spoken=spoken, words=words, base=base, engine=engine, one=one, hers=hers, read=read)
+
+
+def _voice_the_reminder(use) -> None:
+    """After 30 minutes with no voice message in the chat, or when a member speaks of her voice, Jev reads if the moment suits
+    her voice. Then the last line of the turn tells her so. Only the first round of the tools has the line."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from app import voice
+
+    def lines(out) -> list[bool]:
+        """For each call of the model: does its last user turn have the line?"""
+        return [voice.VOICE_REMINDER in str([m for m in prompt if m["role"] == "user"][-1]["content"]) for prompt in out.llm.prompts]
+
+    def later(minutes: float) -> None:
+        voice._SENT.update({chat: (last - minutes * 60, count) for chat, (last, count) in voice._SENT.items()})
+
+    out = use.one("在吗", script=[])
+    check("voice_reminder_first_round_only", lines(out)[0] and not any(lines(out)[1:]), lines(out))
+    check("voice_reminder_is_the_last_line", str(out.llm.prompts[0][-1]["content"]).endswith(f"\n{voice.VOICE_REMINDER}"), out.llm.prompts[0][-1])
+    use.one()
+    for minutes, asked, want in ((0, "在吗", False), (0, "想听你的声音", True), (29, "在吗", False), (1.1, "在吗", True)):
+        later(minutes)
+        got = lines(use.one(asked, script=[], fresh=False))
+        check(f"voice_reminder_{minutes}_{want}", got[0] == want, got)
+    out = use.one(audio=None)
+    check("voice_reminder_not_after_a_refusal", lines(out)[0] and len(lines(out)) > 1 and not any(lines(out)[1:]), lines(out))
+    check("voice_no_reminder_with_no_tool", not any(lines(use.one("在吗", script=[], voice_reply_enabled=False))))
+    # Jev decides if the moment suits. The text of a private chat of a member does not go to Jev.
+    keyed = {"jev_api_key": "synthetic"}
+    store = Store(":memory:")
+    mine = [{"user_id": 222, "text": text, "reply_to_user_id": 0} for text in ("我回来啦", "好累")]
+    for name, chat, score, want, asks in (
+        ("suits", use.den, 0.9, True, 1), ("does_not_suit", use.den, 0.1, False, 1), ("no_answer", use.den, None, True, 1),
+        ("private_chat_of_the_owner", 111, 0.1, True, 0), ("private_chat_of_a_member", 222, 0.1, True, 0),
+    ):
+        with patch("app.jev.jev_score", new=AsyncMock(return_value=score)) as jev:
+            box = voice.VoiceBox(dataclasses.replace(use.base, **keyed), chat)
+            voice._SENT.clear()
+            asyncio.run(box.read_moment(mine, store))
+        check(f"voice_moment_{name}", (box.moment, jev.await_count) == (want, asks) and (not asks or "我回来啦 / 好累" in str(jev.await_args.args[0])), (box.moment, jev.await_args))
+    store.close()
+    with patch("app.voice.voice_score", new=AsyncMock(return_value=0.1)) as jev:
+        got = lines(use.one("在吗", script=[], **keyed))
+    check("voice_no_reminder_when_it_does_not_suit", jev.await_count == 1 and not any(got), got)
+    use.one()
+    with patch("app.voice.voice_score", new=AsyncMock(return_value=0.9)) as jev:
+        use.one("在吗", script=[], fresh=False, **keyed)
+    check("voice_jev_is_not_asked_soon_after_a_voice", jev.await_count == 0, jev.await_count)
+    box.moment = True
+    picture = [{"type": "image_url", "image_url": {"url": "data:,"}}]
+    turn = [{"role": "user", "content": picture}]
+    check("voice_reminder_with_a_picture", box.reminded(turn)[0]["content"] == [*picture, {"type": "text", "text": voice.VOICE_REMINDER}] and turn[0]["content"] == picture)
+    check("voice_reminder_needs_a_user_turn", box.reminded([]) == [] and box.reminded([{"role": "assistant", "content": "x"}]) == [{"role": "assistant", "content": "x"}])
+
+    # An engine that is off costs seconds at each try, so each next pause is longer. A sound starts the count again.
+    def pause(**given) -> int:
+        voice._ENGINE_REST["until"] = 0.0
+        use.one("想听你的声音", fresh=False, **given)
+        return round(voice._ENGINE_REST["until"] - voice.time.monotonic())
+
+    use.one(script=[])
+    got = [pause(audio=None) for _ in range(6)]
+    check("voice_engine_off_longer_pauses", got == [600, 1200, 2400, 4800, 7200, 7200], got)
+    check("voice_engine_wakes_up_its_own_time", pause(wait=75) == 75)
+    # A sound ends the pause for each chat, also when it comes in the middle of it.
+    pause(audio=None)
+    use.one("想听你的声音", fresh=False)
+    check("voice_a_sound_ends_the_pause", "send_voice" in use.one("在吗", chat=-100772, script=[], fresh=False).offered, voice._ENGINE_REST)
+    check("voice_a_sound_starts_the_count_again", pause(audio=None) == 600)
+    # The label of a member's own voice message is not a word about her voice, and what the member says in it can be one.
+    for name, line, want in (("label", "[语音: 午饭好吃]", False), ("english_label", "[Voice: lunch was fine]", False),
+                             ("asks_in_it", "[语音: 想听你的声音]", True)):
+        box = voice.voice_box(use.base, use.den, (line,))
+        check(f"voice_{name}_in_a_voice_message", (box is not None and box.asked) == want, line)
+    voice._SENT.clear()
+    voice._ENGINE_REST.update(until=0.0, failed=0)
+
+
+def _voice_what_jev_reads(use) -> None:
+    """To learn if the moment suits her voice, Jev gets the text that one member wrote. When a line is of, about or to a member
+    who used /forgetme, or can be the words of another person, no line goes to Jev, and the time alone decides."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import voice
+    from tests.doubles import replykit as kit
+
+    bo = SimpleNamespace(id=333, is_bot=False, first_name="Bolin", last_name="", full_name="Bolin", username=None)
+    cy = SimpleNamespace(**{**vars(bo), "id": 444, "first_name": "Cy", "full_name": "Cy"})
+    renamed = SimpleNamespace(**{**vars(bo), "first_name": "Dee", "full_name": "Dee"})
+    chat = kit.chat(use.den, "Cat Den")
+    said_by = lambda user: SimpleNamespace(reply_to_message=kit.fake_message("昨天离职了", chat, user.id, user.full_name))  # noqa: E731
+    store = Store(":memory:")
+    for user in (bo, cy):
+        store.messages._add(use.den, user.id, user.full_name, "早", message_id=60_000 + user.id, ts=time.time() - 9000)
+    store.forgetme.set(bo.id, True)
+    ann = lambda text, **more: kit.turn(text, 222, "Ann", **more)  # noqa: E731
+    try:
+        for name, turns, want in (
+            ("one_line", [ann("我回来啦")], ["我回来啦"]),
+            ("two_lines", [ann("我回来啦"), ann("好累")], ["我回来啦", "好累"]),
+            ("an_answer_to_a_member", [ann("抱抱", **vars(said_by(cy)))], ["抱抱"]),
+            ("an_answer_to_a_forgetme_member", [ann("抱抱", **vars(said_by(bo)))], None),
+            ("an_answer_to_a_forgetme_member_with_a_new_name", [ann("抱抱", **vars(said_by(renamed)))], None),
+            ("a_forgetme_name", [ann("好累"), ann("听说Bolin离职了")], None),
+            ("a_forgetme_member", [kit.turn("我回来啦", 333, "Bolin")], None),
+            ("a_forwarded_message", [ann("好累"), ann("我离职了", forward_origin=SimpleNamespace(sender_user=bo))], None),
+            ("a_forward_of_a_hidden_user", [ann("我离职了", forward_origin=SimpleNamespace(sender_user_name="B"))], None),
+            ("an_answer_to_another_chat", [ann("抱抱", external_reply=SimpleNamespace(origin=None))], None),
+            ("an_answer_to_a_story", [ann("好惨", reply_to_story=SimpleNamespace(id=1))], None),
+            ("a_text_of_an_inline_bot", [ann("他说离职了", via_bot=SimpleNamespace(id=9))], None),
+            ("a_recording", [ann("[语音: 他说离职了]", audio=SimpleNamespace(duration=5))], None),
+            ("a_label_of_the_code", [ann("", stored="[贴纸: 离职后哭]")], None),
+            ("two_members", [ann("我回来啦"), kit.turn("好累", 444, "Cy")], None),
+        ):
+            voice._SENT.clear()
+            with patch("app.voice.voice_score", new=AsyncMock(return_value=0.1)) as jev:
+                kit.reply_once(use.base, chat, turns, llm=kit.FakeLLM("好呀", script=[]), store=store)
+            got = [list(call.args[0]) for call in jev.await_args_list]
+            check(f"voice_jev_reads_{name}", got == ([want] if want else []), got)
+    finally:
+        store.close()
+        voice._SENT.clear()
 
 
 def test_voice_she_answers_with_a_voice_message() -> None:
@@ -13414,6 +14615,8 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     den, spoken, words, base, engine = use.den, use.spoken, use.words, use.base, use.engine
     one, hers, read = use.one, use.hers, use.read
 
+    _voice_the_reminder(use)
+    _voice_what_jev_reads(use)
     out = one(args={"caption": f"{words} [[felt:warm]]"})
     check("voice_one_message_with_the_words_under_it", [(v.text, v.kwargs["voice"]) for v in out.bot.voices] == [(words, b"OggS-1")] and not out.bubbles,
           (out.bot.voices, out.bubbles))
@@ -13455,6 +14658,24 @@ def test_voice_she_answers_with_a_voice_message() -> None:
         out = one(line, args={"caption": f"{said} [[felt:warm]]"}, translation=translation)
         check(f"voice_caption_{name}", [v.text for v in out.bot.voices] == [under] and hers(out) == [(under, "voice")] and not out.bubbles,
               ([v.text for v in out.bot.voices], hers(out), out.bubbles))
+    # The Japanese line has names in kana. The translator gets their spelling from the line that she typed, and her own name.
+    for name, typed, given in (("typed_in_the_language_of_the_chat", '小渔"你回来啦 [[felt:warm]]', True), ("typed_in_japanese", said, False)):
+        out = one(args={"text": "シャオユー、おかえり！", "caption": typed}, translation="小渔，欢迎回来！")
+        asked = out.llm.completes[-1][0]
+        check(f"voice_caption_names_{name}", "小鲸" in asked and ('"小渔\'你回来啦"' in asked) == given and said not in asked, asked)
+
+    # Her own name: each language has one, and a name that a person gave her is hers in each language, also `小鲸`.
+    for home, bot_name, chat_name, aloud in (("zh", "小鲸", "小鲸", "Nami"), ("en", "Nami", "小鲸", "Nami"), ("zh", "露娜", "露娜", "露娜"), ("ja", "小鲸", "小鲸", "小鲸")):
+        with patch.dict(os.environ, {"BOT_LOCALE": home}):
+            store = Store(":memory:")
+            store.plans.put("chat_locale", str(den), payload="zh")
+            out = one(args={"text": "ただいま、もう寝るね。"}, translation="我回来啦，要睡了", bot_name=bot_name, store=store)
+            store.close()
+        spec = next(s for s in out.llm.specs if s["function"]["name"] == "send_voice")["function"]["parameters"]["properties"]
+        check(f"voice_her_name_aloud_{home}_{bot_name}", f"your own name, it is {aloud}, written in kana." in spec["text"]["description"]
+              and spec["caption"]["description"].endswith(f"Your own name in it is {chat_name}."), spec)
+        asked = out.llm.completes[-1][0]
+        check(f"voice_her_name_in_the_caption_{home}_{bot_name}", f"is called {chat_name}. " in asked and f"as {aloud} or" in asked, asked)
 
     # When she can choose it.
     for name, changes in (("off", {"voice_reply_enabled": False}), ("no_engine", {"tts_ja_base_url": ""})):
@@ -13494,11 +14715,11 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     check("voice_engine_away_she_writes", not out.bot.voices and out.bubbles == ["好呀"] and "does not work right now" in read(out), (out.bubbles, read(out)[-300:]))
     check("voice_engine_away_is_not_tried_at_once", "send_voice" not in one("在吗", script=[], fresh=False).offered)
     check("voice_engine_away_a_member_asks", "send_voice" in one("发条语音嘛", script=[], fresh=False).offered)
-    # The engine wakes up: she knows when she can speak again, and the tool is back at that time. A long time counts as the usual rest.
+    # The engine wakes up: her words go out at once with no second round, and the tool is back at that time. A long time counts as the usual rest.
     for wait, rest in ((75, 75), (9999, voice.ENGINE_PAUSE_SECONDS)):
         out = one(wait=wait)
-        check(f"voice_engine_wakes_up_she_knows_when_{wait}", not out.bot.voices and out.bubbles == ["好呀"] and f"in about {rest} seconds" in read(out),
-              (out.bubbles, read(out)[-300:]))
+        check(f"voice_engine_wakes_up_her_words_go_out_{wait}", not out.bot.voices and out.bubbles == [words] and len(out.llm.prompts) == 1,
+              (out.bubbles, len(out.llm.prompts)))
         voice._ENGINE_REST["until"] -= rest - 5
         check(f"voice_engine_wakes_up_not_offered_before_{wait}", "send_voice" not in one("在吗", script=[], fresh=False).offered)
         voice._ENGINE_REST["until"] -= 6
@@ -13525,7 +14746,7 @@ def test_voice_she_answers_with_a_voice_message() -> None:
                 return await super().chat_with_tools(*args, **kwargs)
 
         voice._SENT.clear()
-        voice._ENGINE_REST["until"] = 0.0
+        voice._ENGINE_REST.update(until=0.0, failed=0)
         llm = Slow("好呀", script=[("", [ToolCall(id="v1", name="send_voice", arguments={"text": spoken, "caption": words, "style": "calm"})])],
                    complete_answer="")
         with patch("app.voice.synthesize_ja", new=slow), patch("app.tools.TOOLS_DEADLINE", 0.2):
@@ -13541,7 +14762,10 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     # Telegram: a member who takes no voice messages gets the words; a quote that it refuses is left out; a timeout has a second try.
     out = one(errors=[TelegramBadRequest])
     check("voice_refused_by_telegram_goes_as_text", not out.bot.voices and out.bubbles == [words] and hers(out) == [(words, "text")], (out.bubbles, hers(out)))
-    check("voice_refused_by_telegram_starts_no_gap", den not in voice._SENT, voice._SENT)
+    # The next one would be refused too: a try costs seconds, so she writes for the same time as after two of them.
+    check("voice_refused_by_telegram_is_not_tried_at_once", not offered() and offered("想听你的声音"), voice._SENT)
+    later(10.1)
+    check("voice_refused_by_telegram_is_tried_later", offered())
     earlier = [kit.Row(333, "Bo", "还有谁在群里呀", ago=9, message_id=70_001), kit.Row(444, "Cy", "我先走啦", ago=5, message_id=70_003)]
     refused = TelegramBadRequest(method=SimpleNamespace(), message="Bad Request: QUOTE_TEXT_INVALID")
     out = one(args={"caption": f"{words} [[reply:70001]]"}, errors=[refused], earlier=earlier)
@@ -13562,7 +14786,7 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     check("voice_the_prompt_tells_which_line_was_spoken", f"{words}（用语音说的）" in out.first_prompt, out.first_prompt[-400:])
     check("voice_the_note_does_not_go_out", out.bubbles == ["哼，才没有"], out.bubbles)
     voice._SENT.clear()
-    voice._ENGINE_REST["until"] = 0.0
+    voice._ENGINE_REST.update(until=0.0, failed=0)
 
 
 def test_voice_she_says_each_word_one_time() -> None:
@@ -13666,7 +14890,7 @@ def test_voice_she_says_each_word_one_time() -> None:
     check("voice_goes_out_with_an_action_that_worked", [v.text for v in out.bot.voices] == ["好，明早叫你起床"] and len(out.llm.prompts) == 1,
           ([v.text for v in out.bot.voices], out.bubbles, read(out)[-200:]))
     voice._SENT.clear()
-    voice._ENGINE_REST["until"] = 0.0
+    voice._ENGINE_REST.update(until=0.0, failed=0)
 
 
 def test_voice_random_captions() -> None:
@@ -13728,7 +14952,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
              no_tools: bool = False, client: LLMClient | None = None, **changes):
         if fresh:
             voice._SENT.clear()
-            voice._ENGINE_REST["until"] = 0.0
+            voice._ENGINE_REST.update(until=0.0, failed=0)
         settings = kit.settings(
             proactive_enabled=True, proactive_chat_ids=frozenset({den}), allowed_chat_ids=frozenset({den}), allow_any_chat=False, jev_api_key="",
             cost_gate="off", proactive_idle_seconds=600, proactive_self_cooldown=1800, proactive_stale_seconds=86400, proactive_daily_cap=5,
@@ -13745,7 +14969,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         bot = kit.FakeBot(error="Bad Request: VOICE_MESSAGES_FORBIDDEN")
         bot.voice_script = [kit.TelegramBadRequest] if refused else []
         state = SimpleNamespace(last_reply=0.0, since_reply=0, pending=[], proactive_wait_until=0.0, busy=asyncio.Lock(),
-                                pacing=SimpleNamespace(note_own_line=lambda: None))
+                                told_quiet_until=0.0, pacing=SimpleNamespace(note_own_line=lambda: None))
         store = Store(":memory:")
         if client is not None:
             client.set_recorder(lambda event: store.llm.record_call(**event))
@@ -13769,6 +14993,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
     check("own_voice_is_one_call_of_her_own_kind", out.llm.chat_with_tools.await_count == 1
           and [c.kwargs["kind"] for c in out.llm.complete.await_args_list] == ["voice"]
           and call.kwargs["kind"] == Settings.load().proactive_kind and [s["function"]["name"] for s in call.args[1]] == ["send_voice"], call)
+    check("own_voice_her_name_aloud", "it is N, written in kana" in str(call.args[1]), call.args[1])
     check("own_voice_her_prompt_says_that_she_has_a_voice", voice.VOICE_NOTE in call.args[0][0]["content"], str(call.args[0][0])[-300:])
     check("own_voice_a_second_one_can_follow", tick(args={}, fresh=False).voices == [words])
     offered = call.args[0][0]["content"]
@@ -13829,7 +15054,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         return httpx.Response(200, json={"choices": [{"message": {"content": "周末干嘛"}, "finish_reason": "stop"}]})
 
     client = LLMClient(api_key="k", base_url="https://p.test", model="m", timeout=2.0, total_timeout=6.0)
-    client._client = httpx.AsyncClient(base_url="https://p.test", transport=httpx.MockTransport(endpoint))
+    client._primary._client = httpx.AsyncClient(base_url="https://p.test", transport=httpx.MockTransport(endpoint))
     out = tick(client=client)
     check("own_voice_two_calls_are_one_thought", out.texts == ["周末干嘛"] and asked == [True, False] and out.thought == 1, (out.texts, asked, out.thought))
     for scope, text in (("all", "周末干嘛"), ("direct", "周末去哪玩")):
@@ -13840,7 +15065,453 @@ def test_voice_she_starts_with_a_voice_message() -> None:
     out = tick(on=False)
     check("own_voice_off_offers_no_tool", not out.llm.chat_with_tools.await_count and out.texts == ["周末干嘛"], vars(out))
     voice._SENT.clear()
-    voice._ENGINE_REST["until"] = 0.0
+    voice._ENGINE_REST.update(until=0.0, failed=0)
+
+
+def _late_voices() -> SimpleNamespace:
+    """The setup of the tests of a voice message that comes after her text. The engine is a real HTTP server on a local socket:
+    `answers` has one entry for each request, a number (503 with that Retry-After), another status as a text, or the sound.
+    `reply` runs one reply of hers and `own` one message that she starts, until the background tasks end. `between` runs after the
+    text went out, and `at_sound` when the engine gets its last request. Each wait of the code is 20 times shorter. `limits` has the
+    time limit of each request. Another chat has a message with the ID of her text. Synthetic text."""
+    import tempfile
+    from unittest.mock import AsyncMock, patch
+
+    import aiohttp
+    from aiohttp import web
+
+    from app import notes as her_notes
+    from app import proactive, voice
+    from app.handlers import bg
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    den, owner, spoken, words, opus = -100781, 111, "おかえり、今日もお疲れさま。", "欢迎回来，今天也辛苦啦", b"OggS" + bytes(24) + b"OpusHead" + bytes(8)
+    base = kit.settings(
+        owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({den}), voice_reply_enabled=True, tts_ja_base_url="http://engine.test:8199",
+        tts_ja_cute="v-cute", tts_ja_calm="v-calm", sticker_enabled=False, interject_hourly_cap=0, proactive_enabled=True,
+        proactive_chat_ids=frozenset({den}), allow_any_chat=False, jev_api_key="", cost_gate="off", proactive_idle_seconds=600,
+        proactive_self_cooldown=1800, proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20)
+    real_sleep, real_session, real_request = asyncio.sleep, aiohttp.ClientSession, voice.synthesize_ja
+
+    async def settled() -> None:
+        while tasks := [task for task in bg._bg_tasks if not task.done()]:
+            await asyncio.wait(tasks)
+
+    def run(speak, answers, *, llm=None, changes=None, between=None, at_sound=None, earlier=None, fresh: bool = True, voice_script=(), text_script=()) -> SimpleNamespace:
+        if fresh:
+            voice._SENT.clear()
+        voice._ENGINE_REST.update(until=0.0, failed=0)
+        asked, slept, lines, store = [], [], kit._Lines(), Store(":memory:")
+        out = SimpleNamespace(asked=asked, slept=slept, bot=kit.FakeBot(error="Bad Request: VOICE_MESSAGES_FORBIDDEN", script=list(text_script)), store=store, levels={}, limits=[])
+        out.bot.voice_script = list(voice_script)
+        lines.addFilter(lambda record: out.levels.update({record.getMessage().split(" chat=")[0]: record.levelname}) or True)
+
+        async def engine(request: web.Request) -> web.Response:
+            answer = answers[min(len(asked), len(answers) - 1)]
+            asked.append((await request.json(), len(out.bot.sends)))
+            if len(asked) == len(answers) and at_sound is not None:
+                await at_sound(out)
+            if isinstance(answer, int):
+                return web.Response(status=503, headers={"Retry-After": str(answer)})
+            return web.Response(status=int(answer)) if isinstance(answer, str) else web.Response(body=answer)
+
+        async def short(seconds: float, *args):
+            slept.append(seconds)
+            await real_sleep(seconds / 20, *args)
+
+        async def request(*args, **options):
+            out.limits.append(options["timeout"])
+            return await real_request(*args, **options)
+
+        async def scene() -> None:
+            app = web.Application()
+            app.router.add_post("/v1/audio/speech", engine)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            os.chdir(folder)  # The path of a socket has at most 107 bytes.
+            await web.UnixSite(runner, "engine").start()
+            try:
+                out.ctx = kit.core.AppContext(store=store, llm=llm, memory=AsyncMock(), bot_id=kit.BOT_ID, bot_name="小鲸",
+                                              settings=dataclasses.replace(base, **(changes or {})),
+                                              bot_username="NamiBot", started_at=time.time() - 100.0)
+                out.state = out.ctx.state(den)
+                store.messages._add(den - 1, 333, "Bo", "synthetic line of another chat", message_id=9001)
+                if earlier is not None:
+                    earlier(out)
+                await speak(out)
+                out.at_text = SimpleNamespace(asked=len(asked), texts=[s.text for s in out.bot.sends], voices=len(out.bot.voices), locked=out.state.busy.locked(),
+                                              tasks=len(bg._bg_tasks))
+                if between is not None:
+                    # The task knows who used /forgetme before, and it waits for the engine.
+                    for _ in range(2000):
+                        if answers[0] in slept:
+                            break
+                        await real_sleep(0.001)
+                    await between(out)
+                await settled()
+            finally:
+                await runner.cleanup()
+
+        lines.setLevel(logging.INFO)
+        loggers = [logging.getLogger(name) for name in ("app.voice", "app.handlers", "tgbot")]
+        levels = [logger.level for logger in loggers]
+        home = os.getcwd()
+        for logger in loggers:
+            logger.addHandler(lines)
+            logger.setLevel(logging.INFO)
+        try:
+            with (tempfile.TemporaryDirectory() as folder, patch.object(asyncio, "sleep", short), patch.object(proactive, "TYPING_SECONDS", (0.0, 0.0)),
+                  patch.object(voice, "synthesize_ja", request), patch.object(aiohttp, "ClientSession", lambda **options: real_session(connector=aiohttp.UnixConnector("engine"), **options))):
+                asyncio.run(scene())
+            out.rows = [(r["text"], r["kind"]) for r in store.messages.recent(den, 50) if int(r["user_id"]) == kit.BOT_ID]
+            out.other_chat = [r["kind"] for r in store.messages.recent(den - 1, 50)]
+        finally:
+            os.chdir(home)
+            for logger, level in zip(loggers, levels, strict=True):
+                logger.removeHandler(lines)
+                logger.setLevel(level)
+            store.close()
+        out.log, out.raw_log = lines.bare, lines.lines
+        out.reasons = [x.partition("reason=")[2].split()[0] for x in out.log if x.startswith("Late voice message not sent") and "reason=" in x]
+        out.rest = (round(voice._ENGINE_REST["until"] - time.monotonic()) if voice._ENGINE_REST["until"] else 0, voice._ENGINE_REST["failed"])
+        return out
+
+    call = ToolCall(id="v1", name="send_voice", arguments={"text": spoken, "caption": words, "style": "calm"})
+
+    def reply(answers=(1, opus), line: str = "我回来啦", *, content: str = "", script=None, thread: int | None = None, direct: bool = True, **more) -> SimpleNamespace:
+        async def speak(out) -> None:
+            where = {"message_thread_id": thread, "is_topic_message": thread is not None}
+            message = kit.fake_message(line, kit.chat(den, "Cat Den"), 222, "Ann", message_id=8000, **where)
+            out.state.pending = [kit.core.PendingTurn(message=message, row_id=8000, direct=direct, quote=None, media_kind="", text=line, stored=line, at=time.time())]
+            kit.core._note_newest(out.state, message)
+            await kit.core._flush(out.ctx, out.bot, den)
+
+        return run(speak, answers, llm=kit.FakeLLM("好呀", script=script or [(content, [call])], complete_answer=""), **more)
+
+    def own(answers=(1, opus), *, content: str = "", **more) -> SimpleNamespace:
+        async def speak(out) -> None:
+            now = time.time()
+            llm = SimpleNamespace(complete=AsyncMock(return_value=""), chat_with_tools=AsyncMock(return_value=(content, [call])))
+            her_notes.add(out.store, den, "ask Ann about the weekend", motivation=4, now=now - 3600, source_user_id=222)
+            her_notes.add(out.store, den, "tell Bo about the synthetic film", motivation=3, now=now - 3600, source_user_id=333)
+            out.store.messages._add(den, 222, "Ann", "synthetic member line", message_id=8000, ts=int(now - 3600))
+            worker = proactive.ProactiveWorker(store=out.store, llm=llm, settings=out.ctx.settings, bot=out.bot, log=logging.getLogger("tgbot"), ctx=out.ctx)
+            out.spoke = await worker._tick_chat(den, now)
+
+        return run(speak, answers, **more)
+
+    async def says(out, text: str = "哈哈哈", **more) -> None:
+        """Another member writes in the chat, through the handler of production."""
+        await kit.core._handle(out.ctx, out.bot, kit.fake_message(text, kit.chat(den, "Cat Den"), 333, "Bo", **more))
+
+    return SimpleNamespace(den=den, spoken=spoken, words=words, opus=opus, reply=reply, own=own, says=says, call=call, settled=settled)
+
+
+def _late_reset() -> None:
+    from app import voice
+
+    voice._SENT.clear()
+    voice._ENGINE_REST.update(until=0.0, failed=0)
+
+
+def test_voice_comes_after_the_text() -> None:
+    """The engine of her voice wakes up (503 with Retry-After): her words go out at once as text, with no second round of the
+    model, and the voice message follows with no caption when the engine is ready. (A real HTTP engine on a local socket.)"""
+    print("\n--- Voice: the voice message comes after the text ---")
+    from unittest.mock import patch
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+
+    from app import voice
+    from app.handlers import bg
+    from app.llm_types import ToolCall
+
+    use = _late_voices()
+    reply, words, opus = use.reply, use.words, use.opus
+    out = reply((1, 2, opus))
+    voices = [(v.text, v.kwargs["voice"]) for v in out.bot.voices]
+    check("late_voice_the_text_does_not_wait", out.at_text.texts == [words] and out.at_text.asked == 1 and not out.at_text.voices and len(out.ctx.llm.prompts) == 1,
+          (vars(out.at_text), len(out.ctx.llm.prompts)))
+    check("late_voice_one_sound_with_no_caption", voices == [(None, opus)] and [s.text for s in out.bot.sends] == [words], (voices, out.bot.sends))
+    check("late_voice_the_same_words_each_time", [a[0]["input"] for a in out.asked] == [use.spoken] * 3 and {a[0]["voice"] for a in out.asked} == {"v-calm"}, out.asked)
+    check("late_voice_waits_as_the_engine_says", [s for s in out.slept if s in (1, 2)] == [1, 2], out.slept)
+    check("late_voice_each_request_ends_at_the_limit", out.limits[0] == voice.SPEAK_SECONDS and all(voice.WAKE_SECONDS - 60 < limit <= voice.WAKE_SECONDS - wait
+          for wait, limit in zip((1, 2), out.limits[1:], strict=True)), out.limits)
+    check("late_voice_her_record_has_the_words_one_time", out.rows == [(words, "voice")], out.rows)
+    check("late_voice_a_line_of_another_chat_stays", out.other_chat == ["text"], out.other_chat)
+    check("late_voice_makes_no_noise", out.bot.voices[0].kwargs["disable_notification"] is True, out.bot.voices)
+    check("late_voice_no_lock_while_it_waits", not out.at_text.locked and out.at_text.tasks == 1, vars(out.at_text))
+    check("late_voice_no_quote_when_nothing_came_after", "reply_to_message_id" not in out.bot.voices[0].kwargs, out.bot.voices)
+    check("late_voice_a_sound_ends_the_rest", out.rest == (0, 0) and voice._SENT[use.den][1] == 1, (out.rest, voice._SENT))
+    turns = {x.rpartition("turn=")[2] for x in out.raw_log if x.startswith(("Reply delivered", "Late voice message sent"))}
+    check("late_voice_log_has_the_turn", len(turns) == 1 and "" not in turns and any("Reply delivered" in x and "voice=later" in x for x in out.log), out.raw_log)
+    check("late_voice_log_has_no_text", not any(use.spoken in x or words in x for x in out.log), out.log)
+    out = reply(content="晚点再聊")
+    check("late_voice_answers_her_text_after_another_bubble", [s.text for s in out.bot.sends] == [words, "晚点再聊"]
+          and [v.kwargs.get("reply_to_message_id") for v in out.bot.voices] == [9001], (out.bot.sends, out.bot.voices))
+
+    # The results of the other calls come first, as with a finished sound.
+    find = ToolCall(id="s1", name="search_chat", arguments={"query": "旅行"})
+    out = reply(script=[("", [use.call, find]), ("没找到呀", [])], changes={"tools_enabled": True})
+    check("late_voice_waits_for_the_other_results", [s.text for s in out.bot.sends] == ["没找到呀"] and not out.bot.voices and len(out.asked) == 1, (out.bot.sends, out.asked))
+
+    # The engine never wakes up, or gives no sound after the wait: one log line, and it rests as after a failure.
+    with patch.object(voice, "WAKE_SECONDS", voice.SPEAK_SECONDS + 1.6):
+        out = reply((1,))
+    check("late_voice_gives_up_after_the_limit", not out.bot.voices and out.reasons == ["engine_still_asleep"] and out.rest == (600, 1),
+          (out.reasons, len(out.asked), out.rest))
+    # The last request has the time of a normal one: with 5 seconds more to wait, less than that is left.
+    with patch.object(voice, "WAKE_SECONDS", voice.SPEAK_SECONDS + 5):
+        out = reply((1, 5, opus))
+    check("late_voice_no_request_with_too_little_time", not out.bot.voices and out.reasons == ["engine_still_asleep"] and len(out.asked) == 2 and out.rest == (600, 1),
+          (out.reasons, len(out.asked), out.rest))
+    check("late_voice_a_long_wait_is_not_waited_for", (out := reply((900, opus))).reasons == ["engine_still_asleep"] and len(out.asked) == 1 and out.rest == (600, 1), (out.reasons, out.rest))
+    out = reply((1, "502", opus))
+    check("late_voice_no_sound_after_the_wait", not out.bot.voices and out.reasons == ["no_sound"] and len(out.asked) == 2 and out.rest == (600, 1), (out.reasons, out.rest))
+    # An engine that gives no wait: she reads the reason and writes, as before.
+    for name, answer in (("502", "502"), ("retry_after_0", 0)):
+        out = reply((answer, opus))
+        check(f"late_voice_not_without_a_wait_{name}", [s.text for s in out.bot.sends] == ["好呀"] and not out.bot.voices and len(out.asked) == 1 and not out.at_text.tasks, (out.bot.sends, out.asked))
+
+    # Telegram takes no voice message there: her words are in the chat already. After a timeout there is no second try.
+    out = reply(voice_script=[TelegramBadRequest])
+    check("late_voice_refused_by_telegram", not out.bot.voices and [s.text for s in out.bot.sends] == [words] and out.rows == [(words, "text")]
+          and voice._SENT[use.den][1] == voice.VOICE_RUN, (out.bot.sends, out.rows, voice._SENT))
+    out = reply(voice_script=[TelegramNetworkError])
+    check("late_voice_no_upload_is_left_after_an_error", not voice._SENDING[use.den], voice._SENDING)
+    check("late_voice_a_timeout_has_no_second_try", not out.bot.voices and out.levels.get("Late voice message not sent") == "WARNING", (out.bot.voices, out.levels))
+
+    async def broken(out) -> None:
+        out.store.forgetme.opted_out = None
+
+    out = reply(between=broken)
+    check("late_voice_an_error_is_logged", not out.bot.voices and out.levels.get("Late voice message not sent") == "ERROR", (out.bot.voices, out.levels))
+
+    async def shutdown(out) -> None:
+        out.tasks = list(bg._bg_tasks)
+        await bg.drain_background(timeout=0.01)
+        out.left = [task for task in bg._bg_tasks if not task.done()]
+
+    out = reply((50, opus), between=shutdown)
+    check("late_voice_ends_on_shutdown", not out.left and out.reasons == ["shutdown"] and not out.bot.voices, (out.left, out.reasons))
+    check("late_voice_a_cancelled_task_says_so", [task.cancelled() for task in out.tasks] == [True], out.tasks)
+
+    # A join shows "typing" and has a pause before a text. A sound that is ready has none.
+    for name, answers, pauses in (("text", (1, opus), 1), ("ready_sound", (opus,), 0)):
+        out = reply(answers, direct=False, changes={"segment_delay_min": 4.0, "segment_delay_max": 4.0})
+        check(f"late_voice_the_pause_of_a_join_with_a_{name}", len(out.bot.voices) == 1 and out.slept.count(4.0) == pauses, (out.bot.voices, out.slept, out.log))
+    _late_reset()
+
+
+def test_voice_that_came_late_is_her_line() -> None:
+    """An answer to the voice message that came after her text gives her the words, and a reaction to it is on her line. (The
+    handlers of production, a real HTTP engine on a local socket.)"""
+    print("\n--- Voice: an answer and a reaction to a late voice message ---")
+    from app import voice
+    from app.handlers import core
+    from tests.doubles import replykit as kit
+
+    use = _late_voices()
+    den = use.den
+
+    async def answers(out) -> None:
+        await use.settled()
+        out.sound_id = 9000 + len(out.bot.sends) + len(out.bot.voices)
+        sound = kit.fake_message(None, kit.chat(den, "Cat Den"), kit.BOT_ID, "小鲸", message_id=out.sound_id, voice=SimpleNamespace(duration=3, file_id="x"))
+        sound.from_user.is_bot = True
+        await use.says(out, "这句什么意思", message_id=9100, reply_to_message=sound)
+        await core._handle_reaction(out.ctx, SimpleNamespace(
+            chat=SimpleNamespace(id=den), message_id=out.sound_id, user=SimpleNamespace(id=333, full_name="Bo", username="bo", is_bot=False),
+            old_reaction=[], new_reaction=[SimpleNamespace(emoji="👍")], date=datetime.now(UTC)))
+        out.answer = next((r["reply_to_id"], r["reply_to_text"]) for r in out.store.messages.recent(den, 50) if r["message_id"] == 9100)
+        out.quotes = [turn.quote.text for turn in out.state.pending]
+        out.reactions = out.store.reactions.counts_for_messages(den, [9001, 9002])
+
+    def many_before(out) -> None:
+        out.state.spoken.update({1000 + n: n for n in range(voice.SPOKEN_LINKS)})
+
+    out = use.reply(between=answers, earlier=many_before)
+    check("late_voice_an_answer_has_her_words", out.sound_id == 9002 and out.answer == (9001, use.words) and out.quotes == [use.words], (out.sound_id, out.answer, out.quotes))
+    check("late_voice_a_reaction_is_on_her_line", out.reactions == {9001: [("👍", 1)]}, out.reactions)
+    check("late_voice_keeps_the_newest_links", len(out.state.spoken) == voice.SPOKEN_LINKS and 1000 not in out.state.spoken and 1001 in out.state.spoken, out.state.spoken)
+    _late_reset()
+
+
+def test_voice_stays_away_when_the_talk_moved_on() -> None:
+    """Each condition that stops a voice message that comes after her text, before the engine is asked again and while it makes
+    the sound. (A real HTTP engine on a local socket.)"""
+    print("\n--- Voice: a late voice message stays away when the talk moved on ---")
+    from unittest.mock import patch
+
+    from aiogram.exceptions import TelegramNetworkError
+
+    from app import voice
+    from app.handlers import core
+    from tests.doubles import replykit as kit
+
+    use = _late_voices()
+    reply, says, den, asks = use.reply, use.says, use.den, "想听你的声音"
+
+    async def no_access(out) -> None:
+        out.ctx.settings = dataclasses.replace(out.ctx.settings, allowed_chat_ids=frozenset())
+
+    async def reset(out) -> None:
+        out.state.topic_gen += 1
+
+    async def quiet(out) -> None:
+        out.state.told_quiet_until = time.time() + 600
+
+    async def forgets(out) -> None:
+        out.store.forgetme.set(222, True)
+
+    async def spoke(out) -> None:
+        await voice.send_voice_note(out.bot, den, voice.VoiceNote(b"OggS-other", "cute"), "早")
+
+    async def says_then_edits(out) -> None:
+        await says(out)
+        await core._handle_edit(out.ctx, kit.fake_message("我回来啦！", kit.chat(den, "Cat Den"), 222, "Ann", message_id=8000))
+
+    for reason, line, change in (("moved_on", "我回来啦", says), ("moved_on_before_an_edit", "我回来啦", says_then_edits), ("chat_off", "我回来啦", no_access), ("topic_reset", asks, reset), ("silence", asks, quiet),
+                                 ("forgetme", asks, forgets), ("another_voice_message", asks, spoke)):
+        for name, when, requests in (("before_the_request", {"between": change}, 1), ("during_the_sound", {"at_sound": change}, 2)):
+            out = reply(line=line, **when)
+            sounds = [v.kwargs["voice"] for v in out.bot.voices if v.text is None]
+            check(f"late_voice_stopped_by_{reason}_{name}", not sounds and out.reasons == [reason.removesuffix("_before_an_edit")] and len(out.asked) == requests, (sounds, out.reasons, len(out.asked)))
+
+    def two_before(out) -> None:
+        voice._SENT[den] = (time.monotonic() - 60, voice.VOICE_RUN)
+
+    def with_her_text(change):
+        """`change` runs while Telegram takes her first text."""
+        def earlier(out) -> None:
+            send = out.bot.send_message
+
+            async def sends(*args, **kwargs):
+                if not out.bot.sends:
+                    change(out)
+                return await send(*args, **kwargs)
+
+            out.bot.send_message = sends
+
+        return earlier
+
+    # An earlier voice message was the second one while she thought. A member who asked for her voice does not wait.
+    out = reply(earlier=with_her_text(two_before))
+    check("late_voice_stopped_by_voice_run", not out.bot.voices and out.reasons == ["voice_run"], (out.bot.voices, out.reasons))
+    out = reply(line=asks, earlier=two_before)
+    check("late_voice_after_two_when_a_member_asked", len(out.bot.voices) == 1 and voice._SENT[den][1] == voice.VOICE_RUN + 1, (out.bot.voices, out.reasons))
+
+    # Only a request for quiet after her text counts, also while her other bubbles go out.
+    def quiet_from(seconds: float):
+        return lambda out: setattr(out.state, "told_quiet_until", time.time() + seconds)
+
+    out = reply(line=asks, earlier=quiet_from(500))
+    check("late_voice_for_a_member_who_asked_for_quiet_before", len(out.bot.voices) == 1, out.reasons)
+    out = reply(line=asks, content="晚点再聊", earlier=with_her_text(quiet_from(600)))
+    check("late_voice_stopped_by_silence_between_her_bubbles", not out.bot.voices and len(out.bot.sends) == 2 and out.reasons == ["silence"], (out.bot.voices, out.reasons))
+
+    # Another voice message still goes up to Telegram: it counts at once.
+    async def uploading(out) -> None:
+        send, free = out.bot.send_voice, asyncio.Event()
+
+        async def slow(chat_id, sound, **kwargs):
+            if sound.data == b"OggS-other":
+                await free.wait()
+            return await send(chat_id, sound, **kwargs)
+
+        out.bot.send_voice = slow
+        upload = asyncio.create_task(spoke(out))
+        await use.settled()
+        voice._ENGINE_REST.update(until=0.0)  # The rest of the engine must not be the reason.
+        out.offered = voice.voice_box(out.ctx.settings, den) is not None
+        free.set()
+        await upload
+
+    out = reply(line=asks, between=uploading, earlier=lambda out: voice._SENT.update({den: (time.monotonic() - 60, voice.VOICE_RUN - 1)}))
+    check("late_voice_stopped_by_an_upload", [v.text for v in out.bot.voices] == ["早"] and out.reasons == ["another_voice_message"], (out.bot.voices, out.reasons))
+    check("voice_not_offered_while_the_second_one_goes_up", not out.offered and voice._SENT[den][1] == voice.VOICE_RUN and not voice._SENDING[den], (out.offered, voice._SENT))
+    with patch("app.handlers.stream.SEND_RETRY_WAIT", 0.0):
+        out = reply(line=asks, text_script=[TelegramNetworkError] * 9)
+    check("late_voice_not_when_her_text_did_not_go_out", not out.bot.voices and not out.bot.sends and len(out.asked) == 1, (out.bot.voices, out.asked))
+
+    # What does not stop it: a member asked for her voice, a message in another topic, a /forgetme of an earlier time.
+    out = reply(line=asks, between=says)
+    check("late_voice_goes_out_when_a_member_asked", [(v.text, v.kwargs.get("reply_to_message_id")) for v in out.bot.voices] == [(None, 9001)], (out.bot.voices, out.reasons))
+
+    async def a_command(out) -> None:
+        user = SimpleNamespace(id=333, is_bot=False)
+        core._note_newest(out.state, SimpleNamespace(message_id=100_500, from_user=user, text="/ping", caption=None))
+
+    out = reply(line=asks, between=a_command)
+    check("late_voice_answers_her_text_after_a_command", [v.kwargs.get("reply_to_message_id") for v in out.bot.voices] == [9001], out.bot.voices)
+    for thread, sends in ((8, True), (7, False)):
+        async def in_topic(out, thread=thread) -> None:
+            await says(out, message_thread_id=thread, is_topic_message=True)
+
+        out = reply(thread=7, between=in_topic)
+        check(f"late_voice_after_a_message_in_topic_{thread}", bool(out.bot.voices) == sends and all(v.kwargs["message_thread_id"] == 7 for v in out.bot.voices),
+              (out.bot.voices, out.reasons))
+
+    async def in_a_thread(out) -> None:
+        await says(out, message_thread_id=55)
+
+    out = reply(between=in_a_thread)
+    check("late_voice_stopped_by_an_answer_in_a_group_with_no_topics", not out.bot.voices and out.reasons == ["moved_on"], (out.bot.voices, out.reasons))
+    out = reply(earlier=lambda out: out.store.forgetme.set(222, True))
+    check("late_voice_for_a_member_who_used_forgetme_before", len(out.bot.voices) == 1, out.reasons)
+    _late_reset()
+
+
+def test_voice_of_her_own_message_comes_after_the_text() -> None:
+    """The same for a message that she starts: the text at once, then the voice message, with the conditions of her own messages.
+    (A real HTTP engine on a local socket.)"""
+    print("\n--- Voice: the voice message of her own message comes after the text ---")
+    from app import chat_settings
+
+    use = _late_voices()
+    own, words = use.own, use.words
+    out = own((1, 2, use.opus))
+    check("own_late_voice_the_text_does_not_wait", out.spoke and out.at_text.texts == [words] and out.at_text.asked == 1 and not out.at_text.voices, vars(out.at_text))
+    check("own_late_voice_one_sound_with_no_caption", [(v.text, v.kwargs["voice"]) for v in out.bot.voices] == [(None, use.opus)] and len(out.bot.sends) == 1
+          and out.rows == [(words, "voice")] and not out.at_text.locked, (out.bot.voices, out.rows, out.reasons))
+
+    async def paused(out) -> None:
+        chat_settings.set_paused(out.store, use.den, True)
+
+    async def forgets(out) -> None:
+        out.store.forgetme.set(222, True)
+
+    async def quiet(out) -> None:
+        out.state.told_quiet_until = time.time() + 600
+
+    for reason, change, content in (("moved_on", use.says, ""), ("chat_off", paused, ""), ("silence", quiet, ""), ("forgetme", forgets, "[[thought:1]]")):
+        out = own(between=change, content=content)
+        check(f"own_late_voice_stopped_by_{reason}", out.spoke and not out.bot.voices and out.reasons == [reason], (out.bot.voices, out.reasons))
+    async def another_forgets(out) -> None:
+        out.store.forgetme.set(333, True)
+
+    out = own(between=another_forgets, content="[[thought:1]]")
+    check("own_late_voice_after_a_forgetme_of_a_note_that_she_did_not_tell", out.spoke and len(out.bot.voices) == 1, out.reasons)
+    out = own(earlier=lambda out: setattr(out.state, "told_quiet_until", time.time() + 500))
+    check("own_late_voice_when_quiet_was_asked_before", out.spoke and len(out.bot.voices) == 1, out.reasons)
+
+    def quiet_at_her_text(out) -> None:
+        send = out.bot.send_message
+
+        async def send_message(*args, **kwargs):
+            await quiet(out)
+            return await send(*args, **kwargs)
+
+        out.bot.send_message = send_message
+
+    out = own(earlier=quiet_at_her_text)
+    check("own_late_voice_stopped_by_silence_during_her_text", out.spoke and not out.bot.voices and out.reasons == ["silence"], (out.bot.voices, out.reasons))
+    # The limit joins the text next to the call to her words: that message says more than the sound.
+    out = own(content="晚点再聊", changes={"proactive_max_segments": 1})
+    check("own_late_voice_only_after_its_own_words", out.spoke and [s.text for s in out.bot.sends] == [f"{words}，晚点再聊"] and not out.bot.voices and len(out.asked) == 1,
+          (out.bot.sends, out.bot.voices))
+    _late_reset()
 
 
 def test_sticker_she_looks_at_the_picture() -> None:
@@ -13899,7 +15570,7 @@ def test_sticker_she_looks_at_the_picture() -> None:
         else:
             writer = OpenAIChatModel(client=endpoint("reply", chat_body, status), **options)
         llm = LLMClient(api_key="k", base_url="https://primary.mock", model="pm", timeout=5.0, total_timeout=9.0)
-        llm._client = endpoint("primary", chat_body)
+        llm._primary._client = endpoint("primary", chat_body)
         llm.set_plans({"reply": UsePlan(second=(writer,)) if second else UsePlan(first=(writer,)), **({"vision": UsePlan(first=(writer,), primary=False)} if eyes else {})})
         bot = kit.FakeBot()
         bot.download = AsyncMock(side_effect=download)
@@ -14334,7 +16005,7 @@ def test_focused_ack_reaction_is_small() -> None:
         with patch.object(core_mod, "_flush_and_assess", no_flush):
             asyncio.run(core_mod._handle_direct_turn(
                 ctx, bot, turn, state, chat_id=chat_id, user_id=222, user=msg.from_user,
-                is_anon=False, now=time.time(),
+                is_anon=False, now=time.time(), waited=False,
             ))
         check(
             "focused_ack_reaction_sent",
@@ -14402,6 +16073,18 @@ def _check_focused_replies() -> None:
     test_focused_ack_reaction_is_small()
 
 
+def _check_commands() -> None:
+    test_s0_commands_reach_their_handlers()
+    test_s0_a_forward_starts_no_command()
+    test_s0_pacing_change_is_owner_only()
+    test_s1_command_dispatch()
+
+
+def _check_delivered_notes() -> None:
+    test_s42_a_note_only_after_a_delivered_reply()
+    test_s42_no_note_row_after_a_forgetme_between_check_and_save()
+
+
 def _check_lines_during_a_reply() -> None:
     test_s46_a_line_while_the_model_answers()
     test_s46_a_line_after_the_first_bubble()
@@ -14416,7 +16099,7 @@ def _check_lines_during_a_reply() -> None:
     test_s46_a_failed_first_bubble_is_not_started()
 
 
-def _check_echo_voice_and_inline() -> None:
+def _check_echo_voice_inline_and_forwards() -> None:
     test_n62_an_echo_obeys_the_rate_window()
     test_n62_an_echo_rechecks_after_the_pause()
     test_n62_echo_reset_and_storage_errors()
@@ -14425,24 +16108,34 @@ def _check_echo_voice_and_inline() -> None:
     test_voice_she_says_each_word_one_time()
     test_voice_random_captions()
     test_voice_she_starts_with_a_voice_message()
+    test_voice_comes_after_the_text()
+    test_voice_that_came_late_is_her_line()
+    test_voice_stays_away_when_the_talk_moved_on()
+    test_voice_of_her_own_message_comes_after_the_text()
     test_sticker_she_looks_at_the_picture()
     test_sticker_she_keeps_what_a_member_says()
     test_sticker_each_word_in_a_line_can_be_taken_back()
     test_inline_search_is_for_an_owner_and_shows_public_memories()
+    test_a_forward_of_a_forgotten_member_keeps_no_words()
+    test_what_a_forward_of_a_forgotten_member_does_not_change()
+    test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service()
+    test_an_answer_to_the_words_of_a_forgotten_member()
+    test_an_answer_away_from_a_forum_topic()
+    test_a_forward_without_its_words_is_still_a_forward()
+    test_a_forward_without_its_words_stays_in_its_place()
 
 
 def main() -> int:
     _check_reply_properties()
     print("=== Domain Test Suite: Handlers and Interaction (test_suite_handlers.py) ===")
     _check_focused_replies()
-    test_s0_commands_reach_their_handlers()
-    test_s0_pacing_change_is_owner_only()
-    test_s1_command_dispatch()
+    _check_commands()
     test_s2_inline_panel_and_callbacks()
     test_s3_ack_reactions_and_debounce()
     test_s4_outbound_formatting_and_pangu()
     test_s5_group_events_and_unpin_safety()
     test_s7_guard_clauses_and_topic_focus()
+    _check_owner_chat()
     test_s8_utf16_entity_extraction_and_emoji_offsets()
     test_s10_reply_state_follows_delivery()
     test_s10_batch_order_and_prompt_guidance()
@@ -14531,6 +16224,7 @@ def main() -> int:
     test_s37_guards_plan()
     test_s37_guards_remove_plan_lines()
     test_stream_shows_only_the_start_of_the_sent_bubble()
+    test_a_thought_of_the_model_is_never_a_bubble()
     test_stream_work_per_answer_is_bounded_by_bubbles()
     test_stream_that_ends_early_with_nothing_on_the_screen()
     test_s37_today_a_guard_after_a_stream()
@@ -14579,7 +16273,7 @@ def main() -> int:
     test_s42_a_direct_question_while_she_watches()
     test_s42_the_watch_ends_after_the_reply()
     test_s42_when_no_note_is_kept()
-    test_s42_a_note_only_after_a_delivered_reply()
+    _check_delivered_notes()
     test_s43_a_merged_batch_of_one_member_keeps_its_feeling()
     test_s43_a_batch_of_two_members_drops_the_feeling_with_a_line()
     test_s44_the_last_stream_edit_gets_a_second_try()
@@ -14612,7 +16306,6 @@ def main() -> int:
     test_s572_a_reply_does_not_start_with_the_name_of_a_member()
     test_s588_the_panel_pages_of_the_settings_table()
     test_s588_the_tap_command_of_the_agent_tool()
-    test_s608_the_menu_button_of_the_owners()
     test_s725_the_pacing_record_is_the_only_writer()
     test_s725_her_reply_rows_go_through_one_writer()
     test_s735_a_runtime_error_is_not_a_telegram_error()
@@ -14621,7 +16314,7 @@ def main() -> int:
     test_s930_the_debug_log_of_the_start_has_the_date_and_zone()
     test_s930_a_turn_logs_its_input_and_prompt_text()
     test_s930_the_reply_logs_its_context_and_guards()
-    _check_echo_voice_and_inline()
+    _check_echo_voice_inline_and_forwards()
 
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")

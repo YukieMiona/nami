@@ -64,13 +64,14 @@ data/
 .github/
 .githooks/
 .gitignore
-.gitmessage
 .vscode/
 .idea/
 *.md
 
 # Host deployment files
 docker-compose*.yml
+# The setup program (app/setup.py) copies this file to the folder of the person.
+!docker-compose.yml
 deploy.sh
 
 # The build output and caches of web-miuix/ (the miuix stage of the Dockerfile builds the bundle)

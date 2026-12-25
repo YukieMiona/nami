@@ -57,6 +57,12 @@ GROUPS = {-100123: "Tea room", -100456: "Night owls"}
 GROUPS_FIRST = -100123
 
 
+SYNTHETIC_MEMORIES = (
+    "", "Lin plays badminton each Tuesday", "Kai 在学日语，十二月有 N2 考试", "Mio の猫の名前は「もち」です 🐈",
+    "Lin 和 Kai 约好春天一起去海边露营，Kai 负责帐篷，Lin 负责吃的，还没定哪个周末",
+)
+
+
 def synthetic_turns() -> None:
     """Fill the ring of the page Activity through the trace calls of production, with synthetic
     chats only, then give each turn a time in the last hour and a length (the calls take no time here)."""
@@ -105,6 +111,28 @@ def synthetic_turns() -> None:
         count = max(1, len(summary.steps))
         steps = tuple((s, v, r, int(length * 1000 * (i + 1) / count)) for i, (s, v, r, _) in enumerate(summary.steps))
         activity._ring.append(dc.replace(summary, started=started, ended=started + length, steps=steps))
+
+
+def synthetic_room(settings: object) -> None:
+    """Things for her room through the code of production: each kind, two on the desk and one under it, and two on a
+    bed that is turned with its head to the viewer."""
+    from app import room
+
+    for thing in (
+        {"kind": "bed", "x": 1, "y": 3.5, "turn": 180, "colour": "blue"}, {"kind": "desk", "x": 5, "y": 3, "turn": 90, "colour": "wood"},
+        {"kind": "chair", "x": 4.25, "y": 3, "colour": "wood"}, {"kind": "shelf", "x": 0.25, "y": 1.5, "turn": 270, "colour": "beige"},
+        {"kind": "rug", "x": 3, "y": 1.25, "colour": "teal"}, {"kind": "plant", "name": "pink flower", "x": 5.5, "y": 0.5, "colour": "pink"},
+        {"kind": "plant", "x": 0.25, "y": 0.5, "colour": "green"}, {"kind": "lamp", "x": 2.5, "y": 3.5, "colour": "yellow"},
+        {"kind": "cup", "name": "warm cocoa", "on": "2", "colour": "white", "note": "still warm"},
+        {"kind": "book", "name": "my diary", "on": "2", "colour": "red", "note": "nobody else reads it"},
+        {"kind": "poster", "name": "a whale at night", "on": "north", "colour": "navy"}, {"kind": "poster", "name": "map", "on": "west", "colour": "beige"},
+        {"kind": "thing", "name": "music box", "x": 3, "y": 1.25, "colour": "purple"},
+        {"kind": "thing", "name": "secret box", "x": 5, "y": 3, "colour": "orange", "note": "under the desk"},
+        {"kind": "book", "name": "poems", "on": "1", "colour": "green"}, {"kind": "thing", "name": "toy whale", "on": "1", "colour": "navy"},
+    ):
+        done = room.change(settings, {"action": "place", "name": thing["kind"], **thing})
+        if not done.startswith("Done"):
+            raise ValueError(f"the synthetic thing is refused: {done}")
 
 
 def address(port: int, lang: str, *, theme: dict[str, str] | None = DARK, query: str = "") -> str:
@@ -176,19 +204,24 @@ async def serve(port: int, public_port: int, lang: str, seconds: float, changes:
                 store.profiles.bump_affinity(GROUPS_FIRST, uid, change)
         for uid, felt, delta, affinity in ((903, "tease", 1, 51), (902, "warm", 3, 58), (901, "rude", -5, 28)):
             store.profiles.record_felt(GROUPS_FIRST, uid, felt, delta, affinity)
+        # More memories than the first answer of the memory page has.
+        for n in range(1, 61):
+            store.memories.add(GROUPS_FIRST, SYNTHETIC_MEMORIES[n] if n < len(SYNTHETIC_MEMORIES) else f"Synthetic fact {n:02d}: number {n * n}",
+                               observed=int(time.time()) - n * 86400)
         llm = SimpleNamespace(max_tokens=1024, provider_status=lambda: {
             "model": "primary-model", "reply_model": "", "second_model": "second-model",
             "fallback_model": "backup-model", "primary_in_cooldown": False,
         })
         ctx = SimpleNamespace(
             settings=dataclasses.replace(Settings.load(), owner_ids=frozenset({OWNER}), allowed_chat_ids=frozenset(GROUPS),
-                                         proactive_enabled=True, proactive_chat_ids=frozenset(list(GROUPS)[:1])),
+                                         proactive_enabled=True, room_enabled=True, proactive_chat_ids=frozenset(list(GROUPS)[:1])),
             store=store, llm=llm,
             proactive=None, follow_up=None, started_at=time.time() - 3600,
         )
         for group, title in GROUPS.items():
             store.group_titles.remember(group, title)
         synthetic_turns()
+        synthetic_room(ctx.settings)
         for change in changes:
             key, _, value = change.partition("=")
             table.change(ctx, key.strip(), value.strip())

@@ -2,8 +2,8 @@
 
 She asked for a space that is fully her own. Decision: this is
 not a folder: it is a simulated room. The room is data that only she changes.
-It is a box of ROOM_X by ROOM_Y metres with a floor grid of GRID metres. She
-starts with an empty room and furnishes it herself.
+It is a box of ROOM_X by ROOM_Y metres. She starts with an empty room and
+furnishes it herself.
 
 - The room is one file, `room.json` in ROOM_DIR (default `<DATA_DIR>/room`).
   The model never gives a path.
@@ -55,7 +55,6 @@ log = logging.getLogger(__name__)
 
 ROOM_X = 6.0
 ROOM_Y = 4.0
-GRID = 0.5
 # The middle of a thing is on steps of STEP, so a thing of 0.5 metres can stand against a wall.
 STEP = 0.25
 MAX_THINGS = 60
@@ -227,7 +226,7 @@ def _box(thing: dict) -> tuple[float, float, float, float]:
 
 def _valid(thing: Any) -> bool:
     """A thing as this code writes it. A file from a different source can hold anything."""
-    if not isinstance(thing, dict) or thing.get("kind") not in KINDS:
+    if not isinstance(thing, dict) or not isinstance(thing.get("kind"), str) or thing["kind"] not in KINDS:
         return False
     if not all(_number(thing.get(key)) for key in ("x", "y", "turn")) or not _number(thing.get("id"), ID_LIMIT):
         return False

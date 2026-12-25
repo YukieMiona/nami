@@ -36,11 +36,11 @@ from ..her_state import absence as absence_of
 from ..her_state import attach_link, drive_notes
 from ..her_state import build as build_state
 from ..i18n import (
-    SUPPORTED_LOCALES,
     bare_media_tags,
     calculate_text_relevance,
     current_locale,
     get_chat_locale,
+    her_names,
     template_variants,
 )
 from ..i18n import t as i18n_t
@@ -72,6 +72,7 @@ from ..reply_parse import (
     drop_reasoning_lines,
     is_pass,
     is_reasoning_leak,
+    mend_directives,
     parse_quote_ref,
     parse_reaction,
     parse_reaction_big,
@@ -89,14 +90,7 @@ from ..trace import text as trace_text
 from ..trace import trace, tracing
 from ..voice import VoiceBox, VoiceNote, for_first_bubble, voice_box
 from .bg import spawn_summary
-from .quoting import (  # noqa: F401 - re-exported through app.handlers
-    QUOTE_LIMIT,
-    clean_quote_snippet,
-    is_synthetic_quote_label,
-    quote_text,
-    strip_synthetic_tags,
-    synthetic_quote_prefixes,
-)
+from .quoting import QUOTE_LIMIT, clean_quote_snippet, quote_text
 from .reply_trace import Decision, mood
 from .reply_trace import note as note_decision
 
@@ -140,9 +134,11 @@ def _quote_from_row(row: dict, limit: int = QUOTE_LIMIT) -> str:
 
 
 def enrich_quote_from_store(
-    store: Store, chat_id: int, quote: Quote | None, origin_mid: int
+    store: Store, chat_id: int, quote: Quote | None, origin_mid: int, *, no_words: bool = False,
 ) -> Quote | None:
-    """Backfill stored full text or vision description from local store when quoted message is a placeholder."""
+    """Backfill stored full text or vision description from local store when quoted message is a placeholder.
+
+    `no_words`: the quoted message is a voice message of hers with no caption, and the row `origin_mid` has its words."""
     if quote is None or origin_mid <= 0:
         return quote
     q_txt = (quote.text or "").strip()
@@ -150,7 +146,8 @@ def enrich_quote_from_store(
         tpl.split("{", 1)[0] for tpl in template_variants("quote_sticker_emoji") if "{" in tpl
     )
     is_bare_placeholder = (
-        q_txt == ""
+        no_words
+        or q_txt == ""
         or q_txt in bare_media_tags()
         or (q_txt.startswith(sticker_heads) and "·" not in q_txt and "," not in q_txt)
     )
@@ -568,16 +565,6 @@ def resolve_segment_anchors(
 # Short turns wait for full completion to avoid unnecessary intermediate edits.
 _STREAM_MIN_CHARS = 8
 _STREAM_START_UNITS = 30
-
-
-# ---------------------------------------------------------------- stream and send delegation
-from .stream import (  # noqa: F401 - re-export for backward compatibility
-    Streamer,
-    compute_segment_delay,
-    latest_human_mid,
-    send_segments,
-    was_interrupted_by_human,
-)
 
 
 class ChoseSilence(Exception):
@@ -1038,7 +1025,7 @@ async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], li
 # A link in a context line of the last CONTEXT_LINK_SECONDS gets its digest, as a link of her turn
 # does: a member posts a post link, and the next message asks her about it. At most
 # CONTEXT_LINK_FETCHES URLs that need a request are fetched, at the same time, each with
-# the timeouts of `link_digest`: 4 s for X and 4 s for the fallback, so 8 s at most.
+# the timeouts of `link_digest`: 4 s for X, 2 s for t.co and 4 s for the fallback, so 10 s at most.
 CONTEXT_LINK_SECONDS = 600
 CONTEXT_LINK_FETCHES = 2
 
@@ -1088,6 +1075,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     for row in linked:
         if found[id(row)]:
             row["link_note"] = digest_note(found[id(row)])
+            row["link_digest"] = found[id(row)]
     if skipped:
         log.info("Context links not fetched chat=%s count=%s limit=%s", chat_id, len(skipped), CONTEXT_LINK_FETCHES)
     if tracing("reply"):
@@ -1317,7 +1305,6 @@ def _build_prompt(
     bot_name: str,
     direct: bool,
     quote: Quote | None,
-    photo_note: str,
     incoming: str,
     user_line: str,
     self_title: str,
@@ -1352,7 +1339,6 @@ def _build_prompt(
         incoming=incoming,
         user_line=user_line,
         quote=quote,
-        photo_note=photo_note,
         self_title=self_title,
         tone=known.tone,
         taboos=known.taboos,
@@ -1471,6 +1457,9 @@ async def _guard_answer(
         raise
     # A direct reply loses its plan lines; any reply loses a note on her persona at the start of a
     # line, and keeps the rest of that line. A join with a full plan line is silence above.
+    if (mended := mend_directives(raw)) != raw:
+        log.warning("Directive in another form mended chat=%s chars=%d", chat_id, len(raw or ""))
+        raw = mended
     kept = drop_reasoning_lines(raw, bot_name)
     if kept != raw:
         log.warning("Plan lines removed from a reply chars=%d kept_chars=%d", len(raw or ""), len(kept))
@@ -1645,12 +1634,11 @@ def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
     names, the parse removes only a name, not any short label.
     """
     settings = ctx.settings
-    persona_names = {i18n_t("bot_name_fallback", locale=loc) for loc in SUPPORTED_LOCALES}
     return {
         "max_segments": settings.reply_segments_max,
         "max_sentences": settings.reply_max_sentences,
         "hour": hour,
-        "names": {ctx.bot_name, *persona_names, *settings.bot_names, *settings.self_names, *prompt.names},
+        "names": her_names(ctx.bot_name, settings) | set(prompt.names),
     }
 
 
@@ -1808,7 +1796,6 @@ async def compose_reply(
     bot_name: str,
     direct: bool,
     quote: Quote | None = None,
-    photo_note: str = "",
     incoming: str,
     exclude_ids: tuple[int, ...] = (),
     user_line: str = "",
@@ -1824,6 +1811,7 @@ async def compose_reply(
     read: ReplyContext | None = None,
     took: dict[str, float] | None = None,
     topic_texts: Sequence[str] = (),
+    own_lines: Sequence[dict[str, Any]] = (),
     shown: set[int],
 ) -> Composed:
     """One reply from the model: the stages `context`, `prompt`, `model`, `guards` (the answer),
@@ -1838,6 +1826,7 @@ async def compose_reply(
 
     `topic_texts` is the text of each member message of the batch, as the members wrote it: the topic of
     the tools reads it. Empty: `incoming`.
+    `own_lines` is `batching.own_lines` of the batch: what a service outside the reply (Jev) can read of it.
     `shown` gets the ID of each note of hers in the prompt. The caller counts their passes after the reply.
     `said()` gives the text of each member message of the batch, for the echo guard. The guard
     calls it after the model call, and only when no bubble is on screen; None is no message.
@@ -1853,11 +1842,14 @@ async def compose_reply(
     known = _finish_context(ctx, message, read, quote=quote, incoming=incoming, user_line=user_line, shown=shown)
     if took is not None:
         took["context"] = read.took_ms.get("read", 0) / 1000.0
-    voice = voice_box(ctx.settings, chat_id, topic_texts or (incoming,), llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id))
+    voice = voice_box(
+        ctx.settings, chat_id, topic_texts, llm=ctx.llm, locale=get_chat_locale(ctx.store, chat_id), bot_name=bot_name,
+    )
+    if voice is not None:
+        await voice.read_moment(own_lines, ctx.store)
     prompt = _build_prompt(
-        ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, photo_note=photo_note,
-        incoming=incoming, user_line=user_line, self_title=self_title, say=say, voice=voice,
-        members=tuple(topic_texts),
+        ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, incoming=incoming,
+        user_line=user_line, self_title=self_title, say=say, voice=voice, members=tuple(topic_texts),
     )
     began = time.monotonic()
     if took is not None:

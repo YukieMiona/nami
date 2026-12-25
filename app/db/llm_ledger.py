@@ -142,44 +142,6 @@ class LlmLedger(TableGroup):
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def retry_stats_since(self, since: int, chat_id: int = 0) -> dict[str, Any]:
-        """Return detailed retry metrics within the window, failure reason distribution, and affected models."""
-        where = "ts >= ?"
-        params: list = [int(since)]
-        if chat_id:
-            where += " AND chat_id = ?"
-            params.append(int(chat_id))
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, model, status, retry_reason, attempt, usage_known,"
-                " input_tokens, output_tokens, duration_ms, request_id"
-                f" FROM llm_calls WHERE {where}"
-                " ORDER BY id ASC",
-                tuple(params),
-            ).fetchall()
-        total_attempts = len(rows)
-        retried_attempts = sum(1 for r in rows if int(r["attempt"] or 1) > 1)
-        failed_attempts = sum(1 for r in rows if r["status"] != "ok")
-        # Legacy row IDs are integers. A request ID is text, even if it contains only digits.
-        distinct_reqs = len({r["request_id"] or r["id"] for r in rows})
-        reasons: dict[str, int] = {}
-        models_used: dict[str, int] = {}
-        for r in rows:
-            reason = str(r["retry_reason"] or "").strip()
-            if reason:
-                reasons[reason] = reasons.get(reason, 0) + 1
-            mod = str(r["model"] or "").strip()
-            if mod:
-                models_used[mod] = models_used.get(mod, 0) + 1
-        return {
-            "attempts": total_attempts,
-            "requests": distinct_reqs,
-            "retries": retried_attempts,
-            "failed": failed_attempts,
-            "reasons": reasons,
-            "models": models_used,
-        }
-
     def unattributed_calls(self, since: int) -> int:
         """Count model calls not associated with a chat (chat_id=0) within the window."""
         with self._lock:

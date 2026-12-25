@@ -710,7 +710,6 @@ def test_s9_sticker_recency_diversity() -> None:
         check("s9_only_the_named_sticker_sets", picks_with(("her_set",)) == {"her_set"}, str(picks_with(("her_set",))))
         check("s9_no_setting_uses_each_set", {"her_set", "other_set"} <= picks_with(()), str(picks_with(())))
         check("s9_named_set_with_no_sticker_sends_none", picks_with(("missing_set",)) == {"none"}, str(picks_with(("missing_set",))))
-        check("s9_random_sticker_of_the_named_sets", {(store.stickers.random(("her_set",)) or {}).get("set_name") for _ in range(20)} == {"her_set"})
     finally:
         store.close()
 
@@ -1094,7 +1093,7 @@ def test_s17_video_message_description_and_cache() -> None:
     from unittest.mock import AsyncMock
 
     from app.db import Store
-    from app.media import _MAX_BYTES, describe_cached, describe_video
+    from app.media import _MAX_BYTES, describe_cached
 
     ffmpeg = shutil.which("ffmpeg")
     check("s17_ffmpeg_present", ffmpeg is not None)
@@ -1388,6 +1387,115 @@ def test_s17b_video_sound_caption_and_point() -> None:
                   "{" not in unheard and "SEEN" in unheard and unheard not in (quiet, text), unheard)
 
 
+def test_s18_only_bilibili_is_asked_for_a_video() -> None:
+    """yt-dlp can read each web page and follows each redirect. For her, it reads a Bilibili video and nothing else."""
+    print("--- Section 18: only Bilibili is asked for a video ---")
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import yt_dlp
+
+    import app.watch as watch_mod
+    from app.link_digest import _bilibili_metadata
+
+    asked: list[str] = []
+
+    def ask(_self, request):
+        asked.append(request if isinstance(request, str) else request.url)
+        raise yt_dlp.networking.exceptions.TransportError("synthetic: no network")
+
+    video = "https://www.bilibili.com/video/BV1xx411c7mD"
+    cases = {
+        "a_video": (video, None, True),
+        "a_short_link_to_a_part_of_a_video": ("https://b23.tv/abcd", f"{video}?p=2", True),
+        "a_short_link_to_the_page_for_phones": ("https://b23.tv/abcd", "https://m.bilibili.com/video/BV1xx411c7mD?p=2", True),
+        "a_video_with_a_capital_host": ("Https://WWW.Bilibili.com/video/BV1xx411c7mD", None, True),
+        "a_short_link_with_www_and_capitals": ("http://WWW.b23.tv/abcd", f"{video}?p=2", True),
+        "a_short_link_to_a_series": ("https://b23.tv/abcd", "https://www.bilibili.com/bangumi/play/ep21495?p=2", True),
+        "a_short_link_to_another_site": ("https://b23.tv/abcd", "http://192.0.2.7/video/BV1xx411c7mD", False),
+        "a_short_link_to_a_site_with_a_like_name": ("https://b23.tv/abcd", "https://www.bilibili.com.example.org/video/BV1xx411c7mD", False),
+        "a_short_link_to_a_short_link": ("https://b23.tv/abcd", "https://b23.tv/efgh", False),
+        "a_short_link_with_no_target": ("https://b23.tv/abcd", None, False),
+        "another_site": ("https://www.example.org/watch?v=1", None, False),
+    }
+    for name, (url, target, goes) in cases.items():
+        for reader in (watch_mod.resolve_streams, _bilibili_metadata):
+            asked.clear()
+            answer = SimpleNamespace(headers={"location": target} if target else {})
+            with patch.object(watch_mod.httpx, "get", return_value=answer) as opened, patch.object(yt_dlp.YoutubeDL, "urlopen", ask):
+                try:
+                    reader(url)
+                except (yt_dlp.utils.DownloadError, ValueError):
+                    pass
+            hosts = {u.split("/")[2] for u in asked}
+            good = bool(hosts) and all(h.endswith(".bilibili.com") for h in hosts) if goes else hosts == set()
+            check(f"s18_{name}_{reader.__name__}", good, asked, raise_on_fail=False)
+            steps = [call.args[0] for call in opened.call_args_list]
+            check(f"s18_{name}_{reader.__name__}_opens_one_page", steps == (["https://b23.tv/abcd"] if "short" in name else []), steps, raise_on_fail=False)
+        if target and goes:
+            check(f"s18_{name}_keeps_the_part", "p=2" in asked[0], asked, raise_on_fail=False)
+
+
+def test_s18_a_video_page_that_leads_to_a_series() -> None:
+    """The title of a link is there also when the video page has only the address of the page of a series."""
+    from unittest.mock import patch
+
+    import yt_dlp
+
+    from app.link_digest import _bilibili_metadata
+
+    pages = {
+        "https://www.bilibili.com/video/BV1xx411c7mD": {"_type": "url", "url": "https://www.bilibili.com/bangumi/play/ep21495"},
+        "https://www.bilibili.com/bangumi/play/ep21495": {"title": "a series"},
+    }
+    with patch.object(yt_dlp.YoutubeDL, "extract_info", lambda _self, url, **_options: pages[url]):
+        for url in pages:
+            got = _bilibili_metadata(url)
+            check(f"s18_the_title_of_{url[-10:]}", got.get("title") == "a series", got, raise_on_fail=False)
+
+
+def test_s18_a_server_that_wants_an_end() -> None:
+    """One of the video servers of Bilibili answers 403 to a request that names no last byte. In its place: a program that
+    gets the call of ffmpeg, refuses it with the words of ffmpeg, and else writes a file."""
+    print("--- Section 18: a video server that wants an end ---")
+    import subprocess
+    import sys
+    from unittest.mock import patch
+
+    import app.watch as watch_mod
+
+    stream = {"title": "a clip", "duration": 20, "requested_formats": [
+        {"url": "https://video.example.org/v.m4s"}, {"url": "https://video.example.org/a.m4s"}]}
+    with tempfile.TemporaryDirectory() as work:
+        stand_in = os.path.join(work, "ffmpeg")
+        with open(stand_in, "w") as handle:
+            handle.write(f"""#!{sys.executable}
+import sys
+args, ends, end = sys.argv[1:], [], 0
+for name, value in zip(args, args[1:]):
+    end = int(value) if name == "-end_offset" else end
+    if name == "-i":
+        ends.append(end); end = 0
+if not all(0 < e <= {watch_mod.MAX_DOWNLOAD_BYTES} for e in ends) or "gone" in " ".join(args):
+    sys.exit("Error opening input: Server returned 403 Forbidden (access denied)")
+open(args[-1], "w").write("video")
+""")
+        os.chmod(stand_in, 0o755)
+        out = os.path.join(work, "v.mp4")
+        with patch.object(watch_mod, "_FFMPEG", stand_in):
+            try:
+                watch_mod._fetch(stream, out)
+                got = os.path.getsize(out)
+            except subprocess.SubprocessError as exc:
+                got = exc.stderr
+            check("s18_each_stream_is_asked_with_an_end", got == 5, got, raise_on_fail=False)
+            gone = {**stream, "requested_formats": [{"url": "https://video.example.org/gone.m4s"}]}
+            with patch.object(watch_mod, "resolve_streams", lambda _u: gone), patch.object(watch_mod.log, "warning") as warned:
+                asyncio.run(watch_mod._watch_run("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))
+            line = warned.call_args.args[0] % warned.call_args.args[1:]
+            check("s18_the_log_has_the_answer_of_the_server", "step=fetch" in line and "http=403" in line, line)
+
+
 def test_s18_watch_frames_and_sound() -> None:
     print("\n--- Section 18: link watching turns a clip into a frame sheet and a soundtrack ---")
     import shutil
@@ -1477,7 +1585,7 @@ def test_s18_watch_frames_and_sound() -> None:
         raise ModuleNotFoundError("No module named 'yt_dlp'")
 
     with _patch.object(watch_mod, "resolve_streams", no_ytdlp):
-        got = _asyncio.run(watch_mod._watch_now("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))
+        got = _asyncio.run(watch_mod._watch_run("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))[0]
     check("s18_missing_ytdlp_is_a_clean_failure", got is None)
 
     # A clip without sound still gets described from its frames, and the
@@ -1496,9 +1604,9 @@ def test_s18_watch_frames_and_sound() -> None:
             check=True, capture_output=True, timeout=60,
         )
         with _patch.object(watch_mod, "resolve_streams", lambda _u: {"url": silent, "duration": 6, "title": "无声片段"}):
-            seen = _asyncio.run(watch_mod._watch_now(
+            seen = _asyncio.run(watch_mod._watch_run(
                 "https://b23.tv/silent", llm=_Vision(), settings=_NS(stt_base_url="http://stt.invalid"), locale="zh"
-            ))
+            ))[0]
     check("s18_silent_clip_still_watched", seen is not None and "打 CS" in seen.note and "heard" not in seen.note, repr(seen)[:120])
 
     # A failed cache write keeps the result for this flush.
@@ -2097,7 +2205,7 @@ def test_s20_set_name_as_telegram_gives_it() -> None:
     row = store.stickers.by_unique("c_uid_0")
     check("s20_stored_name_is_telegrams", bool(row) and row["set_name"] == "test_set_c", str(row and row["set_name"]))
     check("s20_other_case_is_tagged", result["tagged"] == 3 and result["left"] == 0, str(result))
-    check("s20_other_case_is_a_candidate", store.stickers.random(("Test_Set_C",)) is not None)
+    check("s20_other_case_is_a_candidate", bool(store.stickers.candidates([], 1, ("Test_Set_C",))))
     store.close()
 
 
@@ -2203,9 +2311,9 @@ def test_s20_import_sticker_sets() -> None:
         check("s20_choose_sticker_gets_new", before is None and after is not None
               and after["unique_id"] in {"e_uid_0", "e_uid_1"}, (before, after))
         check("s20_left_counts_only_named_sets", result7["left"] == 0, result7)
-        only_a = store.stickers.untagged(10, kind="sticker", sets=("other_set",))
+        only_a = store.stickers.untagged(("other_set",))
         check("s20_store_filters_by_set", [r["unique_id"] for r in only_a] == ["other_uid"]
-              and store.stickers.untagged(10, kind="sticker", sets=("test_set_a",)) == [], only_a)
+              and store.stickers.untagged(("test_set_a",)) == [], only_a)
         check("s20_other_set_not_tagged", llm.calls == 2 and not store.stickers.by_unique("other_uid")["tags"], llm.calls)
     finally:
         store.close()
@@ -2333,7 +2441,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
             answer = "none" if requests[-1] == "probe" else "a video titled Funny cats"
             return MagicMock(status_code=200, json=lambda: {"choices": [{"message": {"content": answer}}], "usage": {}})
 
-        client._client.post = post
+        client._primary._client.post = post
         return client
 
     sheet = AsyncMock(return_value=("data:image/png;base64,AAAA", "VIDEO"))
@@ -2602,6 +2710,9 @@ def main() -> int:
     test_s16_clip_sheet_covers_the_whole_clip()
     test_s17_video_message_description_and_cache()
     test_s17b_video_sound_caption_and_point()
+    test_s18_only_bilibili_is_asked_for_a_video()
+    test_s18_a_video_page_that_leads_to_a_series()
+    test_s18_a_server_that_wants_an_end()
     test_s18_watch_frames_and_sound()
     test_s18b_vision_and_sound_overlap()
     test_s18b_the_sound_pieces_and_their_limits()

@@ -4,7 +4,9 @@ Decision (2026-11-07): when she is not sure of a fact, she uses a tool.
 On 11-07 she called an HLTV ranking a "VRS" ranking and was corrected; a
 search would have answered it. Only read-only tools: no shell, no files, no
 host access (AGENTS.md rule 8). The search goes to a self-hosted SearXNG
-(ops/searxng): only the query leaves the host, through it.
+(ops/searxng): only the query leaves the host, through it. With
+SEARCH_BACKUP_ENABLED, the same query also goes to api.keenable.ai when
+SearXNG gives no result.
 
 Tool results are untrusted web text. They go back to the model as data, and
 the logs record only the tool name, the result size and the time.
@@ -13,7 +15,6 @@ the logs record only the tool name, the result size and the time.
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import re
 import sqlite3
@@ -46,7 +47,7 @@ from .sticker_note import REMEMBER_STICKER, can_remember, remember_sticker
 from .system_prompt import SystemPrompt
 from .trace import text as trace_text
 from .trace import trace
-from .voice import SEND_VOICE, VOICE_NOTE, VoiceBox
+from .voice import SEND_VOICE, VOICE_NOTE, VoiceBox, send_voice_spec
 from .watch import PAGE_HEAD as VIDEO_PAGE_HEAD
 from .watch import video_page_text, watchable_link
 from .web_text import PAGE_CHARS, fetched_text, one_line, search_items
@@ -205,12 +206,12 @@ def public_query(query: Any, muted_names: Any = ()) -> str:
     return one_line(text, QUERY_CHARS)
 
 
-async def web_search(base_url: str, query: str, muted_names: Any = ()) -> str:
-    """Top results from SearXNG as numbered lines, or a short reason."""
+async def web_search(base_url: str, query: str, muted_names: Any = (), *, backup: bool = False) -> str:
+    """Top results of the search as numbered lines, or a short reason. `backup`: see `search_items`."""
     query = public_query(query, muted_names)
     if not query:
         return "No query given."
-    items = await search_items(base_url, query)
+    items = await search_items(base_url, query, backup=backup)
     if items is None:
         return "Search is unavailable right now."
     lines = [f"{index}. {item['title']} | {item['url']} | {item['content']}" for index, item in enumerate(items, 1)]
@@ -326,7 +327,7 @@ async def run_tool(
     try:
         args = whole_text(arguments) if isinstance(arguments, dict) else {}
     except RecursionError:
-        # No tool has arguments with hundreds of levels: the tool sees missing values and gives its own refusal.
+        # No tool has arguments with so many levels: the tool sees missing values and gives its own refusal.
         args = {}
     tool = _BY_NAME.get(name)
     ctx = ToolContext(settings=settings, chat_id=chat_id, store=store, user_id=user_id, say=say, voice=voice, given=given or {})
@@ -422,6 +423,8 @@ class Tool:
     # Offered only in a turn about its topic: True from `topic(text)` for one text of
     # `turn_texts`. None: in each turn.
     topic: Callable[[str], bool] | None = None
+    # The spec for one call, when it is not the same for each call. None: `spec`.
+    spec_for: Callable[[ToolContext], dict[str, Any]] | None = None
 
     @property
     def name(self) -> str:
@@ -439,7 +442,8 @@ def _setting(name: str) -> Callable[[ToolContext], bool]:
 
 async def _run_web_search(ctx: ToolContext, args: dict[str, Any]) -> str:
     return await web_search(
-        ctx.settings.searxng_base_url, args.get("query", ""), getattr(ctx.settings, "muted_names", ()) or ()
+        ctx.settings.searxng_base_url, args.get("query", ""), getattr(ctx.settings, "muted_names", ()) or (),
+        backup=bool(getattr(ctx.settings, "search_backup_enabled", False)),
     )
 
 
@@ -554,20 +558,20 @@ async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Ref
         return fn(*call) if runner is None else await runner(fn, *call)
 
     try:
-        reset_before = await on_store(ctx.store.messages.context_reset_boundary, ctx.chat_id)
+        changes = ctx.store.forgetme.changes
         refusal, note, due = await on_store(
             check_reminder, ctx.store, ctx.settings, ctx.user_id, args.get("note"), args.get("when")
         )
         if refusal is not None:
             return refusal
         # She can say the note in front of a group: the same last check as a thought.
-        # Last, so a note that is refused anyway never leaves (as `_save_thoughts`).
+        # Last, so a note that is refused anyway never leaves (as `_save_thoughts`). A /forgetme during the
+        # check above: the note can be about that member.
+        if ctx.store.forgetme.changes != changes:
+            return Refusal(f"{NOT_SAVED}: the note could not be saved right now.")
         if await is_sensitive_note(note, ctx.settings, ctx.chat_id, store=ctx.store):
             return SENSITIVE_REFUSAL
-        return await on_store(
-            functools.partial(save_reminder, reset_before=reset_before),
-            ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due,
-        )
+        return await on_store(save_reminder, ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due)
     except (sqlite3.Error, OSError, RuntimeError) as exc:
         # sqlite3 from the store; OSError from a local time that the platform cannot show;
         # RuntimeError from a store that is closing. run_tool never raises.
@@ -612,7 +616,8 @@ TOOLS: tuple[Tool, ...] = (
     # Read-only, in each chat as room_look: the world has no chat text (app/world_chat.py).
     Tool(WORLD_LOOK, _setting("world_enabled"), _run_world_look, note=WORLD_NOTE),
     # Not an action: it sends nothing. The answer carries the sound to the send step (app/voice.py).
-    Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE),
+    Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE,
+         spec_for=lambda ctx: send_voice_spec(ctx.voice.bot_name, ctx.voice.locale)),
     # Only in a talk about a sticker, with TOOLS_ENABLED (app/sticker_note.py).
     Tool(REMEMBER_STICKER, can_remember, remember_sticker, action=True, told=True),
 )
@@ -682,7 +687,7 @@ def tool_specs(
     """
     ctx = ToolContext(settings=settings, chat_id=chat_id, say=say, voice=voice)
     return [
-        tool.spec
+        tool.spec if tool.spec_for is None else tool.spec_for(ctx)
         for tool in TOOLS
         if tool.enabled(ctx)
         and (tool.topic is None or turn is None or any(tool.topic(text) for text in turn))
@@ -779,7 +784,8 @@ async def answer_with_tools(
     clock = asyncio.get_running_loop().time
     left = TOOLS_DEADLINE
     for round_no in range(MAX_TOOL_ROUNDS):
-        asked = await ask_with_tools(llm, convo, tools, chat_id, round_no=round_no + 1)
+        offer = convo if voice is None else voice.reminded(convo)
+        asked = await ask_with_tools(llm, offer, tools, chat_id, round_no=round_no + 1)
         if asked is None:
             break
         content, calls = asked

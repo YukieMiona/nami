@@ -568,7 +568,7 @@ def own(
         return answer
 
     state = SimpleNamespace(last_reply=0.0, since_reply=0, pending=[], proactive_wait_until=0.0, busy=asyncio.Lock(),
-                            pacing=SimpleNamespace(note_own_line=lambda: None))
+                            told_quiet_until=0.0, pacing=SimpleNamespace(note_own_line=lambda: None))
 
     class Grab(logging.Handler):
         def __init__(self) -> None:

@@ -160,7 +160,7 @@ def test_s1_land_from_seed() -> None:
         check(f"s1_land_has_{name}", counts[name] > 0, counts[name])
     colours = sum(counts[f] > 0 for f in B.FLOWERS)
     check("s1_flowers_of_several_colours", colours >= 3, colours)
-    check("s1_bedrock_floor", all(first.blocks[c * 32] == B.BEDROCK for c in range(96 * 96)))
+    check("s1_bedrock_floor", all(first.blocks[c * 32] == B.ID["bedrock"] for c in range(96 * 96)))
     check("s1_forest_and_trees", len(first.trees) >= 20, len(first.trees))
     check("s1_a_lake", len(first.lake_cols) >= 40, len(first.lake_cols))
     check("s1_one_or_two_caves", 1 <= len(first.caves) <= 2, first.caves)

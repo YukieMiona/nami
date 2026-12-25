@@ -4,7 +4,7 @@
 emotion, a quote, a reaction, `[[felt]]`, `[[quiet]]`, `[[pass]]`, `[[wake]]`, `[[thought]]`).
 `stream_reader` gives the part of a streamed answer that the stream shows. The words of the emotions
 of a sticker (`emotion_words`) are here too. The reply, the input checks, her feelings and her messages
-read the same parser, so it imports only the locale catalog and is below each of them.
+read the same parser, so it imports only the locale catalog and the shared types of the model client, and is below each of them.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .i18n import template_variants
+from .llm_types import without_thoughts
 
 _EMOTION_EMOJI: dict[str, list[str]] = {
     "happy": ["😂", "😄", "😁", "😊", "🤣", "😆", "🥳", "😹"],
@@ -139,6 +140,55 @@ _REACT_DIRECTIVE_RE = re.compile(
     r"\[\[\s*(?:回应|反应|react)\s*[:：]\s*([^\]\s|]{1,12}?)\s*(?:\|\s*(大|big))?\s*\]\]",
     re.IGNORECASE,
 )
+# The words of a directive, and the values that it can have.
+_DIRECTIVE_VALUES = {
+    "sticker|表情": "|".join([*EMOTION_IDS, *_EMOTION_ALIASES]),
+    # One emoji, with its joined parts and its skin color. The first ones are older than the emoji blocks, and ★ is no emoji.
+    "react|回应|反应": r"[☀☁☃☔☕☘☝☠☹☺♥⚠⚡⚽⛄⛅✅✈-✍✔✨❄❌❓❗❣❤⭐\U0001f170-\U0001faff][\ufe0f\u200d♀♂❤\U0001f170-\U0001faff]{0,9}(?:\|(?:大|big))?",
+    "reply|quote|回复": r"#?\d{1,12}",
+    "felt|感受": "|".join(FELT_IDS),
+    "quiet": r"\d{1,3}",
+    "thought": r"#?\d{1,12}",
+    "link": r"a\d{1,9}",
+}
+
+
+def _one_directive(to_value: str, words: Iterable[str] = tuple(_DIRECTIVE_VALUES)) -> str:
+    return "[ ]?(?:" + "|".join(f"(?:{word})(?:{to_value})(?:{_DIRECTIVE_VALUES[word]})" for word in words) + ")[ ]?"
+
+
+# A directive that the model wrote in another form: `[[link a5]]`, `[react:👍]`, `[[quote:5]`. With one bracket on each side it
+# needs the colon: `[felt hurt]` is a text. The word is in small letters, because `[[Reply 1988]]` is a title. Between backticks
+# and after one it is code, but a face such as (`^´) has backticks too: a text with other signs than ASCII is no code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
+_LOOSE_DIRECTIVE_RE = re.compile(
+    r"(?P<code>```[\s\S]*?```|`[ -_a-~]+`)|"
+    rf"(?<![\[`])(?:\[\[{_one_directive('[ ]?[:：][ ]?|[ ]')}|(?<![A-Za-z0-9_])\[{_one_directive('[ ]?[:：][ ]?')}"
+    rf"|\[{_one_directive('[ ]?[:：][ ]?', ['react|回应|反应'])})\]{{1,2}}(?!\]|\(\w*:?//)"
+)
+
+
+def mend_directives(raw: str) -> str:
+    """The answer of the model with each directive in the form that the parse and the readers know. In another form, nothing was
+    done and members saw it as text. A text in brackets with no valid value is no directive and stays."""
+
+    raw, done, open_brackets = raw or "", 0, 0
+
+    def right_form(found: re.Match) -> str:
+        nonlocal done, open_brackets
+        # The brackets of the text that are open here, with no code and no directive in the count.
+        open_brackets = max(0, open_brackets + raw.count("[", done, found.start()) - raw.count("]", done, found.start()))
+        done = found.end()
+        if found["code"]:
+            return found[0]
+        # `[look [react:👍]]`: the second bracket at the end closes the one before the directive.
+        after = "]" if open_brackets and found[0].endswith("]]") and not found[0].startswith("[[") else ""
+        open_brackets -= len(after)
+        word, value = re.split(r"[ ]?[:：][ ]?|[ ]", found[0].strip("[] "), maxsplit=1)
+        return f"[[{'reply' if word == 'quote' else word}:{value}]]{after}"
+
+    return _LOOSE_DIRECTIVE_RE.sub(right_form, raw)
+
+
 # The start of a note of the model to itself, after the bracket: [心理活动：…], 【思考：…】, [23:50 …].
 _NOTE_WORDS = "心理活动|心理|内心独白|内心|思考|分析|推测|推断|回复思路|动作|叹气|笑|白眼|撇嘴"
 _NOTE_LABEL = rf"\s*(?:\d{{1,2}}:\d{{2}}(?::\d{{2}})?|{_NOTE_WORDS}|注意)[:：\s]"
@@ -238,9 +288,9 @@ def _is_standalone_bracket_block(chunk: str) -> bool:
     if (stripped.startswith("(") and stripped.endswith(")")) or (
         stripped.startswith("（") and stripped.endswith("）")
     ):
-        # Asides around plain words, as in （笑）好（逃）, do not make the bubble a block.
+        # Asides around plain words, as in （笑）好（逃） or （笑）一共 120（每人 40）, do not make the bubble a block.
         # Any other bracket, such as a monologue or an unclosed note, keeps it a block, and so does a note between them.
-        rest = _ASIDE_RE.sub("", full)
+        rest = _put_for_details(_ASIDE_RE.sub("", full), lambda _: "")
         had_aside = rest != full
         return not had_aside or bool(_ANY_BRACKET_RE.search(rest)) or _NOTE_SLOT in rest
     if (stripped.startswith("[") and stripped.endswith("]")) or (
@@ -303,7 +353,7 @@ def stream_reader(
         complete = raw[:_stream_cut(raw)] if max_segments > 1 else ""
         if complete != done:
             bubbles, _ = parse_reply_bubbles(
-                drop_reasoning_lines(complete, bot_name), max_segments=max_segments, sticker_enabled=False,
+                drop_reasoning_lines(mend_directives(complete), bot_name), max_segments=max_segments, sticker_enabled=False,
                 max_sentences=max_sentences, hour=hour, names=names,
             )
             done, shown = complete, bubbles[0].text if bubbles else ""
@@ -381,7 +431,8 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
     for name in sorted({n.strip() for n in names if n and n.strip()}, key=len, reverse=True):
         if len(name) > _NAME_PREFIX_CHARS or name.isdigit():
             continue
-        found = re.match(re.escape(name) + rf"\**\s*(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
+        # A line that answers another one has `（回复 other：text）` between the name and the colon (`persona`).
+        found = re.match(re.escape(name) + rf"\**\s*(?:[（(]\s*回复 (?:[^（()）:：\n]|[（(][^（()）\n]*[)）]){{1,40}}[:：](?:[^（()）\n]|[（(][^（()）\n]*[)）])*[)）]\s*)?(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
         if found:
             return start[found.end():]
     return text
@@ -873,6 +924,46 @@ def _full_width_asides(text: str) -> str:
     return _HALF_ASIDE_RE.sub(_convert, text)
 
 
+# A price, a date or a time of hers in round brackets, right after a word: `一共 120(每人 40)`, `明天（周六）`, `See you (6 pm)`.
+# The whole inside has one of these forms, so no plan or note of the model can be in it: a list of what must go never had all
+# of them. A count is no detail: `（一共 3）` needs a unit, and a number alone can be a counter or an ID of the prompt.
+_AMOUNT = r"\d{1,7}(?:[.,]\d{1,3}){0,2} ?[万千kK]?"
+_MONEY = r"(?:元|块钱?|塊錢?|刀|円|日元|日圓|美元|欧元|歐元|港币|港幣|USD|EUR|JPY|CNY|RMB|dollars?|euros?|yen)"
+_PRICE = (
+    rf"(?:每人|人均|一人|1人|一个人|一個人|折后|折後|税込) ?{_AMOUNT} ?{_MONEY}?"
+    rf"|(?:(?:每个|每個|一共|总共|總共|原价|原價|现价|現價) ?)?(?:{_AMOUNT} ?{_MONEY}|[¥￥$€£] ?{_AMOUNT})(?: ?(?:each|per person))?"
+    r"|\d{1,7} (?:each|per person)"
+)
+_DAY = (
+    r"(?:\d{4} ?年 ?)?\d{1,2} ?月 ?\d{1,2} ?[日号號]|\d{1,2} ?[日号號]|(?:这|這|下|上|本)?(?:周|週|星期|礼拜|禮拜)[一二三四五六日天末]|[月火水木金土日]曜日?|(?<=日[(（])[月火水木金土日]"
+    r"|(?:this |next |last )?(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.? \d{1,2}(?:st|nd|rd|th)?"
+)
+_CLOCK = (
+    r"(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明晚|午前|午後|朝|夜|at |after |before |around |by )? ?"
+    r"(?:\d{1,2}[:：]\d{2}|\d{1,2} ?(?:[点點]半?|時半?)|\d{1,2}(?:[:.]\d{2})? ?[ap]\.?m\.?)(?: ?(?:前|后|後|左右|开始|開始|起|まで|から|頃|ごろ|くらい|ぐらい))?"
+)
+_DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
+_DETAIL_RE = re.compile(
+    rf"(?<=[\w」”》%\ue001]) ?[(（](?:大概|大约|大約|约|約|about |たぶん)? ?{_DETAIL_PART}(?: ?[,，~～—–-]? ?{_DETAIL_PART}){{0,2}}[)）]", re.IGNORECASE,
+)
+
+
+def _put_for_details(text: str, put: Callable[[re.Match], str]) -> str:
+    """`text` with `put` in the place of each detail in brackets (_DETAIL_RE). One inside another bracket stays as it is: it is a
+    part of a plan or a note, also when that bracket has no end or is long."""
+    opened = read = 0
+
+    def one(found: re.Match) -> str:
+        nonlocal opened, read
+        for mark in text[read:found.start()]:
+            opened = opened + 1 if mark in "(（[【" else max(0, opened - 1) if mark in ")）]】" else opened
+        read = found.end()
+        return found.group() if opened else put(found)
+
+    return _DETAIL_RE.sub(one, text)
+
+
 _ASIDE_SLOT = "\ue000{}\ue001"
 
 
@@ -917,12 +1008,15 @@ def _clean_segment(
     # A face keeps its own brackets; it is taken out before the half-width asides become full-width.
     text = _FACE_RE.sub(_keep_aside, text)
     text = _ASIDE_RE.sub(_keep_aside, _full_width_asides(text))
+    text = _put_for_details(text, _keep_aside)
     for _ in range(3):
         prev = text
         text = _BRACKET_ACTION_RE.sub("", text)
         text = re.sub(r"[（(\[【]\s*[）)\]】]", "", text)
         if text == prev:
             break
+        if changes is not None and "bracket" not in changes:
+            changes.append("bracket")
     for index, aside in enumerate(asides):
         text = text.replace(_ASIDE_SLOT.format(index), aside)
     cut = _DANGLING_BRACKET_RE.sub("", text)
@@ -956,10 +1050,19 @@ def _bigrams(text: str) -> set[str]:
     """Character bigrams, ignoring punctuation, for a cheap similarity test."""
     # An aside counts by its words, not its brackets, so 嗯（笑） and 对（笑） are
     # not alike, while （气鼓鼓） and （气鼓鼓） still are.
-    compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], text))
+    # A detail in brackets does not count: the bubble after it can say the same price. A time such as (12:30) is a face for
+    # _FACE_RE and counts, as each face: two bubbles with other times are not alike.
+    words = _put_for_details(text, lambda m: m.group() if _FACE_RE.fullmatch(m.group().strip()) else "")
+    words = _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], words)
+    compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", words)
     if len(compact) < 2:
         return {compact} if compact else set()
     return {compact[i : i + 2] for i in range(len(compact) - 1)}
+
+
+# The marks around an address that are no words of hers: an address with only these is the address alone. An emoji is hers.
+_ADDRESS_MARKS = ".,!?;:()<>[]{}*'\"`/~…。，！？；：（）《》【】"
+_WHITESPACE = " \t\r\n\u3000"
 
 
 class _SeenPieces:
@@ -969,8 +1072,20 @@ class _SeenPieces:
         self.sizes: list[int] = []
         self.positions: dict[str, list[int]] = {}
         self.marks: set[str] = set()
+        self.addresses: set[str] = set()
 
     def repeated(self, text: str) -> bool:
+        # A long address is most of the characters of its bubble, so two pages of one site were alike, and so were two
+        # bubbles with one address and different words. A new address is new; with no new one, her words decide.
+        addresses = {found.split("://", 1)[1].rstrip(_ADDRESS_MARKS) for found in _URL_SPAN_RE.findall(text)}
+        new = bool(addresses - self.addresses)
+        self.addresses |= addresses
+        if not addresses or _is_markdown_table_row(text):
+            return self._alike(text)
+        words = _URL_SPAN_RE.sub(" ", text)
+        return (self._alike(words) or not words.strip(_ADDRESS_MARKS + _WHITESPACE)) and not new
+
+    def _alike(self, text: str) -> bool:
         # Two rows of a table share the bars and often a cell, so only the same row again is a repeat.
         row = _is_markdown_table_row(text)
         grams = set() if row else _bigrams(text)
@@ -1435,10 +1550,8 @@ def _parse_bubbles(
     `python` line before tagged bubbles moved each quote to the wrong bubble).
     """
     text = raw.strip()
-    # Strip embedded reasoning think tags and residual closing tags produced by models.
-    text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text)
-    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", text)
-    text = re.sub(r"^[\s\S]*?</think>", "", text)
+    # The client of the model took its thoughts out before (`ThoughtsInText`): a pair that is here is a pair.
+    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", without_thoughts(text, clean=True))
     # Some providers wrap the answer in a fenced block, or embed code fences inside.
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
     text = re.sub(r"```[a-zA-Z]*\s*", "\n", text)

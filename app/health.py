@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from .i18n import t as i18n_t
 from .llm import error_text
+from .llm_types import NoMoney
 
 # Consecutive failures before an alert.
 HEALTH_ALERT_AFTER = 3
@@ -27,8 +28,9 @@ class HealthWatch:
     """In-memory health monitoring state; not persisted. Resets naturally on restart."""
 
     failures: int = 0
-    last_ok_at: float = 0.0
     last_error: str = ""
+    # The model whose account had no money at the last failure, else "".
+    no_money: str = ""
     last_alert_at: float = 0.0
     alerted: bool = False
 
@@ -39,15 +41,30 @@ class HealthWatch:
         and that can echo the prompt of another chat. So only a text that `error_text` knows is kept."""
         self.failures += 1
         self.last_error = (error_text(exc) if isinstance(exc, BaseException) else str(exc))[:HEALTH_ERROR_KEEP]
+        self.no_money = _model_with_no_money(exc)
 
     def note_success(self, now: float | None = None) -> bool:
         """Record one success. Returns True if just recovered from alert state, and resets counter."""
-        self.last_ok_at = time.time() if now is None else float(now)
         was = self.alerted
         self._last_recovered_failures = self.failures
         self.failures = 0
         self.alerted = False
         return was
+
+
+def _model_with_no_money(exc: object) -> str:
+    """The model whose account has no money, or "". The error of the last model that was asked is `exc`; the error of
+    a model before it is its context: when the fallback fails too, a top-up of the primary still helps. An error can
+    have a cause (a refused connection) and a context, so each one is read."""
+    left, seen = [exc], set()
+    while left:
+        error = left.pop(0)
+        if isinstance(error, NoMoney):
+            return error.model
+        if isinstance(error, BaseException) and id(error) not in seen:
+            seen.add(id(error))
+            left += [error.__cause__, error.__context__]
+    return ""
 
 
 def health_alert_plan(
@@ -66,16 +83,20 @@ def health_alert_plan(
     return failures >= threshold and (window <= 0 or now - last_alert_at >= window)
 
 
-def health_alert_text(failures: int, error: str, *, fallback_configured: bool) -> str:
-    """Generate model failure alert text for the owner."""
-    fb_text = i18n_t("stats_configured" if fallback_configured else "health_fallback_missing")
-    err = error.strip() or i18n_t("stats_unknown_error")
-    return i18n_t("health_alert", failures=failures, err=err, fallback=fb_text)
+def health_alert_text(
+    failures: int, error: str, *, fallback_configured: bool, no_money: str = "", locale: str | None = None,
+) -> str:
+    """Generate model failure alert text for the owner. `no_money`: the model whose account has no money."""
+    if no_money:
+        return i18n_t("health_no_money", locale=locale, model=no_money)
+    fb_text = i18n_t("stats_configured" if fallback_configured else "health_fallback_missing", locale=locale)
+    err = error.strip() or i18n_t("stats_unknown_error", locale=locale)
+    return i18n_t("health_alert", locale=locale, failures=failures, err=err, fallback=fb_text)
 
 
-def health_recovered_text(failures: int, minutes: float) -> str:
+def health_recovered_text(failures: int, minutes: float, locale: str | None = None) -> str:
     """Generate model recovery notification text for the owner."""
-    return i18n_t("health_recovered", failures=failures, minutes=f"{minutes:.1f}")
+    return i18n_t("health_recovered", locale=locale, failures=failures, minutes=f"{minutes:.1f}")
 
 
 def render_prometheus_metrics(

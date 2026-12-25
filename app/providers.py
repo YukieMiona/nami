@@ -32,6 +32,7 @@ Messages format). No request goes to a provider that the owner did not configure
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -48,8 +49,11 @@ import httpx
 from .llm_types import (
     OnText,
     ReplyUsage,
+    ThoughtsInText,
     ToolCall,
     UsePlan,
+    chat_ended,
+    cut_in_a_tag,
     parse_tool_calls,
     session_headers,
     sse_done,
@@ -130,15 +134,6 @@ class _Status(Exception):
         self.body = body
 
 
-def _strip_think(text: str) -> str:
-    """The text without `<think>` reasoning (some chat-completions endpoints put it in the content)."""
-    if "<think>" in text:
-        text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text)
-    if "</think>" in text:
-        text = re.sub(r"^[\s\S]*?</think>", "", text)
-    return text.strip()
-
-
 def _content_text(content: Any) -> str:
     """The text of a message content: a text, or the text parts of a list."""
     if isinstance(content, str):
@@ -172,8 +167,10 @@ class _Answer:
     text: str = ""
     calls: list[ToolCall] | None = None
     usage: dict[str, int] | None = None
-    # "": a whole answer. "max_tokens": cut by the output limit. "refusal": the model refused.
+    # "": an answer. "max_tokens": cut by the output limit. "refusal": the model refused.
     stop: str = ""
+    # As in `ThoughtsInText.words`: does the server tell that the model itself ended the answer?
+    complete: bool | None = False
 
 
 class _HttpModel:
@@ -193,13 +190,13 @@ class _HttpModel:
         timeout: float = 60.0,
         max_tokens: int = MAX_TOKENS,
         provider: str = "",
-        effort: str = "",
+        effort: str | None = "",
         client: httpx.AsyncClient | None = None,
         headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.model = model
         self.provider = provider
-        # "" sends no effort field.
+        # "" sends no effort field. None (the primary with LLM_REASONING_FIELDS=false): no field for reasoning.
         self.effort = effort
         self._max_tokens = max_tokens
         self._client = client if client is not None else httpx.AsyncClient(
@@ -211,6 +208,13 @@ class _HttpModel:
         self.totals = ReplyTotals()
         # The calls that are no reply count apart, as for the reply model.
         self.world_totals = ReplyTotals()
+        # What the answers showed about thoughts in their text. `LLMClient` uses it too, for the primary and the fallback.
+        self.thoughts = ThoughtsInText()
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """The connection, with the key and the headers of the provider."""
+        return self._client
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -226,7 +230,7 @@ class _HttpModel:
     def _names(self, data: Any) -> list[str]:
         return names_of(data)
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         raise NotImplementedError
 
     def _reader(self) -> Any:
@@ -288,11 +292,13 @@ class _HttpModel:
         # The limit of a caller is for the visible answer; a thinking model counts its thinking in
         # the limit, so it gets THINKING_ROOM on top (as the reply model).
         out_limit = (max_tokens + THINKING_ROOM) if max_tokens else self._max_tokens
-        payload = self._payload(messages, tools, out_limit, json_mode, on_text is not None)
+        payload = self.payload(messages, tools, out_limit, json_mode, on_text is not None)
         path = self._path(on_text is not None)
         timeout = httpx.Timeout(limit, connect=min(15.0, max(0.01, limit)))
         started = time.monotonic()
-        shown = ""
+        shown = last = ""
+        on_screen = False
+        clean = self.thoughts.clean
         try:
             async with asyncio.timeout(max(0.01, limit)):
                 if on_text is None:
@@ -309,16 +315,19 @@ class _HttpModel:
                         async for line in resp.aiter_lines():
                             if not reader.feed(line):
                                 continue
-                            text = reader.text()
-                            if not text or text == shown:
-                                continue
-                            try:
-                                if await on_text(text):
-                                    shown = text
-                            except chat_errors as exc:
-                                # As the push of the primary stream (llm.py): the chat can refuse an
-                                # edit, and the answer still goes on and is sent at the end.
-                                log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            raw = reader.text()
+                            clean = reader.own_field or clean
+                            text = self.thoughts.so_far(raw, clean=clean).strip()
+                            if text and text != last:
+                                last = text
+                                try:
+                                    on_screen = await on_text(text)
+                                except chat_errors as exc:
+                                    # As the push of the primary stream (llm.py): the chat can refuse an
+                                    # edit, and the answer still goes on and is sent at the end.
+                                    log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            # The text to keep when the stream fails now: none when it was a thought, or can be one.
+                            shown = text if on_screen and not cut_in_a_tag(raw) else ""
                     data = reader.data()
                     if data is None:
                         self._fail("stream_ended_early", world)
@@ -348,7 +357,8 @@ class _HttpModel:
         totals.output_tokens += usage.get("output_tokens", 0)
         totals.cache_read += usage.get("cache_read", 0)
         took = int((time.monotonic() - started) * 1000)
-        text, calls = answer.text, (answer.calls or []) if tools else []
+        text = self.thoughts.words(answer.text, complete=answer.complete, clean=clean, json_mode=json_mode)
+        calls = (answer.calls or []) if tools else []
         if answer.stop == "refusal":
             totals.refusals += 1
             log.warning("Reply model refused model=%s category=none took=%d ms", self.model, took)
@@ -377,6 +387,8 @@ class _ChatStream:
     answer with no stream."""
 
     def __init__(self) -> None:
+        # True: the thoughts come in a field of their own, so the text has none (also in the other readers).
+        self.own_field = False
         self._pieces: list[str] = []
         self._calls: dict[int, dict[str, str]] = {}
         self._usage: Any = None
@@ -407,6 +419,8 @@ class _ChatStream:
             delta = choice.get("delta")
             if not isinstance(delta, dict):
                 continue
+            # vLLM calls the field `reasoning`; its older versions and other servers call it `reasoning_content`.
+            self.own_field = self.own_field or bool(delta.get("reasoning_content") or delta.get("reasoning"))
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
                 self._pieces.append(piece)
@@ -437,9 +451,7 @@ class _ChatStream:
                 call["arguments"] += fn["arguments"]
 
     def text(self) -> str:
-        full = "".join(self._pieces)
-        # Reasoning that is open (`<think>` with no end) is not shown.
-        return "" if "<think>" in full and "</think>" not in full else _strip_think(full)
+        return "".join(self._pieces)
 
     def data(self) -> dict | None:
         """The answer in the form of a response with no stream; None when the stream did not end
@@ -461,14 +473,31 @@ class OpenAIChatModel(_HttpModel):
     format = OPENAI_CHAT
     path = "/chat/completions"
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
-        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": limit, "stream": stream}
-        if self.effort:
+    def named(self, model: str) -> OpenAIChatModel:
+        """The model `model` (a name of a plan) on the same connection; "" keeps the name."""
+        other = copy.copy(self)
+        other.model = model or self.model
+        return other
+
+    def payload(
+        self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool, *,
+        temperature: float | None = None, penalty: float = 0.0, reasoning: dict[str, Any] | None = None,
+    ) -> dict:
+        """The body of a request. The three named values are for `LLMClient`: two fields that are not sent by default, and
+        the reasoning fields of the LLM_* settings in the place of `reasoning_effort`."""
+        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": limit}
+        if temperature is not None:
+            payload["temperature"] = temperature
+        payload["stream"] = stream
+        if self.effort and reasoning is None:
             payload["reasoning_effort"] = self.effort
         if stream:
             payload["stream_options"] = {"include_usage": True}
+        payload.update(reasoning or {})
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        elif penalty:
+            payload["frequency_penalty"] = penalty
         if tools:
             payload["tools"] = tools
         return payload
@@ -489,8 +518,8 @@ class OpenAIChatModel(_HttpModel):
         finish = first.get("finish_reason")
         stop = "max_tokens" if finish == "length" else "refusal" if finish == "content_filter" or message.get("refusal") else ""
         return _Answer(
-            text=_strip_think(_content_text(message.get("content"))),
-            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop,
+            text=_content_text(message.get("content")),
+            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop, complete=chat_ended(finish),
         )
 
 
@@ -587,6 +616,7 @@ class _ResponsesStream:
     and the whole response of the `response.completed` or `response.incomplete` event."""
 
     def __init__(self) -> None:
+        self.own_field = False
         self._pieces: list[str] = []
         self._response: dict | None = None
         self._failed = False
@@ -599,14 +629,16 @@ class _ResponsesStream:
         if kind == "response.output_text.delta" and isinstance(event.get("delta"), str) and event["delta"]:
             self._pieces.append(event["delta"])
             return True
-        if kind in ("response.completed", "response.incomplete") and isinstance(event.get("response"), dict):
+        if isinstance(kind, str) and kind.startswith("response.reasoning"):
+            self.own_field = True
+        elif kind in ("response.completed", "response.incomplete") and isinstance(event.get("response"), dict):
             self._response = event["response"]
         elif kind in ("response.failed", "error"):
             self._failed = True
         return False
 
     def text(self) -> str:
-        return "".join(self._pieces).strip()
+        return "".join(self._pieces)
 
     def data(self) -> dict | None:
         return None if self._failed else self._response
@@ -618,7 +650,7 @@ class OpenAIResponsesModel(_HttpModel):
     format = OPENAI_RESPONSES
     path = "/responses"
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         instructions, items = to_responses_input(messages)
         if not items:
             raise ReplyModelFailed("No user turn for the reply model")
@@ -675,7 +707,7 @@ class OpenAIResponsesModel(_HttpModel):
             stop = "refusal" if reason == "content_filter" else "max_tokens"
         if refused and not texts:
             stop = "refusal"
-        return _Answer(text="".join(texts).strip(), calls=calls, usage=usage, stop=stop)
+        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop, complete=data.get("status") == "completed")
 
 
 # ---------------------------------------------------------------------- the Gemini API
@@ -818,6 +850,7 @@ class _GeminiStream:
     at the end one answer in the form of an answer with no stream."""
 
     def __init__(self) -> None:
+        self.own_field = False
         self._parts: list[dict] = []
         self._pieces: list[str] = []
         self._finish: Any = None
@@ -834,6 +867,8 @@ class _GeminiStream:
             return False
         if isinstance(chunk.get("usageMetadata"), dict):
             self._usage = chunk["usageMetadata"]
+            # The API counts the thoughts apart also when it does not send them.
+            self.own_field = self.own_field or bool(self._usage.get("thoughtsTokenCount"))
         if isinstance(chunk.get("promptFeedback"), dict):
             self._feedback = chunk["promptFeedback"]
         candidates = chunk.get("candidates")
@@ -853,7 +888,7 @@ class _GeminiStream:
         return changed
 
     def text(self) -> str:
-        return "".join(self._pieces).strip()
+        return "".join(self._pieces)
 
     def data(self) -> dict | None:
         """None when the stream ended with an error event, or with no finish reason and no block."""
@@ -903,7 +938,7 @@ class GeminiGenerateModel(_HttpModel):
             found.append({"id": name.removeprefix("models/") if isinstance(name, str) else name})
         return names_of({"data": found})
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         system, contents = to_gemini_contents(messages, self._calls)
         if not contents:
             raise ReplyModelFailed("No user turn for the reply model")
@@ -970,7 +1005,7 @@ class GeminiGenerateModel(_HttpModel):
             stop = "refusal"
         elif finish == "MAX_TOKENS":
             stop = "max_tokens"
-        return _Answer(text="".join(texts).strip(), calls=calls, usage=usage, stop=stop)
+        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop, complete=finish == "STOP")
 
 
 # ---------------------------------------------------------------------- the Messages API

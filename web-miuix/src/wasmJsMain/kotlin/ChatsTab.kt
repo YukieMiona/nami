@@ -1,6 +1,6 @@
 // The tab Chats: the allowed groups and the private chat of the owner, with a
 // search field; the page of a chat has its tone, pacing, her own messages, its language, her feelings and
-// its counts. The name of the chat is the title of the top bar. GET /api/chats, GET /api/chats/<ID>; a change is POST /api/chats/<ID> with one key.
+// its counts; the row of the memories opens MemoryPage.kt. The name of the chat is the title of the top bar. GET /api/chats, GET /api/chats/<ID>; a change is POST /api/chats/<ID> with one key.
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,9 +25,14 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 
-/** The page of the tab Chats: the ID of the open chat as text (a page name of the frame), or null. */
+/** The page of the tab Chats: the ID of the open chat as text (a page name of the frame), the ID with MEMORIES
+ * for its memories, or null. */
 @Composable
 fun ChatsTab(frame: Frame, page: String?) {
+    if (page != null && page.endsWith(MEMORIES)) {
+        MemoryPage(frame, page.removeSuffix(MEMORIES))
+        return
+    }
     var chats by remember { mutableStateOf<JsonElement?>(null) }
     var loads by remember { mutableStateOf(0) }
     LaunchedEffect(loads) {
@@ -165,7 +170,8 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     SmallTitle(texts["chat_counts"])
     PageCard {
         val counts = now.obj("counts")
-        for ((label, key) in listOf("chat_messages" to "messages", "chat_memories" to "memories_live", "chat_stickers" to "stickers_sent",
+        ArrowRow(title = texts["chat_memories"], actions = { Value(counts.long("memories_live").toString()) }, onClick = { frame.open("$id$MEMORIES") })
+        for ((label, key) in listOf("chat_messages" to "messages", "chat_stickers" to "stickers_sent",
             "chat_stickers_answered" to "stickers_reacted", "chat_reactions_today" to "reactions")) {
             ValueRow(texts[label], counts.long(key).toString())
         }

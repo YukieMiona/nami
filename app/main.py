@@ -45,6 +45,7 @@ from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
 from .events import EVENT_MARK, raised_at
 from .follow_up import FOLLOW_UP_POLL_SECONDS, FollowUpWorker
+from .group_moves import GroupMoveMiddleware, move_on_refusal, with_moves
 from .handlers import (
     AppContext,
     CommandCatchupMiddleware,
@@ -206,6 +207,38 @@ def configure_debug_log(settings: Settings) -> frozenset[str]:
     return on
 
 
+class _ShortOutages(logging.Filter):
+    """The polling of aiogram writes an ERROR line for each failed request, also when the network is back some seconds later and
+    she lost nothing. Such a line is a WARN here. An outage of OUTAGE_SECONDS is an ERROR, one time in that period. A refused
+    token or a second bot with the token does not go away: these stay errors."""
+
+    OUTAGE_SECONDS = 300.0
+    PASSING = frozenset({"TelegramNetworkError", "TelegramServerError", "TelegramRetryAfter", "RestartingTelegram"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._since = self._last = 0.0
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if str(record.msg).startswith("Connection established"):
+            self._last = 0.0  # the end of an outage
+        if record.levelno != logging.ERROR or not isinstance(record.args, tuple) or not self.PASSING & set(map(str, record.args[:1])):
+            return True
+        # aiogram tries again after 5 seconds, and a request that gets no answer takes 90 seconds. After a longer time, or with a
+        # clock that was set back, this is a new outage.
+        if not 0 <= record.created - self._last <= 180:
+            self._since = record.created
+        self._last = record.created
+        if record.created - self._since >= self.OUTAGE_SECONDS:
+            self._since = record.created
+        else:
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+        return True
+
+
+_short_outages = _ShortOutages()
+
+
 def setup_logging(level: str, log_dir: str | Path | None = None) -> None:
     level_name = str(level).strip().upper() if level else "INFO"
     # The five levels of AGENTS.md ("Logs"): ERROR, WARN, INFO, DEBUG, NONE. `logging` knows WARN.
@@ -247,6 +280,7 @@ def setup_logging(level: str, log_dir: str | Path | None = None) -> None:
     root_logger.addHandler(stdout_handler)
 
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
+    logging.getLogger("aiogram.dispatcher").addFilter(_short_outages)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     dir_str = str(log_dir or "").strip()
@@ -447,17 +481,16 @@ _LOCALIZED_COMMANDS: dict[str, list[BotCommand]] = {
 }
 
 
-def _default_language(locale: str | None = None) -> str:
+def _default_language() -> str:
     """Language for users whose Telegram language has no entry of its own:
-    the deployment locale (BOT_LOCALE unless given) when we have text for it,
-    otherwise English."""
-    loc = normalize_locale(locale)
+    the deployment locale (BOT_LOCALE) when we have text for it, otherwise English."""
+    loc = normalize_locale()
     return loc if loc in _LOCALIZED_COMMANDS else "en"
 
 
-def command_menus(locale: str | None = None) -> dict[str, list[BotCommand]]:
+def command_menus() -> dict[str, list[BotCommand]]:
     """Command menus keyed by Telegram language_code; "" is the default."""
-    return {"": _LOCALIZED_COMMANDS[_default_language(locale)], **_LOCALIZED_COMMANDS}
+    return {"": _LOCALIZED_COMMANDS[_default_language()], **_LOCALIZED_COMMANDS}
 
 
 async def _set_commands(bot: Bot) -> None:
@@ -489,14 +522,14 @@ BOT_SHORT_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-def bot_display_name(locale: str | None = None) -> str:
+def bot_display_name() -> str:
     """Telegram display name: the persona's catalog name for the deployment locale."""
-    return i18n_t("bot_name_fallback", locale=normalize_locale(locale))
+    return i18n_t("bot_name_fallback", locale=normalize_locale())
 
 
-def identity_texts(table: dict[str, str], locale: str | None = None) -> dict[str, str]:
+def identity_texts(table: dict[str, str]) -> dict[str, str]:
     """A description table keyed by language_code, with "" filled from the deployment locale."""
-    return {"": table[_default_language(locale)], **table}
+    return {"": table[_default_language()], **table}
 
 
 async def set_app_menu_button(bot: Bot, ctx: Any) -> int:
@@ -522,16 +555,18 @@ async def set_app_menu_button(bot: Bot, ctx: Any) -> int:
     return done
 
 
-async def _set_identity(bot: Bot, me) -> None:
-    """Synchronize bot profile information and localized bio descriptions in Telegram.
+async def _set_identity(bot: Bot, me) -> str:
+    """Synchronize bot profile information and localized bio descriptions in Telegram. Returns the name that she has now.
 
     Name changes have daily limits, so we only update when different from current value.
     Each item is isolated in a try-catch so one failure does not drop descriptions or buttons.
     """
     bot_name = bot_display_name()
-    if (me.first_name or "") != bot_name:
+    has_name = me.first_name or bot_name
+    if me.first_name != bot_name:
         try:
             await bot.set_my_name(name=bot_name)
+            has_name = bot_name
         except Exception as exc:
             log.info("Bot name not set: %s", exc)
 
@@ -555,6 +590,7 @@ async def _set_identity(bot: Bot, me) -> None:
         await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     except Exception as exc:
         log.info("Chat menu button not set: %s", exc)
+    return has_name
 
 
 _HEARTBEAT_STEP = 30.0
@@ -876,6 +912,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         stack.callback(store.checkpoint)
         # The values of the old config page of /panel move from their rows into the override file once.
         settings = settings_table.move_old_rows(store, settings)
+        settings = with_moves(settings, store.group_moves())
 
         llm = build_llm(settings)
         stack.push_async_callback(llm.aclose)
@@ -941,6 +978,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         )
         stack.push_async_callback(bot.session.close)
         bot.session.middleware(_polling_readiness())
+        bot.session.middleware(move_on_refusal(ctx))
         dispatcher = Dispatcher()
 
         try:
@@ -961,7 +999,8 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
 
         # Group whitelist access control: intercept events from unauthorized groups, preventing
         # message persistence, welcome replies, memory extraction, and model invocations.
-        guard = AccessGuard(settings)
+        guard = AccessGuard(ctx)
+        dispatcher.message.outer_middleware(GroupMoveMiddleware(ctx))
         dispatcher.message.outer_middleware(guard)
         dispatcher.edited_message.outer_middleware(guard)
         dispatcher.message_reaction.outer_middleware(guard)
@@ -978,7 +1017,8 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         ctx.can_read_all_group_messages = await _privacy_selfcheck(bot, me)
         await _load_group_titles(bot, store, startup_group_ids(settings, store, time.time()))
         await _set_commands(bot)
-        await _set_identity(bot, me)
+        # At the first start, `me` has the name that a person typed at @BotFather.
+        ctx.bot_name = await _set_identity(bot, me)
 
         tone = settings.persona_tone
         if tone not in TONES:

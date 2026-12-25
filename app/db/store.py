@@ -54,6 +54,8 @@ from .tables import Shared, not_opted_out
 from .thoughts import Thoughts
 
 log = logging.getLogger("tgbot")
+#: The kind of the `plans` rows of `Store.move_group`: the key is the old chat ID, the payload the new one.
+GROUP_MOVED = "group_moved"
 _T = TypeVar("_T")
 
 
@@ -297,9 +299,6 @@ class Store:
                     " FROM messages GROUP BY chat_id, user_id, hour_ts"
                 )
             self._commit()
-
-    _backfill_hourly_stats = _init_db
-    _backfill_daily_stats = _init_db
 
     def _grams_backfill(self) -> int:
         """Count and index missing rows by ID. Retired memories can still have index entries."""
@@ -636,6 +635,58 @@ class Store:
             ).fetchall()
         return [int(row["chat_id"]) for row in rows]
 
+    # ------------------------------------------------- a group that becomes a supergroup
+
+    def group_moves(self) -> dict[int, int]:
+        """Old chat ID -> new chat ID of each group that became a supergroup (`move_group`)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT key, payload FROM plans WHERE kind = ?", (GROUP_MOVED,)).fetchall()
+        return {int(row["key"]): int(row["payload"]) for row in rows}
+
+    def move_group(self, old: int, new: int) -> int | None:
+        """Give each row of the group `old` the chat ID `new`, and record the move, in one transaction. Returns the
+        number of the moved rows, or None with no change when `new` has rows or one of the two is in a move: two
+        groups never become one.
+
+        The tables are read from the database: a new table with a `chat_id` moves too. In `plans`, the key of a
+        record of a group is its chat ID, or starts with it and a colon; no other key is a number below 0. The index
+        `memories_fts` has row IDs and no chat ID.
+
+        A supergroup counts its messages from 1 again. An old Telegram message ID gets a minus, so that it never
+        names a message of the new chat, and an answer still finds its message (`messages._LINE_COLUMNS`)."""
+        old, new = int(old), int(new)
+        by_key = "(key = ? OR substr(key, 1, ?) = ?)"
+        with self.transaction():
+            columns: dict[str, set[str]] = {}
+            for table, column in self._conn.execute(
+                "SELECT t.name, c.name FROM sqlite_master t JOIN pragma_table_info(t.name) c WHERE t.type = 'table'"
+            ).fetchall():
+                columns.setdefault(table, set()).add(column)
+            tables = sorted(table for table, names in columns.items() if "chat_id" in names)
+            used = [f"SELECT 1 FROM {table} WHERE chat_id = ?" for table in tables]
+            moves = self.group_moves()
+            if (
+                {old, new} & {*moves, *moves.values()}
+                or any(self._conn.execute(f"{sql} LIMIT 1", (new,)).fetchone() for sql in used)
+                or self._conn.execute(
+                    f"SELECT 1 FROM plans WHERE {by_key} LIMIT 1", (str(new), len(f"{new}:"), f"{new}:")
+                ).fetchone()
+            ):
+                return None
+            count = 0
+            for table in tables:
+                ids = [f", {name} = -{name}" for name in ("message_id", "reply_to_id") if name in columns[table]]
+                count += self._conn.execute(
+                    f"UPDATE {table} SET chat_id = ?{''.join(ids)} WHERE chat_id = ?", (new, old)
+                ).rowcount
+            count += self._conn.execute(
+                f"UPDATE plans SET key = ? || substr(key, ?) WHERE {by_key}",
+                (str(new), len(str(old)) + 1, str(old), len(f"{old}:"), f"{old}:"),
+            ).rowcount
+            self.forgetme.move_stash(old, new)
+            self.plans.put(GROUP_MOVED, str(old), payload=str(new))
+        return count
+
     async def run(self, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
         """Run a blocking Store call on the store's own worker thread.
 
@@ -858,9 +909,3 @@ class Store:
     def get_slow_queries(self) -> list[dict[str, Any]]:
         """Get recorded slow query logs."""
         return self._profiler.get_slow_queries()
-
-    def clear_profiling_stats(self) -> None:
-        """Clear accumulated profile metrics and slow query logs."""
-        self._profiler.clear()
-
-

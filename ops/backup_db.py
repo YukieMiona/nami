@@ -52,6 +52,7 @@ DEFAULT_SRC = "/opt/nami/data/bot.db"
 NAME_RE = re.compile(r"^bot-(\d{8})-(\d{4})\.db$")
 PART_SUFFIX = ".part"                       # Incomplete part suffix: bot-YYYYMMDD-HHMM.db.part
 DEFAULT_LOCK = "/opt/nami/run/backup.lock"  # Single-instance lock file
+EXIT_BUSY = 3                               # Another backup runs, so this run made none (deploy.sh waits and tries again)
 PART_MAX_AGE_SECONDS = 7200.0               # Only parts older than this threshold are purged
 DEFAULT_MIN_HEADROOM_BYTES = 50 * 1024 * 1024  # Minimum safety headroom before backup (50MB)
 
@@ -715,7 +716,7 @@ def _build_parser() -> _ArgumentParser:
 
 
 def run(argv: list[str] | None = None) -> int:
-    """Execute backup CLI flow (returns 0 on success, 1 on usage error, 2 on failure)."""
+    """Execute backup CLI flow (returns 0 on success, 1 on usage error, 2 on failure, EXIT_BUSY when another backup runs)."""
     if argv is None:
         argv = sys.argv[1:]
 
@@ -790,7 +791,7 @@ def run(argv: list[str] | None = None) -> int:
     lock = acquire_lock(args.lock)
     if lock is None:
         print("Previous backup still running (lock held); skipping this round")
-        return 0
+        return EXIT_BUSY
 
     try:
         # Before the backup, so that a run that fails (a full disk) still deletes the old copies.

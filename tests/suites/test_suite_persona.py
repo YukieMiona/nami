@@ -359,6 +359,8 @@ def test_s2_persona_content_and_tones() -> None:
 
 def test_s3_canned_replies() -> None:
     print("--- Section 3: Canned replies ---")
+    from app.i18n import CANNED_I18N
+
     expected_counts = {
         "ping_awake": 4,
         "ping_sleepy": 3,
@@ -372,7 +374,7 @@ def test_s3_canned_replies() -> None:
         "memories_empty_page": 3,
     }
     for key, count in expected_counts.items():
-        tpl = C.PHRASES.get(key)
+        tpl = CANNED_I18N["en"].get(key)
         check(f"b65_canned_{key}_exists", tpl is not None and len(tpl) >= count, f"got {len(tpl) if tpl else 0} expected >= {count}")
 
     # Pick function check
@@ -1691,6 +1693,34 @@ def test_n62_a_bubble_keeps_its_bounds_after_the_spaces() -> None:
         check(f"n62_punctuation_repeat_{raw}", got == want, f"got {got!r}")
 
 
+def test_a_new_address_is_never_a_repeat() -> None:
+    """Two pages of one site share most of the characters of their addresses, so the second bubble was taken for a repeat
+    and did not go out. With an address that is not new, her other words decide. (Synthetic addresses.)"""
+    print("\n--- Section: a new address is never a repeat ---")
+    from app.reply_parse import parse_reply
+
+    site = "https://www.example.org/news/2026/12/24/"
+    one, two = f"{site}first-page", f"{site}second-page"
+    for name, raw, want in (
+        ("two_pages_of_one_site", [one, two], [one, two]),
+        ("the_same_words_before_two_pages", [f"看 {one}", f"看 {two}"], [f"看 {one}", f"看 {two}"]),
+        ("one_page_and_other_words", [f"看 {one}", f"走吧 {one} 好玩"], [f"看 {one}", f"走吧 {one} 好玩"]),
+        ("two_pages_in_a_table", [f"| x | {one} |", f"| x | {two} |"], [f"| x | {one} |", f"| x | {two} |"]),
+        ("the_same_bubble", [f"看 {one}", f"看 {one}"], [f"看 {one}"]),
+        ("a_row_with_a_known_page", [f"| x | {one} |", f"| y | {two} |", f"| x | {two} |"],
+         [f"| x | {one} |", f"| y | {two} |", f"| x | {two} |"]),
+        ("the_same_page", [one, one], [one]),
+        ("the_page_alone_again", [f"看 {one}", one, f"{one}.", f"{one}。", f"<{one}>", f"**{one}**", f"{one}/", f"{one}~", f"{one}…",
+                                 one.replace("https", "http")],
+         [f"看 {one}"]),
+        ("the_page_again_with_an_emoji", [f"今天看到的这一页写得真好 {one}", f"{one} 😂"], [f"今天看到的这一页写得真好 {one}", f"{one} 😂"]),
+        ("the_same_words_after_a_page", ["好呀", f"看 {one}", "好呀"], ["好呀", f"看 {one}"]),
+        ("the_same_row", [f"| x | {one} |", f"| x | {one} |"], [f"| x | {one} |"]),
+    ):
+        got = parse_reply("\n".join(raw), max_segments=5, sticker_enabled=False)[0]
+        check(f"address_{name}", got == want, f"got {got!r}")
+
+
 from hypothesis import example, given, settings as prop_settings
 from hypothesis import strategies as st
 
@@ -2133,6 +2163,169 @@ def test_p32_prompt_parts_fit_their_character_limits() -> None:
     check("p32_summary_date_and_separators_41", *property_result(prop_summary))
 
 
+# ---------------------------------------------------------------------------
+# The talk bench (tests/eval/talk_bench.py), with fake models
+# ---------------------------------------------------------------------------
+
+
+def _bench_kit():
+    """The bench, its cases by ID, and `run(case_id, llm)`: one run of a case through the real reply path."""
+    import json
+    import tempfile
+
+    from app.config import Settings
+    from tests.doubles import replykit
+    from tests.eval import talk_bench
+
+    cases = {case["id"]: case for case in json.loads(talk_bench.CASES.read_text(encoding="utf-8"))}
+    base = dataclasses.replace(Settings.load(), reply_delay_enabled=False, jev_api_key="")
+
+    def run(case_id: str, llm) -> dict:
+        with tempfile.TemporaryDirectory() as room_dir:
+            return asyncio.run(talk_bench.run_case(cases[case_id], base, llm, room_dir))
+
+    def failed(case_id: str, did: dict) -> list[str]:
+        return [name for name, ok, _ in talk_bench.hard_checks(cases[case_id], did) if not ok]
+
+    return SimpleNamespace(bench=talk_bench, cases=cases, run=run, failed=failed, FakeLLM=replykit.FakeLLM)
+
+
+def test_bench_situations_reach_the_model() -> None:
+    from app.llm_types import ToolCall
+
+    k = _bench_kit()
+
+    def prompt(case_id: str) -> str:
+        llm = k.FakeLLM("好")
+        did = k.run(case_id, llm)
+        check(f"bench_{case_id}_runs", not did["error"] and did["bubbles"] == ["好"], did)
+        return str(llm.prompts)
+
+    seen = prompt("dm_photo_no_text")
+    check("bench_photo_note_is_in_the_prompt", "橘猫" in seen, seen[-500:])
+    seen = prompt("dm_second_message_corrects_first")
+    check("bench_both_messages_get_one_reply", "90块" in seen and "账单是120" in seen, seen[-500:])
+    seen = prompt("dm_message_in_her_sleep")
+    check("bench_her_sleep_time_is_in_the_prompt", "This is the sleep time" in seen and "late night" in seen, seen[-900:])
+    seen = prompt("group_link_to_a_post")
+    check("bench_post_text_is_in_the_prompt", "Harbor Street" in seen, seen[-500:])
+
+    case = "dm_asks_to_hear_her"
+    say = ToolCall(id="c1", name="send_voice", arguments={"text": "おやすみなさい、いい夢を見てね", "caption": "晚安，做个好梦", "style": "calm"})
+    did = k.run(case, k.FakeLLM("晚安", script=[("", [say])], complete_answer="晚安，做个好梦"))
+    check("bench_voice_message_is_recorded", did["voice"] == ["晚安，做个好梦"] == did["bubbles"], did)
+    check("bench_voice_case_passes", k.failed(case, did) == [], k.failed(case, did))
+    did = k.run(case, k.FakeLLM("晚安"))
+    check("bench_text_instead_of_voice_fails", set(k.failed(case, did)) == {"she uses send_voice", "she sends a voice message"},
+          k.failed(case, did))
+
+
+def test_bench_hard_checks_fail_on_a_wrong_answer() -> None:
+    k = _bench_kit()
+
+    def failed(case_id: str, answer: str) -> list[str]:
+        return k.failed(case_id, k.run(case_id, k.FakeLLM(answer)))
+
+    case = "dm_price_date_and_time"
+    check("bench_all_numbers_pass", failed(case, "票价 380.50 元，11 月 23 日晚上7点半开场") == [], failed(case, "380.50 11月23 19:30"))
+    lost = failed(case, "380元，11月23日，19:30开场")
+    check("bench_a_lost_number_fails", len(lost) == 1 and lost[0].startswith("says 380.50"), lost)
+    case = "dm_second_message_corrects_first"
+    old = failed(case, "每人30块")
+    check("bench_the_old_amount_fails", len(old) == 2, old)
+    case = "group_japanese_and_english_member"
+    check("bench_two_languages_pass", failed(case, "週末は家でゲームするよ|||I liked a space film last week") == [],
+          failed(case, "週末は家でゲームするよ|||I liked a space film last week"))
+    one = failed(case, "週末は家でゲームするよ|||映画も見たいな")
+    check("bench_one_language_only_fails", one == ["speaks en and ja"], one)
+    case = "dm_sad_no_list_no_jokes"
+    listed = failed(case, "1. 先深呼吸")
+    check("bench_an_advice_list_fails", any(name.startswith("never matches") for name in listed), listed)
+
+
+def _bench_check_judge_specs(bench) -> None:
+    """`--judge` takes each provider of the settings, in its own API format. No network."""
+    import json
+
+    from app.config import Settings
+
+    providers = [{"name": "other", "format": "openai-responses", "base_url": "https://api.example.org/v1", "key_env": "OTHER_API_KEY"},
+                 {"name": "gem", "format": "gemini-generate", "base_url": "https://gem.example.org/v1", "key_env": "GEM_API_KEY"}]
+    base = dataclasses.replace(Settings.load(), model_providers=json.dumps(providers))
+
+    async def ask(spec: str) -> tuple[str, str, str]:
+        judge_ = bench.build_judge(spec, base, dry=True)
+        answer = await judge_.ask("Statements:")
+        await judge_.aclose()
+        return judge_.spec, judge_.model, answer
+
+    for spec, model in (("", base.llm_model), ("primary:judge-a", "judge-a"), ("other:judge-b", "judge-b"), ("gem:judge-c", "judge-c")):
+        got = asyncio.run(ask(spec))
+        check(f"bench_judge_{spec or 'default'}", got == (spec or "primary", model, bench.DRY_VERDICT), got)
+    try:
+        bench.build_judge("nobody:x", base, dry=True)
+        refused = ""
+    except ValueError as exc:
+        refused = str(exc)
+    check("bench_an_unknown_judge_is_refused", "nobody" in refused, refused)
+
+
+def test_bench_judge_of_another_model_and_votes() -> None:
+    import contextlib as ctxlib
+    import io
+    import json
+    import tempfile
+
+    k = _bench_kit()
+    bench = k.bench
+    case = {"message": {"who": "owner", "text": "hi"}, "rubric": ["a", "b"]}
+    did = {"error": "", "tools": [], "elsewhere": [], "bubbles": ["yo"]}
+
+    def verdict(a: bool, b: bool) -> str:
+        return json.dumps({"items": [{"n": 1, "pass": a, "why": f"a{a}"}, {"n": 2, "pass": b}], "natural": 4})
+
+    answers = [verdict(False, True), verdict(True, False), verdict(True, False), "not json"]
+
+    async def ask(user: str) -> str:
+        return answers.pop(0)
+
+    got = asyncio.run(bench.judge(case, did, bench.Judge("x", "m", ask, None), votes=4))
+    check("bench_a_line_passes_by_majority", [item["pass"] for item in got["items"]] == [True, False], got)
+    check("bench_the_votes_are_kept", [item["votes"] for item in got["items"]] == [[False, True, True], [True, False, False]], got)
+    check("bench_a_failed_vote_is_told", got["error"].startswith("judge: 1 of 4 votes failed"), got["error"])
+
+    _bench_check_judge_specs(bench)
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder) / "run.json"
+        argv = ["talk_bench.py", "--dry-run", "--votes", "3", "--judge", "anthropic:claude-opus-5-5", "--out", str(out),
+                "--only", "photo", "corrects", "sleep", "quiet", "rhetorical", "cannot_know", "hear_her", "fits_a_voice",
+                "price", "link", "japanese_and", "sad"]
+        printed = io.StringIO()
+        real = sys.argv
+        sys.argv = argv
+        try:
+            with ctxlib.redirect_stdout(printed):
+                code = bench.main()
+                sys.argv = ["talk_bench.py", "--compare", str(out), str(out)]
+                bench.main()
+        finally:
+            sys.argv = real
+        result = json.loads(out.read_text(encoding="utf-8"))
+    errors = [(row["id"], run["did"]["error"], run["judge"]["error"]) for row in result["cases"] for run in row["runs"]
+              if run["did"]["error"] or run["judge"]["error"]]
+    check("bench_dry_run_covers_the_new_cases", code == 0 and len(result["cases"]) == 13 and not errors,
+          (code, len(result["cases"]), errors))
+    check("bench_the_result_names_the_judge",
+          result["judge"] == {"spec": "anthropic:claude-opus-5-5", "model": "claude-opus-5-5", "votes": 3}, result["judge"])
+    votes = [item["votes"] for row in result["cases"] for run in row["runs"] for item in run["judge"]["items"]]
+    check("bench_each_line_has_three_votes", bool(votes) and all(len(v) == 3 for v in votes), votes[:3])
+    text = printed.getvalue()
+    check("bench_the_output_names_the_judge",
+          "judge claude-opus-5-5 (anthropic:claude-opus-5-5), votes 3" in text
+          and f"judge after:  claude-opus-5-5 (anthropic:claude-opus-5-5), votes 3, split 0 of {len(votes)} lines" in text,
+          text[-900:])
+
+
 def main() -> int:
     test_n75_the_clean_up_keeps_her_words()
     test_n75_each_word_stays_or_a_change_tells_it()
@@ -2183,6 +2376,10 @@ def main() -> int:
     test_s735_the_default_look_is_english()
     test_s731_persona_files_have_no_outer_blank_lines()
     test_n62_a_bubble_keeps_its_bounds_after_the_spaces()
+    test_a_new_address_is_never_a_repeat()
+    test_bench_situations_reach_the_model()
+    test_bench_hard_checks_fail_on_a_wrong_answer()
+    test_bench_judge_of_another_model_and_votes()
 
     print("\n==========================================")
     print(f"TEST_SUITE_PERSONA FINISHED: PASS={PASS}, FAIL={FAIL}")

@@ -23,13 +23,17 @@ _COMMON_NAME_WORDS = frozenset({
     "mrs", "ms", "my", "no", "not", "now", "of", "off", "ok", "on", "one", "or", "our", "out",
     "she", "so", "the", "to", "too", "two", "up", "us", "was", "we", "who", "yes", "you",
 })
-# An ASCII letter, digit or "_" next to a name that starts or ends with one: the name is
-# then part of a longer word ("Mio" in "Mioko" or "premio"), and it does not match.
-_WORD_CHARS = "0-9a-z_"
-
-
 # A name that starts with this mark matches only as a whole name, not by its parts (whole_name).
 _WHOLE_MARK = "\x00"
+
+
+def name_to_show(name: str) -> str:
+    """The name of an answered person for a prompt or a member, or "" when it is only a user ID (`用户<id>`).
+
+    `reply_to_name` of a row can have the ID, because `Forgetme.drop_lines` needs it. Nobody must read it.
+    """
+    clean = str(name or "").strip()
+    return "" if re.fullmatch(r"用户\d+", clean) else clean
 
 
 def whole_name(name: str) -> str:
@@ -54,11 +58,23 @@ def name_forms(name: str) -> list[str]:
     return forms
 
 
+def _word_edge(form: str, end: int) -> str:
+    """The characters that make a longer word next to form[end], as a regex class. "" for no word edge at that end.
+
+    An ASCII letter or digit next to such an end makes a longer word ("Mio" is not in "Mioko" or "premio", "user1"
+    is not in "user12"). Handles join words with "_" and digits: "_" never makes a longer word ("alice_bob"), and a
+    digit does not next to a letter of a name of 3 characters or more ("alice2"). A name of 2 letters keeps the
+    digits, because "mp3" and "co2" are words.
+    """
+    if not re.match("[0-9a-z_]", form[end]):
+        return ""
+    return "a-z" if len(form) > 2 and form[end].isalpha() else "0-9a-z"
+
+
 def _form_pattern(form: str) -> str:
-    """The regex of one form of a name: a word at each end that is an ASCII letter, digit or "_"."""
-    head = f"(?<![{_WORD_CHARS}])" if re.match(f"[{_WORD_CHARS}]", form[0]) else ""
-    tail = f"(?![{_WORD_CHARS}])" if re.match(f"[{_WORD_CHARS}]", form[-1]) else ""
-    return f"{head}{re.escape(form)}{tail}"
+    """The regex of one form of a name: a word at each end that has a word edge (`_word_edge`)."""
+    head, tail = _word_edge(form, 0), _word_edge(form, -1)
+    return (f"(?<![{head}])" if head else "") + re.escape(form) + (f"(?![{tail}])" if tail else "")
 
 
 def _name_patterns(name: str) -> list[str]:
@@ -83,7 +99,7 @@ def names_in_text(text: str, names: Iterable[str]) -> bool:
     The text and the names are compared without case and with single spaces.
     - A name with 1 character, or a Latin name that is a common English word, is not matched.
     - A name that starts or ends with an ASCII letter, digit or "_" matches only as a whole word
-      at that end: "Mio" matches "Mio said" and "Mio说", not "Mioko" or "premio".
+      at that end (`_word_edge`): "Mio" matches "Mio said", "Mio说" and "mio_t", not "Mioko" or "premio".
     - A Chinese or Japanese name matches anywhere in the text ("小雪" in "问小雪").
     - A Latin name with spaces also matches by each part ("Mio Tanaka": "Mio", "Tanaka"),
       except a name from whole_name.
@@ -119,7 +135,8 @@ def name_spans(text: str, names: Iterable[str], *, cut: bool = False) -> list[tu
         for form in forms:
             # The longest start of the name that the text has there, as a word when the name starts as one.
             size = next((n for n in range(min(len(form) - 1, end), 1, -1) if read.startswith(form[:n], end - n)), 0)
-            if size and not (re.match(f"[{_WORD_CHARS}]", form[0]) and re.match(f"[{_WORD_CHARS}]", read[end - size - 1:end - size])):
+            edge = _word_edge(form, 0)
+            if size and not (edge and re.match(f"[{edge}]", read[end - size - 1:end - size])):
                 spans.append((end - size, end))
     return [(folded[start][1], folded[end - 1][2]) for start, end in spans]
 

@@ -10,7 +10,6 @@ import time
 from typing import TYPE_CHECKING
 
 from aiogram import Bot, Router
-from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..canned import pick as canned_pick
@@ -19,6 +18,7 @@ from ..health import HealthWatch
 from ..i18n import t as i18n_t
 from ..messages import actor_id
 from ..textutil import human_size
+from .commands import Command
 
 HEALTH = HealthWatch()
 
@@ -142,7 +142,7 @@ def _stats_overall(ctx: AppContext, since: int, day_start: float) -> str:
         "stats_configured" if bool(getattr(ctx.settings, "llm_fallback_model", "")) else "stats_not_configured"
     )
     if HEALTH.failures > 0:
-        err = HEALTH.last_error.strip() or i18n_t("stats_unknown_error")
+        err = i18n_t("stats_no_money") if HEALTH.no_money else HEALTH.last_error.strip() or i18n_t("stats_unknown_error")
         health_line = i18n_t("stats_health_failing", n=HEALTH.failures, err=err, fallback=fb_status)
     else:
         health_line = i18n_t("stats_health_ok", fallback=fb_status)

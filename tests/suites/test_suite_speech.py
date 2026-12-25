@@ -128,12 +128,13 @@ def test_stt_fallback_on_primary_error() -> None:
         mock_session.post = MagicMock(side_effect=[mock_resp_fail, mock_resp_ok])
         return mock_session
 
+    def posted(mock_session: MagicMock) -> list[dict[str, str]]:
+        """The text fields of each request."""
+        return [{part[0].get("name"): part[2] for part in getattr(call.kwargs.get("data"), "_fields", []) if isinstance(part[2], str)}
+                for call in mock_session.post.call_args_list]
+
     def posted_models(mock_session: MagicMock) -> list[str]:
-        models = []
-        for call in mock_session.post.call_args_list:
-            form = call.kwargs.get("data")
-            models += [part[2] for part in getattr(form, "_fields", []) if part[0].get("name") == "model"]
-        return models
+        return [fields["model"] for fields in posted(mock_session)]
 
     mock_session = failing_then_ok()
     with patch("aiohttp.ClientSession", return_value=mock_session):
@@ -167,6 +168,35 @@ def test_stt_fallback_on_primary_error() -> None:
             posted_models(mock_session) == ["Systran/faster-whisper-small", "whisper-large-v3"],
             str(posted_models(mock_session)),
         )
+
+    # With no model set, OpenAI itself gets the name that it knows. A model that the owner set never changes.
+    openai, other = "https://api.openai.com/v1", "https://api.openai.com.example.org/v1"
+    keys = ("STT_MODEL", "STT_BASE_URL", "STT_FALLBACK_MODEL")
+    for name, env, urls, want in (
+        ("openai_first", {"STT_BASE_URL": openai}, (openai, other), ["gpt-transcribe", "whisper-large-v3"]),
+        ("openai_second", {"STT_BASE_URL": other, "STT_MODEL": ""}, (other, openai), ["whisper-large-v3", "gpt-transcribe"]),
+        ("set_by_the_owner", {"STT_BASE_URL": openai, "STT_MODEL": "mine", "STT_FALLBACK_MODEL": "mine-2"}, (openai, openai), ["mine", "mine-2"]),
+    ):
+        mock_session = failing_then_ok()
+        with tempfile.TemporaryDirectory() as tmp, patch("aiohttp.ClientSession", return_value=mock_session):
+            with patch.dict(os.environ, {**{k: "" for k in keys}, **env, "DATA_DIR": tmp}):
+                s = Settings.load()
+            asyncio.run(transcribe_voice(b"audio_bytes", base_url=urls[0], model=s.stt_model, fallback_base_url=urls[1], fallback_model=s.stt_fallback_model))
+        check(f"stt_default_model_{name}", posted_models(mock_session) == want, str(posted_models(mock_session)))
+        # The default language `zh`, in the one field that the model takes.
+        fields = [{k: v for k, v in one.items() if k != "model"} for one in posted(mock_session)]
+        check(f"stt_language_field_{name}", fields == [{"languages[]" if m == "gpt-transcribe" else "language": "zh"} for m in want], str(fields))
+    mock_session = failing_then_ok()
+    with patch("aiohttp.ClientSession", return_value=mock_session):
+        asyncio.run(transcribe_voice(b"audio_bytes", base_url=openai, fallback_base_url=other))
+    check("stt_default_model_of_a_call_with_none", posted_models(mock_session) == ["gpt-transcribe", "whisper-large-v3"], str(posted_models(mock_session)))
+    # The name and the type of the file come from the message: a control character must not lose the text of the voice.
+    mock_session = failing_then_ok()
+    with patch("aiohttp.ClientSession", return_value=mock_session):
+        text = asyncio.run(transcribe_voice(b"audio_bytes", filename="a\nb\x01.ogg", content_type="audio/ogg\r\nX-Other: 1", base_url=openai, fallback_base_url=other))
+    files = [(part[0].get("filename"), part[1].get("Content-Type")) for call in mock_session.post.call_args_list
+             for part in call.kwargs["data"]._fields if part[0].get("name") == "file"]
+    check("stt_a_file_name_with_control_characters", text == "从云端转写出来的文字" and files == [("ab.ogg", "audio/oggX-Other: 1")] * 2, f"{text} {files}")
     speech_logger.setLevel(prev_level)
 
 
@@ -290,6 +320,48 @@ def test_say_command_wire() -> None:
           and synth_fails.reply.await_args.args[0] == i18n_t("say_failed"), synth_fails.reply.await_args)
     check("say_synthesis_failure_frees_cooldown", -100773 not in core._SAY_LAST_INVOKED)
     core._SAY_LAST_INVOKED.pop(-100772, None)
+
+    # The members of one chat can ask for 30 voice lines in 24 hours, also when they fail, and an owner has no limit.
+    def said(at: float, chat_id: int = -100774, user: int = 12345, audio: bytes = b"ogg") -> str:
+        message = say_message("/say 你好", chat_id)
+        message.from_user.id, message.reply_voice = user, AsyncMock()
+        with patch("app.handlers.core.synthesize_speech", new=AsyncMock(return_value=audio)), \
+             patch("app.chat_settings.get_chat_effective_tone", return_value="normal"), patch("app.handlers.core.time.time", return_value=at):
+            asyncio.run(core.on_say_command(message, ctx, None))
+        return "voice" if message.reply_voice.await_count else message.reply.await_args.args[0]
+
+    start, limit = 1_800_000_000.0, i18n_t("say_day_limit", limit=30)
+    lines = [said(start + 60 * n) for n in range(28)]
+    check("say_failed_line_is_told", said(start + 1700, audio=b"") == i18n_t("say_failed"))
+
+    async def two_at_once() -> list[str]:
+        """The second call comes after the pause, while the service still makes the line of the first one."""
+        made = asyncio.Event()
+
+        async def slow(*_a, **_k) -> bytes:
+            await made.wait()
+            return b"ogg"
+
+        first, second = say_message("/say 你好", -100774), say_message("/say 你好", -100774)
+        first.reply_voice, second.reply_voice = AsyncMock(), AsyncMock()
+        with patch("app.handlers.core.synthesize_speech", new=slow), patch("app.chat_settings.get_chat_effective_tone", return_value="normal"), \
+             patch("app.handlers.core.time.time", side_effect=[start + 1720, start + 1740]):
+            running = asyncio.create_task(core.on_say_command(first, ctx, None))
+            await asyncio.sleep(0)
+            later = asyncio.create_task(core.on_say_command(second, ctx, None))
+            await asyncio.sleep(0)
+            made.set()
+            await asyncio.gather(running, later)
+        return ["voice" if m.reply_voice.await_count else m.reply.await_args.args[0] for m in (first, second)]
+
+    lines += asyncio.run(two_at_once())
+    check("say_day_limit_of_a_chat", lines == ["voice"] * 29 + [limit], lines)
+    check("say_day_limit_not_for_an_owner", said(start + 1900, user=88888888) == "voice")
+    check("say_day_limit_not_for_another_chat", said(start + 1900, chat_id=-100775) == "voice")
+    check("say_day_limit_ends_after_24_hours", said(start + 86401) == "voice" and said(start + 86420) == limit)
+    for chat_id in (-100774, -100775):
+        core._SAY_LAST_INVOKED.pop(chat_id, None)
+        core._SAY_TIMES.pop(chat_id, None)
 
 
 def test_japanese_voice_gets_only_japanese_text() -> None:
@@ -499,11 +571,13 @@ def test_say_uses_the_japanese_voice() -> None:
         check(f"say_ja_{name}_keeps_the_usual_voice", not asked and sent == b"edge" and edge == [(text, "alloy")], (asked, edge))
         check(f"say_ja_{name}_has_no_caption", captions == [None] and not model.complete.await_count, captions)
     # The caption: the same words in the language of the chat, in the same message.
-    for locale, language in (("zh", "Simplified Chinese"), ("en", "English")):
+    for locale, language, her_name in (("zh", "Simplified Chinese", "小鲸"), ("en", "English", "Nami")):
         _, sent, *_ = asyncio.run(say(f"calm {line}", locale=locale, words=" 「晚上好，\n还好吗？」 "))
         system, asked_line = model.complete.await_args.args
         check(f"say_ja_caption_{locale}", sent.startswith(b"OggS") and captions == ["晚上好， 还好吗？"], (sent[:8], captions))
         check(f"say_ja_caption_{locale}_asks_for_the_language", asked_line == line and system.endswith(f"in {language}."), (asked_line, system[-80:]))
+        # The text is of a member: a name in it can be another person.
+        check(f"say_ja_caption_{locale}_does_not_give_her_name", her_name not in system, system)
     asyncio.run(say(line, locale="ja"))
     check("say_ja_no_caption_in_a_japanese_chat", captions == [None] and not model.complete.await_count, captions)
     for name, words in (("error", LLMError("synthetic")), ("timeout", TimeoutError()), ("empty", ""), ("same_text", line)):

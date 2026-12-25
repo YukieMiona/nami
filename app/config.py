@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import model_settings, provider_keys
 from .cost import COST_ALERT_WINDOW_SECONDS, COST_REPLY_RESERVE_MAX, REPLY_KINDS, parse_prices
@@ -210,6 +211,7 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "MODEL_USE_VISION",
     "TOOLS_ENABLED",
     "SEARXNG_BASE_URL",
+    "SEARCH_BACKUP_ENABLED",
     "DIARY_ENABLED",
     "DIARY_EVENING_ENABLED",
     "REMINDERS_ENABLED",
@@ -240,16 +242,6 @@ def extract_bot_id(token: str) -> int | None:
         return None
 
 
-def mask_secret(value: str) -> str:
-    """Produce a safe masked preview of a credential string without revealing full secrets."""
-    if not value:
-        return "<empty>"
-    val = value.strip()
-    if len(val) <= 8:
-        return "***"
-    return f"{val[:4]}...{val[-4:]}"
-
-
 def _str(name: str, default: str = "", *, allow_empty: bool = False) -> str:
     raw = os.environ.get(name)
     if raw is None:
@@ -261,6 +253,21 @@ def _str(name: str, default: str = "", *, allow_empty: bool = False) -> str:
 
 
 log = logging.getLogger(__name__)
+
+
+def default_stt_model(base_url: str) -> str:
+    """The speech-to-text model for an endpoint when the owner set none. OpenAI itself has no `whisper-large-v3`, and it
+    stops `whisper-1` on 2027-02-26."""
+    try:
+        host = urlsplit(base_url.strip()).hostname
+    except ValueError:
+        host = None
+    return "gpt-transcribe" if host == "api.openai.com" else "whisper-large-v3"
+
+
+#: The model of a bot with no LLM_BASE_URL and no LLM_MODEL.
+DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
+DEFAULT_LLM_MODEL = "deepseek-flash"
 
 
 class EnvFileNotRead(ValueError):
@@ -474,6 +481,8 @@ ACK_USER_DEDUP_SECONDS_MAX = 3600
 LLM_MAX_TOKENS_DEFAULT = 1024
 LLM_MAX_TOKENS_MIN = 64
 LLM_MAX_TOKENS_MAX = 16384
+LLM_EFFORT_DEFAULT = "low"
+LLM_PENALTY_DEFAULT = 0.4
 
 # The values of REPLY_MODEL_STYLE. "off" (also an empty value): no style prompt. Each other
 # name is the file prompts/en/reply_style_<name>.txt.
@@ -495,9 +504,6 @@ LLM_PRIMARY_WAIT_MIN = 3.0
 # Welcome message template. Only the first newcomer is welcomed within cooldown window.
 WELCOME_COOLDOWN_MAX = 86400
 
-# Automatically unpin synced channel posts forwarded into linked discussion group.
-AUTO_UNPIN_CHAT_IDS_EMPTY_MEANS_ALL = True
-
 # Maximum candidate pool size for animation replies; 0 disables animation sending.
 STICKER_ANIMATION_CANDIDATES_MAX = 10
 
@@ -510,9 +516,7 @@ INTERJECT_PACE_DEFAULT = 0.6
 # Cost limit alert: dispatches private notifications to owners; warns in chat when COST_GATE=on.
 # Rate limiting cooldown window per group in seconds; 0 disables rate limiting.
 COST_ALERT_WINDOW_SECONDS_MAX = 86400
-# The text in the chat when the budget is spent (COST_ALERT_GROUP_TEXT). The default window
-# (COST_ALERT_WINDOW_SECONDS) is in app/cost.py, with the alert.
-COST_ALERT_GROUP_TEXT = "今天有点累了，先歇会儿，晚点再来。"
+# The default window (COST_ALERT_WINDOW_SECONDS) is in app/cost.py, with the alert.
 
 
 def _name_list(name: str) -> tuple[str, ...]:
@@ -751,6 +755,7 @@ class Settings:
     cost_gate: str
     cost_alert_enabled: bool
     cost_alert_window_seconds: int
+    # "": the text of the locale catalog (`cost_alert_group`) in the language of the chat.
     cost_alert_group_text: str
 
     log_level: str
@@ -842,6 +847,8 @@ class Settings:
     tools_enabled: bool = False
     # Self-hosted SearXNG with JSON output (ops/searxng). Empty: no web_search.
     searxng_base_url: str = ""
+    # When SearXNG gives no result, ask api.keenable.ai (a third party; it gets and logs the search words).
+    search_backup_enabled: bool = False
     # Her diary: a write_diary tool she uses when she wants to (2026-11-07).
     diary_enabled: bool = False
     # With the diary on: one time each evening, in her own time, she can write the day's entry.
@@ -874,6 +881,9 @@ class Settings:
     # (2026-11-11: a DEBUG line shows the text by default).
     debug_topics: tuple[str, ...] = ()
     debug_text: bool = True
+    # (old chat ID, new chat ID) of each group that became a supergroup, from the database
+    # (`group_moves.with_moves`), not from the environment.
+    moved_groups: tuple[tuple[int, int], ...] = ()
     # Her own room: the tools room_look and room_change.
     room_enabled: bool = False
     # Folder for the room file; empty: <DATA_DIR>/room.
@@ -884,7 +894,7 @@ class Settings:
     world_enabled: bool = False
     # Folder for the world file (world.json); empty: <DATA_DIR>/world.
     world_dir: str = ""
-    world_gap_minutes: int = 20
+    world_gap_minutes: int = 30
     world_visits_per_day: int = 24
     world_steps_per_visit: int = 12
     # Her own phone: turns on the phone through ADB and the Portal app. Off by default; an
@@ -1035,7 +1045,7 @@ class Settings:
         with contextlib.suppress(model_settings.NotValid):  # `validate` tells a text that is not valid
             specs = model_settings.all_providers(
                 model_settings.parse_providers(_str("MODEL_PROVIDERS")), model_settings.parse_app_providers(app_providers)[0])
-        hosts_now = model_settings.hosts_of(_str("LLM_BASE_URL", "https://api.deepseek.com"), _str("LLM_FALLBACK_BASE_URL"), specs)
+        hosts_now = model_settings.hosts_of(_str("LLM_BASE_URL", DEFAULT_LLM_BASE_URL), _str("LLM_FALLBACK_BASE_URL"), specs)
         hosts = provider_keys.bound(stored_keys, stored_hosts, hosts_now)
         if from_file and hosts != stored_hosts:
             # Keys of before 2026-12-04: bind each to the host of its provider of now, one time.
@@ -1067,9 +1077,9 @@ class Settings:
         return cls(
             tg_bot_token=_str("TG_BOT_TOKEN"),
             llm_api_key=_key(model_settings.PRIMARY, "LLM_API_KEY"),
-            llm_base_url=_str("LLM_BASE_URL", "https://api.deepseek.com").rstrip("/"),
-            llm_model=_str("LLM_MODEL", "deepseek-flash"),
-            llm_effort=_str("LLM_EFFORT", "low"),
+            llm_base_url=_str("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).rstrip("/"),
+            llm_model=_str("LLM_MODEL", DEFAULT_LLM_MODEL),
+            llm_effort=_str("LLM_EFFORT", LLM_EFFORT_DEFAULT),
             llm_reasoning_fields=_bool("LLM_REASONING_FIELDS", True),
             llm_timeout=llm_timeout,
             llm_primary_wait=_float(
@@ -1081,7 +1091,7 @@ class Settings:
             llm_total_timeout=_float("LLM_TOTAL_TIMEOUT", 90.0, min_val=5.0, max_val=300.0),
             llm_image_timeout=_float("LLM_IMAGE_TIMEOUT", 60.0, min_val=5.0, max_val=300.0),
             llm_max_tokens=_int("LLM_MAX_TOKENS", LLM_MAX_TOKENS_DEFAULT),
-            llm_penalty=_float("LLM_PENALTY", 0.4),
+            llm_penalty=_float("LLM_PENALTY", LLM_PENALTY_DEFAULT),
             llm_thinking_cooldown=_int("LLM_THINKING_COOLDOWN", 600),
             llm_fallback_base_url=_str("LLM_FALLBACK_BASE_URL").rstrip("/"),
             llm_fallback_model=_str("LLM_FALLBACK_MODEL"),
@@ -1219,13 +1229,13 @@ class Settings:
             cost_alert_window_seconds=_int(
                 "COST_ALERT_WINDOW_SECONDS", int(COST_ALERT_WINDOW_SECONDS)
             ),
-            cost_alert_group_text=_str("COST_ALERT_GROUP_TEXT", COST_ALERT_GROUP_TEXT),
+            cost_alert_group_text=_str("COST_ALERT_GROUP_TEXT"),
             log_level=_str("LOG_LEVEL", "INFO").upper(),
             log_dir=_str("LOG_DIR", os.path.join(_str("DATA_DIR", "/data"), "logs"), allow_empty=True),
             fortune_seed_version=_str("FORTUNE_SEED_VERSION", "fortune_v1"),
             stt_base_url=_str("STT_BASE_URL"),
             stt_api_key=_str("STT_API_KEY"),
-            stt_model=_str("STT_MODEL", "whisper-large-v3"),
+            stt_model=_str("STT_MODEL") or default_stt_model(_str("STT_BASE_URL")),
             stt_fallback_base_url=_str("STT_FALLBACK_BASE_URL"),
             stt_fallback_api_key=_str("STT_FALLBACK_API_KEY"),
             stt_fallback_model=_str("STT_FALLBACK_MODEL", ""),
@@ -1272,6 +1282,7 @@ class Settings:
             model_use_vision=_str("MODEL_USE_VISION").strip(),
             tools_enabled=_bool("TOOLS_ENABLED", False),
             searxng_base_url=_str("SEARXNG_BASE_URL").rstrip("/"),
+            search_backup_enabled=_bool("SEARCH_BACKUP_ENABLED", False),
             diary_enabled=_bool("DIARY_ENABLED", False),
             diary_evening_enabled=_bool("DIARY_EVENING_ENABLED", True),
             reminders_enabled=_bool("REMINDERS_ENABLED", False),
@@ -1289,7 +1300,7 @@ class Settings:
             room_dir=_str("ROOM_DIR"),
             world_enabled=_bool("WORLD_ENABLED", False),
             world_dir=_str("WORLD_DIR"),
-            world_gap_minutes=_int("WORLD_GAP_MINUTES", 20, min_val=10, max_val=720),
+            world_gap_minutes=_int("WORLD_GAP_MINUTES", 30, min_val=10, max_val=720),
             world_visits_per_day=_int("WORLD_VISITS_PER_DAY", 24, min_val=1, max_val=48),
             world_steps_per_visit=_int("WORLD_STEPS_PER_VISIT", 12, min_val=1, max_val=20),
             phone_enabled=_bool("PHONE_ENABLED", False),
@@ -1351,8 +1362,9 @@ class Settings:
             problems.append("FOCUS_WINDOW must be between 0.0 and 3600.0 (0 disables active topic boost)")
         if not 0 <= self.planner_hour <= 23:
             problems.append("PLANNER_HOUR must be between 0 and 23")
-        if self.planner_tick_seconds < 30:
-            problems.append("PLANNER_TICK_SECONDS must be at least 30")
+        if not 30 <= self.planner_tick_seconds <= 1800:
+            # The moment of her evening diary is 1 hour long (app/diary_evening.py).
+            problems.append("PLANNER_TICK_SECONDS must be between 30 and 1800")
         if not 0.0 <= self.planner_drift <= 1.0:
             problems.append("PLANNER_DRIFT must be between 0.0 and 1.0")
         if not 60 <= self.proactive_tick_seconds <= 3600:

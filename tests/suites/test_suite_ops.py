@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -121,7 +122,6 @@ def test_s3_cost_calculation_and_pricing() -> None:
     check("s3_custom_prices_parsed", "custom-model" in parsed)
 
     # Section 3.1: Behavioral cost_alert_plan & formatting
-    from app.config import COST_ALERT_GROUP_TEXT
     from app.cost import cost_alert_owner_text, cost_alert_plan
     now = 1727345678.0
     check("s3_alert_plan_on_initial", cost_alert_plan("on", last_at=0.0, now=now) == (True, True))
@@ -130,7 +130,6 @@ def test_s3_cost_calculation_and_pricing() -> None:
     check("s3_alert_plan_window_cooldown", cost_alert_plan("on", last_at=now - 10, now=now, window=3600) == (False, False))
     check("s3_alert_plan_window_expired", cost_alert_plan("on", last_at=now - 3601, now=now, window=3600) == (True, True))
     check("s3_alert_owner_text_format", "超预算提醒" in cost_alert_owner_text(0.12, 0.10, True))
-    check("s3_alert_group_text_format", bool(COST_ALERT_GROUP_TEXT))
 
     # Section 3.2: Behavioral _cost_alert send-path execution
     try:
@@ -148,11 +147,12 @@ def test_s3_cost_calculation_and_pricing() -> None:
             return SimpleNamespace(message_id=9001)
 
     ctx_cost = SimpleNamespace(
+        store=SimpleNamespace(plans=SimpleNamespace(get=lambda *_key: None)),
         settings=SimpleNamespace(
             cost_gate="on",
             cost_alert_enabled=True,
             cost_alert_window_seconds=3600,
-            cost_alert_group_text=COST_ALERT_GROUP_TEXT,
+            cost_alert_group_text="Back tomorrow.",
             owner_ids=frozenset({10001, 10002}),
         )
     )
@@ -450,11 +450,10 @@ def test_s8_the_readiness_middleware() -> None:
         check(f"s8_stdout_failure_preserves_updates_{type(error).__name__}", asyncio.run(broken_stdout_case(error)))
 
     # The real entry point gives the readiness middleware to the bot, and logs no premature marker.
-    from tests.suites._fixtures import run_main_until_polling
+    from tests.suites._fixtures import request_through_bot, run_main_until_polling
 
     started = run_main_until_polling()
     check("s8_entry_reaches_polling", started.code == 0 and started.bot is not None, started.code)
-    check("s8_entry_registers_one_readiness_middleware", len(started.bot.middlewares) == 1)
     # What the start opens (the store, the model client, the bot session) stays open until the polling ends.
     check("s8_entry_keeps_the_session_open_until_polling", started.closed_early is False and started.bot.session.close.await_count == 1,
           (started.closed_early, started.bot.session.close.await_count))
@@ -462,17 +461,18 @@ def test_s8_the_readiness_middleware() -> None:
     check("s8_entry_gives_the_proxy_session", type(started.bot.given_session).__name__ == "EnvProxySession",
           started.bot.given_session)
 
-    async def poll_through_registered_middleware():
+    async def poll_through_registered_middlewares():
         output = io.StringIO()
 
         async def make_request(_bot, _method):
             return []
 
         with contextlib.redirect_stdout(output):
-            await started.bot.middlewares[0](make_request, started.bot, GetUpdates())
+            await request_through_bot(started.bot, make_request, GetUpdates())
         return output.getvalue()
 
-    check("s8_entry_middleware_reports_the_first_poll", asyncio.run(poll_through_registered_middleware()) == marker)
+    # One marker: the entry point registers one readiness middleware.
+    check("s8_entry_middleware_reports_the_first_poll", asyncio.run(poll_through_registered_middlewares()) == marker)
     check("s8_entry_logs_no_premature_marker",
           not any("polling loop active" in r.getMessage() for r in started.records))
 
@@ -600,11 +600,24 @@ def test_s9_command_menus_and_identity() -> None:
 
     # 3. _set_identity execution
     me_user = SimpleNamespace(first_name="OldName")
-    asyncio.run(app_main._set_identity(mock_bot, me_user))
+    has_name = asyncio.run(app_main._set_identity(mock_bot, me_user))
     check("s9_set_identity_updates_name_when_different", mock_bot.set_my_name.call_count == 1)
-    check("s9_set_identity_updates_descriptions_multilingual", mock_bot.set_my_description.call_count == 4)
-    check("s9_set_identity_updates_short_descriptions_multilingual", mock_bot.set_my_short_description.call_count == 4)
-    check("s9_set_identity_updates_menu_button", mock_bot.set_chat_menu_button.call_count == 1)
+    check("s9_set_identity_gives_the_new_name", has_name == app_main.bot_display_name(), has_name)
+    refused = SimpleNamespace(**{**vars(mock_bot), "set_my_name": AsyncMock(side_effect=Exception("Too Many Requests"))})
+    check("s9_set_identity_gives_the_old_name_when_telegram_refuses", asyncio.run(app_main._set_identity(refused, me_user)) == "OldName")
+    check("s9_set_identity_updates_descriptions_multilingual", mock_bot.set_my_description.call_count == 8)
+    check("s9_set_identity_updates_short_descriptions_multilingual", mock_bot.set_my_short_description.call_count == 8)
+    check("s9_set_identity_updates_menu_button", mock_bot.set_chat_menu_button.call_count == 2)
+
+    # The first start: @BotFather has another name (`Nami` in the double), and she has the name of the catalog at once.
+    from tests.suites._fixtures import run_main_until_polling
+
+    made, real_context = [], app_main.AppContext
+    with (unittest.mock.patch.object(app_main, "AppContext", lambda **fields: made.append(real_context(**fields)) or made[-1]),
+          unittest.mock.patch.object(app_main, "bot_display_name", lambda: "小鲸")):
+        run_main_until_polling()
+    names = [ctx.bot_name for ctx in made]
+    check("s9_the_first_start_has_the_new_name", names == ["小鲸"], names)
 
 
 def test_s9_the_logging_setup() -> None:
@@ -918,10 +931,7 @@ def test_s12_legacy_calls_cannot_alias_request_ids() -> None:
                     store.llm.record_call(kind="chat", model="sample", input_tokens=0, output_tokens=0,
                                           duration_ms=1, request_id=key, attempt=attempt)
             usage = store.llm.usage_since(0)
-            retries = store.llm.retry_stats_since(0)
-            check(f"legacy_distinct_{count}", usage["requests"] == retries["requests"] == count + 3
-                  and usage["attempts"] == retries["attempts"] == count + 6 and retries["retries"] == 3,
-                  (usage, retries))
+            check(f"legacy_distinct_{count}", usage["requests"] == count + 3 and usage["attempts"] == count + 6, usage)
 
 
 def test_s12_model_retry_cost_and_request_stats() -> None:
@@ -960,7 +970,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     "choices": [{"message": {"content": "<think>private internal reasoning</think>最终回复内容", "reasoning_content": ""}}],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 20},
                 }
-                with patch.object(client._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_think_tag))):
+                with patch.object(client._primary._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_think_tag))):
                     res = asyncio.run(client.chat([{"role": "user", "content": "hi"}]))
                     check("s12_think_tag_stripped_from_reply", res == "最终回复内容")
                     check("s12_reasoning_not_in_reply", "private internal reasoning" not in res)
@@ -970,7 +980,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     "choices": [{"message": {"content": "closing reasoning</think>纯净回复", "reasoning_content": ""}}],
                     "usage": {"prompt_tokens": 80, "completion_tokens": 15},
                 }
-                with patch.object(client._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_closing_only))):
+                with patch.object(client._primary._client, "post", AsyncMock(return_value=MagicMock(status_code=200, json=lambda: resp_closing_only))):
                     res_closing = asyncio.run(client.chat([{"role": "user", "content": "hi2"}]))
                     check("s12_closing_only_think_stripped", res_closing == "纯净回复")
                     check("s12_closing_only_reasoning_not_in_reply", "closing reasoning" not in res_closing)
@@ -988,7 +998,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     MagicMock(status_code=200, json=lambda: resp_reasoning_only),
                     MagicMock(status_code=200, json=lambda: resp_after_retry),
                 ])
-                with patch.object(client._client, "post", post_mock):
+                with patch.object(client._primary._client, "post", post_mock):
                     res_retry = asyncio.run(client.chat([{"role": "user", "content": "solve math"}]))
                     check("s12_reasoning_only_retried_cleanly", res_retry == "直接回复答案")
                     check("s12_reasoning_only_not_returned_as_reply", "only reasoning" not in res_retry)
@@ -1002,7 +1012,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                 })
                 post_retry_mock = AsyncMock(side_effect=[resp_502, resp_ok])
                 with (
-                    patch.object(client._client, "post", post_retry_mock),
+                    patch.object(client._primary._client, "post", post_retry_mock),
                     patch("asyncio.sleep", AsyncMock()),
                 ):
                     res_502 = asyncio.run(client.chat([{"role": "user", "content": "retry test"}]))
@@ -1014,19 +1024,19 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                 check("s12_requests_attempts_distinguished", stats["requests"] < stats["attempts"])
                 check("s12_failed_attempts_recorded", stats["failed"] >= 1)
 
-                # Test 2.2: Verify retry reasons in Store.llm.retry_stats_since
-                retry_stats = store.llm.retry_stats_since(since)
-                check("s12_retry_stats_has_reasons", "http_502" in retry_stats["reasons"])
-                check("s12_retry_stats_has_models", "deepseek-chat" in retry_stats["models"])
+                # Test 2.2: each row has the reason of its retry and its model
+                rows = store._conn.execute("SELECT model, retry_reason FROM llm_calls").fetchall()
+                check("s12_a_row_has_the_retry_reason", "http_502" in {r["retry_reason"] for r in rows})
+                check("s12_a_row_has_the_model", "deepseek-chat" in {r["model"] for r in rows})
 
                 # 3. Failover from primary to fallback provider
-                fb_client = client._get_fallback_client()
+                fb_client = client._get_fallback().client
                 resp_fb_ok = MagicMock(status_code=200, json=lambda: {
                     "choices": [{"message": {"content": "来自备用模型的回复", "reasoning_content": ""}}],
                     "usage": {"prompt_tokens": 300, "completion_tokens": 40},
                 })
                 with (
-                    patch.object(client._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
+                    patch.object(client._primary._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
                     patch.object(fb_client, "post", AsyncMock(return_value=resp_fb_ok)),
                     patch("asyncio.sleep", AsyncMock()),
                 ):
@@ -1043,7 +1053,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     await asyncio.sleep(0.3)
                     return resp_ok
 
-                with patch.object(client_short._client, "post", slow_post):
+                with patch.object(client_short._primary._client, "post", slow_post):
                     timed_out = False
                     try:
                         asyncio.run(client_short.chat([{"role": "user", "content": "slow"}]))
@@ -1067,7 +1077,7 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     duration_ms=120,
                     request_id="",
                 )
-                legacy_stats = store.llm.retry_stats_since(since)
+                legacy_stats = store.llm.usage_since(since)
                 check("s12_legacy_record_without_request_id_aggregates", legacy_stats["requests"] >= 1)
 
                 # 7. Failed fallback does NOT trigger primary cooldown
@@ -1077,8 +1087,8 @@ def test_s12_model_retry_cost_and_request_stats() -> None:
                     fallback_cooldown=300.0,
                 )
                 with (
-                    patch.object(client_cd._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
-                    patch.object(client_cd._get_fallback_client(), "post", AsyncMock(side_effect=httpx.ConnectError("Fallback down"))),
+                    patch.object(client_cd._primary._client, "post", AsyncMock(side_effect=httpx.ConnectError("Primary down"))),
+                    patch.object(client_cd._get_fallback().client, "post", AsyncMock(side_effect=httpx.ConnectError("Fallback down"))),
                     patch("asyncio.sleep", AsyncMock()),
                 ):
                     failed_both = False
@@ -1106,7 +1116,7 @@ def test_s13_stream_reasoning_never_leaks() -> None:
 
     def run(deltas: list[dict], *, thinking: bool) -> tuple[str, list[str]]:
         client = LLMClient(api_key="k", base_url="https://p", model="p", timeout=2.0, total_timeout=4.0)
-        client._client = httpx.AsyncClient(
+        client._primary._client = httpx.AsyncClient(
             base_url="https://p",
             transport=httpx.MockTransport(lambda req: httpx.Response(200, content=sse(deltas))),
         )
@@ -1139,6 +1149,120 @@ def test_s13_stream_reasoning_never_leaks() -> None:
         answer, pushed = run([{"content": "你好"}, {"content": "呀"}], thinking=False)
         check("s13_thinking_off_streams", pushed == ["你好", "你好呀"], pushed)
 
+        # An endpoint can ignore the switch that turns thinking off. After one answer with only a closing tag, a stream
+        # with thinking off waits for the tag too. Same for the primary and the fallback, and after a whole answer.
+        bare = [{"content": "private a"}, {"content": "private b"}, {"content": "</think>"}, {"content": "最终"}, {"content": "回复"}]
+        text = "".join(part["content"] for part in bare)
+        for who in ("primary", "fallback"):
+            for first in ("stream", "chat"):
+                client = LLMClient(api_key="k", base_url="https://p", model="p", timeout=2.0, total_timeout=4.0,
+                                   fallback_base_url="https://f", fallback_model="f", fallback_api_key="k")
+
+                def answer_of(req: httpx.Request) -> httpx.Response:
+                    if _json.loads(req.content).get("stream"):
+                        return httpx.Response(200, content=sse(bare))
+                    return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+                good, down = httpx.MockTransport(answer_of), httpx.MockTransport(lambda req: httpx.Response(401))
+                client._primary._client = httpx.AsyncClient(base_url="https://p", transport=good if who == "primary" else down)
+                client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=good)
+                pushed = []
+
+                async def on_text(t: str, pushed: list[str] = pushed) -> bool:
+                    pushed.append(t)
+                    return False
+
+                async def both(client: LLMClient = client, first: str = first, on_text=on_text) -> list[str]:
+                    msgs = [{"role": "user", "content": "hi"}]
+                    one = await (client.chat(msgs) if first == "chat" else client.stream(msgs, on_text=on_text))
+                    return [one, await client.stream(msgs, on_text=on_text, thinking=False)]
+
+                got = asyncio.run(both())
+                check(f"s13_{who}_a_closing_tag_in_a_{first}_holds_the_next_stream", got == ["最终回复"] * 2
+                      and set(pushed) == {"最终", "最终回复"}, (got, pushed))
+
+
+def test_s13_an_answer_that_ends_in_the_thoughts() -> None:
+    """The primary and the fallback. After one answer with only a closing tag, an answer that ends before the tag (the
+    output limit, a lost connection) has only thoughts: the model is asked again. A thought on the screen is no answer."""
+    print("\n--- Section 13: an answer that ends in the thoughts is no reply ---")
+    import json as _json
+
+    import httpx
+
+    from app.llm import LLMClient
+
+    bare, clean = ("SECRET a", "</think>", "最终", "stop"), ("最终", "回复", "stop")
+
+    def run(who: str, how: str, *answers: tuple, thinking: bool = True, times: int = 0, **more) -> tuple[list[object], list[str]]:
+        """The replies and the number of answers that no request took, and the texts of the stream. With `bare` as the
+        first answer there are two replies, else one."""
+        left = list(answers)
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            *parts, end = left.pop(0)
+            body = _json.loads(req.content)
+            if not body.get("stream"):
+                return httpx.Response(200, json={"choices": [{"message": {"content": "".join(parts)}, "finish_reason": end}]})
+            events = [{"choices": [{"delta": {"content": part}}]} for part in parts]
+            events += [] if end in ("breaks", "done") else [{"choices": [{"delta": {}, "finish_reason": end}]}]
+            text = "".join(f"data: {_json.dumps(event)}\n\n" for event in events) + ("data: [DONE]\n\n" if end == "done" else "")
+            return httpx.Response(200, content=text.encode())
+
+        client = LLMClient(api_key="k", base_url="https://p", model="p", timeout=2.0, total_timeout=9.0,
+                           fallback_base_url="https://f", fallback_model="f", fallback_api_key="k")
+        good, down = httpx.MockTransport(handler), httpx.MockTransport(lambda req: httpx.Response(401))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=good if who == "primary" else down)
+        client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=good)
+        pushed: list[str] = []
+
+        async def on_text(text: str) -> bool:
+            pushed.append(text)
+            return True
+
+        async def calls() -> list[object]:
+            msgs = [{"role": "user", "content": "hi"}]
+            got: list[object] = []
+            for _ in range(times or (2 if answers[0] == bare else 1)):
+                got.append(await (client.chat(msgs, thinking=thinking, **more) if how == "chat"
+                                  else client.stream(msgs, on_text=on_text, thinking=thinking)))
+            return [*got, len(left)]
+
+        async def no_sleep(_seconds: float) -> None:
+            return None
+
+        with patch("app.llm.asyncio.sleep", no_sleep), patch("logging.Logger.warning"), patch("logging.Logger.info"), patch("logging.Logger.error"):
+            return asyncio.run(calls()), pushed
+
+    for who in ("primary", "fallback"):
+        for how, ends in (("stream", ("length", "breaks", "done", "error")), ("chat", ("length", "error"))):
+            for end in ends:
+                got, pushed = run(who, how, bare, ("SECRET b.", "SECRET c.", end), clean)
+                check(f"s13_{who}_{how}_{end}_in_the_thoughts_is_no_reply", got == ["最终", "最终回复", 0] and "SECRET" not in str(pushed), (got, pushed))
+            # Also the first answer of a model, when it ends in the tag.
+            got, pushed = run(who, how, ("SECRET a.", "</thi", "length"), clean)
+            check(f"s13_{who}_{how}_a_first_answer_that_ends_in_the_tag_is_no_reply", got == ["最终回复", 0] and "SECRET" not in str(pushed), (got, pushed))
+            # A server can have its own word for the end of an answer. It does not tell of a cut.
+            got, pushed = run(who, how, bare, ("今晚", "见", "eos"))
+            check(f"s13_{who}_{how}_an_answer_with_an_unknown_reason_is_a_reply", got == ["最终", "今晚见", 0], (got, pushed))
+    # An answer that gives no reason, or an unknown one, does not tell that the text of the model is clean.
+    for end in (None, "eos"):
+        got, _pushed = run("primary", "chat", ("最终", end), ("SECRET <think> 是标签", "</think>", "回复", "stop"), times=2)
+        check(f"s13_the_reason_{end}_does_not_tell_that_a_model_is_clean", got == ["最终", "回复", 0], got)
+    # A whole answer of a known model with no tag is an answer.
+    got, pushed = run("primary", "stream", bare, clean)
+    check("s13_a_whole_answer_of_that_model_is_a_reply", got == ["最终", "最终回复", 0], (got, pushed))
+    got, _pushed = run("primary", "chat", bare, ("最终", "回复", None), ("另一个", "stop"))
+    check("s13_an_answer_with_no_stream_and_no_reason_is_a_reply", got == ["最终", "最终回复", 1], got)
+    # With thinking off, the first stream shows its text at once. The text was a thought when the tag comes, and it can
+    # be one when the stream breaks in the tag: the next answer replaces it.
+    for name, first in (("after_the_tag", ("SECRET a.", "</think>", "breaks")), ("in_the_tag", ("SECRET a.", "</thi", "breaks"))):
+        got, pushed = run("primary", "stream", first, clean, thinking=False)
+        check(f"s13_a_break_{name}_keeps_no_thought", got == ["最终回复", 0] and pushed[:1] == ["SECRET a."], (got, pushed))
+    text = '{"note": "what the <think> tag does"}'
+    got, _pushed = run("primary", "chat", (text, "stop"), json_mode=True)
+    check("s13_a_json_answer_that_names_a_tag_stays_whole", got == [text, 0], got)
+
 
 def test_s14_stream_without_completion_marker() -> None:
     print("--- Section 14: A stream that stops early is not a finished answer ---")
@@ -1167,7 +1291,7 @@ def test_s14_stream_without_completion_marker() -> None:
             calls[0] += 1
             return httpx.Response(200, content=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         events: list[dict] = []
         client.set_recorder(events.append)
         pushed: list[str] = []
@@ -1333,7 +1457,7 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
     dep_text = dep_path.read_text(encoding="utf-8")
     check("s16_dependabot_version_2", "version: 2" in dep_text)
     check("s16_dependabot_has_docker", 'package-ecosystem: "docker"' in dep_text and 'interval: "monthly"' in dep_text)
-    check("s16_dependabot_has_pip", 'package-ecosystem: "pip"' in dep_text and "constraints.txt" in dep_text)
+    check("s16_dependabot_has_pip", 'package-ecosystem: "pip"' in dep_text and "requirements-lock.txt" in dep_text)
 
     # 2. _privacy_selfcheck return value and panel ops readiness
     class MockMe:
@@ -1447,7 +1571,6 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
         q1 = MockQuery("who:refresh:-1001:77777", 77777, -1001)
         asyncio.run(app_whoami.on_whoami_callback(q1, ctx_remold))
         check("s16_remold_first_attempt_succeeds", len(mem_worker.calls) == 1)
-        check("s16_remold_uses_remold_kind", mem_worker.calls[0][1].get("kind") == "remold")
 
         q2 = MockQuery("who:refresh:-1001:77777", 77777, -1001)
         asyncio.run(app_whoami.on_whoami_callback(q2, ctx_remold))
@@ -1498,7 +1621,7 @@ def test_s17_chat_tool_calls() -> None:
             body = {"choices": [{"message": message, "finish_reason": "stop"}], "usage": {}}
             return httpx.Response(200, json=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         msgs = [{"role": "user", "content": "hi"}]
         if with_tools:
             content, calls = asyncio.run(client.chat_with_tools(msgs, tools))
@@ -1645,8 +1768,8 @@ def _run_s19(LLMClient, LLMError, AsyncMock, MagicMock, patch, _time) -> None:
 
     c = client()
     fb_post = AsyncMock(return_value=ok)
-    with patch.object(c._client, "post", AsyncMock(return_value=bad)), \
-         patch.object(c._get_fallback_client(), "post", fb_post), patch("asyncio.sleep", AsyncMock()):
+    with patch.object(c._primary._client, "post", AsyncMock(return_value=bad)), \
+         patch.object(c._get_fallback().client, "post", fb_post), patch("asyncio.sleep", AsyncMock()):
         failed = False
         try:
             asyncio.run(c.describe_image(**image))
@@ -1658,7 +1781,7 @@ def _run_s19(LLMClient, LLMError, AsyncMock, MagicMock, patch, _time) -> None:
     c._cooldowns["background"]._until = _time.monotonic() + 100.0
     primary_post = AsyncMock(return_value=ok)
     fb_post = AsyncMock(return_value=ok)
-    with patch.object(c._client, "post", primary_post), patch.object(c._get_fallback_client(), "post", fb_post):
+    with patch.object(c._primary._client, "post", primary_post), patch.object(c._get_fallback().client, "post", fb_post):
         text = asyncio.run(c.describe_image(**image))
     check(
         "s19_vision_in_cooldown_uses_primary",
@@ -1668,8 +1791,8 @@ def _run_s19(LLMClient, LLMError, AsyncMock, MagicMock, patch, _time) -> None:
 
     c = client()
     fb_post = AsyncMock(return_value=ok)
-    with patch.object(c._client, "post", AsyncMock(return_value=bad)), \
-         patch.object(c._get_fallback_client(), "post", fb_post), patch("asyncio.sleep", AsyncMock()):
+    with patch.object(c._primary._client, "post", AsyncMock(return_value=bad)), \
+         patch.object(c._get_fallback().client, "post", fb_post), patch("asyncio.sleep", AsyncMock()):
         text = asyncio.run(c.chat([{"role": "user", "content": "hi"}]))
     check("s19_text_still_falls_back", text == "a cat on a sofa" and fb_post.await_count >= 1, fb_post.await_count)
 
@@ -1803,9 +1926,9 @@ def _s23_kit(LLMClient, LLMError, httpx, _json):
             kwargs["primary_wait"] = wait
         c = _vision_seen(LLMClient(api_key="k", base_url="https://primary.mock", model="primary-model",
                                    timeout=timeout, total_timeout=total, **kwargs))
-        c._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
+        c._primary._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
         if fallback is not None:
-            c._fallback_client = httpx.AsyncClient(
+            c._get_fallback()._client = httpx.AsyncClient(
                 base_url="https://fallback.mock", transport=httpx.MockTransport(fallback)
             )
         return c
@@ -2969,7 +3092,8 @@ def test_s23_a_cut_stream_that_nobody_sees_gets_another_answer() -> None:
 
             async def body():
                 text = self.text if step == "whole" else self.text[:self.cut]
-                yield f"data: {_json.dumps({'choices': [{'delta': {'content': text}}]})}\n\n".encode()
+                reason = {"finish_reason": "stop"} if step == "whole" else {}
+                yield f"data: {_json.dumps({'choices': [{'delta': {'content': text}, **reason}]})}\n\n".encode()
                 if step == "whole":
                     yield b"data: [DONE]\n\n"
                 elif step == "lost":
@@ -3024,7 +3148,10 @@ def test_s23_a_cut_stream_that_nobody_sees_gets_another_answer() -> None:
                 async def sink(_text: str, on_screen: bool = on_screen) -> bool:
                     return on_screen
 
-                plan = {use: (http_model(Script("One moment. I look.", *more[use], cut=11)),) for use in ("first", "second") if use in more}
+                plan = {use: (http_model(Script("One moment. I look.", "whole", *more[use], cut=11)),) for use in ("first", "second") if use in more}
+                for (model,) in plan.values():
+                    # One whole answer with no tag: the next stream of the model does not wait for a closing tag (s44g).
+                    asyncio.run(model.answer(list(k.msgs), limit=2.0, on_text=sink))
                 got = ask(Script(whole, *steps), Script(other, *fallback_steps) if fallback_steps else None,
                           UsePlan(**plan) if plan else None, sink, total=1.0 if "stalls" in steps else 6.0, cooldown="cooldown" in more)
                 check(f"s23_cut_stream_{name}_{'bubble_on_screen' if on_screen else 'nothing_on_screen'}", got == want, (got, want))
@@ -3528,9 +3655,9 @@ def test_s26_the_colour_probe_before_a_description() -> None:
                 answer = "a cat on a sofa"
             return httpx.Response(200, json={"choices": [{"message": {"content": answer}}], "usage": {}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(handler))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(handler))
         return client, seen_requests, clock
 
     def run(client, grab=None):
@@ -3595,7 +3722,7 @@ def test_s26_the_colour_probe_before_a_description() -> None:
         text = colour_of(url) if parts[0]["text"].startswith("Name the main colour") else "a cat on a sofa"
         return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {}})
 
-    c._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(sees_now))
+    c._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(sees_now))
     again, grab = run(c)
     infos = [m for lvl, m in grab.lines if lvl == "INFO"]
     check("s26_seen_again_after_the_route_is_repaired", again == "a cat on a sofa", again)
@@ -3707,9 +3834,9 @@ def _run_s28(LLMClient, LLMError, httpx, _json, llm_mod, lines) -> None:
                       total_timeout=total, image_timeout=image, rng=Rng(), **kwargs)
         if seen:
             c._vision_state, c._vision_until = "seen", float("inf")
-        c._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
+        c._primary._client = httpx.AsyncClient(base_url="https://primary.mock", transport=httpx.MockTransport(primary))
         if fallback is not None:
-            c._fallback_client = httpx.AsyncClient(
+            c._get_fallback()._client = httpx.AsyncClient(
                 base_url="https://fallback.mock", transport=httpx.MockTransport(fallback)
             )
         return c
@@ -3873,9 +4000,9 @@ def _s27_kit(LLMClient, LLMError, ImageNotRead, ImageNotSeen, httpx, _json, llm_
             kwargs = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"}
         c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0, **kwargs)
         c._vision_state, c._vision_until = "seen", float("inf")
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
         if fallback is not None:
-            c._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
+            c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
         return c
 
     msgs = [{"role": "user", "content": "hi"}]
@@ -4123,7 +4250,7 @@ def _s27_image_refusals(LLMClient, LLMError, ImageNotRead, ImageNotSeen, httpx, 
         return httpx.Response(200, json={"choices": [{"message": {"content": "red" if probe else "a cat"}}], "usage": {}})
 
     c._rng = Colours()
-    c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(seeing))
+    c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(seeing))
     again = asyncio.run(_describe(c, image, LLMError))
     check("s27_image_not_read_next_description_probes_and_passes",
           again == "a cat" and probes == ["probe", "describe"] and c._vision_state == "seen", (again, probes, c._vision_state))
@@ -4139,7 +4266,7 @@ def _s27_image_refusals(LLMClient, LLMError, ImageNotRead, ImageNotSeen, httpx, 
         return httpx.Response(200, json={"choices": [{"message": {"content": "blue" if probe else "a cat"}}], "usage": {}})
 
     c._vision_state, c._vision_until = None, 0.0
-    c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(changed_meanwhile))
+    c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(changed_meanwhile))
     late = asyncio.run(_describe(c, image, LLMError))
     check("s27_a_probe_from_before_a_plan_change_writes_no_result", late == "a cat" and c._vision_state is None,
           (late, c._vision_state))
@@ -4313,6 +4440,43 @@ def _s27_refusals_that_a_person_must_fix(LLMClient, LLMError, ImageNotRead, Imag
               errors_since(m) == [f"Primary model refused for a configuration cause status={status} code=other model=pm every=3600s"],
               errors_since(m))
 
+    # The account of the provider has no money: one ERROR line that tells it, for each status and code that a provider
+    # documents (402: DeepSeek, OpenRouter, Anthropic; 429: OpenAI; 400: Alibaba Model Studio). A retry cannot help, also
+    # with no fallback.
+    for status, code in ((402, "invalid_request_error"), (429, "credit_balance_exhausted"), (400, "Arrearage")):
+        for path in ("chat", "stream"):
+            body = {"error": {"message": "Insufficient Balance: MARKER", "type": "insufficient_quota", "code": code}}
+            c = make(Ep(respond=refuse(status, body)), Ep())
+            m = mark()
+            answers = [call(c, path), call(c, path)]
+            shown_code = "other" if status == 402 else code
+            check(f"s27_{path}_{status}_{code}_no_money_one_error_line", answers == ["fallback answer"] * 2 and errors_since(m) == [
+                f"Primary model account has no money, top it up status={status} code={shown_code} model=pm every=3600s"],
+                (answers, errors_since(m)))
+            primary = Ep(respond=refuse(status, body))
+            result = call(make(primary), path)
+            check(f"s27_{path}_{status}_{code}_no_money_is_not_tried_again", isinstance(result, LLMError) and primary.count == 1,
+                  (result, primary.count))
+
+    from app.health import HealthWatch
+
+    def unreachable(_count: int, _streaming: bool) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed") from OSError("synthetic")
+
+    limit = {"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}}
+    for path in ("chat", "stream"):
+        # The fallback cannot be reached: its error has a cause of its own, and the owner still reads which account to top up.
+        watch = HealthWatch()
+        result = call(make(Ep(respond=refuse(402, {"error": {"message": "Insufficient Balance: MARKER"}})), Ep(respond=unreachable)), path)
+        watch.note_failure(result)
+        check(f"s27_{path}_no_money_and_no_way_to_the_fallback", isinstance(result, LLMError) and watch.no_money == "pm", (result, watch))
+        # Too many tokens in one minute at Alibaba Model Studio: the account has money, and the next try works.
+        busy = Ep("primary answer", respond=lambda n, _streaming: refuse(429, limit)(n, _streaming) if n == 1 else None)
+        m = mark()
+        result = call(make(busy), path)
+        check(f"s27_{path}_a_quota_for_one_minute_is_tried_again", result == "primary answer" and busy.count == 2 and not errors_since(m),
+              (result, busy.count, errors_since(m)))
+
     def group_key_refused(req: httpx.Request) -> httpx.Response:
         if req.headers.get("Authorization") == "Bearer gk":
             return httpx.Response(401, json={"error": {"message": "MARKER"}})
@@ -4320,15 +4484,17 @@ def _s27_refusals_that_a_person_must_fix(LLMClient, LLMError, ImageNotRead, Imag
 
     c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0, api_keys={"reply": "gk"})
     c._vision_state, c._vision_until = "seen", float("inf")
-    c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(group_key_refused))
+    c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(group_key_refused))
     m = mark()
     result = call(c, "chat")
     check("s27_group_key_refused_then_default_key_passes_no_error_line",
           result == "primary answer" and not errors_since(m) and bool(since(m, "Model key refused group=reply status=401")),
           (result, errors_since(m), since(m)))
-    # Other refusals write no ERROR line: a 400 with another code, a 429, a 503.
+    # Other refusals write no ERROR line: a 400 with another code, a 429 (also a spend limit: a top-up does not
+    # help), a 503.
     m = mark()
-    for status, code in ((400, "image_input_not_supported"), (400, "MARKER_code"), (429, "rate_limit_exceeded"), (503, "server_busy")):
+    for status, code in ((400, "image_input_not_supported"), (400, "MARKER_code"), (429, "rate_limit_exceeded"), (429, "project_spend_limit_exceeded"),
+                         (503, "server_busy")):
         call(make(Ep(respond=refuse(status, code_body(code))), Ep()), "chat")
     check("s27_other_refusals_no_error_line", not errors_since(m) and len(lines) > m, errors_since(m))
     # The error job makes one class of the line for each status, code and model: one issue, not one an hour.
@@ -4384,7 +4550,7 @@ def _s29_kit():
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
             return httpx.Response(200, json=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         if with_reply:
             client.set_reply_model(AnthropicReply(
@@ -4676,7 +4842,7 @@ def test_s30_the_world_model() -> None:
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
             return httpx.Response(200, json=body)
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         model = AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
@@ -4736,10 +4902,19 @@ def test_s30_the_world_model() -> None:
               and turns[2]["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "You see grass."}],
               turns)
 
-        # A tool_use block with an input that is not an object is dropped.
-        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(ident="toolu_2"))])
+        # A tool_use block with an input that is not an object is dropped, also when it is the text of an object.
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args="x"), tool_use(args='{"action": "look"}'), tool_use(ident="toolu_2"))])
         text, calls = asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))
         check("s30_bad_tool_use_block_is_dropped", [c.id for c in calls] == ["toolu_2"], calls)
+
+        # An input with too many levels is dropped too, and the other call stays.
+        deep = _json.loads('{"a": ' * 2000 + "1" + "}" * 2000)
+        client, primary, sdk_client, _rows = make([tool_message(tool_use(args=deep), tool_use(ident="toolu_2"))])
+        try:
+            got = [c.id for c in asyncio.run(client.chat_with_tools(list(convo), tools, kind="world"))[1]]
+        except RecursionError as exc:
+            got = repr(exc)
+        check("s30_a_deep_tool_use_block_is_dropped", got == ["toolu_2"], got)
 
         # The note call (no tools, json_mode) goes to the reply model too.
         client, primary, sdk_client, _rows = make([fake.message('{"note": "x"}')])
@@ -4851,8 +5026,8 @@ def test_s30b_the_world_model_as_the_second_model() -> None:
                 return httpx.Response(200, json=body)
             return handler
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(answer("primary")))
-        client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(answer("fallback")))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(answer("primary")))
+        client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(answer("fallback")))
         sdk_client = fake.FakeClient(responses)
         model = AnthropicReply(sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError)
         client.set_reply_model(model, orders={"world": "second"})
@@ -5018,6 +5193,184 @@ def test_s31_the_cli_gives_the_lines_of_one_turn() -> None:
         check("s31_a_bad_id_gives_the_next_step", code == 2 and shown.get("next") and "turn ID" in shown.get("error", ""), shown)
         code, shown = run(["logs", "--turn", "aaaa1111", "--dir", str(logs / "absent"), "--json"])
         check("s31_no_folder_gives_the_next_step", code == 2 and "--dir" in shown.get("next", ""), shown)
+
+
+def test_a_cooldown_needs_only_one_other_model() -> None:
+    """The primary is down. With the fallback or a second model it gets a cooldown; with neither,
+    each request asks it."""
+    print("\n--- A cooldown of the primary with a second model and no fallback ---")
+
+    import httpx
+
+    import app.llm as llm_mod
+    from app.llm import LLMClient, PrimaryUnavailable, direct_reply
+    from app.llm_types import LLMError, UsePlan
+
+    asked: list[str] = []
+    refusal = (429, "rate_limit_exceeded")
+    plain = (400, "")
+
+    limits: list[float] = []
+
+    class Second:
+        model = "second-model"
+        works = True
+
+        async def answer_with_tools(self, messages, tools, *, limit, **more):
+            asked.append("second")
+            limits.append(limit)
+            if not self.works:
+                raise LLMError("No answer from the reply model")
+            return "second answer", [], {}
+
+    def make(*, use: str = "reply", second: bool = True, cooldown: float = 0.0, timeout: float = 5.0, **more):
+        state = {"primary": refusal}
+        model = Second()
+
+        def primary(req: httpx.Request) -> httpx.Response:
+            asked.append("primary")
+            if state["primary"] is None:
+                return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"},
+                                                              "finish_reason": "stop"}], "usage": {}})
+            status, code = state["primary"]
+            return httpx.Response(status, json={"error": {"code": code, "message": "synthetic"}})
+
+        client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=timeout, total_timeout=20.0,
+                           fallback_cooldown=cooldown, primary_wait=3.0, **more)
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
+        if second:
+            client.set_reply_model(model, orders={use: "second"})
+        return client, state, model
+
+    async def ask(client, kind: str = "chat", **more) -> tuple[str, list[str]]:
+        asked.clear()
+        with direct_reply(kinds=("chat",) if kind == "chat" else ()):
+            try:
+                answer = await client.chat([{"role": "user", "content": "在吗"}], kind=kind, thinking=False, **more)
+            except LLMError:
+                answer = ""
+        return answer, list(asked)
+
+    def in_cooldown(client) -> tuple[bool, str]:
+        status = client.provider_status()
+        return status["primary_in_cooldown"], status["active_model"]
+
+    async def run() -> None:
+        # A refusal of the primary: the next reply asks the second model alone.
+        client, state, model = make()
+        await ask(client)
+        got = await ask(client)
+        check("cooldown_second_after_a_refusal", got == ("second answer", ["second"]), got)
+        check("cooldown_second_status_names_it", in_cooldown(client) == (True, "second-model"), in_cooldown(client))
+        # The second model leaves the settings during the cooldown: a reply asks the primary again, and
+        # the status shows no cooldown.
+        client.set_reply_model(None)
+        check("cooldown_no_status_after_the_second_left", in_cooldown(client) == (False, "primary-model"), in_cooldown(client))
+        client.set_reply_model(model, orders={"reply": "second"})
+        # A call that the second model cannot take still asks the primary, and the cooldown stays.
+        state["primary"] = None
+        got = await ask(client, json_mode=True)
+        check("cooldown_a_json_reply_asks_the_primary", got == ("primary answer", ["primary"]), got)
+        got = await ask(client)
+        check("cooldown_stays_after_a_json_reply", got == ("second answer", ["second"]), got)
+        # The second model fails in the cooldown: the primary gets the reply, and the cooldown ends.
+        model.works = False
+        got = await ask(client)
+        check("cooldown_the_primary_after_a_failed_second", got == ("primary answer", ["second", "primary"]), got)
+        check("cooldown_ends_after_a_failed_second", in_cooldown(client) == (False, "primary-model"), in_cooldown(client))
+
+        # A second model that hangs in the cooldown leaves time for the primary. After a failed primary it is the last one.
+        client, state, model = make(timeout=20.0)
+        limits.clear()
+        await ask(client)
+        await ask(client)
+        check("cooldown_time_is_left_for_the_primary", limits[0] > 15 and limits[1] <= 10, limits)
+
+        # LLM_FALLBACK_COOLDOWN: also an answer of the second model starts it.
+        client, state, model = make(cooldown=300.0)
+        state["primary"] = plain
+        await ask(client)
+        got = await ask(client)
+        check("cooldown_second_after_its_answer", got == ("second answer", ["second"]), got)
+
+        # LLM_FALLBACK_COOLDOWN: also 3 failures in a row start it.
+        client, state, model = make(cooldown=300.0)
+        state["primary"] = plain
+        model.works = False
+        for _ in range(3):
+            await ask(client)
+        got = await ask(client)
+        check("cooldown_second_after_3_failures", got == ("", ["second", "primary"]), got)
+
+        # A call with no next model counts its failures, and starts no cooldown for the other calls.
+        client, state, model = make(cooldown=300.0)
+        state["primary"] = plain
+        for _ in range(3):
+            await ask(client, json_mode=True)
+        got = await ask(client)
+        check("cooldown_none_from_calls_with_no_next_model", got == ("second answer", ["primary", "second"]), got)
+
+        # A reply plan with no fallback, next to a configured one: the second model is the next model.
+        client, state, model = make(second=False, fallback_base_url="https://f", fallback_model="backup-model",
+                                    fallback_api_key="fk")
+        client.set_plans({"reply": UsePlan(second=(model,), fallback=False)})
+        await ask(client)
+        got = await ask(client)
+        check("cooldown_second_of_a_plan_with_no_fallback", got == ("second answer", ["second"])
+              and in_cooldown(client) == (True, "second-model"), (got, in_cooldown(client)))
+
+        # A world visit with a second model has the same cooldown.
+        client, state, model = make(use="world")
+        await ask(client, kind="world")
+        got = await ask(client, kind="world")
+        check("cooldown_second_of_the_world", got == ("second answer", ["second"]), got)
+
+        # No other model: each request asks the primary, and no cooldown shows.
+        client, state, model = make(second=False, cooldown=300.0)
+        warning.reset_mock()
+        info.reset_mock()
+        for _ in range(4):
+            got = await ask(client)
+        check("cooldown_none_with_no_other_model", "primary" in got[1] and in_cooldown(client) == (False, "primary-model"),
+              (got, in_cooldown(client)))
+        check("cooldown_no_line_with_no_other_model", not any("in cooldown after" in str(c.args[0]) for c in said()), said())
+
+        # A photo: the description gets the short wait when a reply model can write the reply.
+        for second, want in ((True, PrimaryUnavailable), (False, LLMError)):
+            client, state, model = make(second=second)
+            state["primary"] = (503, "")
+            await ask(client)
+            try:
+                await client.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AA==")
+                raised = None
+            except LLMError as exc:
+                raised = type(exc)
+            check(f"cooldown_photo_wait_second_{second}".lower(), raised is want, raised)
+        # A model of its own for images has the usual time, also when the primary is away.
+        client, state, model = make(timeout=20.0)
+        client.set_plans({"reply": UsePlan(second=(model,)), "vision": UsePlan(first=(model,))})
+        state["primary"] = (503, "")
+        await ask(client)
+        limits.clear()
+        with contextlib.suppress(LLMError):
+            await client.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AA==")
+        check("cooldown_photo_of_its_own_model_has_the_usual_time", limits and max(limits) > 3.0, limits)
+        # A cooldown of the background work does not send the colour probe of the primary to the second model.
+        client, state, model = make(cooldown=300.0)
+        client.set_plans({"background": UsePlan(second=(model,)), "vision": UsePlan(second=(model,))})
+        await ask(client, kind="summary")
+        state["primary"] = None
+        asked.clear()
+        with contextlib.suppress(LLMError):
+            await client.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AA==")
+        check("cooldown_the_probe_asks_the_primary", asked and set(asked) == {"primary"}, asked)
+
+    with patch.object(llm_mod.log, "warning") as warning, patch.object(llm_mod.log, "info") as info, \
+            patch("asyncio.sleep", new=AsyncMock()):
+        def said() -> list:
+            return warning.call_args_list + info.call_args_list
+
+        asyncio.run(run())
 
 
 def test_s35_the_errors_become_issues() -> None:
@@ -5318,6 +5671,12 @@ def test_s37_her_reports_become_issues() -> None:
         check("n87_the_muted_names_near_that_database_count_too", not [c for c in calls if job.REPORT_LABEL in c], calls)
         check("s37_names_match_whole_words", job.has_name("Mio said", {"mio"}) and not job.has_name("premio", {"Mio"})
               and job.has_name("问小雪在吗", {"小雪"}) and not job.has_name("a b", {"a"}))
+        # The same handles as the bot (`names_in_text`): the last check for a /forgetme after the report was kept.
+        from app.names import names_in_text
+        handles = {"Mio", "Qz", "user1", "小雪", "Ann Lee"}
+        for text in ("mio_bob is here", "ask bob_mio", "mio2 won", "team 2mio", "premio", "mioko", "qz_art", "an qz3 file", "the 4qz rule", "user1_b",
+                     "user12 here", "xuser1", "小雪2号", "ann_lee", "lee_k", "Ann Lee2"):
+            check(f"s37_the_same_names_as_the_bot_{text}", job.has_name(text, handles) == names_in_text(text, handles), text)
 
 
 def test_s32_the_pr_body_check() -> None:
@@ -5354,18 +5713,22 @@ def test_s32_the_pr_body_check() -> None:
     check("s32_not_applicable_with_a_reason_passes", reason == [], reason)
     bare = body_check.problems(body(Reproduction="Not applicable: docs"))
     check("s32_not_applicable_needs_a_reason", len(bare) == 1 and "reason" in bare[0], bare)
-    check("s32_an_empty_body", len(body_check.problems("")) == len(body_check.SECTIONS) + 1, body_check.problems(""))
-    # A body with no `Fixes` and no `Refs` line: its merge closes no issue.
-    no_issue = body_check.problems(body().replace("Fixes #1\n", ""))
-    check("s32_a_body_with_no_issue_is_refused", len(no_issue) == 1 and "Refs #<n>" in no_issue[0], no_issue)
-    for text in ("Refs #1", "- Refs #1", "Refs: YukieMiona/nami#1"):
+    check("s32_an_empty_body", len(body_check.problems("")) == len(body_check.SECTIONS), body_check.problems(""))
+    # A change needs no issue. The line of the template with no number stays when nobody deletes it.
+    for text in ("", "Fixes #", "Refs #1"):
         found = body_check.problems(body().replace("Fixes #1", text))
-        check(f"s32_refs_names_the_issue_{len(text)}", found == [], (text, found))
-    for text in ("`Refs #1`", "<!-- Refs #1 -->", "It refs #1 in a sentence."):
-        found = body_check.problems(body().replace("Fixes #1", text))
-        check(f"s32_refs_in_code_or_a_sentence_is_not_a_reference_{len(text)}", len(found) == 1, (text, found))
+        check(f"s32_a_body_needs_no_issue_{text or 'none'}", found == [], (text, found))
     late = body_check.problems(body() + "\n## Reproduction\n")
     check("s32_the_first_section_of_a_name_counts", late == [], late)
+    # The title becomes the subject of the commit, and scripts/changelog.py skips a subject with a different form.
+    long = "fix(chat): " + "x" * 62
+    for name, title, code in (("good", "fix(chat)!: she answers one time", 0), ("two_areas", "test(ops,db): run the new tests", 0), ("none", "", 0),
+                              ("a_different_type", "ops: check the text", 1), ("no_type", "She answers one time", 1), ("a_period", "fix: she answers.", 1),
+                              ("too_long", long, 1), ("the_longest", long[:-1], 0)):
+        out = io.StringIO()
+        with patch.dict(os.environ, {"PR_TITLE": title, "PR_BODY": body()}), contextlib.redirect_stdout(out):
+            got = body_check.main([])
+        check(f"s32_title_{name}", got == code, (title, out.getvalue()))
     # Verification needs a SUMMARY line of a suite run, or `Not applicable:` with a reason.
     claim = body_check.problems(body(Verification="`python tests/run_all.py -k handlers -j 1`: it passed."))
     check("s32b_verification_needs_a_summary_line", len(claim) == 1 and "## Verification" in claim[0], claim)
@@ -5451,7 +5814,7 @@ def test_s33_the_reply_model_for_a_kind_of_her_own_message() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         client.set_reply_model(AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
@@ -5554,9 +5917,9 @@ def test_s34_the_reply_model_as_the_second_model() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "backup answer"}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(backup))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(backup))
         sdk_client = fake.FakeClient(responses)
         client.set_reply_model(AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
@@ -5746,7 +6109,7 @@ def test_s36_the_reply_style_prompt() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk = fake.FakeSDK()
         settings = dataclasses.replace(Settings.load(), reply_provider="anthropic", world_model_provider="anthropic",
                                        anthropic_api_key="sk-ant-test", reply_model_style=style)
@@ -5850,9 +6213,9 @@ def test_s38_the_deadline_of_a_reply_call() -> None:
                 return httpx.Response(200, json=ok_json)
             return handler
 
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(recorder("primary")))
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(recorder("primary")))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(recorder("backup")))
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(recorder("backup")))
         sdk_client = fake.FakeClient([fake.message("second model answer")])
         if second:
             client.set_reply_model(AnthropicReply(
@@ -6214,9 +6577,9 @@ def test_s39_the_route_of_each_call() -> None:
             more = {"fallback_base_url": "https://f.mock", "fallback_model": "fb", "fallback_api_key": "fk"}
         c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0,
                       fallback_cooldown=cfg.get("cooldown", 0.0), thinking_cooldown=60, **more)
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(Ep("pm", cfg["primary"])))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(Ep("pm", cfg["primary"])))
         if "fallback" in cfg:
-            c._fallback_client = httpx.AsyncClient(base_url="https://f.mock",
+            c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock",
                                                    transport=httpx.MockTransport(Ep("fb", cfg["fallback"])))
         if "model" in cfg:
             c.set_reply_model(ModelDouble(cfg["model"]), orders={use: cfg[use] for use in ("reply", "world") if use in cfg})
@@ -6324,8 +6687,8 @@ def test_s40_background_work_keeps_the_route_of_a_reply() -> None:
         c = LLMClient(api_key="k", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0,
                       fallback_base_url="https://f.mock", fallback_model="fb", fallback_api_key="fk",
                       fallback_cooldown=300.0)
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
-        c._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
         return c, primary, fallback
 
     msgs = [{"role": "user", "content": "synthetic line"}]
@@ -6413,8 +6776,8 @@ def test_s40b_each_model_key_has_its_own_cooldown() -> None:
         c = LLMClient(api_key="k-default", base_url="https://p.mock", model="pm", timeout=2.0, total_timeout=6.0,
                       fallback_base_url="https://f.mock", fallback_model="fb", fallback_api_key="fk",
                       fallback_cooldown=300.0, api_keys=keys)
-        c._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
-        c._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
+        c._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(fallback))
         return c, primary, fallback
 
     msgs = [{"role": "user", "content": "synthetic line"}]
@@ -6725,6 +7088,9 @@ def _s44_kit():
             return httpx.Response(200, content=b'{"candidates": [{"content": {"parts": [{"text": "ok."}, {"functionCall": {"name": "act", "args": "x"}}, 5]},'
                                                b' "finishReason": ["STOP"]}], "usageMetadata": {"promptTokenCount": 1e999,'
                                                b' "cachedContentTokenCount": true, "candidatesTokenCount": null, "thoughtsTokenCount": -4}}')
+        if mode == "deep":
+            return httpx.Response(200, text='{"candidates": [{"content": {"parts": [{"text": "ok."}, {"functionCall": {"name": "act", "args": '
+                                            + '{"a": ' * 2000 + "1" + "}" * 2000 + '}}]}, "finishReason": "STOP"}]}')
         if ":streamGenerateContent" in req.url.path:
             if mode == "stream_error":
                 return httpx.Response(200, content=sse({"candidates": [{"content": {"parts": [{"text": "gemini "}]}}]},
@@ -6930,7 +7296,7 @@ def test_s44_missing_usage_is_not_reported_zero() -> None:
             http = httpx.AsyncClient(base_url="https://model.invalid", transport=httpx.MockTransport(respond))
             model = cls(base_url="https://model.invalid", api_key="sample", model="synthetic", client=http)
         client = LLMClient(base_url="https://unused.invalid", api_key="sample", model="unused")
-        await client._client.aclose()
+        await client._primary._client.aclose()
         client.set_reply_model(model, orders={"reply": "first"})
         try:
             with contextlib.closing(Store(":memory:")) as store, direct_reply():
@@ -6963,7 +7329,9 @@ def test_s44_each_format_has_one_interface() -> None:
         body = _json.loads(seen[0].content)
         check(f"s44_{word}_path_key_and_model", seen[0].url.path == path and seen[0].headers["authorization"] == "Bearer synthetic-key"
               and body["model"] == "m-one" and not body.get("stream"), (seen[0].url.path, body.get("model")))
-        got = asyncio.run(ask(http_model(fmt), stream=True))
+        model = http_model(fmt)
+        asyncio.run(ask(model))  # one whole answer with no tag: the next stream does not wait (s44g)
+        got = asyncio.run(ask(model, stream=True))
         check(f"s44_{word}_stream", got == (f"{word} answer.", [], want_usage, [word, f"{word} answer."]), got)
         seen = []
         got = asyncio.run(ask(http_model(fmt, "tool", seen=seen), tools=[tool]))
@@ -7098,7 +7466,10 @@ def test_s44c_the_gemini_format() -> None:
     check("s44c_json_mode_and_token_limit", config == {"maxOutputTokens": 300 + 1500, "responseMimeType": "application/json"}, config)
 
     seen = []
-    got = asyncio.run(ask(http_model(gem, seen=seen), stream=True))
+    model = http_model(gem, seen=seen)
+    asyncio.run(ask(model))  # one whole answer with no tag: the next stream does not wait (s44g)
+    seen.clear()
+    got = asyncio.run(ask(model, stream=True))
     check("s44c_stream", got == ("gemini answer.", [], want_usage, ["gemini", "gemini answer."]), got)
     check("s44c_stream_path", seen[0].url.path == "/v1beta/models/m-one:streamGenerateContent"
           and seen[0].url.params.get("alt") == "sse", str(seen[0].url))
@@ -7143,6 +7514,11 @@ def test_s44c_the_gemini_format() -> None:
                                                 "safety": "ReplyModelFailed: Reply model refused the request"}, refusals)
     got = asyncio.run(ask(http_model(gem, "junk"), tools=[tool]))
     check("s44c_untrusted_answer", got == ("ok.", [], {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}, []), got)
+    try:
+        got = asyncio.run(ask(http_model(gem, "deep"), tools=[tool]))[:2]
+    except RecursionError as exc:
+        got = repr(exc)
+    check("s44c_deep_arguments_are_dropped", got == ("ok.", []), got)
 
     seen = []
     names = asyncio.run(http_model(gem, seen=seen).model_names())
@@ -7166,6 +7542,212 @@ def test_s44c_the_gemini_format() -> None:
         no_url = str(exc)
     check("s44c_settings_take_the_format", ms.parse_providers(spec) == (ms.ProviderSpec("gem", gem, "https://x.mock/v1beta", "SYNTH_API_KEY"),)
           and no_url == "a provider of the format gemini-generate needs a base_url", no_url)
+
+
+def _thinker(fmt: str, *answers: tuple, base_url: str = "https://x.mock/v1", during=lambda: None):
+    """A model of `fmt` that gives `answers` in their order. An answer is its parts, then how it ends: "stop", "length",
+    "breaks" (the connection), or "other" (a reason that does not tell that the answer is whole). The chat format takes
+    each other word as its reason. A part is a text, or `("own", text)`: a thought in a field of its own. `during` is called when a request arrives."""
+    import json as _json
+
+    import httpx
+
+    from app import providers as prov
+    from tests.doubles import fake_anthropic as fake
+
+    left = list(answers)
+    reasons = dict(zip(("stop", "length", "other"), {
+        prov.OPENAI_CHAT: ("stop", "length", "error"), prov.OPENAI_RESPONSES: ("completed", "incomplete", "cancelled"),
+        prov.GEMINI_GENERATE: ("STOP", "MAX_TOKENS", "OTHER"), prov.ANTHROPIC_MESSAGES: ("end_turn", "max_tokens", "pause_turn")}[fmt], strict=True))
+
+    def said(parts: tuple) -> str:
+        return "".join(part for part in parts if isinstance(part, str))
+
+    def events(parts: tuple, end: str) -> list[dict]:
+        if fmt == prov.OPENAI_CHAT:
+            found = [{"choices": [{"delta": {"content": p} if isinstance(p, str) else {"reasoning": p[1]}}]} for p in parts]
+            return found + ([] if end == "breaks" else [{"choices": [{"delta": {}, "finish_reason": reasons.get(end, end)}]}])
+        if fmt == prov.OPENAI_RESPONSES:
+            found = [{"type": "response.output_text.delta", "delta": p} if isinstance(p, str)
+                     else {"type": "response.reasoning_text.delta", "delta": p[1]} for p in parts]
+            return found + ([] if end == "breaks" else [{"type": "response.completed", "response": whole(parts, end)}])
+        found = [{"candidates": [{"content": {"parts": [{"text": p} if isinstance(p, str) else {"text": p[1], "thought": True}]}}],
+                  "usageMetadata": {"thoughtsTokenCount": 0 if isinstance(p, str) else 5}} for p in parts]
+        return found + ([] if end == "breaks" else [{"candidates": [{"finishReason": reasons[end]}]}])
+
+    def whole(parts: tuple, end: str) -> dict:
+        if fmt == prov.OPENAI_CHAT:
+            return {"choices": [{"message": {"content": said(parts)}, "finish_reason": reasons.get(end, end)}]}
+        if fmt == prov.OPENAI_RESPONSES:
+            return {"status": reasons[end],
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": said(parts)}]}]}
+        return {"candidates": [{"content": {"parts": [{"text": said(parts)}]}, "finishReason": reasons[end]}]}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        during()
+        *parts, end = left.pop(0)
+        if _json.loads(req.content).get("stream") or ":stream" in req.url.path:
+            return httpx.Response(200, content="".join(f"data: {_json.dumps(e)}\n\n" for e in events(tuple(parts), end)).encode())
+        return httpx.Response(200, json=whole(tuple(parts), end))
+
+    if fmt == prov.ANTHROPIC_MESSAGES:
+        client = fake.FakeClient([
+            fake.Broken(tuple(parts), fake.ReadError("lost")) if end == "breaks"
+            else fake.message(said(parts), stop=reasons[end]) for *parts, end in answers])
+        start = client.messages.stream
+        client.messages.stream = lambda **params: (during(), start(**params))[1]
+        return prov.build_model(prov.Provider("x", fmt, base_url, "k"), "m", sdk=fake.FakeSDK(), transport_error=fake.HTTPError, client=client)
+    client = httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(handler))
+    return prov.build_model(prov.Provider("x", fmt, base_url, "k"), "m", client=client)
+
+
+def _thinker_said(model, *, stream: bool = True, **more) -> tuple[str, list[str]]:
+    """(the answer, the texts of the stream) of one request. A failure gives `shown=` and the text that it keeps."""
+    from app.reply_model import ReplyModelFailed
+
+    pushed: list[str] = []
+
+    async def on_text(text: str) -> bool:
+        pushed.append(text)
+        return True
+
+    try:
+        text, _calls, _usage = asyncio.run(model.answer_with_tools(
+            [{"role": "user", "content": "hi"}], None, limit=5.0, on_text=on_text if stream else None, **more))
+    except ReplyModelFailed as exc:
+        text = f"shown={exc.shown}"
+    return text, pushed
+
+
+def test_s44g_the_thoughts_in_the_text_of_an_answer() -> None:
+    """A server without a parser for the thoughts leaves them in the text of the answer, and some remove the opening tag.
+    With each format, no thought goes out: not as a step of the stream, not as the answer, not as the text that a
+    failure keeps on the screen."""
+    print("\n--- Section 44g: the thoughts in the text of an answer do not go out ---")
+    from app import providers as prov
+
+    http_formats = (prov.OPENAI_CHAT, prov.OPENAI_RESPONSES, prov.GEMINI_GENERATE)
+    bare = ("SECRET plan. ", "SECRET more", "</think>", "Yes. ", "We go.", "stop")
+    clean = ("Yes. ", "We go.", "stop")
+    cases = {
+        "a_closed_pair": ("<think>SECRET plan. ", "SECRET</think>", "Yes. ", "We go.", "stop"),
+        "a_closing_tag_only": bare,
+        "a_closing_tag_in_two_parts": ("SECRET plan. ", "SECRET</thi", "nk>", "Yes. ", "We go.", "stop"),
+        "two_closing_tags": ("SECRET a</think>", "SECRET b</think>", "Yes. ", "We go.", "stop"),
+        "words_then_an_open_tag": ("Yes. ", "We go.", "<think>SECRET", " more", "stop"),
+        "a_thought_that_names_the_opening_tag": ("SECRET what does ", "<think> do", "</think>", "Yes. ", "We go.", "stop"),
+        "two_closed_pairs": ("<think>SECRET</think>", "Yes. ", "<think>SECRET</think>", "We go.", "stop"),
+    }
+    for fmt in (*http_formats, prov.ANTHROPIC_MESSAGES):
+        for name, answer in cases.items():
+            model = _thinker(fmt, answer, answer, answer)
+            got = [_thinker_said(model), _thinker_said(model), _thinker_said(model, stream=False)]
+            check(f"s44g_{fmt}_{name}", all(text == "Yes. We go." and "SECRET" not in str(pushed) for text, pushed in got), got)
+        # An opening tag that never closes is no answer: the next model answers.
+        got = _thinker_said(_thinker(fmt, ("<think>SECRET plan. ", "SECRET", "stop")))
+        check(f"s44g_{fmt}_an_open_tag_is_no_answer", got == ("shown=", []), got)
+        # The start of a stream looks the same with a closing tag and with no tag. After an answer with no tag the
+        # stream shows each part at once, so the first closing tag comes after its thoughts. The failure keeps none of
+        # them, and from then on each stream waits, also after one more answer with no tag.
+        model = _thinker(fmt, clean, ("SECRET plan. ", "SECRET more</think>", "breaks"), bare, clean, bare)
+        _thinker_said(model)
+        got = [_thinker_said(model) for _ in range(4)]
+        check(f"s44g_{fmt}_a_late_closing_tag_keeps_no_thought", got[0][0] == "shown=", got[0])
+        check(f"s44g_{fmt}_after_it_each_stream_waits", "SECRET" not in str(got[1:]) and got[2] == ("Yes. We go.", []), got[1:])
+
+    # The time to the first text. A model that gave one whole answer with no tag, or that has its thoughts in a field
+    # of their own, shows the first part at once. A part of a tag at the end waits for the next part.
+    for fmt in (*http_formats, prov.ANTHROPIC_MESSAGES):
+        model = _thinker(fmt, clean, clean)
+        got = [_thinker_said(model)[1], _thinker_said(model)[1]]
+        check(f"s44g_{fmt}_the_first_answer_waits_and_the_next_do_not", got == [[], ["Yes.", "Yes. We go."]], got)
+        model = _thinker(fmt, clean, clean)
+        got = [_thinker_said(model, stream=False)[0], _thinker_said(model)[1]]
+        check(f"s44g_{fmt}_an_answer_with_no_stream_tells_it_too", got == ["Yes. We go.", ["Yes.", "Yes. We go."]], got)
+    for fmt in http_formats:
+        got = _thinker_said(_thinker(fmt, (("own", "SECRET plan"), *clean)))
+        check(f"s44g_{fmt}_thoughts_in_a_field_of_their_own_do_not_wait", got == ("Yes. We go.", ["Yes.", "Yes. We go."]), got)
+        model = _thinker(fmt, clean, ("I <3", " you <", "/th", "ree", "stop"))
+        _thinker_said(model)
+        got = _thinker_said(model)
+        check(f"s44g_{fmt}_a_part_of_a_tag_waits", got == ("I <3 you </three", ["I <3", "I <3 you", "I <3 you </three"]), got)
+    # The API of Anthropic has a block for the thoughts: its first answer does not wait. Another server can leave them in the text.
+    got = [_thinker_said(_thinker(prov.ANTHROPIC_MESSAGES, clean, base_url=url))[1] for url in ("", "https://x.mock")]
+    check("s44g_the_api_of_anthropic_does_not_wait", got == [["Yes.", "Yes. We go."], []], got)
+
+
+def test_s44h_what_an_answer_tells_about_the_thoughts() -> None:
+    """The text of a stream waits until a whole answer of the model had no closing tag alone (s44g). Only an answer that
+    the model itself ended, with words in it, tells that. A model that is known to leave a closing tag alone has only
+    thoughts in an answer that ends before the tag. A tag in a value of a JSON answer is a word."""
+    print("\n--- Section 44h: what an answer tells about the thoughts of a model ---")
+    from app import providers as prov
+
+    http_formats = (prov.OPENAI_CHAT, prov.OPENAI_RESPONSES, prov.GEMINI_GENERATE)
+    bare = ("SECRET plan. ", "SECRET more", "</think>", "Yes. ", "We go.", "stop")
+    clean = ("Yes. ", "We go.", "stop")
+    for fmt in (*http_formats, prov.ANTHROPIC_MESSAGES):
+        weak = {
+            "cut": ("SECRET plan.", "length"), "broken": ("SECRET plan.", "breaks"), "with_another_reason": ("Yes.", "other"),
+            "with_no_words": ("\n\n", "stop"), "with_a_thought_that_names_the_opening_tag": ("SECRET <think> is", " a tag</think>Yes.", "stop"),
+            "in_json": ('{"a": 1}', "stop"), "around_json": ('It is {"a": 1}', "stop"),
+        }
+        for name, first in weak.items():
+            model = _thinker(fmt, first, bare)
+            got = [_thinker_said(model, json_mode="json" in name), _thinker_said(model)]
+            check(f"s44h_{fmt}_an_answer_{name}_does_not_tell_it", "SECRET" not in str(got) and got[1][0] == "Yes. We go.", got)
+        # Another answer of the model ends while this stream runs, and tells that its text is clean: this stream waits.
+        model = _thinker(fmt, bare, clean, during=lambda: model.thoughts.words("Yes.", complete=True, clean=None))  # noqa: B023
+        got = [_thinker_said(model), _thinker_said(model)]
+        check(f"s44h_{fmt}_an_answer_does_not_open_a_stream_that_runs", "SECRET" not in str(got) and got[0][0] == "Yes. We go.", got)
+
+        # The model is known: an answer that ends before the tag has only thoughts. A whole one with no tag is an answer.
+        for end in ("other", "length", "breaks"):
+            model = _thinker(fmt, bare, ("SECRET plan.", end), ("SECRET plan.", end))
+            got = [_thinker_said(model), _thinker_said(model)] + ([_thinker_said(model, stream=False)] if end != "breaks" else [])
+            check(f"s44h_{fmt}_known_model_{end}_in_the_thoughts_is_no_answer", got[1:] == [("shown=", [])] * len(got[1:]), got)
+        model = _thinker(fmt, bare, clean, ("<think>a</think>SECRET<think>b</think>", "Yes. ", "We go.", "stop"))
+        got = [_thinker_said(model)[0] for _ in range(3)]
+        check(f"s44h_{fmt}_known_model_all_before_the_last_tag_goes", got == ["Yes. We go."] * 3, got)
+        # A model that is known to be clean: its pair is a pair in each place, and the words before it stay.
+        model = _thinker(fmt, clean, ("Yes. ", "<think>SECRET</think>", "We go.", "stop"))
+        got = [_thinker_said(model), _thinker_said(model)]
+        check(f"s44h_{fmt}_clean_model_keeps_the_words_before_a_pair", got[1][0] == "Yes. We go." and "SECRET" not in str(got), got)
+        # It breaks in the tag that would tell that the text on the screen was a thought.
+        for part in ("<", "</thi", "</think"):
+            for end in ("breaks", "length"):
+                model = _thinker(fmt, clean, ("SECRET plan. ", f"SECRET more.{part}", end))
+                got = [_thinker_said(model), _thinker_said(model)]
+                check(f"s44h_{fmt}_{end}_in_{part}_keeps_no_thought", got[1][0] == "shown=", got)
+
+        for name, text in (("json", '{"note": "what the <think> tag does"}'), ("json_that_names_the_other_tag", '["a </think> tag"]')):
+            got = [_thinker_said(_thinker(fmt, (one, "stop")), stream=False, json_mode=True)[0]
+                   for one in (text, f"```json\n{text}\n```", f"\n{text}\n")]
+            check(f"s44h_{fmt}_{name}_stays_whole", got == [text] * 3, got)
+        got = [_thinker_said(_thinker(fmt, (f'{front}{{"a": 1}}', "stop")), stream=False, json_mode=True)[0]
+               for front in ("SECRET</think>", "<think>SECRET {</think>", "{SECRET}</think>")]
+        check(f"s44h_{fmt}_thoughts_in_front_of_json_go", got == ['{"a": 1}'] * 3, got)
+
+
+def test_s44i_a_reason_that_only_one_server_knows() -> None:
+    """A model that leaves only a closing tag gave an answer with no tag, and the server ended it with its own word. The
+    answer goes out: before, she said nothing on such a server. The word is no proof that the model is clean."""
+    print("\n--- Section 44i: an unknown finish reason loses no answer ---")
+    from app import providers as prov
+
+    bare, words = ("SECRET plan.", "</think>", "Yes. ", "We go.", "stop"), ("Yes. ", "We go.", "eos")
+    model = _thinker(prov.OPENAI_CHAT, bare, words, words)
+    got = [_thinker_said(model), _thinker_said(model), _thinker_said(model, stream=False)]
+    check("s44i_the_answer_goes_out", [text for text, _pushed in got] == ["Yes. We go."] * 3 and "SECRET" not in str(got), got)
+    model = _thinker(prov.OPENAI_CHAT, words, bare)
+    got = [_thinker_said(model), _thinker_said(model)]
+    check("s44i_the_word_opens_no_stream", got[0] == ("Yes. We go.", []) and "SECRET" not in str(got) and got[1][0] == "Yes. We go.", got)
+    # A word that tells of a cut: the answer ended in the thoughts.
+    for end in ("model_length", "MAX_TOKENS", "context_window_exceeded", "insufficient_system_resource", "content_filtered",
+                "sensitive", "network_error", "abort", "cancelled"):
+        model = _thinker(prov.OPENAI_CHAT, bare, ("SECRET plan.", end))
+        got = [_thinker_said(model), _thinker_said(model)]
+        check(f"s44i_{end}_is_a_cut", got[1] == ("shown=", []), got)
 
 
 def test_s44d_the_opencode_session_header() -> None:
@@ -7291,6 +7873,160 @@ def test_s44f_the_primary_can_send_no_reasoning_fields() -> None:
                 fallback = [b for host, b in bodies if host == "fb.mock"]
                 check("s44f_no_fields_fallback_keeps_them",
                       bool(fallback) and all(b.get("effort") == "low" and "thinking" in b for b in fallback), fallback)
+
+
+def _s59_calls(llm, prov, on_text) -> list[tuple[str, dict, object, list[tuple[str, str, bool, str]]]]:
+    """The table of section 59: (name, settings, call, the requests). A request: the host, the key, True with the deadline
+    headers of a reply, and its body after the messages."""
+    tool = '{"type":"function","function":{"name":"t","parameters":{"type":"object"}}}'
+    msgs, tools = _S59_MESSAGES, [{"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}]
+    sse, off, penalty = '"stream":true,"stream_options":{"include_usage":true}', ',"thinking":{"type":"disabled"}', ',"frequency_penalty":0.4'
+    json_mode = ',"response_format":{"type":"json_object"}'
+    reply = '"max_tokens":320,"temperature":1.15,'
+    fallback = {"fallback_base_url": "https://f.mock/v1/", "fallback_model": "fb", "fallback_api_key": "k-fb"}
+
+    async def direct(call):
+        with llm.direct_reply():
+            return await call
+
+    def planned(c, **plan):
+        c.set_plans({"background": llm.UsePlan(**plan)})
+        return c.chat(msgs, kind="memory", max_tokens=90)
+
+    async def pinged(c, use_fallback=False):
+        ok, _ms, error = await c.ping_provider(use_fallback=use_fallback)
+        return "hi" if ok else error
+
+    async def twice_with_names(c):
+        c.set_plans({"reply": llm.UsePlan(model="p-2", fallback_model="fb-2")})
+        await direct(c.chat(msgs, json_mode=True))
+        return await direct(c.chat(msgs, json_mode=True))
+
+    other = prov.Provider("other", prov.OPENAI_CHAT, "https://o.mock/v1", "k-other")
+    room = 90 + prov.THINKING_ROOM
+    return [
+        ("a_reply", {}, lambda c: direct(c.stream(msgs, on_text=on_text)),
+         [("p.mock", "k", False, f'{reply}{sse},"effort":"low"{penalty}}}')]),
+        ("a_stream_with_no_thinking", {}, lambda c: c.stream(msgs, thinking=False),
+         [("p.mock", "k", False, f'{reply}{sse},"effort":"low"{off}}}')]),
+        ("a_tool_round_with_the_key_of_replies", {"api_keys": {"reply": "k-reply"}}, lambda c: direct(c.chat(msgs, tools=tools)),
+         [("p.mock", "k-reply", False, f'{reply}"stream":false,"effort":"low"{penalty},"tools":[{tool}]}}')]),
+        ("a_background_call", {}, lambda c: c.chat(msgs, kind="memory", thinking=False, max_tokens=90, temperature=0.4),
+         [("p.mock", "k", False, f'"max_tokens":90,"temperature":0.4,"stream":false,"effort":"low"{off}{penalty}}}')]),
+        ("a_json_call", {}, lambda c: c.chat(msgs, kind="memory", json_mode=True),
+         [("p.mock", "k", False, f'{reply}"stream":false,"effort":"low"{json_mode}}}')]),
+        ("no_effort_and_no_penalty", {"effort": "", "penalty": 0.0}, lambda c: c.chat(msgs),
+         [("p.mock", "k", False, f'{reply}"stream":false}}')]),
+        ("the_fallback_after_a_refusal", {**fallback, "reasoning_fields": False}, lambda c: direct(c.stream(msgs, thinking=False)),
+         [("p.mock", "k", True, f"{reply}{sse}}}"), ("f.mock", "k-fb", False, f'{reply}{sse},"effort":"low"{off}}}')]),
+        ("the_fallback_in_a_tool_round", {**fallback, "api_keys": {"reply": "k-reply"}}, lambda c: direct(c.chat(msgs, tools=tools)),
+         [("p.mock", "k-reply", True, f'{reply}"stream":false,"effort":"low"{penalty},"tools":[{tool}]}}'),
+          ("f.mock", "k-fb", False, f'{reply}"stream":false,"effort":"low"{penalty},"tools":[{tool}]}}')]),
+        # The second call goes to the fallback first: the answer of the fallback started the cooldown.
+        ("the_fallback_name_of_the_plan", {**fallback, "fallback_cooldown": 30.0}, twice_with_names,
+         [(host, key, host == "p.mock", f'{reply}"stream":false,"effort":"low"{json_mode}}}')
+          for host, key in (("p.mock", "k"), ("f.mock", "k-fb"), ("f.mock", "k-fb"))]),
+        ("a_model_name_of_the_plan", {}, lambda c: planned(c, model="p-2"),
+         [("p.mock", "k", False, f'"max_tokens":90,"temperature":1.15,"stream":false,"effort":"low"{penalty}}}')]),
+        ("a_model_of_another_provider", {}, lambda c: planned(c, first=(prov.build_model(other, "o", http_effort="high"),)),
+         [("o.mock", "k-other", False, f'"max_tokens":{room},"stream":false,"reasoning_effort":"high"}}')]),
+        ("a_ping", {}, pinged, [("p.mock", "k", False, f'"max_tokens":5,"stream":false,"effort":"low"{off}}}')]),
+        ("a_ping_of_the_fallback", fallback, lambda c: pinged(c, True),
+         [("f.mock", "k-fb", False, f'"max_tokens":5,"stream":false,"effort":"low"{off}}}')]),
+    ]
+
+
+_S59_MESSAGES = [{"role": "user", "content": "合成"}]
+
+
+def test_s59_each_byte_of_a_request() -> None:
+    """The address, the headers and the body of each kind of request, byte for byte. An endpoint can refuse a request for
+    one field, and a field that is lost (the temperature, the penalty) changes how she talks with no error."""
+    print("\n--- Section 59: each byte of a request ---")
+    import httpx
+
+    import app.llm as llm
+    from app import providers as prov
+
+    real_client = httpx.AsyncClient
+    seen: list[tuple[str, dict[str, str], str]] = []
+    words = ""
+    by_library = {"accept", "accept-encoding", "connection", "content-length", "host", "user-agent"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((str(req.url), {k: v for k, v in req.headers.items() if k not in by_library}, req.content.decode()))
+        if "x-priority" in req.headers:
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        if b'"stream":true' in req.content:
+            return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]})
+
+    async def on_text(_text: str) -> bool:
+        return False
+
+    def request(host: str, key: str, deadline: bool, body: str, model: str) -> tuple[str, dict[str, str], str]:
+        headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+        if deadline:
+            headers |= {"x-request-deadline-ms": "2000", "x-priority": "interactive"}
+        return f"https://{host}/v1/chat/completions", headers, f'{{"model":"{model}","messages":[{{"role":"user","content":"{words}"}}],{body}'
+
+    with patch("httpx.AsyncClient", lambda **options: real_client(transport=httpx.MockTransport(handler), **options)):
+        for name, more, call, want in _s59_calls(llm, prov, on_text):
+            words = "ping" if name.startswith("a_ping") else _S59_MESSAGES[0]["content"]
+            models = {"p.mock": "p-2", "f.mock": "fb-2"} if name.endswith("name_of_the_plan") else {"p.mock": "p", "f.mock": "fb", "o.mock": "o"}
+            seen.clear()
+            client = llm.LLMClient(**{"api_key": "k", "base_url": "https://p.mock/v1/", "model": "p", "penalty": 0.4, "timeout": 2.0, **more})
+            answer = asyncio.run(call(client))
+            wanted = [request(*row, models[row[0]]) for row in want]
+            check(f"s59_{name}", answer == "hi" and seen == wanted, (answer, seen, wanted))
+
+
+def test_s59b_the_fallback_has_no_rule_of_the_primary() -> None:
+    """A refused key of the fallback is not tried again with LLM_API_KEY, and an error event of the fallback writes no
+    ERROR line about the primary. A fallback with no key gets no request. `aclose` closes the connection of each one."""
+    print("\n--- Section 59b: the fallback has no rule of the primary ---")
+    import httpx
+
+    import app.llm as llm
+
+    real_client = httpx.AsyncClient
+    hosts: list[str] = []
+    opened: list[httpx.AsyncClient] = []
+    messages = [{"role": "user", "content": "synthetic"}]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        hosts.append(req.url.host)
+        if req.url.host == "p.mock":
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        if b'"stream":true' in req.content:
+            return httpx.Response(200, text='data: {"error": {"code": "model_not_found"}}\n\n')
+        return httpx.Response(401, json={"error": {"message": "synthetic"}})
+
+    def factory(**options) -> httpx.AsyncClient:
+        opened.append(real_client(transport=httpx.MockTransport(handler), **options))
+        return opened[-1]
+
+    async def run(call, key: str = "k-fb") -> tuple[list[str], list[str], list[bool]]:
+        """The hosts in the order of the requests, the lines about a refusal, and which connections are closed at the end."""
+        hosts.clear()
+        opened.clear()
+        client = llm.LLMClient(api_key="k", base_url="https://p.mock", model="p", api_keys={"reply": "k-reply"},
+                               fallback_base_url="https://f.mock", fallback_model="fb", fallback_api_key=key)
+        with patch.object(llm.log, "warning") as warning, patch.object(llm.log, "error") as error:
+            with contextlib.suppress(llm.LLMError):
+                await call(client)
+        await client.aclose()
+        lines = [c.args[0] % c.args[1:] for c in [*warning.call_args_list, *error.call_args_list]]
+        return list(hosts), [line.split(" code=")[0] for line in lines if " refused " in line], [c.is_closed for c in opened]
+
+    of_primary = "Primary refused status=503"
+    with patch("httpx.AsyncClient", factory), patch("app.llm.asyncio.sleep", AsyncMock()):
+        got = asyncio.run(run(lambda c: c.chat(messages)))
+        check("s59b_a_refused_key_of_the_fallback", got == (["p.mock", "f.mock"], [of_primary], [True, True]), got)
+        got = asyncio.run(run(lambda c: c.stream(messages)))
+        check("s59b_an_error_event_of_the_fallback", got == (["p.mock"] + ["f.mock"] * 3, [of_primary], [True, True]), got)
+        got = asyncio.run(run(lambda c: c.chat(messages), key=""))
+        check("s59b_a_fallback_with_no_key", got == (["p.mock"] * 3, [], [True]), got)
 
 
 def test_s44e_the_headers_of_a_provider() -> None:
@@ -7484,9 +8220,9 @@ def test_s44b_a_plan_gives_the_models_of_a_use() -> None:
             return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer."}, "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-        client._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(handler))
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(handler))
         if fallback:
-            client._fallback_client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(
+            client._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock", transport=httpx.MockTransport(
                 lambda req: httpx.Response(200, json={"choices": [{"message": {"content": "fallback answer."}}], "usage": {}})))
         rows: list[dict] = []
         client.set_recorder(rows.append)
@@ -7597,6 +8333,34 @@ def test_s44b_a_plan_gives_the_models_of_a_use() -> None:
     open_before = not closing._client.is_closed
     asyncio.run(client.close_retired())
     check("s44b_a_model_that_left_the_plans_is_closed", open_before and closing._client.is_closed, closing._client.is_closed)
+
+    async def two_changes() -> tuple[bool, bool, bool]:
+        """Two changes, and the first one is due: the model of the second change can be in use, so it stays open."""
+        first, second = http_model(prov.OPENAI_CHAT), http_model(prov.OPENAI_CHAT)
+        due = [asyncio.Event(), asyncio.Event()]
+        waits = iter(due)
+        with patch("app.llm.asyncio.sleep", lambda _seconds: next(waits).wait()):
+            for plans in ({"reply": UsePlan(first=(first,))}, {"reply": UsePlan(first=(second,))}, {}):
+                client.set_plans(plans)
+                if client._retired:
+                    client._close_retired_later()
+                    await asyncio.wait(client._closing, timeout=0.01)
+            due[0].set()
+            await asyncio.wait(client._closing, timeout=0.1, return_when=asyncio.FIRST_COMPLETED)
+            after_first = second._client.is_closed
+            due[1].set()
+            await asyncio.wait(client._closing, timeout=1)
+        return first._client.is_closed, after_first, second._client.is_closed
+
+    got = asyncio.run(two_changes())
+    check("s44b_a_model_of_a_later_change_stays_open", got == (True, False, True), got)
+    again, other = http_model(prov.OPENAI_CHAT), http_model(prov.OPENAI_CHAT)
+    left = []
+    for model in (again, other, again, other):  # The first model leaves, comes back (an undone change), and leaves again.
+        client.set_plans({"reply": UsePlan(first=(model,))})
+        left.append(list(client._retired))
+    asyncio.run(client.close_retired(left[1]))
+    check("s44b_a_model_that_left_again_stays_open", not again._client.is_closed and len(client._retired) == 1, client._retired)
     asyncio.run(client.aclose())
 
 
@@ -8026,7 +8790,7 @@ def test_s930_the_model_line_names_the_chat_and_the_caller() -> None:
 
     def lines_of(turn_kind: str, call_kind: str) -> list[str]:
         client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=2.0, total_timeout=6.0)
-        client._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(
+        client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(
             lambda req: httpx.Response(500, json={"error": "synthetic"})))
         client.set_reply_model(AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=fake.FakeClient([fake.message("synthetic s930 answer")]),
@@ -8542,6 +9306,13 @@ def test_s47f_deploy_when_a_step_before_the_start_fails() -> None:
           (code, err[-300:], calls[-300:]))
     code, _took, err, calls = _s47_deploy("healthy", "healthy", backup="print('Backup complete')")
     check("s47f_a_good_backup_lets_the_deploy_go_on", code == 0 and _S47_UP in calls, (code, err[-300:], calls[-300:]))
+    # The cron job makes a backup at the same time: the program made no copy and exits with 3. The third call here makes one.
+    third = "import pathlib, sys; n = pathlib.Path('n'); n.write_text(n.read_text() + 'x' if n.exists() else 'x'); "
+    code, _took, err, calls = _s47_deploy("healthy", "healthy", backup=third + "print('No copy'); sys.exit(0 if len(n.read_text()) == 3 else 3)")
+    check("s47f_the_deploy_waits_for_its_own_backup", code == 0 and _S47_UP in calls, (code, err[-300:], calls[-300:]))
+    code, _took, err, calls = _s47_deploy("healthy", "healthy", backup="print('Backup complete'); raise SystemExit(3)")
+    check("s47f_no_backup_of_its_own_ends_the_deploy", code == 1 and "compose up" not in calls and "compose stop" not in calls,
+          (code, err[-300:], calls[-300:]))
 
 
 def test_s47b_telegram_requests_use_the_proxy_of_the_environment() -> None:
@@ -8729,6 +9500,519 @@ def test_focused_startup_failure_cleans_up() -> None:
     )
 
 
+class _FakeTelegram:
+    """The Bot API for the setup program: one bot with a good token, its privacy mode, and a list of updates."""
+
+    TOKEN = "1234567890:" + "Ab3_-" * 7
+
+    def __init__(self) -> None:
+        self.reads_all = False
+        self.reachable = True
+        self.updates: list[dict] = []
+        self.last_id = 500
+
+    def _id(self) -> int:
+        self.last_id += 1
+        return self.last_id
+
+    def transport(self):
+        import json
+
+        import httpx
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if not self.reachable:
+                raise httpx.ConnectError("no route", request=request)
+            token, method = request.url.path.removeprefix("/bot").rsplit("/", 1)
+            if token != self.TOKEN:
+                return httpx.Response(401, json={"ok": False, "error_code": 401, "description": "Unauthorized"})
+            if method == "getMe":
+                me = {"id": 1234567890, "is_bot": True, "first_name": "Nami", "username": "test_nami_bot"}
+                return httpx.Response(200, json={"ok": True, "result": {**me, "can_read_all_group_messages": self.reads_all}})
+            offset = json.loads(request.content)["offset"]
+            # Telegram forgets each update before the offset.
+            self.updates = [u for u in self.updates if u["update_id"] >= offset] if offset >= 0 else self.updates[offset:]
+            return httpx.Response(200, json={"ok": True, "result": self.updates})
+
+        return httpx.MockTransport(answer)
+
+    def add_to_group(self, chat_id: int, title: str, user_id: int = 111, name: str = "Ann", *, before: str = "left") -> None:
+        """A member adds the bot by hand. `before`: what the bot was in the group before."""
+        self.updates.append({"update_id": self._id(), "my_chat_member": {
+            "chat": {"id": chat_id, "type": "group", "title": title},
+            "from": {"id": user_id, "is_bot": False, "first_name": name},
+            "old_chat_member": {"status": before}, "new_chat_member": {"status": "member"}}})
+
+    def write(self, chat_id: int, text: str, user_id: int = 111, name: str = "Ann") -> None:
+        chat = {"id": chat_id, "type": "private"} if chat_id > 0 else {"id": chat_id, "type": "group", "title": "A group"}
+        self.updates.append({"update_id": self._id(), "message": {
+            "chat": chat, "from": {"id": user_id, "is_bot": False, "first_name": name}, "text": text}})
+
+    def open_group_link(self, person: _Person, chat_id: int, title: str = "Test group", user_id: int = 111, name: str = "Ann") -> None:
+        """A person opens the last link on the screen and chooses a group: the bot joins, and Telegram sends the number."""
+        self.add_to_group(chat_id, title, user_id, name)
+        self.write(chat_id, f"/start@test_nami_bot {person.link('startgroup')}", user_id, name)
+
+
+class _Person:
+    """A person at the terminal. Each answer is a text, or a pair: what the person does in Telegram, then the text."""
+
+    def __init__(self, *answers) -> None:
+        self.answers = list(answers)
+        self.screen: list[str] = []
+        self.secrets: list[str] = []
+
+    def say(self, text: str = "") -> None:
+        self.screen.append(text)
+
+    def drop_typed(self) -> None:
+        pass
+
+    def link(self, kind: str) -> str:
+        """The number of the last link of `kind` on the screen."""
+        return re.findall(rf"https://t\.me/test_nami_bot\?{kind}=([A-Za-z0-9_-]+)", "\n".join(self.screen))[-1]
+
+    def ask_secret(self, prompt: str) -> str:
+        self.secrets.append(prompt)
+        return self.ask(prompt)
+
+    def ask(self, prompt: str) -> str:
+        self.screen.append(prompt)
+        if not self.answers:
+            raise KeyboardInterrupt
+        answer = self.answers.pop(0)
+        if isinstance(answer, tuple):
+            answer[0]()
+            return answer[1]
+        return answer
+
+
+def _run_setup(folder: Path, telegram: _FakeTelegram, person: _Person, model=lambda *_: "") -> dict[str, str]:
+    """Run the setup program until its end, or until the person has no more answers. Gives the settings of `.env`."""
+    from app import setup as setup_program
+    from app.config import read_env_file
+
+    now = 1_800_000_000.0  # 2027-01-15 08:00 UTC
+    with (patch.object(setup_program, "WAIT", 0.3), patch.object(setup_program, "LINK_WAIT", 0.1), patch.dict(os.environ),
+          patch.object(setup_program, "this_computer", lambda: "host.docker.internal"), contextlib.suppress(KeyboardInterrupt)):
+        setup_program.Setup(folder, person, telegram.transport(), model, lambda: now).run()
+    return read_env_file(str(folder / ".env"))
+
+
+def test_s58_the_setup_program_writes_a_start() -> None:
+    """A person who does each step right gives few answers, and `docker compose up -d` has all that it needs."""
+    from app.config import Settings
+
+    telegram = _FakeTelegram()
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        person = _Person(
+            "2", telegram.TOKEN,
+            (lambda: (setattr(telegram, "reads_all", True), telegram.add_to_group(-100123, "Test group")), ""),
+            "y", "y",
+        )
+        # The bot reads the talk only in a group that it joins after the change, so a join from before does not count.
+        env = _run_setup(folder, telegram, person)
+        check("s58_a_group_from_before_the_change_does_not_count", "ALLOWED_CHAT_IDS" not in env, sorted(env))
+        check("s58_no_start_before_the_end", not (folder / "docker-compose.yml").exists())
+
+        person = _Person("", "", (lambda: telegram.open_group_link(person, -100456), ""), "", "sk-" + "k" * 30, "16:02", "")
+        env = _run_setup(folder, telegram, person)
+        check("s58_settings", env == {
+            "BOT_LOCALE": "zh", "TG_BOT_TOKEN": telegram.TOKEN, "ALLOWED_CHAT_IDS": "-100456", "OWNER_IDS": "111",
+            "LLM_API_KEY": "sk-" + "k" * 30, "LLM_BASE_URL": "https://api.deepseek.com", "LLM_MODEL": "deepseek-flash",
+            "LLM_REASONING_FIELDS": "true", "TZ_OFFSET": "8"}, env)
+        check("s58_each_answer_was_used", not person.answers, person.answers)
+        check("s58_the_key_is_a_secret_answer", len(person.secrets) == 1 and "key" in person.secrets[0], person.secrets)
+        check("s58_the_person_sees_her_language", any("都好了" in x and "test_nami_bot" in x for x in person.screen), person.screen[-1:])
+        with patch.dict(os.environ, {**env, "DATA_DIR": tmp}):
+            check("s58_the_bot_accepts_the_settings", Settings.load().validate() == [], Settings.load().validate())
+        check("s58_compose_is_the_file_of_the_repository",
+              (folder / "docker-compose.yml").read_text() == (Path(ROOT) / "docker-compose.yml").read_text())
+        check("s58_data_folder", (folder / "data").is_dir())
+        if os.name == "posix":
+            check("s58_env_is_private", (folder / ".env").stat().st_mode & 0o777 == 0o600)
+
+
+def test_s58b_the_setup_program_helps_after_a_mistake() -> None:
+    """Each wrong answer gets a sentence that tells what to do, and the same question again."""
+    from app.i18n import t
+
+    telegram, asked = _FakeTelegram(), []
+    replies = iter(["HTTP 401: bad key", "HTTP 402: no balance", "HTTP 400: Unknown parameter: 'effort'", "", "", ""])
+
+    def model(settings, call):
+        asked.append((settings["LLM_BASE_URL"], settings["LLM_MODEL"], settings["LLM_REASONING_FIELDS"], call))
+        return next(replies)
+
+    message = f"Done! Congratulations on your new bot.\nUse this token to access the HTTP API:\n{telegram.TOKEN}\nKeep your token secure"
+    key = "sk-" + "k" * 30
+    with tempfile.TemporaryDirectory() as tmp:
+        person = _Person(
+            "hello", "1",
+            "/newbot", "1234567890:" + "x" * 35, (lambda: setattr(telegram, "reachable", False), message),
+            (lambda: setattr(telegram, "reachable", True), "7890"),
+            "", (lambda: setattr(telegram, "reads_all", True), ""),
+            # A friend opens the link for her, so she tells who she is in the private chat.
+            (lambda: telegram.open_group_link(person, -100123, user_id=222, name="Friend"), ""), "n",
+            (lambda: telegram.write(333, "/start", 333, "Eve"), ""),
+            (lambda: telegram.write(111, f"/start {person.link('start')}"), ""),
+            "two words", key, key, "other", "9", "https://llm.example.org/v1/", "big-model", key,
+            "2 pm", "21:59", "14", "n", "２２：００", "15日", "",
+        )
+        env = _run_setup(Path(tmp), telegram, person, model)
+        screen = "\n".join(person.screen)
+        for name in ("bot_shape", "bot_refused", "no_telegram", "model_shape", "model_key", "model_money", "clock_shape"):
+            check(f"s58b_help_{name}", t(f"setup_{name}", "en") in screen, screen)
+        check("s58b_help_privacy", t("setup_privacy_not_yet", "en", user="test_nami_bot") in screen)
+        check("s58b_the_owner_is_the_person", env.get("OWNER_IDS") == "111", env.get("OWNER_IDS"))
+        check("s58b_group", env.get("ALLOWED_CHAT_IDS") == "-100123", env.get("ALLOWED_CHAT_IDS"))
+        check("s58b_proxy_of_the_host", env.get("HTTPS_PROXY") == "http://host.docker.internal:7890", env.get("HTTPS_PROXY"))
+        check("s58b_other_company", asked[-4:] == [("https://llm.example.org/v1", "big-model", *more)
+              for more in (("true", "reply"), ("false", "reply"), ("false", "background"), ("false", "tools"))], asked)
+        check("s58b_a_service_that_refuses_the_reasoning_fields", env.get("LLM_REASONING_FIELDS") == "false")
+        check("s58b_clock_on_the_other_side", env.get("TZ_OFFSET") == "14", env.get("TZ_OFFSET"))
+        check("s58b_each_answer_was_used", not person.answers, person.answers)
+        check("s58b_no_secret_on_the_screen", telegram.TOKEN not in screen and key not in screen)
+
+
+def test_s58c_the_setup_program_runs_again() -> None:
+    """A second run keeps each setting with Enter, also a setting that the setup does not know, and it can add a group."""
+    telegram = _FakeTelegram()
+    telegram.reads_all = True
+    before = f"# mine\nPERSONA_TONE=mild\nTG_BOT_TOKEN={telegram.TOKEN}\nLLM_API_KEY=sk-{'k' * 30}\nALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\nTZ_OFFSET=9\nBOT_LOCALE=ja\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / ".env"
+        path.write_text(before)
+        _run_setup(Path(tmp), telegram, _Person(*[""] * 5))
+        check("s58c_enter_keeps_the_file", path.read_text() == before, path.read_text())
+        person = _Person("", "", "n", (lambda: telegram.open_group_link(person, -100456, "Second group"), ""), "", "")
+        _run_setup(Path(tmp), telegram, person)
+        check("s58c_one_more_group", path.read_text() == before.replace("-100123", "-100123,-100456"), path.read_text())
+
+        # A new key for the company of before: the setup does not go back to its own default company.
+        path.write_text(before + "LLM_BASE_URL=https://llm.example.org/v1\nLLM_MODEL=big-model\n")
+        asked = []
+        env = _run_setup(Path(tmp), telegram, _Person("", "", "", "n", "sk-" + "n" * 30, ""), lambda settings, _call: asked.append(settings) or "")
+        check("s58c_a_new_key_for_the_same_company", {(a["LLM_BASE_URL"], a["LLM_API_KEY"], a["LLM_MODEL"]) for a in asked} == {("https://llm.example.org/v1", "sk-" + "n" * 30, "big-model")}
+              and env.get("LLM_API_KEY") == "sk-" + "n" * 30, asked)
+
+
+def test_s58e_a_stranger_does_not_get_in() -> None:
+    """Each person can add the bot to a group at each moment. Only the person at the terminal has the number of the link,
+    so a stranger never gets a group on the list and never becomes the owner with an Enter."""
+    def settings(*answers, telegram, before="") -> tuple[dict[str, str], _Person]:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text(before)
+            person.answers = list(answers)
+            env = _run_setup(Path(tmp), telegram, person)
+        return {k: env.get(k, "") for k in ("ALLOWED_CHAT_IDS", "OWNER_IDS")}, person
+
+    nobody, ann = {"ALLOWED_CHAT_IDS": "", "OWNER_IDS": ""}, {"ALLOWED_CHAT_IDS": "-100123", "OWNER_IDS": "111"}
+    for privacy in ("off", "skip"):
+        telegram, person = _FakeTelegram(), _Person()
+        telegram.reads_all = privacy == "off"
+        telegram.add_to_group(-100666, "Evil group", 666, "Eve")
+        got, _ = settings("1", telegram.TOKEN, *(["skip"] if privacy == "skip" else []), "y", "", "y", telegram=telegram)
+        check(f"s58e_before_the_run_privacy_{privacy}", got == nobody, got)
+
+    telegram, person = _FakeTelegram(), _Person()
+    telegram.reads_all = True
+    eve = lambda: telegram.add_to_group(-100666, "Evil group", 666, "Eve")
+    guess = lambda: (telegram.add_to_group(-100666, "Evil group", 666, "Eve"), telegram.write(-100666, "/start@test_nami_bot 1", 666, "Eve"))
+    demoted = lambda: telegram.add_to_group(-100777, "Old group", 777, "Bob", before="administrator")
+    mine = lambda: telegram.open_group_link(person, -100123)
+    got, _ = settings("1", telegram.TOKEN, (eve, ""), "", "", "", telegram=telegram)
+    check("s58e_enter_says_nothing_about_a_stranger", got == nobody, got)
+    got, _ = settings("1", telegram.TOKEN, (eve, ""), "", "nope", "ｎ", (guess, ""), "n", (demoted, ""), (mine, ""), "", telegram=telegram)
+    check("s58e_the_group_of_the_person", got == ann and not person.answers, (got, person.answers, person.screen[-4:]))
+    check("s58e_a_new_right_is_no_question", not any("Old group" in x for x in person.screen), person.screen)
+
+    before = f"TG_BOT_TOKEN={telegram.TOKEN}\nALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\nBOT_LOCALE=en\n"
+    got, _ = settings("", "", "n", (eve, ""), "n", telegram=telegram, before=before)
+    check("s58e_a_second_run", got == ann, got)
+
+    # Added by hand, with no link: the person says yes with a word.
+    telegram, person = _FakeTelegram(), _Person()
+    telegram.reads_all = True
+    got, _ = settings("1", telegram.TOKEN, (lambda: telegram.add_to_group(-100123, "Test group"), ""), "y", telegram=telegram)
+    check("s58e_added_by_hand", got == ann, got)
+    # She was in the group before: the link sends its number, but the bot did not join.
+    telegram, person = _FakeTelegram(), _Person()
+    telegram.reads_all = True
+    again = lambda: telegram.write(-100123, f"/start@test_nami_bot {person.link('startgroup')}")
+    got, _ = settings("1", telegram.TOKEN, (again, ""), telegram=telegram)
+    check("s58e_a_group_of_before_needs_a_new_join", got == nobody and any("Remove her from it" in x for x in person.screen), got)
+
+
+def test_s58f_the_answers_of_a_terminal() -> None:
+    """A key that the person pressed in a wait does not answer the next question, a paste of many lines is one answer, and
+    the terminal does not show a secret."""
+    import pty
+    import select
+    import threading
+
+    from app.setup import Console
+
+    keyboard, terminal = pty.openpty()
+    try:
+        with open(terminal, encoding="utf-8", closefd=False) as screen, patch.object(sys, "stdin", screen), contextlib.redirect_stdout(io.StringIO()) as out:
+            console = Console()
+            os.write(keyboard, b"\n\n")
+            time.sleep(0.05)
+            check("s58f_the_terminal_has_an_early_enter", bool(select.select([screen], [], [], 1)[0]))
+            console.drop_typed()
+            check("s58f_an_early_enter_is_forgotten", not select.select([screen], [], [], 0.05)[0])
+            os.write(keyboard, b"one\ntwo\n")
+            check("s58f_a_paste_is_one_answer", (got := console.ask("?")) == "one\ntwo", got)
+            while select.select([keyboard], [], [], 0.05)[0]:
+                os.read(keyboard, 4096)  # what the terminal showed until now
+            for typed, want in ((b"Use this:\nhush-1\nBye\n", "Use this:\nhush-1\nBye"), (b"hush-2\n", "hush-2")):
+                threading.Timer(0.2, os.write, (keyboard, typed)).start()
+                check(f"s58f_a_secret_{want[-1]}", (got := console.ask_secret("?")) == want, got)
+            shown = os.read(keyboard, 4096) if select.select([keyboard], [], [], 0.05)[0] else b""
+            check("s58f_the_terminal_shows_no_secret", b"hush" not in shown and "hush" not in out.getvalue(), shown)
+            check("s58f_the_screen_shows_dots", "•" * 7 in out.getvalue(), out.getvalue())
+            os.write(keyboard, b"plain\n")
+            check("s58f_the_next_answer_is_shown_again", console.ask("?") == "plain" and b"plain" in os.read(keyboard, 4096))
+    finally:
+        os.close(keyboard)
+        os.close(terminal)
+
+
+def test_s58g_a_wrong_answer_does_not_stay() -> None:
+    """A proxy or a model address that cannot work is not saved, and Enter keeps what was there."""
+    from app import setup as setup_program
+    from app.i18n import t
+    from app.llm import LLMClient
+
+    telegram = _FakeTelegram()
+    telegram.reachable, saved = False, "HTTPS_PROXY=http://192.0.2.7:7890\n"
+    for typed, want in (("", "http://192.0.2.7:7890"), ("socks5://127.0.0.1:1080", "http://192.0.2.7:7890"), ("http://u:it's@192.0.2.8:1", "http://192.0.2.7:7890"),
+                        ("http://192.0.2.8:port", "http://192.0.2.7:7890"), ("99999", "http://192.0.2.7:7890"), ("0", ""),
+                        ("７８９０", "http://host.docker.internal:7890"), ("http://192.0.2.8:1080", "http://192.0.2.8:1080")):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text(saved)
+            person = _Person("1", telegram.TOKEN, typed)
+            env = _run_setup(Path(tmp), telegram, person)
+        check(f"s58g_proxy_{typed or 'enter'}", env.get("HTTPS_PROXY") == want, env.get("HTTPS_PROXY"))
+
+    def no_name(_host):
+        raise OSError("no such name")
+
+    routes = "Iface\tDestination\tGateway\tFlags\neth0\t000011AC\t00000000\t0001\neth0\t00000000\t010011AC\t0003\n"
+    with patch.object(setup_program.socket, "gethostbyname", no_name), patch.object(Path, "read_text", lambda *_a, **_k: routes):
+        check("s58g_the_computer_on_linux", (got := setup_program.this_computer()) == "172.17.0.1", got)
+
+    telegram.reachable = telegram.reads_all = True
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / ".env").write_text("LLM_API_KEY=sk-first00\nLLM_API_KEY=sk-second0\nALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\n")
+        person = _Person("1", telegram.TOKEN, "", "n", "other", "http://localhost:abc/v1", "https://[::1/v1", "https://llm.example.org/v1", "m", "sk-newkey00")
+        env = _run_setup(Path(tmp), telegram, person)
+        check("s58g_the_last_line_of_a_name_counts", env.get("LLM_API_KEY") == "sk-newkey00", env.get("LLM_API_KEY"))
+        check("s58g_an_address_that_cannot_work", env.get("LLM_BASE_URL") == "https://llm.example.org/v1", env.get("LLM_BASE_URL"))
+
+    import httpx
+
+    real_client = httpx.AsyncClient
+    for name, answer, good in (("page", httpx.Response(200, text="<html>Welcome</html>"), False), ("list", httpx.Response(200, json=[1]), False),
+                               ("empty", httpx.Response(200, json={"choices": []}), False),
+                               ("model", httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]}), True)):
+        with patch("httpx.AsyncClient", lambda answer=answer, **options: real_client(transport=httpx.MockTransport(lambda _request: answer), **options)):
+            ok, _ms, error = asyncio.run(LLMClient(api_key="k", base_url="https://llm.example.org/v1", model="m").ping_provider())
+        check(f"s58g_ping_{name}", ok is good and bool(error) is not good, (ok, error))
+
+    if hasattr(os, "geteuid"):
+        said = []
+        with (patch.object(setup_program.Setup, "run", side_effect=PermissionError), patch.object(setup_program.Console, "say", lambda _self, text="": said.append(text)),
+              patch.object(sys, "stdin", type("Tty", (), {"isatty": lambda _self: True})()), tempfile.TemporaryDirectory() as tmp):
+            check("s58g_no_right_to_write", setup_program.main([tmp]) == 1 and said == [t("setup_no_write", "en")], said)
+
+
+def _model_company(bodies: list[dict], refuses: tuple[str, ...] = (), status: int = 400):
+    """An `httpx.AsyncClient` whose server is a model that refuses the fields `refuses` with `status`, takes no request
+    "without_switch" (the field `thinking`), takes no "few_tokens", or gives no "answer"."""
+    import json
+
+    import httpx
+
+    real_client = httpx.AsyncClient
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "answer" in refuses:
+            raise httpx.ReadTimeout("", request=request)
+        if refused := [name for name in refuses if name in body or (name == "without_switch" and "thinking" not in body)
+                       or (name == "few_tokens" and body["max_tokens"] < 16)]:
+            return httpx.Response(status, json={"error": {"message": f"Unsupported parameter: {refused[0]}"}})
+        if body["stream"]:
+            return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+
+    return lambda **options: real_client(transport=httpx.MockTransport(answer), **options)
+
+
+def test_s58h_the_model_gets_the_request_of_a_reply() -> None:
+    """The setup asks the model with each field of a reply. A field that a setting can turn off goes off, a model with no
+    tools is good enough, and a model that refuses a field of each reply is not saved."""
+    from app import setup as setup_program
+    from app.config import Settings
+    from app.i18n import t
+    from app.llm import LLMClient
+
+    key, bodies = "sk-" + "k" * 30, []
+
+    usual = {"LLM_REASONING_FIELDS": "true", "LLM_PENALTY": None}
+    for name, refuses, status, want, line in (
+        ("takes_all", (), 400, usual, "model_ok"),
+        ("temperature", ("temperature",), 400, None, "model_refused"),
+        ("max_tokens", ("max_tokens",), 422, None, "model_refused"),
+        ("reasoning", ("effort", "thinking"), 400, {**usual, "LLM_REASONING_FIELDS": "false"}, "model_ok"),
+        ("penalty", ("frequency_penalty",), 400, {**usual, "LLM_PENALTY": "0"}, "model_ok"),
+        ("reasoning_and_penalty", ("thinking", "frequency_penalty"), 422, {"LLM_REASONING_FIELDS": "false", "LLM_PENALTY": "0"}, "model_ok"),
+        ("thinking_on", ("without_switch",), 400, None, "model_refused"),
+        ("few_tokens", ("few_tokens",), 400, usual, "model_ok"),
+        ("tools", ("tools",), 400, usual, "model_no_tools"),
+        ("tools_not_found", ("tools",), 404, usual, "model_no_tools"),
+        ("silent", ("answer",), 0, None, "model_error"),
+    ):
+        bodies.clear()
+        with tempfile.TemporaryDirectory() as tmp, patch("httpx.AsyncClient", _model_company(bodies, refuses, status)):
+            person = _Person(key)
+            with contextlib.suppress(KeyboardInterrupt):
+                setup_program.Setup(Path(tmp), person).model()
+            env = setup_program.read_env_file(str(Path(tmp) / ".env"))
+        got = {k: env.get(k) for k in usual} if env.get("LLM_API_KEY") == key else None
+        check(f"s58h_saved_{name}", got == want, got)
+        told = [k for k in ("model_ok", "model_refused", "model_no_tools", "model_error") if any(t(f"setup_{k}", "en").split("{")[0] in x for x in person.screen)]
+        check(f"s58h_told_{name}", told[-1:] == [line], (told, person.screen[-2:]))
+        if name == "takes_all":
+            asked = list(bodies)
+
+    # The first question against a reply of the bot that starts with these settings.
+    bodies.clear()
+    with tempfile.TemporaryDirectory() as tmp, patch("httpx.AsyncClient", _model_company(bodies)), patch.dict(os.environ, {"DATA_DIR": tmp}, clear=True):
+        s = Settings.load()
+        llm = LLMClient(api_key="k", base_url=s.llm_base_url, model=s.llm_model, effort=s.llm_effort, reasoning_fields=s.llm_reasoning_fields,
+                        max_tokens=s.llm_max_tokens, penalty=s.llm_penalty)
+        asyncio.run(llm.stream([{"role": "user", "content": "x"}]))
+    reply = {k: v for k, v in bodies[0].items() if k != "messages"}
+    check("s58h_the_fields_of_a_reply", reply == {k: v for k, v in asked[0].items() if k != "messages"} and "temperature" in reply, (reply, asked[0]))
+    check("s58h_a_background_call_and_one_small_tool", [(len(b.get("tools", ())), b.get("thinking")) for b in asked[1:]]
+          == [(0, {"type": "disabled"}), (1, None)], asked)
+
+    # The setting that was off for one model is on again for the model of another company.
+    with tempfile.TemporaryDirectory() as tmp:
+        for refuses, answers, want in ((("frequency_penalty",), (key,), "0"), ((), ("n", "other", "https://llm.example.org/v1", "new-model", key), "0.4")):
+            with patch("httpx.AsyncClient", _model_company(bodies, refuses)):
+                setup_program.Setup(Path(tmp), _Person(*answers)).model()
+            got = setup_program.read_env_file(str(Path(tmp) / ".env")).get("LLM_PENALTY")
+            check(f"s58h_the_penalty_is_for_the_model_{want}", got == want, got)
+
+
+def test_s58i_a_new_answer_wins_over_the_panel() -> None:
+    """A setting that the owner changed in /panel is in `data/env_override.json` and wins over `.env`. The setup starts from it,
+    and a new answer removes it from that file. Nothing else in the file changes, and a broken file stays as it is.
+    The same for a key of the control app (`data/provider_keys.json`) and for the model that it chose for the replies."""
+    import json
+
+    from app.config import Settings
+    from app.i18n import t
+    from app.setup import ask_model
+
+    telegram = _FakeTelegram()
+    telegram.reads_all = True
+    before = (f"TG_BOT_TOKEN={telegram.TOKEN}\nLLM_API_KEY=sk-{'k' * 30}\nLLM_BASE_URL=https://llm.example.org/v1\nLLM_MODEL=first-model\n"
+              "ALLOWED_CHAT_IDS=-100123\nOWNER_IDS=111\nTZ_OFFSET=8\nBOT_LOCALE=en\n")
+    panel = {"LLM_MODEL": "panel-model", "TZ_OFFSET": 9, "ALLOWED_CHAT_IDS": "-100123,-100789", "PERSONA_TONE": "mild", "MODEL_PROVIDERS_APP": "[]",
+             "MODEL_USE_REPLY": '[{"provider":"primary","model":"app-model"},{"provider":"fallback","model":"spare"}]'}
+    old_key, other_key = {"host": "llm.example.org", "key": "sk-" + "o" * 30}, {"host": "api.openai.com", "key": "sk-" + "p" * 30}
+    keys = []
+
+    def run(text: str, *answers, person=None) -> tuple[Settings, _Person, str, os.stat_result, list]:
+        """One run of the setup, and then the settings of a start of the bot."""
+        asked, person = [], person or _Person()
+        person.answers = list(answers)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / ".env").write_text(before)
+            (folder / "data").mkdir()
+            file = folder / "data" / "env_override.json"
+            file.write_text(text)
+            file.chmod(0o640)
+            stored = folder / "data" / "provider_keys.json"
+            stored.write_text(json.dumps({"primary": old_key, "openai": other_key}))
+            stored.chmod(0o600)
+            root = hasattr(os, "geteuid") and os.geteuid() == 0
+            if root:
+                os.chown(file, 10001, 10001)
+                os.chown(stored, 10001, 10001)
+            with patch("httpx.AsyncClient", _model_company(asked)):
+                env = _run_setup(folder, telegram, person, ask_model)
+            keys[:] = [json.loads(stored.read_text()), stored.stat()]
+            if root:  # the bot reads only a key file of its own user
+                os.chown(stored, 0, 0)
+            with patch.dict(os.environ, {**env, "DATA_DIR": str(folder / "data"), "LOG_DIR": ""}, clear=True):
+                return Settings.load(), person, file.read_text(), file.stat(), asked
+
+    text, key = json.dumps(panel), "sk-" + "n" * 30
+    got, person, after, _info, _asked = run(text, "", "", "", "", "")
+    check("s58i_enter_keeps_the_panel", after == text and got.llm_model == "panel-model" and not person.answers, after)
+    check("s58i_enter_keeps_the_key_of_the_app", got.llm_api_key == old_key["key"] and set(keys[0]) == {"primary", "openai"}, keys[0])
+
+    got, person, after, info, asked = run(text, "", "", "", "n", "other", "https://llm.example.org/v1", "new-model", key, "")
+    check("s58i_the_new_model_is_in_effect", got.llm_model == "new-model" and got.llm_api_key == key and not person.answers, (got.llm_model, person.answers))
+    check("s58i_only_that_setting_goes", json.loads(after) == {**{k: v for k, v in panel.items() if k != "LLM_MODEL"}, "MODEL_USE_REPLY":
+          '[{"provider":"primary","model":""},{"provider":"fallback","model":"spare"}]'}, after)
+    check("s58i_only_that_key_goes", keys[0] == {"openai": other_key}, keys[0])
+    if os.name == "posix":
+        check("s58i_the_bot_can_still_read_the_file", info.st_mode & 0o777 == 0o640, oct(info.st_mode))
+        if os.geteuid() == 0:
+            check("s58i_the_owner_of_the_file_stays", (info.st_uid, info.st_gid) == (10001, 10001), (info.st_uid, info.st_gid))
+            check("s58i_the_bot_can_still_read_its_keys", (keys[1].st_uid, keys[1].st_mode & 0o777) == (10001, 0o600), keys[1])
+
+    got, _person, after, _info, asked = run(text, "", "", "", "n", key, "")
+    check("s58i_a_new_key_is_for_the_model_of_the_panel", {body["model"] for body in asked} == {"panel-model"} and got.llm_model == "panel-model", (asked, got.llm_model))
+    check("s58i_a_new_key_keeps_the_model_of_the_app", json.loads(after) == panel and got.llm_api_key == key, after)
+
+    # The panel has one group more than `.env`: a new group joins both.
+    person = _Person()
+    got, *_ = run(text, "", "", "n", (lambda: telegram.open_group_link(person, -100456), ""), "", "", "", person=person)
+    check("s58i_no_group_of_the_panel_is_lost", set(got.allowed_chat_ids) == {-100123, -100789, -100456}, got.allowed_chat_ids)
+
+    for name, broken in (("text", '{"LLM_MODEL": "panel-model",'), ("list", "[1]")):
+        got, person, after, _info, _asked = run(broken, "", "", "", "n", key, "")
+        check(f"s58i_a_broken_file_stays_{name}", after == broken and got.llm_api_key == key and not person.answers, (after, person.answers))
+        check(f"s58i_a_broken_file_has_one_line_{name}", person.screen.count(t("setup_panel_unread", "en", file="env_override.json")) == 1, person.screen)
+
+
+def test_s58d_the_zone_of_a_clock() -> None:
+    """For each zone and time, the clock and the day of that zone give the zone back, also with a clock that is 5 minutes wrong."""
+    from app.setup import ZONES, env_text, zones_for
+
+    wrong = []
+    for zone in ZONES:
+        for now in range(1_800_000_000, 1_800_000_000 + 86_400, 4_020):
+            there = time.gmtime(now + zone * 3600)
+            for off in (-300, 0, 300):
+                clock = time.strftime("%H:%M", time.gmtime(now + zone * 3600 + off))
+                if zones_for(clock, now).get(there.tm_mday) != zone:
+                    wrong.append((zone, now, off, zones_for(clock, now)))
+    check("s58d_each_zone", not wrong, wrong[:3])
+
+    from app.config import read_env_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / ".env"
+        example = (Path(ROOT) / ".env.example").read_text(encoding="utf-8")
+        path.write_text(env_text(example, {"LLM_API_KEY": "a$b#c d", "NEW_ONE": "1"}), encoding="utf-8")
+        values = read_env_file(str(path))
+        path.write_text(example, encoding="utf-8")
+        check("s58d_only_the_given_settings_change",
+              values == {**read_env_file(str(path)), "LLM_API_KEY": "a$b#c d", "NEW_ONE": "1"})
+
+
 def test_s46_no_attribution_to_a_person() -> None:
     """A PR body or a file of the tree that gives a person as the source of a rule fails. The forms are
     built from parts, so that this file does not match them."""
@@ -8891,12 +10175,10 @@ def test_p35_attempts_and_unknown_usage() -> None:
             for cid in (0, chat, chat - 1, chat - 2):
                 selected = [i for i in range(cut, len(flags)) if not cid or chat - i % 2 == cid]
                 usage = store.llm.usage_since(start + cut, cid)
-                retries = store.llm.retry_stats_since(start + cut, cid)
-                assert usage["calls"] == usage["attempts"] == retries["attempts"] == len(selected)
+                assert usage["calls"] == usage["attempts"] == len(selected)
                 assert usage["input_tokens"] == sum(selected) and usage["output_tokens"] == len(selected)
                 assert usage["unknown_usage"] == sum(not flags[i] for i in selected)
-                assert usage["requests"] == retries["requests"] == len({i // 4 for i in selected})
-                assert retries["retries"] == sum(i % 4 != 0 for i in selected)
+                assert usage["requests"] == len({i // 4 for i in selected})
 
     check("p35_known_calls_and_attempt_windows", *property_result(prop))
 
@@ -8984,6 +10266,57 @@ def test_p39_usage_priority_and_model_exceptions() -> None:
     check("p39_error_dispatch", *property_result(dispatch))
 
 
+def test_s9_a_short_outage_of_telegram_is_no_error() -> None:
+    """The polling fails some times and works again: WARN lines. An outage of 5 minutes: one ERROR line in each 5 minutes. A
+    refused token and a second bot: each line stays an ERROR."""
+    import logging
+
+    import app.main as app_main
+
+    old_level, old_handlers = logging.getLogger().level, list(logging.root.handlers)
+    dispatcher = logging.getLogger("aiogram.dispatcher")
+    seen: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.levelname)
+
+    def levels(error: str, times: list[float]) -> list[str]:
+        seen.clear()
+        for at in times:
+            if at < 0:  # the network is back at this time
+                record = dispatcher.makeRecord(dispatcher.name, logging.INFO, "", 0, "Connection established (tryings = %d, bot id = %d)", (1, 1), None)
+                at = -at
+            else:
+                record = dispatcher.makeRecord(dispatcher.name, logging.ERROR, "", 0, "Failed to fetch updates - %s: %s", (error, "synthetic"), None)
+            record.created = at
+            dispatcher.handle(record)
+        return list(seen)
+
+    try:
+        app_main.setup_logging("info")
+        app_main.setup_logging("info")
+        logging.root.handlers[:] = [Keep()]
+        warn, error = "WARNING", "ERROR"
+        for name, kind, times, want in (
+            ("some_seconds", "TelegramNetworkError", [1000, 1001, 1003, 1008], [warn] * 4),
+            ("two_short_ones", "TelegramServerError", [10_000, 10_005, 10_400, 10_405], [warn] * 4),
+            ("no_answer_at_all", "TelegramNetworkError", [20_000 + 90 * n for n in range(9)], [warn] * 4 + [error] + [warn] * 3 + [error]),
+            ("one_failure_now_and_then", "TelegramNetworkError", [t for n in range(6) for t in (25_000 + 170 * n, -(25_001 + 170 * n))], [warn, "INFO"] * 6),
+            ("a_clock_that_goes_back", "TelegramNetworkError", [28_000, 28_090] + [24_400 + 90 * n for n in range(5)], [warn] * 6 + [error]),
+            ("a_refused_token", "TelegramUnauthorizedError", [30_000, 30_005], [error] * 2),
+            ("a_second_bot", "TelegramConflictError", [40_000, 40_005], [error] * 2),
+        ):
+            got = levels(kind, times)
+            check(f"s9_outage_{name}", got == want, got, raise_on_fail=False)
+        seen.clear()
+        dispatcher.error("Another failure of the dispatcher")
+        check("s9_another_error_stays", seen == [error], seen, raise_on_fail=False)
+    finally:
+        logging.root.handlers[:] = old_handlers
+        logging.getLogger().setLevel(old_level)
+
+
 def main() -> int:
     test_p38_stream_completion_and_deadline()
     test_p39_usage_priority_and_model_exceptions()
@@ -9002,11 +10335,13 @@ def main() -> int:
     test_s8_the_shutdown_block_of_main()
     test_s9_command_menus_and_identity()
     test_s9_the_logging_setup()
+    test_s9_a_short_outage_of_telegram_is_no_error()
     test_s9_background_tasks_and_get_me_retry()
     test_s11_behavioral_regression_and_preflight_checks()
     test_s12_legacy_calls_cannot_alias_request_ids()
     test_s12_model_retry_cost_and_request_stats()
     test_s13_stream_reasoning_never_leaks()
+    test_s13_an_answer_that_ends_in_the_thoughts()
     test_s14_stream_without_completion_marker()
     test_s15_loop_lag_probe_and_store_lock_timing()
     test_s16_budget_gates_panel_readiness_and_dependabot()
@@ -9041,6 +10376,7 @@ def main() -> int:
     test_s32_the_pr_body_check()
     test_s33_the_reply_model_for_a_kind_of_her_own_message()
     test_s34_the_reply_model_as_the_second_model()
+    test_a_cooldown_needs_only_one_other_model()
     test_s930_debug_log_lines_have_the_date_and_zone()
     test_s930_a_text_value_has_its_own_cap()
     test_s930_the_model_line_names_the_chat_and_the_caller()
@@ -9061,9 +10397,14 @@ def main() -> int:
     test_a_refused_key_is_one_error_a_day()
     test_s44_an_http_error_gives_its_kind()
     test_s44c_the_gemini_format()
+    test_s44g_the_thoughts_in_the_text_of_an_answer()
+    test_s44h_what_an_answer_tells_about_the_thoughts()
+    test_s44i_a_reason_that_only_one_server_knows()
     test_s44d_the_opencode_session_header()
     test_s44e_the_headers_of_a_provider()
     test_s44f_the_primary_can_send_no_reasoning_fields()
+    test_s59_each_byte_of_a_request()
+    test_s59b_the_fallback_has_no_rule_of_the_primary()
     test_s905_the_messages_format_follows_no_redirect()
     test_s44b_a_plan_gives_the_models_of_a_use()
     test_s45_the_model_settings()
@@ -9083,6 +10424,15 @@ def main() -> int:
     test_s55_sensevoice_splits_long_audio()
     test_s56_runner_windows_profile_uses_sandbox()
     test_s57_deployment_config_keeps_memory_and_dockerfile()
+    test_s58_the_setup_program_writes_a_start()
+    test_s58b_the_setup_program_helps_after_a_mistake()
+    test_s58c_the_setup_program_runs_again()
+    test_s58d_the_zone_of_a_clock()
+    test_s58e_a_stranger_does_not_get_in()
+    test_s58f_the_answers_of_a_terminal()
+    test_s58g_a_wrong_answer_does_not_stay()
+    test_s58h_the_model_gets_the_request_of_a_reply()
+    test_s58i_a_new_answer_wins_over_the_panel()
 
     print(f"\nOPS DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1

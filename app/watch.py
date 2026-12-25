@@ -28,6 +28,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from .clip_frames import FFMPEG_SEM, FRAME_PX, TILE_COLS, TILE_ROWS, clip_seconds, sample_rate
 from .db import Store
 from .events import log_event
@@ -116,22 +118,35 @@ def watchable_link(text: str) -> str:
     return f"https://b23.tv/{match.group(2)}"
 
 
+# The options of each yt-dlp call. Only the readers of a Bilibili video, and of the series that a video page can lead to: the one
+# for any web page follows each redirect.
+YTDLP = {
+    "quiet": True,
+    "no_warnings": True,
+    "noplaylist": True,
+    "allowed_extractors": ["BiliBili", "BiliBiliBangumi"],
+    "socket_timeout": 15,
+    # Few retries, so a stuck page cannot hold the one-at-a-time lock for minutes.
+    "retries": 1,
+    "extractor_retries": 1,
+}
+
+
+def video_page(url: str) -> str:
+    """The address of the video page, as yt-dlp knows it: `url`, or where a b23.tv short link leads. yt-dlp refuses it when it is
+    not a video. Synchronous; run in a thread."""
+    if short := re.match(r"https?://(?:www\.)?b23\.tv/(\w+)", url, re.IGNORECASE):
+        url = httpx.get(f"https://b23.tv/{short[1]}", timeout=15.0, follow_redirects=False).headers.get("location", "")
+    return re.sub(r"^https?://(?:www\.|m\.)?bilibili\.com/", "https://www.bilibili.com/", url, flags=re.IGNORECASE)
+
+
 def resolve_streams(url: str) -> dict[str, Any]:
     """Ask yt-dlp for the stream URLs only (no download). Synchronous; run in a thread."""
     import yt_dlp
 
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "format": "bv*[height<=480]+ba/b[height<=480]/wv*+wa/w",
-        "socket_timeout": 15,
-        # Few retries, so a stuck page cannot hold the one-at-a-time lock for minutes.
-        "retries": 1,
-        "extractor_retries": 1,
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=False) or {}
+    page = video_page(url)
+    with yt_dlp.YoutubeDL({**YTDLP, "format": "bv*[height<=480]+ba/b[height<=480]/wv*+wa/w"}) as ydl:
+        return ydl.extract_info(page, download=False) or {}
 
 
 def _fetch(info: dict[str, Any], out: str) -> None:
@@ -151,6 +166,9 @@ def _fetch(info: dict[str, Any], out: str) -> None:
         header_text = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
         if header_text:
             cmd += ["-headers", header_text]
+        if stream_url.startswith("http"):
+            # With no end, one of the video servers of Bilibili answers 403.
+            cmd += ["-end_offset", str(MAX_DOWNLOAD_BYTES)]
         cmd += ["-t", str(WATCH_SECONDS), "-i", stream_url]
     if len(inputs) >= 2:
         cmd += ["-map", "0:v:0", "-map", "1:a:0"]
@@ -327,7 +345,7 @@ async def _look(path: str, seconds: float, title: str, *, llm, locale: str) -> t
 async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
     """The sound of a clip file as text. Returns (what she heard, the step and error that failed or "").
 
-    For a link (`_watch_run`) and for an uploaded video (`media.describe_video`).
+    For a link (`_watch_run`) and for an uploaded video (`media.described_video`).
 
     Pieces go to the speech service at most _SOUND_PARALLEL at a time. The clock
     of _SOUND_BUDGET_SECONDS starts here; a piece that has not started when the
@@ -406,7 +424,8 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
                 await asyncio.to_thread(_fetch, info, path)
             except (subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
                 # She did not watch: a failure. The free facts stay available to `read_page`.
-                log.warning("Link watch unavailable step=fetch error=%s", type(exc).__name__)
+                said = re.search(rb"Server returned (\w{3})", getattr(exc, "stderr", None) or b"")
+                log.warning("Link watch unavailable step=fetch error=%s http=%s", type(exc).__name__, said[1].decode() if said else "-")
                 return None, _RETRY_LONG_SECONDS
         fetched = time.monotonic()
         step = "frames"
@@ -451,11 +470,6 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
         return None, _RETRY_LONG_SECONDS
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-
-
-async def _watch_now(url: str, *, llm, settings, locale: str) -> Watched | None:
-    """The result of `_watch_run`, or None on a failure. Never raises."""
-    return (await _watch_run(url, llm=llm, settings=settings, locale=locale))[0]
 
 
 # Store.media.put_caption keeps 600 characters; a cut JSON would not load.

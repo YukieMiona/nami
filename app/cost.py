@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+from .i18n import t as i18n_t
+
 # The kind of a model request (`llm_calls.kind`) -> the catalog key of its label. /stats and the
 # control app use it; a kind with no entry is shown with its own name.
 KIND_LABEL: dict[str, str] = {
@@ -175,7 +177,6 @@ def format_money(amount: float) -> str:
 
 # The default minimum time in seconds between two alerts in the same chat (COST_ALERT_WINDOW_SECONDS).
 COST_ALERT_WINDOW_SECONDS = 3600.0
-COST_ALERT_OWNER_TEXT = "超预算提醒：今日模型花费 {spent:.2f} 元，已达上限 {budget:.2f} 元。{mode}"
 
 
 def cost_alert_plan(
@@ -194,10 +195,6 @@ def cost_alert_plan(
     return (True, (mode or "").strip().lower() == "on")
 
 
-def cost_alert_owner_text(spent: float, budget: float, blocked: bool) -> str:
-    """给 owner 的私聊提醒；模板被改坏（占位符丢失或有杂括号）时退回原样文本。"""
-    mode = "已拦下这条回复。" if blocked else "影子模式，照常回复。"
-    try:
-        return COST_ALERT_OWNER_TEXT.format(spent=spent, budget=budget, mode=mode)
-    except (KeyError, IndexError, ValueError):
-        return COST_ALERT_OWNER_TEXT
+def cost_alert_owner_text(spent: float, budget: float, blocked: bool, *, locale: str | None = None) -> str:
+    """The private warning for an owner. `blocked`: COST_GATE=on stopped the reply."""
+    return i18n_t("cost_alert_owner_blocked" if blocked else "cost_alert_owner", locale=locale, spent=spent, budget=budget)

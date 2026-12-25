@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from .config import zone_of
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
+from .names import name_to_show
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_TONE, core_persona
 from .reply_parse import QUIET_MINUTES_MAX, QUIET_MINUTES_MIN
 from .system_prompt import SystemPrompt, join_system_prompt
@@ -238,9 +239,9 @@ _COUNT_BUCKET_LIMITS = (0, 3, 10, 100, 300)
 _AFFINITY_TIER_LIMITS = (30, 55, 75, 90)
 
 
-def _count_bucket_localized(n: int, is_en: bool = False, locale: str | None = None) -> str:
+def _count_bucket_localized(n: int, locale: str | None = None) -> str:
     """Map a raw message count onto a stable band, so member impressions stop jittering."""
-    loc = "en" if is_en else normalize_locale(locale)
+    loc = normalize_locale(locale)
     try:
         count = int(n)
     except (TypeError, ValueError):
@@ -565,7 +566,7 @@ TRANSCRIPT_NO_NAME = "某人"
 
 def _reply_prefix(row: dict) -> str:
     """`（回复 老王：…）` for a row that was itself a reply."""
-    name = (row.get("reply_to_name") or "").strip()
+    name = name_to_show(row.get("reply_to_name") or "")
     text = (row.get("reply_to_text") or "").strip()
     if not name and not text:
         return ""
@@ -588,6 +589,10 @@ _STALE_ANCHOR_SECONDS = 1800
 
 def _is_fresh_for_anchor(row: dict, now_ts: int) -> bool:
     """判断一条历史消息是否仍在可被引用的新鲜度窗口内（ts 缺失或为 0 的测试桩默认放行）。"""
+    if row.get("moved"):
+        # A line of before the group became a supergroup has no message in the chat, and the new messages count from 1:
+        # its line number would be the number of one of them.
+        return False
     if now_ts <= 0:
         return True
     ts = int(row.get("ts") or 0)
