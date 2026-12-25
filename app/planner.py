@@ -294,6 +294,15 @@ def _extract_slot(slots: list[Any], slot_index: int) -> dict[str, Any] | None:
     return None
 
 
+def _asleep_by(plan: dict[str, Any] | None, slot_index: int) -> bool:
+    """Whether she sleeps in this slot by the row of a day plan. A row that cannot be read does not say that."""
+    try:
+        payload = json.loads((plan or {}).get("payload") or "null")
+        return rest_of(payload.get("slots") if isinstance(payload, dict) else payload or [], slot_index).asleep
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def plan_for_now(
     store: Store, *, local_dt: datetime, hour: int, chat_id: int | None = None
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
@@ -303,17 +312,22 @@ def plan_for_now(
     那段时间本来就是昨天那份计划的尾巴，按同一个钟点回看昨天的行，
     免得半夜因为读不到计划而被当成「醒着」。昨天也没有（新装或长期停机）
     时用本地确定性模板兜底，至少保证半夜是安静的。
+
+    From `hour` on, the plan of the new day takes some minutes. Until it is there, the day before still tells that she
+    sleeps in this slot: with no plan at all she was awake at 04:00, and her own jobs started in her sleep.
     """
     slot_index = local_dt.hour * 2 + (1 if local_dt.minute >= 30 else 0)
     day_key = local_dt.strftime("%Y-%m-%d")
     plan = store.plans.get("day", day_key)
     mood = store.moods.get(day_key)
-    if local_dt.hour >= hour or (plan and plan.get("payload")):
+    if plan and plan.get("payload"):
         return plan, mood, slot_index
 
     prev_dt = local_dt - timedelta(days=1)
     prev_key = prev_dt.strftime("%Y-%m-%d")
     prev_plan = store.plans.get("day", prev_key)
+    if local_dt.hour >= hour and not _asleep_by(prev_plan, slot_index):
+        return plan, mood, slot_index
     if prev_plan and prev_plan.get("payload"):
         prev_mood = store.moods.get(prev_key)
         if prev_mood and prev_mood.get("curve"):
