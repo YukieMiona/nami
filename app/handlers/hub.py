@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import chat_settings
@@ -31,6 +30,7 @@ from ..i18n import (
 )
 from ..messages import actor_id, chat_type_of
 from ..summaries import build_group_digest
+from .commands import Command
 from .games import build_fun_hub_content, get_daily_fortune, localize_fortune
 from .panel import build_panel_content
 from .topic import reset_topic

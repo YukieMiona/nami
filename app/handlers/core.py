@@ -26,7 +26,6 @@ from weakref import WeakValueDictionary
 from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.enums import ChatAction, ChatType
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command
 from aiogram.types import (
     InlineQuery,
     InlineQueryResultArticle,
@@ -117,6 +116,7 @@ from .bg import (
     spawn_memory,
     spawn_sticker_tag,
 )
+from .commands import Command
 from .compose import (
     ChoseSilence,
     EmptyAnswer,

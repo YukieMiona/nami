@@ -10,7 +10,6 @@ import time
 from typing import TYPE_CHECKING
 
 from aiogram import Bot, Router
-from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..canned import pick as canned_pick
@@ -19,6 +18,7 @@ from ..health import HealthWatch
 from ..i18n import t as i18n_t
 from ..messages import actor_id
 from ..textutil import human_size
+from .commands import Command
 
 HEALTH = HealthWatch()
 

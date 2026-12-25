@@ -44,6 +44,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **Operate:** `nami_cli.py say` with `--set allowed_chat_ids=-100123`.
 - **Suites:** `handlers`, `security`.
 - **Pitfalls:**
+  - A forwarded message starts no command: `Command` in `app/handlers/commands.py` is the one filter for commands (ruff refuses the one of aiogram).
   - With `ALLOWED_CHAT_IDS=*` there is no list of groups; the code uses the groups with a stored message in the last 30 days (`dm_groups.startup_group_ids`).
   - A chat ID can change: Telegram gives a group a new one when it becomes a supergroup. `Store.move_group` moves each table that has a `chat_id`, and each `plans` record whose key starts with the chat ID. If you keep a chat ID in another place (a payload, a file, a setting), move it there too.
 

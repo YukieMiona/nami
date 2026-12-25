@@ -20,7 +20,6 @@ except ImportError:
 from typing import TYPE_CHECKING, Any
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import chat_settings, settings_table
@@ -44,6 +43,7 @@ from ..messages import actor_id
 from ..planner import render_status
 from ..proactive import daily_outcome_counters
 from . import panel_table
+from .commands import Command
 from .topic import reset_topic
 
 if TYPE_CHECKING:

@@ -19,13 +19,13 @@ from typing import TYPE_CHECKING
 from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..canned import pick as canned_pick
 from ..i18n import t as i18n_t
 from ..messages import actor_id, is_anonymous_sender
 from ..planner import render_status
+from .commands import Command
 
 if TYPE_CHECKING:
     from ..handlers import AppContext

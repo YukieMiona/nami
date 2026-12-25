@@ -19,7 +19,6 @@ import aiohttp
 from aiogram import Bot, Router
 from aiogram.enums import ChatAction, ChatType
 from aiogram.exceptions import AiogramError
-from aiogram.filters import Command
 from aiogram.types import BufferedInputFile, InputMediaPhoto, Message
 
 from .. import world as engine
@@ -31,6 +30,7 @@ from ..i18n import t as i18n_t
 from ..messages import actor_id
 from ..planner import her_day
 from ..world_chat import Facts, facts
+from .commands import Command
 
 if TYPE_CHECKING:
     from ..handlers import AppContext
