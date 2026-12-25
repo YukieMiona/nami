@@ -327,7 +327,7 @@ async def run_tool(
     try:
         args = whole_text(arguments) if isinstance(arguments, dict) else {}
     except RecursionError:
-        # No tool has arguments with hundreds of levels: the tool sees missing values and gives its own refusal.
+        # No tool has arguments with so many levels: the tool sees missing values and gives its own refusal.
         args = {}
     tool = _BY_NAME.get(name)
     ctx = ToolContext(settings=settings, chat_id=chat_id, store=store, user_id=user_id, say=say, voice=voice, given=given or {})

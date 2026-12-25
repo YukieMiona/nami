@@ -134,15 +134,26 @@ def null_non_finite(value: Any) -> Any:
     return value
 
 
-def whole_text(value: Any) -> Any:
+#: The levels of objects and lists that `whole_text` reads. The deepest text that a caller reads is at level 7 (a
+#: paragraph of an article in a quoted post on X).
+MAX_LEVELS = 100
+
+
+def whole_text(value: Any, _levels: int = MAX_LEVELS) -> Any:
     """A parsed JSON value with `?` in the place of each half of a surrogate pair in its texts (`"\\ud800"` is JSON).
-    SQLite and an HTTP request cannot write such a half: they raise UnicodeEncodeError."""
+    SQLite and an HTTP request cannot write such a half: they raise UnicodeEncodeError.
+
+    A value with more than `MAX_LEVELS` levels raises RecursionError, as `json.loads` does for a deep text. It must
+    not go to the recursion limit of Python: the garbage collector can run there, and each finalizer and callback that
+    it calls then fails."""
     if isinstance(value, str):
         return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, (dict, list)) and _levels == 0:
+        raise RecursionError(f"more than {MAX_LEVELS} levels")
     if isinstance(value, dict):
-        return {whole_text(k): whole_text(v) for k, v in value.items()}
+        return {whole_text(k): whole_text(v, _levels - 1) for k, v in value.items()}
     if isinstance(value, list):
-        return [whole_text(v) for v in value]
+        return [whole_text(v, _levels - 1) for v in value]
     return value
 
 
