@@ -339,25 +339,6 @@ def configure(
     return _on
 
 
-def set_topics(topics: Any) -> frozenset[str]:
-    """Change the topics while the bot runs. The file stays the same. Returns the topics that are on."""
-    global _on, _with_text
-    wanted = parse_topics(topics)
-    if wanted and not _log.handlers:
-        # Never configured (DEBUG_TOPICS was empty at the start): the lines go to stdout, with no chat text.
-        _with_text = False
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(logging.Formatter(LINE_FORMAT, datefmt=DATE_FORMAT))
-        _log.addHandler(handler)
-        _log.setLevel(logging.DEBUG)
-    _on = wanted
-    return _on
-
-
-def topics_on() -> frozenset[str]:
-    return _on
-
-
 def tracing(topic: str) -> bool:
     """True when `topic` is on. Use it before work that only a debug line needs."""
     return topic in _on

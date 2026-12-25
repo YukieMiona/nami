@@ -94,7 +94,7 @@ def _hit_rate(usage: dict) -> str:
     return f"{cached / total * 100:.1f}%"
 
 
-def _apply_panel_config(ctx: AppContext, chat_id: int, key: str, val_str: str) -> tuple[str, str]:
+def _apply_panel_config(ctx: AppContext, key: str, val_str: str) -> tuple[str, str]:
     """A button of the config page: the change goes through the settings table, the one store of
     a setting. The control app removes this page."""
     try:
@@ -135,7 +135,7 @@ def _config_stored(done: settings_table.Change) -> bool:
     return done.ok
 
 
-def _reset_panel_config(ctx: AppContext, chat_id: int) -> tuple[str, str]:
+def _reset_panel_config(ctx: AppContext) -> tuple[str, str]:
     """The reset button of the config page: the 4 values of the page get the values of the
     environment again (the settings table removes their overrides)."""
     for name in ("LLM_MAX_TOKENS", "MEMORY_RECENT_FILL", "COST_BUDGET_DAILY"):
@@ -1024,10 +1024,10 @@ def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) ->
     caller builds the page after this, so the page has the change.
     """
     if action == "cfg" and len(parts) >= 5:
-        toast, probe_info = _apply_panel_config(ctx, chat_id, parts[3], parts[4])
+        toast, probe_info = _apply_panel_config(ctx, parts[3], parts[4])
         return _Redraw("config", toast, probe_info)
     if action == "cfg_reset":
-        toast, probe_info = _reset_panel_config(ctx, chat_id)
+        toast, probe_info = _reset_panel_config(ctx)
         return _Redraw("config", toast, probe_info)
     if action == "page" and len(parts) >= 4:
         t_key = _PAGE_TITLE_KEYS.get(parts[3])

@@ -26,7 +26,7 @@ import time
 
 from .clock import Clock
 from .messages import ContextResetBoundary
-from .profiler import EventLoopLagSampler, QueryStats, SQLProfiler
+from .profiler import EventLoopLagSampler, SQLProfiler
 from .schema import STICKER_TAG_MAX_TRIES
 from .search import expand_query_synonyms
 from .store import Store
@@ -36,7 +36,6 @@ __all__ = [
     "Clock",
     "ContextResetBoundary",
     "EventLoopLagSampler",
-    "QueryStats",
     "SQLProfiler",
     "Store",
     "expand_query_synonyms",

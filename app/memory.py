@@ -1084,7 +1084,7 @@ class MemoryWorker:
             if user_rows:
                 mine = user_rows
         long_mems = self._store.memories.sample_of_member(
-            chat_id, name, limit=28, user_id=user_id, with_date=True
+            chat_id, name, limit=28, user_id=user_id
         )
         if not mine and not long_mems:
             return None
@@ -1188,13 +1188,10 @@ class MemoryWorker:
         chat_id: int,
         user_id: int,
         name: str,
-        *,
-        reset_prior: bool = False,
-        kind: str = "remold",
     ) -> bool:
         """主动结合全历史跨期长期记忆与近期发言深度重塑群友印象，返回是否成功更新。"""
         async with self._lock(chat_id):
             rows = await self._store.run(self._store.messages.recent, chat_id, 60)
             return await self._refresh_from_rows(
-                chat_id, user_id, name, rows, reset_prior=reset_prior, kind=kind
+                chat_id, user_id, name, rows, reset_prior=True, kind="remold"
             )

@@ -199,25 +199,6 @@ class Stickers(TableGroup):
             row = self._conn.execute(sql, tuple(args)).fetchone()
         return int(row["n"]) if row else 0
 
-    def find(self, emojis: list[str], *, chat_id: int = 0) -> dict | None:
-        """Pure lookup: the least recently used sticker matching any emoji.
-
-        Only stickers seen in `chat_id`, and those of every chat, are candidates.
-
-        Falling back to a random sticker is the policy decision of the caller.
-        """
-        if not emojis:
-            return None
-        with self._lock:
-            clause = " OR ".join("emoji = ?" for _ in emojis)
-            row = self._conn.execute(
-                "SELECT * FROM stickers WHERE kind = 'sticker'"
-                f" AND ({clause}){_SAME_ORIGIN}"
-                " ORDER BY score DESC, use_count ASC, last_used ASC",
-                (*emojis, int(chat_id)),
-            ).fetchone()
-        return self._with_notes([row], chat_id)[0] if row else None
-
     @staticmethod
     def _in_sets(sets: Iterable[str]) -> tuple[str, tuple[str, ...]]:
         """The SQL for "only stickers of these sets" and its values; no sets: all stickers."""
@@ -226,16 +207,6 @@ class Stickers(TableGroup):
             return "", ()
         # Telegram reads a set name without regard to case; a stored name has the case that Telegram gives.
         return f" AND set_name COLLATE NOCASE IN ({', '.join('?' for _ in names)})", names
-
-    def random(self, sets: Iterable[str] = (), *, chat_id: int = 0) -> dict | None:
-        """One sticker by chance that `chat_id` can use; with `sets`, only from the sticker sets with these names."""
-        only, names = self._in_sets(sets)
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT * FROM stickers WHERE kind = 'sticker'{only}{_SAME_ORIGIN} ORDER BY RANDOM() LIMIT 1",
-                (*names, int(chat_id)),
-            ).fetchone()
-        return self._with_notes([row], chat_id)[0] if row else None
 
     def candidates(
         self, emojis: list[str], limit: int, sets: Iterable[str] = (), *, chat_id: int = 0
@@ -295,18 +266,14 @@ class Stickers(TableGroup):
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def untagged(self, limit: int, kind: str = "", sets: Iterable[str] = ()) -> list[dict]:
-        """Stickers the vision tagger has not given up on yet; with `sets`, only those of these sticker sets."""
+    def untagged(self, sets: Iterable[str]) -> list[dict]:
+        """The stickers of these sticker sets that the vision tagger has not given up on yet, newest first."""
         only, names = self._in_sets(sets)
-        sql = f"SELECT * FROM stickers WHERE tags = '' AND tag_tries < ?{only}"
-        args: list[object] = [STICKER_TAG_MAX_TRIES, *names]
-        if kind:
-            sql += " AND kind = ?"
-            args.append(kind)
-        sql += " ORDER BY id DESC LIMIT ?"
-        args.append(limit)
         with self._lock:
-            rows = self._conn.execute(sql, tuple(args)).fetchall()
+            rows = self._conn.execute(
+                f"SELECT * FROM stickers WHERE kind = 'sticker' AND tags = '' AND tag_tries < ?{only} ORDER BY id DESC",
+                (STICKER_TAG_MAX_TRIES, *names),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def by_unique(self, unique_id: str) -> dict | None:

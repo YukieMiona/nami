@@ -260,9 +260,7 @@ async def on_whoami_callback(query: CallbackQuery, ctx: AppContext) -> None:
             _last_remold_user[target_uid] = now
         success = False
         try:
-            res = await mem_worker.synthesize_profile_deep(
-                chat_id, target_uid, name, reset_prior=True, kind="remold"
-            )
+            res = await mem_worker.synthesize_profile_deep(chat_id, target_uid, name)
             success = bool(res)
         except Exception:
             if not is_owner and _last_remold_user.get(target_uid) == now:
@@ -295,7 +293,6 @@ async def on_whoami_callback(query: CallbackQuery, ctx: AppContext) -> None:
 
 _RANK_MEDALS = ["🥇", "🥈", "🥉"]
 _RANK_HORIZONS = ("week", "month", "all")
-_LEADERBOARD_DENIED_ALERT = i18n_t("rank_denied_alert")
 
 
 def leaderboard_callback_allowed(

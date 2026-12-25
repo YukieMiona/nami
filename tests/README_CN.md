@@ -52,8 +52,8 @@ docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/run_all.py -j
 docker run --rm -v "$PWD:/app" -w /app nami-dev:local python tests/eval/nami_cli.py say "在吗" --answer "在" --json
 ```
 
-- 修改 `requirements.txt`、`requirements-dev.txt` 或 `constraints.txt` 后，必须重新构建镜像。
-- PR 修改 `Dockerfile`、依赖文件或 `constraints.txt` 时，工作流 `.github/workflows/test-image.yml` 构建这个镜像，并在镜像里运行一次 `nami_cli.py say`。
+- 修改 `requirements.txt`、`requirements-dev.txt` 或 `requirements-lock.txt` 后，必须重新构建镜像。
+- PR 修改 `Dockerfile`、依赖文件或 `requirements-lock.txt` 时，工作流 `.github/workflows/test-image.yml` 构建这个镜像，并在镜像里运行一次 `nami_cli.py say`。
 - 不指定目标的 `docker build .` 构建生产镜像（最后一个阶段）。
 
 ## 对话测评

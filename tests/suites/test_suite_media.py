@@ -710,7 +710,6 @@ def test_s9_sticker_recency_diversity() -> None:
         check("s9_only_the_named_sticker_sets", picks_with(("her_set",)) == {"her_set"}, str(picks_with(("her_set",))))
         check("s9_no_setting_uses_each_set", {"her_set", "other_set"} <= picks_with(()), str(picks_with(())))
         check("s9_named_set_with_no_sticker_sends_none", picks_with(("missing_set",)) == {"none"}, str(picks_with(("missing_set",))))
-        check("s9_random_sticker_of_the_named_sets", {(store.stickers.random(("her_set",)) or {}).get("set_name") for _ in range(20)} == {"her_set"})
     finally:
         store.close()
 
@@ -1094,7 +1093,7 @@ def test_s17_video_message_description_and_cache() -> None:
     from unittest.mock import AsyncMock
 
     from app.db import Store
-    from app.media import _MAX_BYTES, describe_cached, describe_video
+    from app.media import _MAX_BYTES, describe_cached
 
     ffmpeg = shutil.which("ffmpeg")
     check("s17_ffmpeg_present", ffmpeg is not None)
@@ -1492,7 +1491,7 @@ open(args[-1], "w").write("video")
             check("s18_each_stream_is_asked_with_an_end", got == 5, got, raise_on_fail=False)
             gone = {**stream, "requested_formats": [{"url": "https://video.example.org/gone.m4s"}]}
             with patch.object(watch_mod, "resolve_streams", lambda _u: gone), patch.object(watch_mod.log, "warning") as warned:
-                asyncio.run(watch_mod._watch_now("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))
+                asyncio.run(watch_mod._watch_run("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))
             line = warned.call_args.args[0] % warned.call_args.args[1:]
             check("s18_the_log_has_the_answer_of_the_server", "step=fetch" in line and "http=403" in line, line)
 
@@ -1586,7 +1585,7 @@ def test_s18_watch_frames_and_sound() -> None:
         raise ModuleNotFoundError("No module named 'yt_dlp'")
 
     with _patch.object(watch_mod, "resolve_streams", no_ytdlp):
-        got = _asyncio.run(watch_mod._watch_now("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))
+        got = _asyncio.run(watch_mod._watch_run("https://b23.tv/abcd", llm=None, settings=None, locale="zh"))[0]
     check("s18_missing_ytdlp_is_a_clean_failure", got is None)
 
     # A clip without sound still gets described from its frames, and the
@@ -1605,9 +1604,9 @@ def test_s18_watch_frames_and_sound() -> None:
             check=True, capture_output=True, timeout=60,
         )
         with _patch.object(watch_mod, "resolve_streams", lambda _u: {"url": silent, "duration": 6, "title": "无声片段"}):
-            seen = _asyncio.run(watch_mod._watch_now(
+            seen = _asyncio.run(watch_mod._watch_run(
                 "https://b23.tv/silent", llm=_Vision(), settings=_NS(stt_base_url="http://stt.invalid"), locale="zh"
-            ))
+            ))[0]
     check("s18_silent_clip_still_watched", seen is not None and "打 CS" in seen.note and "heard" not in seen.note, repr(seen)[:120])
 
     # A failed cache write keeps the result for this flush.
@@ -2206,7 +2205,7 @@ def test_s20_set_name_as_telegram_gives_it() -> None:
     row = store.stickers.by_unique("c_uid_0")
     check("s20_stored_name_is_telegrams", bool(row) and row["set_name"] == "test_set_c", str(row and row["set_name"]))
     check("s20_other_case_is_tagged", result["tagged"] == 3 and result["left"] == 0, str(result))
-    check("s20_other_case_is_a_candidate", store.stickers.random(("Test_Set_C",)) is not None)
+    check("s20_other_case_is_a_candidate", bool(store.stickers.candidates([], 1, ("Test_Set_C",))))
     store.close()
 
 
@@ -2312,9 +2311,9 @@ def test_s20_import_sticker_sets() -> None:
         check("s20_choose_sticker_gets_new", before is None and after is not None
               and after["unique_id"] in {"e_uid_0", "e_uid_1"}, (before, after))
         check("s20_left_counts_only_named_sets", result7["left"] == 0, result7)
-        only_a = store.stickers.untagged(10, kind="sticker", sets=("other_set",))
+        only_a = store.stickers.untagged(("other_set",))
         check("s20_store_filters_by_set", [r["unique_id"] for r in only_a] == ["other_uid"]
-              and store.stickers.untagged(10, kind="sticker", sets=("test_set_a",)) == [], only_a)
+              and store.stickers.untagged(("test_set_a",)) == [], only_a)
         check("s20_other_set_not_tagged", llm.calls == 2 and not store.stickers.by_unique("other_uid")["tags"], llm.calls)
     finally:
         store.close()
@@ -2442,7 +2441,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
             answer = "none" if requests[-1] == "probe" else "a video titled Funny cats"
             return MagicMock(status_code=200, json=lambda: {"choices": [{"message": {"content": answer}}], "usage": {}})
 
-        client._client.post = post
+        client._primary._client.post = post
         return client
 
     sheet = AsyncMock(return_value=("data:image/png;base64,AAAA", "VIDEO"))

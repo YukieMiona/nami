@@ -491,7 +491,7 @@ def build_judge(spec: str, base: Settings, *, dry: bool) -> Judge:
     if not spec:
         llm = _client(base)
         if dry:
-            llm._client = _dry_client()
+            llm._primary._client = _dry_client()
         return _primary_judge(llm, base.llm_model)
     name, _, model = spec.partition(":")
     found = providers_of(base)
@@ -623,7 +623,7 @@ def _build(spec: str, base: Settings, *, dry: bool) -> tuple[LLMClient, Anthropi
     """The client for one model spec, its reply model (or None) and the name of the reply model."""
     llm = _client(base)
     if dry:
-        llm._client = _dry_client()
+        llm._primary._client = _dry_client()
     if spec == "primary":
         return llm, None, base.llm_model
     provider, _, model = spec.partition(":")

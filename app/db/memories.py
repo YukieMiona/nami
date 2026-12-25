@@ -972,20 +972,6 @@ class Memories(TableGroup):
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def count_unembedded(
-        self,
-        chat_id: int | None = None,
-        model: str = "",
-    ) -> int:
-        """Count active memory rows that lack embeddings or need model migration."""
-        where_sql, params = self._unembedded_filter(chat_id, model)
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT COUNT(*) FROM memories WHERE {where_sql}",
-                tuple(params),
-            ).fetchone()
-            return int(row[0]) if row else 0
-
     def recall_dated(
         self,
         chat_id: int,
@@ -1259,14 +1245,12 @@ class Memories(TableGroup):
         name: str,
         limit: int = 28,
         user_id: int | None = None,
-        *,
-        with_date: bool = False,
     ) -> list[str]:
         """Sample member long-term memories using MMR (Maximal Marginal Relevance) diversity ranking across periods.
 
         Retains significant life events, major changes, and health background without censorship,
         assigning milestone weights to key relationships and pivotal experiences.
-        When with_date=True, prefixes memories with [YYYY-MM] and sanitizes stale relative time phrases for memories older than 45 days.
+        Prefixes memories with [YYYY-MM] and sanitizes stale relative time phrases for memories older than 45 days.
         """
         raw_name = (name or "").strip()
         if (not raw_name and not user_id) or limit <= 0:
@@ -1306,13 +1290,12 @@ class Memories(TableGroup):
             if not txt:
                 continue
             txt = self._profiles.resolve_uid_mentions(chat_id, txt)
-            if with_date:
-                m_ts = int(r["m_ts"] or 0)
-                if m_ts > 0:
-                    ym = datetime.fromtimestamp(m_ts, tz=UTC).strftime("%Y-%m")
-                    if now_ts - m_ts > 45 * 86400:
-                        txt = self._STALE_RELATIVE_TIME_RE.sub("曾", txt)
-                    txt = f"[{ym}] {txt}"
+            m_ts = int(r["m_ts"] or 0)
+            if m_ts > 0:
+                ym = datetime.fromtimestamp(m_ts, tz=UTC).strftime("%Y-%m")
+                if now_ts - m_ts > 45 * 86400:
+                    txt = self._STALE_RELATIVE_TIME_RE.sub("曾", txt)
+                txt = f"[{ym}] {txt}"
             all_contents.append(txt)
         n = len(all_contents)
         if n <= limit:

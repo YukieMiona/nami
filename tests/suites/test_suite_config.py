@@ -386,20 +386,13 @@ def test_s5_owner_panel_config_mutation() -> None:
     check("s5_original_settings_immutable", s.llm_max_tokens != 2048)
 
 
-def test_s7_bot_id_and_secret_mask() -> None:
+def test_s7_bot_id() -> None:
     print("--- Section 7: Config Precedence, Provenance & Bot ID Audit (OPT-05) ---")
-    from app.config import (
-        extract_bot_id,
-        mask_secret,
-    )
+    from app.config import extract_bot_id
 
-    # 1. extract_bot_id and mask_secret contracts
     check("s7_extract_bot_id_valid", extract_bot_id("123456789:ABCdefGHIjk-lmnOPQ") == 123456789)
     check("s7_extract_bot_id_invalid", extract_bot_id("invalid_token") is None)
     check("s7_extract_bot_id_empty", extract_bot_id("") is None)
-    check("s7_mask_secret_masks_middle", mask_secret("123456789:abcdefghijklmn") == "1234...klmn")
-    check("s7_mask_secret_empty", mask_secret("") == "<empty>")
-    check("s7_mask_secret_short", mask_secret("short") == "***")
 
 
 def test_s7_the_override_file_wins_over_the_environment() -> None:
@@ -924,7 +917,7 @@ def test_s13_live_rows_and_refused_values() -> None:
             sent.append(json)
             return MagicMock(status_code=200, json=lambda: {"choices": [{"message": {"content": "ok"}}], "usage": {}})
 
-        client._client.post = post
+        client._primary._client.post = post
         path.unlink(missing_ok=True)
         ctx, _ = fresh()
         ctx.llm = client
@@ -1726,8 +1719,8 @@ def test_s14_the_key_routes() -> None:
             check("s862_the_key_file_has_the_mode_600", key_file.stat().st_mode & 0o777 == 0o600
                   and _key_file(key_file) == {"primary": key_one} and _key_hosts(key_file) == {"primary": model_settings.host_of(ctx.settings.llm_base_url)}, oct(key_file.stat().st_mode))
             check("s862_the_key_is_live", ctx.settings.llm_api_key == key_one and ctx.llm._api_key == key_one
-                  and ctx.llm._client.headers["Authorization"] == f"Bearer {key_one}"
-                  and ctx.llm._auth_headers(ctx.llm._client, "chat") == {"Authorization": f"Bearer {key_one}"}, "")
+                  and ctx.llm._primary._client.headers["Authorization"] == f"Bearer {key_one}"
+                  and ctx.llm._auth_headers(ctx.llm._primary, "") == {"Authorization": f"Bearer {key_one}"}, "")
             check("s862_a_start_reads_the_stored_key", Settings.load().llm_api_key == key_one, "")
 
             # A provider of MODEL_PROVIDERS with no key in the environment: its stored key makes an order valid.
@@ -1745,10 +1738,10 @@ def test_s14_the_key_routes() -> None:
             ask("POST", "/api/models/use/background", {"reset": True})
 
             # The fallback: a stored key goes to its client at once.
-            ctx.llm._get_fallback_client()
+            ctx.llm._get_fallback().client
             fell = ask("POST", "/api/models/key/fallback", {"key": key_three})
             check("s862_the_fallback_key_is_live", fell[0] == 200 and ctx.llm._fallback_api_key == key_three
-                  and ctx.llm._fallback_client.headers["Authorization"] == f"Bearer {key_three}", fell)
+                  and ctx.llm._get_fallback()._client.headers["Authorization"] == f"Bearer {key_three}", fell)
 
             # DELETE: the key of the environment again, live; a provider with no key in the environment has none.
             back = ask("DELETE", "/api/models/key/primary")
@@ -1759,7 +1752,7 @@ def test_s14_the_key_routes() -> None:
             check("s862_after_delete_the_environment_key_is_used", back == (200, {"ok": True, "provider": "primary", "key_set": True,
                                                                                    "key_source": "environment", "key_end": "0001", "live": True, "test": "ok"})
                   and ctx.settings.llm_api_key == env_primary and ctx.llm._api_key == env_primary
-                  and ctx.llm._client.headers["Authorization"] == f"Bearer {env_primary}" and back_test == ("primary", env_primary), back)
+                  and ctx.llm._primary._client.headers["Authorization"] == f"Bearer {env_primary}" and back_test == ("primary", env_primary), back)
             check("s862_a_delete_with_no_environment_key", gone[0] == 200 and gone[1]["key_set"] is False and gone[1]["test"] == "no_key"
                   and ctx.llm._fallback_api_key == "synthetic-fallback-env" and not key_file.exists()
                   and again == (200, {"ok": True, "provider": "primary", "key_set": True, "key_source": "environment", "key_end": "0001",
@@ -2812,6 +2805,111 @@ def test_s14_the_settings_of_the_server_and_its_start() -> None:
 
         # The server on a port is not started here: the test runner allows no listening socket.
         # `nami_cli.py api --http` sends the same requests through a server on a local port.
+
+
+async def _s14_send(runner, request: bytes) -> bytes:
+    """The status line that the server of `runner` gives for these bytes. The bytes go to the real protocol object, with a
+    transport in memory: the test runner allows no socket."""
+    import asyncio
+
+    class Wire(asyncio.Transport):
+        sent = b""
+
+        def write(self, data) -> None:
+            self.sent += bytes(data)
+
+        def is_closing(self) -> bool:
+            return False
+
+        def pause_reading(self) -> None:
+            pass
+
+        resume_reading = close = abort = pause_reading
+
+    wire, protocol = Wire(), runner.server()
+    protocol.connection_made(wire)
+    try:
+        protocol.data_received(request)
+        for _ in range(1000):
+            if wire.sent:
+                break
+            await asyncio.sleep(0.01)
+        return wire.sent.split(b"\r\n")[0]
+    finally:
+        protocol.connection_lost(None)
+
+
+def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
+    """The HTTP library must not write out the whole compressed body of a request that has no login: the
+    control app has a public address."""
+    import asyncio
+    import tracemalloc
+    import zlib
+
+    b = _s14_base()
+    packer = zlib.compressobj(9)
+    body = b"".join(packer.compress(bytes(1 << 20)) for _ in range(64)) + packer.flush()
+    head = (b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
+            b"Content-Length: %d\r\n\r\n" % len(body))
+
+    async def ask(ctx) -> tuple[bytes, int]:
+        runner = b.control_api.make_runner(ctx)
+        await runner.setup()
+        tracemalloc.start()
+        try:
+            return await _s14_send(runner, head + body), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            await runner.cleanup()
+
+    with _s14_api(b) as env:
+        answer, peak = asyncio.run(ask(env.ctx))
+    check("s14_a_compressed_body_of_a_stranger_is_refused", b" 401 " in answer, answer)
+    check("s14_a_compressed_body_of_a_stranger_stays_small", peak < 8 << 20, f"{len(body)} bytes became {peak >> 20} MB")
+
+
+def test_s14_a_request_that_the_server_cannot_read() -> None:
+    """A stranger can send it: one WARN line, and no part of the request in the log. An idle connection ends after 75 s."""
+    import asyncio
+    import logging
+
+    b = _s14_base()
+    lines: list[tuple[str, str]] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append((record.levelname, self.format(record)))
+
+    async def ask(ctx) -> tuple[list[bytes], float]:
+        runner = b.control_api.make_runner(ctx)
+        await runner.setup()
+        try:
+            head = b" /api/settings HTTP/1.1\r\nHost: example.org\r\n"
+            long = b"GET" + head + b"Authorization: tma " + b"private" * 3000 + b"\r\n\r\n"
+            broken = b"POST" + head + b"Content-Encoding: deflate\r\nContent-Length: 7\r\n\r\nprivate"
+            answers = [await _s14_send(runner, long), await _s14_send(runner, broken)]
+            try:
+                raise RuntimeError("private")
+            except RuntimeError:
+                http.exception("Error handling request from %s", "192.0.2.1")
+            return answers, runner.server().keepalive_timeout
+        finally:
+            await runner.cleanup()
+
+    keep, http = Keep(), logging.getLogger("aiohttp.server")
+    http.addHandler(keep)
+    try:
+        with _s14_api(b) as env:
+            answers, idle = asyncio.run(ask(env.ctx))
+    finally:
+        http.removeHandler(keep)
+    check("s14_an_unreadable_request_gets_400", b" 400 " in answers[0] and b" 401 " in answers[1], answers)
+    check("s14_one_line_for_each_error_with_its_level", [(level, line.split(" at=")[0]) for level, line in lines] == [
+        ("WARNING", "Control API request not read error=LineTooLong"),
+        ("WARNING", "Control API request not read error=RequestPayloadError"),
+        ("ERROR", "Control API request failed error=RuntimeError")], lines)
+    check("s14_the_log_has_no_part_of_the_request", "private" not in str(lines), str(lines)[:300])
+    check("s14_an_idle_connection_ends_after_75_seconds", idle == 75, idle)
 
 
 def _config_allowed() -> frozenset:
@@ -3981,7 +4079,7 @@ def main() -> int:
     test_s2_memory_recent_fill_has_one_reader()
     test_s4_name_list_and_short_names()
     test_s5_owner_panel_config_mutation()
-    test_s7_bot_id_and_secret_mask()
+    test_s7_bot_id()
     test_s7_the_override_file_wins_over_the_environment()
     test_s7_an_override_cannot_change_the_token()
     test_s7_the_timeout_settings()
@@ -4014,6 +4112,8 @@ def main() -> int:
     test_s14_a_restart_request()
     test_s14_the_files_of_the_page()
     test_s14_the_settings_of_the_server_and_its_start()
+    test_s14_a_compressed_body_of_a_stranger_stays_small()
+    test_s14_a_request_that_the_server_cannot_read()
     test_s15_the_list_of_chats()
     test_s15_the_tone_of_a_chat()
     test_s15_the_pacing_her_own_messages_and_the_language_of_a_chat()

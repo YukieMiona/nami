@@ -18,7 +18,7 @@ A clip passes a variant when the description has one word of each group of its c
 word match does not show a wrong statement.
 
 `old` is the request before 2026-11-29: the 10 frames and "What is in this video clip?". `new` is
-`media.describe_video`: the frames, the caption, the line that the clip answers and the transcript.
+`media.described_video`: the frames, the caption, the line that the clip answers and the transcript.
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ async def _run(folder: str, only: list[str]) -> dict[str, Any]:
                 system=system, prompt=media.with_output_language(OLD_PROMPT, "en", "the description", follow_chat=False),
                 data_url=sheet, max_tokens=200,
             )
-            new = await media.describe_video(bot, client, message, locale="en", settings=settings)
+            new, _ = await media.described_video(bot, client, message, locale="en", settings=settings)
             rows.append({
                 "clip": name, "needs": clip["needs"], "old": old, "new": new,
                 "old_checks": passes(old, clip["checklist"]), "new_checks": passes(new, clip["checklist"]),
