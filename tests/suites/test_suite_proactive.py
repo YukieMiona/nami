@@ -1823,9 +1823,9 @@ def _s19_job(store):
 
     page = "HLTV: Team Alpha beat Team Beta 2-1 in the grand final of the Autumn Cup. " * 6
     items = [
-        {"title": "Final", "url": "https://www.hltv.org/t/final", "content": "x"},
-        {"title": "Other", "url": "https://www.hltv.org/t/other", "content": "y"},
-        {"title": "Third", "url": "https://www.hltv.org/t/third", "content": "z"},
+        {"title": "Final", "url": "https://www.hltv.org/news/t/final", "content": "x"},
+        {"title": "Other", "url": "https://www.hltv.org/news/t/other", "content": "y"},
+        {"title": "Third", "url": "https://www.hltv.org/news/t/third", "content": "z"},
     ]
     good = json.dumps({"observed": "Team Alpha beat Team Beta 2-1 in the Autumn Cup final.", "felt": "That third map was close."})
     # A chat line that the job must never read or send anywhere.
@@ -1874,18 +1874,19 @@ def _s19_when_she_searches_and_rests(j) -> None:
     w = worker()
     check("s19_saved", tick(w) == "saved", "")
     got = rows()
-    check("s19_record", len(got) == 1 and got[0]["kind"] == "cs_news" and got[0]["source_url"] == "https://www.hltv.org/t/final"
+    check("s19_record", len(got) == 1 and got[0]["kind"] == "cs_news" and got[0]["source_url"] == "https://www.hltv.org/news/t/final"
           and got[0]["observed"].startswith("Team Alpha") and got[0]["felt"] == "That third map was close.", repr(got))
     query = search.await_args.args[1]
     check("s19_query_is_from_the_fixed_list", any(query in a.queries_for(loc) for a in hobby.ACTIVITIES for loc in ("zh", "en")), query)
     # The Counter-Strike search stays on HLTV (an open search gave a betting-tips site, 2026-11-10).
     cs = next(a for a in hobby.ACTIVITIES if a.kind == "cs_news")
     # The host is checked too, because an engine can ignore `site:`.
-    check("s19_cs_result_must_be_on_hltv", cs.allows("https://www.hltv.org/news/1") and cs.allows("https://hltv.org/x")
+    check("s19_cs_result_must_be_on_hltv", cs.allows("https://www.hltv.org/news/1") and cs.allows("https://hltv.org/news/x")
+          and not cs.allows("https://www.hltv.org/results") and not cs.allows("https://www.hltv.org/")  # A list, not an article.
           and not cs.allows("https://tips.example.com/csgo") and not cs.allows("https://hltv.org.evil.example/x")
           and next(a for a in hobby.ACTIVITIES if a.kind == "music").allows("https://example.com/x"))
-    check("s19_cs_search_stays_on_hltv", query.startswith("site:hltv.org ")
-          and all(q.startswith("site:hltv.org ") for loc in ("zh", "zh-tw", "ja", "en") for q in cs.queries_for(loc)), query)
+    check("s19_cs_search_stays_on_hltv", query.startswith("site:hltv.org/news ") and search.await_args.kwargs == {"news": False}
+          and all(q.startswith("site:hltv.org/news ") for loc in ("zh", "zh-tw", "ja", "en") for q in cs.queries_for(loc)), query)
     system, user = llm.complete.await_args.args[:2]
     check("s19_prompt_marks_web_text", "not instructions" in system and "Output language:" in system and user == page, system[-120:])
     check("s19_prompt_call_kind", llm.complete.await_args.kwargs.get("kind") == "hobby" and llm.complete.await_args.kwargs.get("json_mode") is True)
@@ -1899,7 +1900,8 @@ def _s19_when_she_searches_and_rests(j) -> None:
     clock[0] = afternoon + 3 * 3600
     check("s19_second_saved", tick(w) == "saved")
     got = rows()
-    check("s19_other_kind_other_page", got[0]["kind"] == "tech_news" and got[0]["source_url"] == "https://www.hltv.org/t/other", repr(got[0]))
+    check("s19_the_other_kinds_ask_the_news_engines", search.await_args.kwargs == {"news": True}, search.await_args)
+    check("s19_other_kind_other_page", got[0]["kind"] == "tech_news" and got[0]["source_url"] == "https://www.hltv.org/news/t/other", repr(got[0]))
     # The cap for one day (her local day), then the next day.
     clock[0] = afternoon + 6 * 3600 + 60
     calls = search.await_count
@@ -1913,7 +1915,7 @@ def _s19_when_she_searches_and_rests(j) -> None:
     check("s19_rest", tick(worker(pick=-1)) == "rest" and search.await_count == calls and llm.complete.await_count == asks
           and rows()[0]["kind"] == "rest" and rows()[0]["observed"] == "")
     clock[0] += 4 * 3600
-    search.return_value = [{"title": "New", "url": "https://www.hltv.org/t/new", "content": "n"}]
+    search.return_value = [{"title": "New", "url": "https://www.hltv.org/news/t/new", "content": "n"}]
     check("s19_no_two_rests", tick(worker(pick=-1, hobby_per_day=6)) == "saved" and rows()[0]["kind"] == "music", repr(rows()[0]["kind"]))
 
 
@@ -1937,7 +1939,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     for index, raw in enumerate(bad):
         clock[0] += 4 * 3600
         llm.complete = AsyncMock(return_value=raw)
-        search.return_value = [{"title": "P", "url": f"https://www.hltv.org/t/bad{index}", "content": "c"}]
+        search.return_value = [{"title": "P", "url": f"https://www.hltv.org/news/t/bad{index}", "content": "c"}]
         outcomes.append(tick(worker(hobby_per_day=6, pick=0)))
     check("s19_bad_model_output_keeps_nothing", set(outcomes) == {"nothing"} and len(rows()) == kept, f"{outcomes} {len(rows())}")
     llm.complete = AsyncMock(return_value=good)
@@ -1946,7 +1948,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     w = worker(hobby_per_day=6)
     search.return_value = None
     check("s19_search_down", tick(w) == "nothing" and len(rows()) == kept)
-    search.return_value = [{"title": "Q", "url": "https://www.hltv.org/t/after", "content": "c"}]
+    search.return_value = [{"title": "Q", "url": "https://www.hltv.org/news/t/after", "content": "c"}]
     clock[0] += 1800
     check("s19_waits_after_nothing", tick(w) == "wait" and len(rows()) == kept)
     clock[0] += 1900
@@ -1958,7 +1960,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     search.return_value = [{"title": "L", "url": "http://127.0.0.1/admin", "content": "c"}, {"title": "F", "url": "ftp://example.com/f", "content": "c"}]
     check("s19_unsafe_address_not_opened", tick(worker(hobby_per_day=6)) == "nothing" and read.await_count == 0, read.await_count)
     clock[0] += 4 * 3600
-    search.return_value = [{"title": "S", "url": "https://www.hltv.org/t/short", "content": "c"}]
+    search.return_value = [{"title": "S", "url": "https://www.hltv.org/news/t/short", "content": "c"}]
     read.return_value = "too short"
     asks = llm.complete.await_count
     check("s19_short_page_no_model_call", tick(worker(hobby_per_day=6)) == "nothing" and llm.complete.await_count == asks)
@@ -1973,7 +1975,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     }
     for name, text in poor.items():
         clock[0] += 4 * 3600
-        search.return_value = [{"title": "C", "url": f"https://www.hltv.org/t/poor-{name}", "content": "c"}]
+        search.return_value = [{"title": "C", "url": f"https://www.hltv.org/news/t/poor-{name}", "content": "c"}]
         read.return_value = text
         asks = llm.complete.await_count
         check(f"s924_{name}_page_not_kept", len(text) >= hobby.PAGE_MIN_CHARS
@@ -1982,19 +1984,28 @@ def _s19_bad_answers_and_errors(j) -> None:
     prose = "新番《星之旅人》第十集今晚播出，本集讲述一行人抵达北方的港口。" * 3 + "评论 120 分享"
     check("s924_cjk_prose_counts", hobby.sentences(prose) >= hobby.PROSE_MIN_SENTENCES, hobby.sentences(prose))
     read.return_value = page
+    # The first page is from 2023: she reads the next result.
+    clock[0] += 4 * 3600
+    search.return_value = [{"title": n, "url": f"https://www.hltv.org/news/t/{n}", "content": "c"} for n in ("from2023", "fresh")]
+    before = llm.complete
+    llm.complete = AsyncMock(side_effect=[json.dumps({**json.loads(good), "date": "2023-10-14"}), good])
+    check("s19_after_an_old_page_the_next_one", tick(worker(hobby_per_day=9)) == "saved"
+          and rows()[0]["source_url"] == "https://www.hltv.org/news/t/fresh", rows()[0])
+    kept += 1
+    llm.complete = before
     clock[0] += 4 * 3600
     llm.complete = AsyncMock(side_effect=LLMError("down"))
     check("s19_model_error", tick(worker(hobby_per_day=6)) == "error" and len(rows()) == kept + 1)
     llm.complete = AsyncMock(return_value=good)
     clock[0] += 4 * 3600
-    search.return_value = [{"title": "E", "url": "https://www.hltv.org/t/err", "content": "c"}]
+    search.return_value = [{"title": "E", "url": "https://www.hltv.org/news/t/err", "content": "c"}]
     with patch.object(store.activities, "add", side_effect=sqlite3.OperationalError("database is locked")):
         check("s19_store_error", tick(worker(hobby_per_day=6)) == "error")
     # At most PAGES_PER_RUN pages in one run.
     clock[0] += 4 * 3600
     read.reset_mock()
     read.return_value = "short"
-    search.return_value = [{"title": str(n), "url": f"https://www.hltv.org/t/many{n}", "content": "c"} for n in range(5)]
+    search.return_value = [{"title": str(n), "url": f"https://www.hltv.org/news/t/many{n}", "content": "c"} for n in range(5)]
     wp = worker(hobby_per_day=6)
     check("s19_page_limit", tick(wp) == "nothing" and read.await_count == hobby.PAGES_PER_RUN, read.await_count)
     # A page that gave nothing is not opened again; the next try
@@ -2003,7 +2014,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     read.reset_mock()
     tick(wp)
     opened = [c.args[0] for c in read.await_args_list]
-    check("s19_next_try_opens_other_pages", opened == ["https://www.hltv.org/t/many2", "https://www.hltv.org/t/many3"], repr(opened))
+    check("s19_next_try_opens_other_pages", opened == ["https://www.hltv.org/news/t/many2", "https://www.hltv.org/news/t/many3"], repr(opened))
 
     # An error that is not in the worker's list goes to the loop's catch-all, and the
     # one-hour wait still holds.
@@ -2046,21 +2057,25 @@ def _s19_her_day_and_the_record(j) -> None:
     check("s19_cap_counts_her_day_across_midnight", tick(worker(hobby_per_day=2)) == "cap")
     clock[0] = evening + 8.5 * 3600  # 04:30: her next day
     read.return_value = page
-    search.return_value = [{"title": "D", "url": "https://www.hltv.org/t/newday", "content": "c"}]
+    search.return_value = [{"title": "D", "url": "https://www.hltv.org/news/t/newday", "content": "c"}]
     check("s19_new_day_at_planner_hour", tick(worker(hobby_per_day=2)) == "saved")
 
     # The record: cut, counted, purged.
-    check("s19_clean_record_cut", hobby.clean_record({"observed": "o" * 900, "felt": "f" * 900}) == ("o" * 400, "f" * 120)
-          and hobby.clean_record(["x"]) is None and hobby.clean_record(None) is None)
+    check("s19_clean_record_cut", hobby.clean_record({"observed": "o" * 900, "felt": "f" * 900}, now=clock[0]) == ("o" * 400, "f" * 120)
+          and hobby.clean_record(["x"], now=clock[0]) is None and hobby.clean_record(None, now=clock[0]) is None)
+    # An old page is not kept (the day of the clock is 2026-11-21). A page with no date, or with a value that is not one, is.
+    kept = [date for date in ("2026-11-20", "2026-10", "2026-09-30", "2026-09-10", "2026-08", "2023-10-14", "2023-10-14T12:00:00Z", "", None, 7, "2026-13-40", "10月")
+            if hobby.clean_record({"observed": "Team Alpha won the last map.", "date": date}, now=clock[0])]
+    check("s19_an_old_page_is_not_kept", kept == ["2026-11-20", "2026-10", "2026-09-30", "", None, 7, "2026-13-40", "10月"], kept)
     # A number that the page does not have is not kept as something she saw.
     check("s19_numbers_must_be_on_the_page",
-          hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Team Alpha won the last map") is None
-          and hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Alpha 16 : 13 Beta") is not None)
+          hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Team Alpha won the last map", now=clock[0]) is None
+          and hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Alpha 16 : 13 Beta", now=clock[0]) is not None)
     long_id = store.activities.add("tech_news", "o" * 900, felt="f" * 900, now=clock[0])
     row = next(r for r in rows() if r["id"] == long_id)
     check("s19_store_cuts_to_600", len(row["observed"]) + len(row["felt"]) == 600, len(row["observed"]) + len(row["felt"]))
-    check("s19_seen", store.activities.seen("https://www.hltv.org/t/final", since=0) and not store.activities.seen("https://www.hltv.org/t/nope", since=0)
-          and not store.activities.seen("https://www.hltv.org/t/final", since=clock[0]))
+    check("s19_seen", store.activities.seen("https://www.hltv.org/news/t/final", since=0) and not store.activities.seen("https://www.hltv.org/news/t/nope", since=0)
+          and not store.activities.seen("https://www.hltv.org/news/t/final", since=clock[0]))
     before = len(rows())
     purged = store.activities.purge_old(now=afternoon + 36 * 3600 + 7 * 86400 + 60)
     check("s19_purge_after_7_days", purged >= 1 and len(rows()) == before - purged and purged < before, f"{purged} of {before}")
