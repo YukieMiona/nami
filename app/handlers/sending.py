@@ -168,7 +168,7 @@ async def send_reply(
         if hasattr(state, "arousal_tracker")
         else 0.30
     )
-    delivered = False
+    delivered, quiet_until = False, state.told_quiet_until
     try:
         delivered = await send_segments(
             bot,
@@ -202,7 +202,7 @@ async def send_reply(
         raise
     if voice is not None and voice.waking is not None:
         keep_task(asyncio.create_task(late_voice(
-            bot, ctx.store, settings, state, chat_id, voice, topic=topic_of(primary.message),
+            bot, ctx.store, settings, state, chat_id, voice, topic=topic_of(primary.message), quiet_until=quiet_until,
             allowed=lambda: chat_allowed(ctx.settings, chat_id, is_private_chat(chat_id)),
             members=[actor_id(turn.message) for turn in turns], thread_id=getattr(primary.message, "message_thread_id", None),
         )))

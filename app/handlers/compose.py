@@ -141,9 +141,11 @@ def _quote_from_row(row: dict, limit: int = QUOTE_LIMIT) -> str:
 
 
 def enrich_quote_from_store(
-    store: Store, chat_id: int, quote: Quote | None, origin_mid: int
+    store: Store, chat_id: int, quote: Quote | None, origin_mid: int, *, no_words: bool = False,
 ) -> Quote | None:
-    """Backfill stored full text or vision description from local store when quoted message is a placeholder."""
+    """Backfill stored full text or vision description from local store when quoted message is a placeholder.
+
+    `no_words`: the quoted message is a voice message of hers with no caption, and the row `origin_mid` has its words."""
     if quote is None or origin_mid <= 0:
         return quote
     q_txt = (quote.text or "").strip()
@@ -151,7 +153,8 @@ def enrich_quote_from_store(
         tpl.split("{", 1)[0] for tpl in template_variants("quote_sticker_emoji") if "{" in tpl
     )
     is_bare_placeholder = (
-        q_txt == ""
+        no_words
+        or q_txt == ""
         or q_txt in bare_media_tags()
         or (q_txt.startswith(sticker_heads) and "·" not in q_txt and "," not in q_txt)
     )

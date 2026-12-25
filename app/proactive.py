@@ -927,6 +927,7 @@ class ProactiveWorker(OwnMessages):
                 if int(thoughts[0]["id"]) in still_open:
                     self._let_go(thoughts[0])
                 return _stopped(chat_id, "note_withdrawn")
+            quiet_until = state.told_quiet_until
             outcome = await self._speak(chat_id, raw, links=links, voice=voice)
             if outcome in (SpeakOutcome.SENT, True):
                 # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
@@ -939,7 +940,7 @@ class ProactiveWorker(OwnMessages):
                 # The members of the notes that she told: she answers nobody here.
                 members = {int(t.get("source_user_id") or 0) for t in thoughts if int(t["id"]) in told}
                 self.ctx.keep_task(asyncio.create_task(late_voice(
-                    self.bot, self.store, self.settings, state, chat_id, voice.note, members=members,
+                    self.bot, self.store, self.settings, state, chat_id, voice.note, members=members, quiet_until=quiet_until,
                     allowed=lambda: panel_state(self.settings, self.store, chat_id) == "on",
                 )))
             # After the locks: it asks Jev, and no chat waits for that.

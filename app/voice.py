@@ -23,6 +23,7 @@ import asyncio
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -109,6 +110,8 @@ ENGINE_PAUSE_SECONDS = 600
 ENGINE_PAUSE_MAX_SECONDS = 7200
 # The sound that comes after her text is given up at this time after the first request.
 WAKE_SECONDS = 150.0
+# A chat keeps so many links from a voice message with no caption to the text that has its words (`ChatState.spoken`).
+SPOKEN_LINKS = 20
 # Less than `tools.TOOLS_DEADLINE`, so that she gets the reason and not a cut call.
 SPEAK_SECONDS = 15.0
 NOT_SPOKEN = "No voice message"
@@ -221,6 +224,8 @@ def _words(text: str) -> str:
 # For each chat: when she last sent a voice message that she chose (monotonic seconds), and how many followed each other.
 # A voice message that Telegram refused counts as VOICE_RUN of them: the next one would be refused too.
 _SENT: dict[int, tuple[float, int]] = {}
+# For each chat: how many voice messages are in their upload to Telegram now. `_SENT` has them only after it.
+_SENDING: Counter[int] = Counter()
 # Until when the engine rests (monotonic seconds), and how many requests in a row had no sound.
 _ENGINE_REST = {"until": 0.0, "failed": 0}
 
@@ -502,7 +507,7 @@ def voice_box(
     texts = [_without_voice_label(text) for text in texts if isinstance(text, str)]
     if not getattr(settings, "voice_reply_enabled", False) or not getattr(settings, "tts_ja_base_url", ""):
         return None
-    waits = time.monotonic() < _ENGINE_REST["until"] or _voices_in_a_row(chat_id) >= VOICE_RUN
+    waits = time.monotonic() < _ENGINE_REST["until"] or _voices_in_a_row(chat_id) + _SENDING[chat_id] >= VOICE_RUN
     asked = any(_VOICE_WORDS_RE.search(text) for text in texts)
     if waits and not asked:
         return None
@@ -537,10 +542,12 @@ async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str
 
 
 async def _send_sound(bot: Any, chat_id: int, voice: VoiceNote, **kwargs: Any) -> Any:
-    """Send the sound of `voice` and count it (`_SENT`). None: Telegram does not take a voice message in this chat."""
+    """Send the sound of `voice` and count it (`_SENDING`, then `_SENT`). None: Telegram does not take a voice message in
+    this chat."""
     from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
     from aiogram.types import BufferedInputFile
 
+    _SENDING[chat_id] += 1
     try:
         sent = await bot.send_voice(chat_id, BufferedInputFile(voice.audio, filename="voice.ogg"), **kwargs)
     except (TelegramBadRequest, TelegramForbiddenError) as exc:
@@ -551,6 +558,8 @@ async def _send_sound(bot: Any, chat_id: int, voice: VoiceNote, **kwargs: Any) -
         _SENT[chat_id] = (time.monotonic(), VOICE_RUN)
         log.warning("Voice message refused chat=%s error=%s; her words are text only", chat_id, type(exc).__name__)
         return None
+    finally:
+        _SENDING[chat_id] -= 1
     voice.sent = True
     _SENT[chat_id] = (time.monotonic(), _voices_in_a_row(chat_id) + 1)
     return sent
@@ -558,13 +567,14 @@ async def _send_sound(bot: Any, chat_id: int, voice: VoiceNote, **kwargs: Any) -
 
 async def late_voice(
     bot: Any, store: Any, settings: Any, state: Any, chat_id: int, note: VoiceNote, *, allowed: Callable[[], bool],
-    members: Iterable[int] = (), topic: int = 0, thread_id: int | None = None,
+    quiet_until: float, members: Iterable[int] = (), topic: int = 0, thread_id: int | None = None,
 ) -> None:
     """Wait for the engine that wakes up, then send the sound of `note` after her text: a background task. It never raises.
 
     The voice message has no caption, because her words are in the chat. It goes out only when the talk is still at her text
     (`stopped`). `allowed` tells if she can speak in the chat, `members` are the members whom she answers, and `topic` is the
-    topic of her text (`messages.topic_of`). A restart loses the sound."""
+    topic of her text (`messages.topic_of`). `quiet_until` is `state.told_quiet_until` from before her text: only a later
+    request for quiet counts. A restart loses the sound."""
     from .tg_errors import TELEGRAM_ERRORS
 
     waking = note.waking
@@ -585,11 +595,12 @@ async def late_voice(
             return "topic_reset"
         if state.newest_in.get(topic, 0) > waking.text_id and not waking.asked:
             return "moved_on"
-        if time.time() < state.told_quiet_until:
+        if state.told_quiet_until > quiet_until:
             return "silence"
-        if _SENT.get(chat_id) != waking.sent_before:
+        if _SENDING[chat_id] or _SENT.get(chat_id) != waking.sent_before:
             return "another_voice_message"
-        return "voice_run" if _voices_in_a_row(chat_id) >= VOICE_RUN else ""
+        # As in `voice_box`: a member who asked for her voice does not wait.
+        return "voice_run" if _voices_in_a_row(chat_id) >= VOICE_RUN and not waking.asked else ""
 
     try:
         # A member who used /forgetme before still gets answers, so only a /forgetme from now on counts.
@@ -597,7 +608,8 @@ async def late_voice(
         wait, reason = waking.wait, ""
         while not note.audio:
             left = waking.started + WAKE_SECONDS - time.monotonic()
-            if wait >= left:
+            # The last request gets the time of a normal one: with less, an engine that is awake has no sound ready.
+            if wait + SPEAK_SECONDS > left:
                 reason = "engine_still_asleep"
                 _book_engine(None, ())
                 break
@@ -624,7 +636,11 @@ async def late_voice(
             return
         more = state.newest_in.get(topic, 0) > waking.text_id or any(row["message_id"] != waking.text_id for row in newest)
         reply = {"reply_to_message_id": waking.text_id, "allow_sending_without_reply": True} if more else {}
-        if await _send_sound(bot, chat_id, note, message_thread_id=thread_id, disable_notification=True, **reply):
+        if sent := await _send_sound(bot, chat_id, note, message_thread_id=thread_id, disable_notification=True, **reply):
+            # An answer or a reaction to the voice message is about these words.
+            state.spoken[int(sent.message_id)] = waking.text_id
+            while len(state.spoken) > SPOKEN_LINKS:
+                state.spoken.pop(next(iter(state.spoken)))
             # Her record has the words one time, as the line that she wrote and said.
             await store.run(store.messages.mark_spoken, chat_id, waking.text_id)
             log_event(log, "Late voice message sent chat=%s style=%s tries=%d bytes=%d after_ms=%d", chat_id, note.style, tries,

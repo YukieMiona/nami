@@ -87,7 +87,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **Operate:** `nami_cli.py say` with the settings of the feature (`--set vision_enabled=true`).
 - **Suites:** `media`, `link_digest`.
 - **Stickers:** the reply model gets the picture of a static sticker (`batching.look_at_stickers`). A member tells her what a sticker shows, and the tool `remember_sticker` (`app/sticker_note.py`) keeps it: in that chat, or in each chat when an owner said it (with `TOOLS_ENABLED=true`). See it with `nami_cli.py say "..." --sticker PATH=EMOJI=PACK`.
-- **Her voice wakes up:** an engine on a computer that sleeps answers 503 with `Retry-After`. Her words then go out at once as text. `late_voice` (`app/voice.py`) asks the engine again for 150 seconds at most, and sends the voice message with no caption. It does not send it when the talk moved on: the log line `Late voice message not sent` has the reason.
+- **Her voice wakes up:** an engine on a computer that sleeps answers 503 with `Retry-After`. Her words then go out at once as text. `late_voice` (`app/voice.py`) asks the engine again for 150 seconds at most, and sends the voice message with no caption. It does not send it when the talk moved on: the log line `Late voice message not sent` has the reason. The voice message has no row of its own: `ChatState.spoken` keeps the ID of her text for it, so an answer or a reaction finds her words. A restart loses that link.
 - **Pitfalls:** the colour probe of a picture adds about 14 s before each description. The text in a picture should stay in its own script in the caption.
 
 ## area/llm — model calls
