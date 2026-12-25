@@ -218,9 +218,13 @@ def wrote_between(settings: Any, start: float, end: float) -> bool:
 
 
 def split_entries(text: str) -> list[str]:
-    """The entries of one day file, oldest first. An entry is its `- HH:MM` line and its indented lines."""
+    """The entries of one day file, oldest first. An entry is its `- HH:MM` line and its indented lines.
+
+    `write_entry` indents the lines after a `\n`. `str.splitlines` also ends a line at U+0085, U+2028 and U+2029, so with
+    it a text could start an entry of its own, with a source that a group is shown.
+    """
     entries: list[str] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line.startswith("- "):
             entries.append(line)
         elif line.startswith("  ") and entries:
