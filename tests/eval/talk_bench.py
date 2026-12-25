@@ -329,8 +329,8 @@ async def run_case(case: dict, base: Settings, llm: LLMClient, room_dir: str) ->
 
     real_post, real_title, real_speech = link_digest.fetch_tweet_text, link_digest.fetch_url_title, voice.synthesize_ja
 
-    async def fetch_tweet_text(user: str, post_id: str, **kwargs: Any) -> tuple[str, bool]:
-        return next((text for part, text in web.get("posts", {}).items() if part.endswith(post_id)), ""), False
+    async def fetch_tweet_text(user: str, post_id: str, **kwargs: Any) -> tuple[str, bool, None]:
+        return next((text for part, text in web.get("posts", {}).items() if part.endswith(post_id)), ""), False, None
 
     async def fetch_url_title(url: str) -> str:
         return ""

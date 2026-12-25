@@ -2945,10 +2945,10 @@ def test_s21_a_long_post_in_a_small_history() -> None:
         history = "".join(m["content"] for m in built.messages if m["role"] != "system")
         got = [f"{'all' if f'Post {i} ' + 'x' * 1493 in history else 'part'} {i}" for i in (1, 2) if f"Post {i} xxx" in history]
         check(f"s21_notes_in_a_history_of_{room}", got == want and dict(built.sizes)["history"] <= room, (got, dict(built.sizes)["history"]))
-    # The quoted text of a post goes before the text of the post.
+    # The quoted text of a post is cut before the text of the post.
     digest = digests[1] + t("link_twitter_quoted_text", user="someone", text="q" * 500, locale="en")
     row = dict(name="Sender", text="https://example.invalid/1", message_id=901, link_note=digest_note(digest), link_digest=digest)
-    for room, want in ((4000, ("all", "all")), (2400, ("all", "part")), (2000, ("all", "none")), (1000, ("part", "none"))):
+    for room, want in ((4000, ("all", "all")), (2400, ("all", "part")), (2000, ("part", "part")), (1000, ("part", "part"))):
         built = pb.build(pb.ReplyState(), dataclasses.replace(parts, rows=(row,)), settings=kit.settings(history_chars=room))
         history = "".join(m["content"] for m in built.messages if m["role"] != "system")
         got = tuple("all" if c * n in history else "part" if c * 99 in history else "none" for c, n in (("x", 1493), ("q", 500)))
