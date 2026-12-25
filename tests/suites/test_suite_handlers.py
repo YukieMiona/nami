@@ -444,6 +444,7 @@ def test_s3_ack_reactions_and_debounce() -> None:
         ctx_react = SimpleNamespace(
             settings=SimpleNamespace(reaction_enabled=True),
             store=store_react,
+            state=lambda chat_id: SimpleNamespace(spoken={}),
         )
 
         asyncio.run(_handle_reaction(ctx_react, mock_event))
@@ -14377,11 +14378,11 @@ def test_voice_she_answers_with_a_voice_message() -> None:
     check("voice_engine_away_she_writes", not out.bot.voices and out.bubbles == ["好呀"] and "does not work right now" in read(out), (out.bubbles, read(out)[-300:]))
     check("voice_engine_away_is_not_tried_at_once", "send_voice" not in one("在吗", script=[], fresh=False).offered)
     check("voice_engine_away_a_member_asks", "send_voice" in one("发条语音嘛", script=[], fresh=False).offered)
-    # The engine wakes up: she knows when she can speak again, and the tool is back at that time. A long time counts as the usual rest.
+    # The engine wakes up: her words go out at once with no second round, and the tool is back at that time. A long time counts as the usual rest.
     for wait, rest in ((75, 75), (9999, voice.ENGINE_PAUSE_SECONDS)):
         out = one(wait=wait)
-        check(f"voice_engine_wakes_up_she_knows_when_{wait}", not out.bot.voices and out.bubbles == ["好呀"] and f"in about {rest} seconds" in read(out),
-              (out.bubbles, read(out)[-300:]))
+        check(f"voice_engine_wakes_up_her_words_go_out_{wait}", not out.bot.voices and out.bubbles == [words] and len(out.llm.prompts) == 1,
+              (out.bubbles, len(out.llm.prompts)))
         voice._ENGINE_REST["until"] -= rest - 5
         check(f"voice_engine_wakes_up_not_offered_before_{wait}", "send_voice" not in one("在吗", script=[], fresh=False).offered)
         voice._ENGINE_REST["until"] -= 6
@@ -14631,7 +14632,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         bot = kit.FakeBot(error="Bad Request: VOICE_MESSAGES_FORBIDDEN")
         bot.voice_script = [kit.TelegramBadRequest] if refused else []
         state = SimpleNamespace(last_reply=0.0, since_reply=0, pending=[], proactive_wait_until=0.0, busy=asyncio.Lock(),
-                                pacing=SimpleNamespace(note_own_line=lambda: None))
+                                told_quiet_until=0.0, pacing=SimpleNamespace(note_own_line=lambda: None))
         store = Store(":memory:")
         if client is not None:
             client.set_recorder(lambda event: store.llm.record_call(**event))
@@ -14728,6 +14729,452 @@ def test_voice_she_starts_with_a_voice_message() -> None:
     check("own_voice_off_offers_no_tool", not out.llm.chat_with_tools.await_count and out.texts == ["周末干嘛"], vars(out))
     voice._SENT.clear()
     voice._ENGINE_REST.update(until=0.0, failed=0)
+
+
+def _late_voices() -> SimpleNamespace:
+    """The setup of the tests of a voice message that comes after her text. The engine is a real HTTP server on a local socket:
+    `answers` has one entry for each request, a number (503 with that Retry-After), another status as a text, or the sound.
+    `reply` runs one reply of hers and `own` one message that she starts, until the background tasks end. `between` runs after the
+    text went out, and `at_sound` when the engine gets its last request. Each wait of the code is 20 times shorter. `limits` has the
+    time limit of each request. Another chat has a message with the ID of her text. Synthetic text."""
+    import tempfile
+    from unittest.mock import AsyncMock, patch
+
+    import aiohttp
+    from aiohttp import web
+
+    from app import notes as her_notes
+    from app import proactive, voice
+    from app.handlers import bg
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    den, owner, spoken, words, opus = -100781, 111, "おかえり、今日もお疲れさま。", "欢迎回来，今天也辛苦啦", b"OggS" + bytes(24) + b"OpusHead" + bytes(8)
+    base = kit.settings(
+        owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({den}), voice_reply_enabled=True, tts_ja_base_url="http://engine.test:8199",
+        tts_ja_cute="v-cute", tts_ja_calm="v-calm", sticker_enabled=False, interject_hourly_cap=0, proactive_enabled=True,
+        proactive_chat_ids=frozenset({den}), allow_any_chat=False, jev_api_key="", cost_gate="off", proactive_idle_seconds=600,
+        proactive_self_cooldown=1800, proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20)
+    real_sleep, real_session, real_request = asyncio.sleep, aiohttp.ClientSession, voice.synthesize_ja
+
+    async def settled() -> None:
+        while tasks := [task for task in bg._bg_tasks if not task.done()]:
+            await asyncio.wait(tasks)
+
+    def run(speak, answers, *, llm=None, changes=None, between=None, at_sound=None, earlier=None, fresh: bool = True, voice_script=(), text_script=()) -> SimpleNamespace:
+        if fresh:
+            voice._SENT.clear()
+        voice._ENGINE_REST.update(until=0.0, failed=0)
+        asked, slept, lines, store = [], [], kit._Lines(), Store(":memory:")
+        out = SimpleNamespace(asked=asked, slept=slept, bot=kit.FakeBot(error="Bad Request: VOICE_MESSAGES_FORBIDDEN", script=list(text_script)), store=store, levels={}, limits=[])
+        out.bot.voice_script = list(voice_script)
+        lines.addFilter(lambda record: out.levels.update({record.getMessage().split(" chat=")[0]: record.levelname}) or True)
+
+        async def engine(request: web.Request) -> web.Response:
+            answer = answers[min(len(asked), len(answers) - 1)]
+            asked.append((await request.json(), len(out.bot.sends)))
+            if len(asked) == len(answers) and at_sound is not None:
+                await at_sound(out)
+            if isinstance(answer, int):
+                return web.Response(status=503, headers={"Retry-After": str(answer)})
+            return web.Response(status=int(answer)) if isinstance(answer, str) else web.Response(body=answer)
+
+        async def short(seconds: float, *args):
+            slept.append(seconds)
+            await real_sleep(seconds / 20, *args)
+
+        async def request(*args, **options):
+            out.limits.append(options["timeout"])
+            return await real_request(*args, **options)
+
+        async def scene() -> None:
+            app = web.Application()
+            app.router.add_post("/v1/audio/speech", engine)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            os.chdir(folder)  # The path of a socket has at most 107 bytes.
+            await web.UnixSite(runner, "engine").start()
+            try:
+                out.ctx = kit.core.AppContext(store=store, llm=llm, memory=AsyncMock(), bot_id=kit.BOT_ID, bot_name="小鲸",
+                                              settings=dataclasses.replace(base, **(changes or {})),
+                                              bot_username="NamiBot", started_at=time.time() - 100.0)
+                out.state = out.ctx.state(den)
+                store.messages._add(den - 1, 333, "Bo", "synthetic line of another chat", message_id=9001)
+                if earlier is not None:
+                    earlier(out)
+                await speak(out)
+                out.at_text = SimpleNamespace(asked=len(asked), texts=[s.text for s in out.bot.sends], voices=len(out.bot.voices), locked=out.state.busy.locked(),
+                                              tasks=len(bg._bg_tasks))
+                if between is not None:
+                    # The task knows who used /forgetme before, and it waits for the engine.
+                    for _ in range(2000):
+                        if answers[0] in slept:
+                            break
+                        await real_sleep(0.001)
+                    await between(out)
+                await settled()
+            finally:
+                await runner.cleanup()
+
+        lines.setLevel(logging.INFO)
+        loggers = [logging.getLogger(name) for name in ("app.voice", "app.handlers", "tgbot")]
+        levels = [logger.level for logger in loggers]
+        home = os.getcwd()
+        for logger in loggers:
+            logger.addHandler(lines)
+            logger.setLevel(logging.INFO)
+        try:
+            with (tempfile.TemporaryDirectory() as folder, patch.object(asyncio, "sleep", short), patch.object(proactive, "TYPING_SECONDS", (0.0, 0.0)),
+                  patch.object(voice, "synthesize_ja", request), patch.object(aiohttp, "ClientSession", lambda **options: real_session(connector=aiohttp.UnixConnector("engine"), **options))):
+                asyncio.run(scene())
+            out.rows = [(r["text"], r["kind"]) for r in store.messages.recent(den, 50) if int(r["user_id"]) == kit.BOT_ID]
+            out.other_chat = [r["kind"] for r in store.messages.recent(den - 1, 50)]
+        finally:
+            os.chdir(home)
+            for logger, level in zip(loggers, levels, strict=True):
+                logger.removeHandler(lines)
+                logger.setLevel(level)
+            store.close()
+        out.log, out.raw_log = lines.bare, lines.lines
+        out.reasons = [x.partition("reason=")[2].split()[0] for x in out.log if x.startswith("Late voice message not sent") and "reason=" in x]
+        out.rest = (round(voice._ENGINE_REST["until"] - time.monotonic()) if voice._ENGINE_REST["until"] else 0, voice._ENGINE_REST["failed"])
+        return out
+
+    call = ToolCall(id="v1", name="send_voice", arguments={"text": spoken, "caption": words, "style": "calm"})
+
+    def reply(answers=(1, opus), line: str = "我回来啦", *, content: str = "", script=None, thread: int | None = None, direct: bool = True, **more) -> SimpleNamespace:
+        async def speak(out) -> None:
+            where = {"message_thread_id": thread, "is_topic_message": thread is not None}
+            message = kit.fake_message(line, kit.chat(den, "Cat Den"), 222, "Ann", message_id=8000, **where)
+            out.state.pending = [kit.core.PendingTurn(message=message, row_id=8000, direct=direct, quote=None, media_kind="", text=line, stored=line, at=time.time())]
+            kit.core._note_newest(out.state, message)
+            await kit.core._flush(out.ctx, out.bot, den)
+
+        return run(speak, answers, llm=kit.FakeLLM("好呀", script=script or [(content, [call])], complete_answer=""), **more)
+
+    def own(answers=(1, opus), *, content: str = "", **more) -> SimpleNamespace:
+        async def speak(out) -> None:
+            now = time.time()
+            llm = SimpleNamespace(complete=AsyncMock(return_value=""), chat_with_tools=AsyncMock(return_value=(content, [call])))
+            her_notes.add(out.store, den, "ask Ann about the weekend", motivation=4, now=now - 3600, source_user_id=222)
+            her_notes.add(out.store, den, "tell Bo about the synthetic film", motivation=3, now=now - 3600, source_user_id=333)
+            out.store.messages._add(den, 222, "Ann", "synthetic member line", message_id=8000, ts=int(now - 3600))
+            worker = proactive.ProactiveWorker(store=out.store, llm=llm, settings=out.ctx.settings, bot=out.bot, log=logging.getLogger("tgbot"), ctx=out.ctx)
+            out.spoke = await worker._tick_chat(den, now)
+
+        return run(speak, answers, **more)
+
+    async def says(out, text: str = "哈哈哈", **more) -> None:
+        """Another member writes in the chat, through the handler of production."""
+        await kit.core._handle(out.ctx, out.bot, kit.fake_message(text, kit.chat(den, "Cat Den"), 333, "Bo", **more))
+
+    return SimpleNamespace(den=den, spoken=spoken, words=words, opus=opus, reply=reply, own=own, says=says, call=call, settled=settled)
+
+
+def _late_reset() -> None:
+    from app import voice
+
+    voice._SENT.clear()
+    voice._ENGINE_REST.update(until=0.0, failed=0)
+
+
+def test_voice_comes_after_the_text() -> None:
+    """The engine of her voice wakes up (503 with Retry-After): her words go out at once as text, with no second round of the
+    model, and the voice message follows with no caption when the engine is ready. (A real HTTP engine on a local socket.)"""
+    print("\n--- Voice: the voice message comes after the text ---")
+    from unittest.mock import patch
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+
+    from app import voice
+    from app.handlers import bg
+    from app.llm_types import ToolCall
+
+    use = _late_voices()
+    reply, words, opus = use.reply, use.words, use.opus
+    out = reply((1, 2, opus))
+    voices = [(v.text, v.kwargs["voice"]) for v in out.bot.voices]
+    check("late_voice_the_text_does_not_wait", out.at_text.texts == [words] and out.at_text.asked == 1 and not out.at_text.voices and len(out.ctx.llm.prompts) == 1,
+          (vars(out.at_text), len(out.ctx.llm.prompts)))
+    check("late_voice_one_sound_with_no_caption", voices == [(None, opus)] and [s.text for s in out.bot.sends] == [words], (voices, out.bot.sends))
+    check("late_voice_the_same_words_each_time", [a[0]["input"] for a in out.asked] == [use.spoken] * 3 and {a[0]["voice"] for a in out.asked} == {"v-calm"}, out.asked)
+    check("late_voice_waits_as_the_engine_says", [s for s in out.slept if s in (1, 2)] == [1, 2], out.slept)
+    check("late_voice_each_request_ends_at_the_limit", out.limits[0] == voice.SPEAK_SECONDS and all(voice.WAKE_SECONDS - 60 < limit <= voice.WAKE_SECONDS - wait
+          for wait, limit in zip((1, 2), out.limits[1:], strict=True)), out.limits)
+    check("late_voice_her_record_has_the_words_one_time", out.rows == [(words, "voice")], out.rows)
+    check("late_voice_a_line_of_another_chat_stays", out.other_chat == ["text"], out.other_chat)
+    check("late_voice_makes_no_noise", out.bot.voices[0].kwargs["disable_notification"] is True, out.bot.voices)
+    check("late_voice_no_lock_while_it_waits", not out.at_text.locked and out.at_text.tasks == 1, vars(out.at_text))
+    check("late_voice_no_quote_when_nothing_came_after", "reply_to_message_id" not in out.bot.voices[0].kwargs, out.bot.voices)
+    check("late_voice_a_sound_ends_the_rest", out.rest == (0, 0) and voice._SENT[use.den][1] == 1, (out.rest, voice._SENT))
+    turns = {x.rpartition("turn=")[2] for x in out.raw_log if x.startswith(("Reply delivered", "Late voice message sent"))}
+    check("late_voice_log_has_the_turn", len(turns) == 1 and "" not in turns and any("Reply delivered" in x and "voice=later" in x for x in out.log), out.raw_log)
+    check("late_voice_log_has_no_text", not any(use.spoken in x or words in x for x in out.log), out.log)
+    out = reply(content="晚点再聊")
+    check("late_voice_answers_her_text_after_another_bubble", [s.text for s in out.bot.sends] == [words, "晚点再聊"]
+          and [v.kwargs.get("reply_to_message_id") for v in out.bot.voices] == [9001], (out.bot.sends, out.bot.voices))
+
+    # The results of the other calls come first, as with a finished sound.
+    find = ToolCall(id="s1", name="search_chat", arguments={"query": "旅行"})
+    out = reply(script=[("", [use.call, find]), ("没找到呀", [])], changes={"tools_enabled": True})
+    check("late_voice_waits_for_the_other_results", [s.text for s in out.bot.sends] == ["没找到呀"] and not out.bot.voices and len(out.asked) == 1, (out.bot.sends, out.asked))
+
+    # The engine never wakes up, or gives no sound after the wait: one log line, and it rests as after a failure.
+    with patch.object(voice, "WAKE_SECONDS", voice.SPEAK_SECONDS + 1.6):
+        out = reply((1,))
+    check("late_voice_gives_up_after_the_limit", not out.bot.voices and out.reasons == ["engine_still_asleep"] and out.rest == (600, 1),
+          (out.reasons, len(out.asked), out.rest))
+    # The last request has the time of a normal one: with 5 seconds more to wait, less than that is left.
+    with patch.object(voice, "WAKE_SECONDS", voice.SPEAK_SECONDS + 5):
+        out = reply((1, 5, opus))
+    check("late_voice_no_request_with_too_little_time", not out.bot.voices and out.reasons == ["engine_still_asleep"] and len(out.asked) == 2 and out.rest == (600, 1),
+          (out.reasons, len(out.asked), out.rest))
+    check("late_voice_a_long_wait_is_not_waited_for", (out := reply((900, opus))).reasons == ["engine_still_asleep"] and len(out.asked) == 1 and out.rest == (600, 1), (out.reasons, out.rest))
+    out = reply((1, "502", opus))
+    check("late_voice_no_sound_after_the_wait", not out.bot.voices and out.reasons == ["no_sound"] and len(out.asked) == 2 and out.rest == (600, 1), (out.reasons, out.rest))
+    # An engine that gives no wait: she reads the reason and writes, as before.
+    for name, answer in (("502", "502"), ("retry_after_0", 0)):
+        out = reply((answer, opus))
+        check(f"late_voice_not_without_a_wait_{name}", [s.text for s in out.bot.sends] == ["好呀"] and not out.bot.voices and len(out.asked) == 1 and not out.at_text.tasks, (out.bot.sends, out.asked))
+
+    # Telegram takes no voice message there: her words are in the chat already. After a timeout there is no second try.
+    out = reply(voice_script=[TelegramBadRequest])
+    check("late_voice_refused_by_telegram", not out.bot.voices and [s.text for s in out.bot.sends] == [words] and out.rows == [(words, "text")]
+          and voice._SENT[use.den][1] == voice.VOICE_RUN, (out.bot.sends, out.rows, voice._SENT))
+    out = reply(voice_script=[TelegramNetworkError])
+    check("late_voice_no_upload_is_left_after_an_error", not voice._SENDING[use.den], voice._SENDING)
+    check("late_voice_a_timeout_has_no_second_try", not out.bot.voices and out.levels.get("Late voice message not sent") == "WARNING", (out.bot.voices, out.levels))
+
+    async def broken(out) -> None:
+        out.store.forgetme.opted_out = None
+
+    out = reply(between=broken)
+    check("late_voice_an_error_is_logged", not out.bot.voices and out.levels.get("Late voice message not sent") == "ERROR", (out.bot.voices, out.levels))
+
+    async def shutdown(out) -> None:
+        out.tasks = list(bg._bg_tasks)
+        await bg.drain_background(timeout=0.01)
+        out.left = [task for task in bg._bg_tasks if not task.done()]
+
+    out = reply((50, opus), between=shutdown)
+    check("late_voice_ends_on_shutdown", not out.left and out.reasons == ["shutdown"] and not out.bot.voices, (out.left, out.reasons))
+    check("late_voice_a_cancelled_task_says_so", [task.cancelled() for task in out.tasks] == [True], out.tasks)
+
+    # A join shows "typing" and has a pause before a text. A sound that is ready has none.
+    for name, answers, pauses in (("text", (1, opus), 1), ("ready_sound", (opus,), 0)):
+        out = reply(answers, direct=False, changes={"segment_delay_min": 4.0, "segment_delay_max": 4.0})
+        check(f"late_voice_the_pause_of_a_join_with_a_{name}", len(out.bot.voices) == 1 and out.slept.count(4.0) == pauses, (out.bot.voices, out.slept, out.log))
+    _late_reset()
+
+
+def test_voice_that_came_late_is_her_line() -> None:
+    """An answer to the voice message that came after her text gives her the words, and a reaction to it is on her line. (The
+    handlers of production, a real HTTP engine on a local socket.)"""
+    print("\n--- Voice: an answer and a reaction to a late voice message ---")
+    from app import voice
+    from app.handlers import core
+    from tests.doubles import replykit as kit
+
+    use = _late_voices()
+    den = use.den
+
+    async def answers(out) -> None:
+        await use.settled()
+        out.sound_id = 9000 + len(out.bot.sends) + len(out.bot.voices)
+        sound = kit.fake_message(None, kit.chat(den, "Cat Den"), kit.BOT_ID, "小鲸", message_id=out.sound_id, voice=SimpleNamespace(duration=3, file_id="x"))
+        sound.from_user.is_bot = True
+        await use.says(out, "这句什么意思", message_id=9100, reply_to_message=sound)
+        await core._handle_reaction(out.ctx, SimpleNamespace(
+            chat=SimpleNamespace(id=den), message_id=out.sound_id, user=SimpleNamespace(id=333, full_name="Bo", username="bo", is_bot=False),
+            old_reaction=[], new_reaction=[SimpleNamespace(emoji="👍")], date=datetime.now(UTC)))
+        out.answer = next((r["reply_to_id"], r["reply_to_text"]) for r in out.store.messages.recent(den, 50) if r["message_id"] == 9100)
+        out.quotes = [turn.quote.text for turn in out.state.pending]
+        out.reactions = out.store.reactions.counts_for_messages(den, [9001, 9002])
+
+    def many_before(out) -> None:
+        out.state.spoken.update({1000 + n: n for n in range(voice.SPOKEN_LINKS)})
+
+    out = use.reply(between=answers, earlier=many_before)
+    check("late_voice_an_answer_has_her_words", out.sound_id == 9002 and out.answer == (9001, use.words) and out.quotes == [use.words], (out.sound_id, out.answer, out.quotes))
+    check("late_voice_a_reaction_is_on_her_line", out.reactions == {9001: [("👍", 1)]}, out.reactions)
+    check("late_voice_keeps_the_newest_links", len(out.state.spoken) == voice.SPOKEN_LINKS and 1000 not in out.state.spoken and 1001 in out.state.spoken, out.state.spoken)
+    _late_reset()
+
+
+def test_voice_stays_away_when_the_talk_moved_on() -> None:
+    """Each condition that stops a voice message that comes after her text, before the engine is asked again and while it makes
+    the sound. (A real HTTP engine on a local socket.)"""
+    print("\n--- Voice: a late voice message stays away when the talk moved on ---")
+    from unittest.mock import patch
+
+    from aiogram.exceptions import TelegramNetworkError
+
+    from app import voice
+    from app.handlers import core
+    from tests.doubles import replykit as kit
+
+    use = _late_voices()
+    reply, says, den, asks = use.reply, use.says, use.den, "想听你的声音"
+
+    async def no_access(out) -> None:
+        out.ctx.settings = dataclasses.replace(out.ctx.settings, allowed_chat_ids=frozenset())
+
+    async def reset(out) -> None:
+        out.state.topic_gen += 1
+
+    async def quiet(out) -> None:
+        out.state.told_quiet_until = time.time() + 600
+
+    async def forgets(out) -> None:
+        out.store.forgetme.set(222, True)
+
+    async def spoke(out) -> None:
+        await voice.send_voice_note(out.bot, den, voice.VoiceNote(b"OggS-other", "cute"), "早")
+
+    async def says_then_edits(out) -> None:
+        await says(out)
+        await core._handle_edit(out.ctx, kit.fake_message("我回来啦！", kit.chat(den, "Cat Den"), 222, "Ann", message_id=8000))
+
+    for reason, line, change in (("moved_on", "我回来啦", says), ("moved_on_before_an_edit", "我回来啦", says_then_edits), ("chat_off", "我回来啦", no_access), ("topic_reset", asks, reset), ("silence", asks, quiet),
+                                 ("forgetme", asks, forgets), ("another_voice_message", asks, spoke)):
+        for name, when, requests in (("before_the_request", {"between": change}, 1), ("during_the_sound", {"at_sound": change}, 2)):
+            out = reply(line=line, **when)
+            sounds = [v.kwargs["voice"] for v in out.bot.voices if v.text is None]
+            check(f"late_voice_stopped_by_{reason}_{name}", not sounds and out.reasons == [reason.removesuffix("_before_an_edit")] and len(out.asked) == requests, (sounds, out.reasons, len(out.asked)))
+
+    def two_before(out) -> None:
+        voice._SENT[den] = (time.monotonic() - 60, voice.VOICE_RUN)
+
+    def with_her_text(change):
+        """`change` runs while Telegram takes her first text."""
+        def earlier(out) -> None:
+            send = out.bot.send_message
+
+            async def sends(*args, **kwargs):
+                if not out.bot.sends:
+                    change(out)
+                return await send(*args, **kwargs)
+
+            out.bot.send_message = sends
+
+        return earlier
+
+    # An earlier voice message was the second one while she thought. A member who asked for her voice does not wait.
+    out = reply(earlier=with_her_text(two_before))
+    check("late_voice_stopped_by_voice_run", not out.bot.voices and out.reasons == ["voice_run"], (out.bot.voices, out.reasons))
+    out = reply(line=asks, earlier=two_before)
+    check("late_voice_after_two_when_a_member_asked", len(out.bot.voices) == 1 and voice._SENT[den][1] == voice.VOICE_RUN + 1, (out.bot.voices, out.reasons))
+
+    # Only a request for quiet after her text counts, also while her other bubbles go out.
+    def quiet_from(seconds: float):
+        return lambda out: setattr(out.state, "told_quiet_until", time.time() + seconds)
+
+    out = reply(line=asks, earlier=quiet_from(500))
+    check("late_voice_for_a_member_who_asked_for_quiet_before", len(out.bot.voices) == 1, out.reasons)
+    out = reply(line=asks, content="晚点再聊", earlier=with_her_text(quiet_from(600)))
+    check("late_voice_stopped_by_silence_between_her_bubbles", not out.bot.voices and len(out.bot.sends) == 2 and out.reasons == ["silence"], (out.bot.voices, out.reasons))
+
+    # Another voice message still goes up to Telegram: it counts at once.
+    async def uploading(out) -> None:
+        send, free = out.bot.send_voice, asyncio.Event()
+
+        async def slow(chat_id, sound, **kwargs):
+            if sound.data == b"OggS-other":
+                await free.wait()
+            return await send(chat_id, sound, **kwargs)
+
+        out.bot.send_voice = slow
+        upload = asyncio.create_task(spoke(out))
+        await use.settled()
+        voice._ENGINE_REST.update(until=0.0)  # The rest of the engine must not be the reason.
+        out.offered = voice.voice_box(out.ctx.settings, den) is not None
+        free.set()
+        await upload
+
+    out = reply(line=asks, between=uploading, earlier=lambda out: voice._SENT.update({den: (time.monotonic() - 60, voice.VOICE_RUN - 1)}))
+    check("late_voice_stopped_by_an_upload", [v.text for v in out.bot.voices] == ["早"] and out.reasons == ["another_voice_message"], (out.bot.voices, out.reasons))
+    check("voice_not_offered_while_the_second_one_goes_up", not out.offered and voice._SENT[den][1] == voice.VOICE_RUN and not voice._SENDING[den], (out.offered, voice._SENT))
+    with patch("app.handlers.stream.SEND_RETRY_WAIT", 0.0):
+        out = reply(line=asks, text_script=[TelegramNetworkError] * 9)
+    check("late_voice_not_when_her_text_did_not_go_out", not out.bot.voices and not out.bot.sends and len(out.asked) == 1, (out.bot.voices, out.asked))
+
+    # What does not stop it: a member asked for her voice, a message in another topic, a /forgetme of an earlier time.
+    out = reply(line=asks, between=says)
+    check("late_voice_goes_out_when_a_member_asked", [(v.text, v.kwargs.get("reply_to_message_id")) for v in out.bot.voices] == [(None, 9001)], (out.bot.voices, out.reasons))
+
+    async def a_command(out) -> None:
+        user = SimpleNamespace(id=333, is_bot=False)
+        core._note_newest(out.state, SimpleNamespace(message_id=100_500, from_user=user, text="/ping", caption=None))
+
+    out = reply(line=asks, between=a_command)
+    check("late_voice_answers_her_text_after_a_command", [v.kwargs.get("reply_to_message_id") for v in out.bot.voices] == [9001], out.bot.voices)
+    for thread, sends in ((8, True), (7, False)):
+        async def in_topic(out, thread=thread) -> None:
+            await says(out, message_thread_id=thread, is_topic_message=True)
+
+        out = reply(thread=7, between=in_topic)
+        check(f"late_voice_after_a_message_in_topic_{thread}", bool(out.bot.voices) == sends and all(v.kwargs["message_thread_id"] == 7 for v in out.bot.voices),
+              (out.bot.voices, out.reasons))
+
+    async def in_a_thread(out) -> None:
+        await says(out, message_thread_id=55)
+
+    out = reply(between=in_a_thread)
+    check("late_voice_stopped_by_an_answer_in_a_group_with_no_topics", not out.bot.voices and out.reasons == ["moved_on"], (out.bot.voices, out.reasons))
+    out = reply(earlier=lambda out: out.store.forgetme.set(222, True))
+    check("late_voice_for_a_member_who_used_forgetme_before", len(out.bot.voices) == 1, out.reasons)
+    _late_reset()
+
+
+def test_voice_of_her_own_message_comes_after_the_text() -> None:
+    """The same for a message that she starts: the text at once, then the voice message, with the conditions of her own messages.
+    (A real HTTP engine on a local socket.)"""
+    print("\n--- Voice: the voice message of her own message comes after the text ---")
+    from app import chat_settings
+
+    use = _late_voices()
+    own, words = use.own, use.words
+    out = own((1, 2, use.opus))
+    check("own_late_voice_the_text_does_not_wait", out.spoke and out.at_text.texts == [words] and out.at_text.asked == 1 and not out.at_text.voices, vars(out.at_text))
+    check("own_late_voice_one_sound_with_no_caption", [(v.text, v.kwargs["voice"]) for v in out.bot.voices] == [(None, use.opus)] and len(out.bot.sends) == 1
+          and out.rows == [(words, "voice")] and not out.at_text.locked, (out.bot.voices, out.rows, out.reasons))
+
+    async def paused(out) -> None:
+        chat_settings.set_paused(out.store, use.den, True)
+
+    async def forgets(out) -> None:
+        out.store.forgetme.set(222, True)
+
+    async def quiet(out) -> None:
+        out.state.told_quiet_until = time.time() + 600
+
+    for reason, change, content in (("moved_on", use.says, ""), ("chat_off", paused, ""), ("silence", quiet, ""), ("forgetme", forgets, "[[thought:1]]")):
+        out = own(between=change, content=content)
+        check(f"own_late_voice_stopped_by_{reason}", out.spoke and not out.bot.voices and out.reasons == [reason], (out.bot.voices, out.reasons))
+    async def another_forgets(out) -> None:
+        out.store.forgetme.set(333, True)
+
+    out = own(between=another_forgets, content="[[thought:1]]")
+    check("own_late_voice_after_a_forgetme_of_a_note_that_she_did_not_tell", out.spoke and len(out.bot.voices) == 1, out.reasons)
+    out = own(earlier=lambda out: setattr(out.state, "told_quiet_until", time.time() + 500))
+    check("own_late_voice_when_quiet_was_asked_before", out.spoke and len(out.bot.voices) == 1, out.reasons)
+
+    def quiet_at_her_text(out) -> None:
+        send = out.bot.send_message
+
+        async def send_message(*args, **kwargs):
+            await quiet(out)
+            return await send(*args, **kwargs)
+
+        out.bot.send_message = send_message
+
+    out = own(earlier=quiet_at_her_text)
+    check("own_late_voice_stopped_by_silence_during_her_text", out.spoke and not out.bot.voices and out.reasons == ["silence"], (out.bot.voices, out.reasons))
+    # The limit joins the text next to the call to her words: that message says more than the sound.
+    out = own(content="晚点再聊", changes={"proactive_max_segments": 1})
+    check("own_late_voice_only_after_its_own_words", out.spoke and [s.text for s in out.bot.sends] == [f"{words}，晚点再聊"] and not out.bot.voices and len(out.asked) == 1,
+          (out.bot.sends, out.bot.voices))
+    _late_reset()
 
 
 def test_sticker_she_looks_at_the_picture() -> None:
@@ -15324,6 +15771,10 @@ def _check_echo_voice_inline_and_forwards() -> None:
     test_voice_she_says_each_word_one_time()
     test_voice_random_captions()
     test_voice_she_starts_with_a_voice_message()
+    test_voice_comes_after_the_text()
+    test_voice_that_came_late_is_her_line()
+    test_voice_stays_away_when_the_talk_moved_on()
+    test_voice_of_her_own_message_comes_after_the_text()
     test_sticker_she_looks_at_the_picture()
     test_sticker_she_keeps_what_a_member_says()
     test_sticker_each_word_in_a_line_can_be_taken_back()
