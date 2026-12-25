@@ -28,7 +28,7 @@ jobs:
     outputs:
       name: ${{ steps.names.outputs.image }}:${{ steps.names.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -90,7 +90,7 @@ jobs:
       matrix:
         page: [ README.md, README_CN.md ]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
