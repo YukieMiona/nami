@@ -1,6 +1,6 @@
 name: Checks
 
-# The light job: 4 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
+# The light job: 5 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
 on:
   pull_request:
     branches: [ main ]
@@ -61,4 +61,19 @@ jobs:
           else
             echo "The deny list of real IDs is not set (repository secrets): the base audit runs (files, key and token patterns)."
             python ops/verify_open_source_clean.py
+          fi
+
+      # The step above reads the last tree. This one reads each commit of the PR: a later commit does not remove data
+      # from the history. It runs the scan of .githooks/pre-push, which `git push --no-verify` skips.
+      - name: Open-source audit of each commit (ops/verify_open_source_clean.py --commits)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          OPEN_SOURCE_HMAC_SALT: ${{ secrets.OPEN_SOURCE_HMAC_SALT }}
+          OPEN_SOURCE_DENYLIST_HASHES: ${{ secrets.OPEN_SOURCE_DENYLIST_HASHES }}
+        run: |
+          if [ -n "$OPEN_SOURCE_HMAC_SALT" ] && [ -n "$OPEN_SOURCE_DENYLIST_HASHES" ]; then
+            python ops/verify_open_source_clean.py --commits "origin/$BASE_REF..HEAD" --require-denylist
+          else
+            echo "The deny list of real IDs is not set (repository secrets): the base audit runs (files, key and token patterns)."
+            python ops/verify_open_source_clean.py --commits "origin/$BASE_REF..HEAD"
           fi
