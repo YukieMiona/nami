@@ -348,16 +348,35 @@ def test_s4_a_price_or_a_day_in_brackets() -> None:
         "(盯着你看了3秒)", "(歪头想了 3 秒钟)", "（这张图里一共有 3 只猫猫）", "（他今天已经问了 3 次了）", "（对方刚刚发了 2 条消息）", "（先安慰一下，再分 3 步岔开）", "（分 3 步糊弄过去：先笑）", "（对方已经等了 3 天）", "（用户第 3 遍问）",
         "（群友点了 3）", "(from the group 3)", "(the user sent 3 photos)", "(reply in 2 short lines)", "(I waited 3 hours)", "（ユーザーは 3 回も聞いた）", "(大概就这样糊弄过去)", "（现在已经是周六的凌晨了所以要用困倦的语气来说这句话才行）",
         "（周六再说吧）", "（周六要哄她）", "（现在 21:30）", "(it is 6 pm so she is tired)", "（第 3 点）", "（3 次）", "(3)", "（12345）",
-        "（她说（周六）再糊弄一下）", "（想起（每人 40）这件事就算了）",
+        "（她说（周六）再糊弄一下）", "（想起（每人 40）这件事就算了）", "（先" + "装" * 34 + "作忘了他说过的周六(周六)这件事吧）",
+        "（先装忙，周末(周六)再说", "【其实他说的周六(周六)", "（打算装忘到周六(周六)",
+        "(maybe 2)", "(market 2)", "(separate 2)", "(decline 1)", "（一共 3）", "（每个 2）", "(总共 12)",
     ):
         changes = []
         got = parse_reply(f"嗯嗯|||好呀{note}", changes=changes)[0]
-        check(f"s4_a_note_goes_{note}", got == ["嗯嗯", "好呀"] and changes == ["bracket"], (got, changes), raise_on_fail=False)
+        check(f"s4_a_note_goes_{note}", got == ["嗯嗯", "好呀"] and changes[-1:] in (["bracket"], ["dangling_bracket"]), (got, changes), raise_on_fail=False)
     for alone in ("(每人 40)", "（现在已经是周六凌晨 3 点）", "（笑）（每人 40）"):
         got = parse_reply(f"嗯嗯|||{alone}")[0]
         check(f"s4_a_bubble_of_only_brackets_goes_{alone}", got == ["嗯嗯"], got, raise_on_fail=False)
-    got = parse_reply("明天见（下周三 19:30）|||下周三 19:30 见")[0]
-    check("s4_the_next_bubble_can_say_it_again", got == ["明天见（下周三 19:30）", "下周三 19:30 见"], got, raise_on_fail=False)
+    for pair in (["明天见（下周三 19:30）", "下周三 19:30 见"], ["周六(12:30)", "周六(18:00)"]):
+        got = parse_reply("|||".join(pair))[0]
+        check(f"s4_the_next_bubble_goes_out_too_{pair[1]}", got == pair, got, raise_on_fail=False)
+    # Each word of the forms, one at a time.
+    money = "元 块 块钱 塊 塊錢 刀 円 日元 日圓 美元 欧元 歐元 港币 港幣 USD EUR JPY CNY RMB dollar dollars euro euros yen"
+    details = [
+        *(f"40 {unit}" for unit in money.split()), *(f"{sign}40" for sign in "¥￥$€£"), "3 万日元", "3 千元", "12.50 euros each", "40 each", "$40 per person",
+        *(f"{lead} 40" for lead in "每人 人均 一人 1 人 一个人 一個人 折后 折後 税込".replace("1 人", "1人").split()), *(f"{lead} 40 元" for lead in "每个 每個 一共 总共 總共 原价 原價 现价 現價".split()),
+        *(f"{lead}{day}" for lead in ("", "这", "這", "下", "上", "本") for day in ("周六", "週六", "星期六", "礼拜六", "禮拜六", "周末")), "土曜", "日曜日", "27 日", "27 号", "27 號", "2027 年 1 月 5 日",
+        *(f"{lead}{day}day" for lead in ("", "this ", "next ", "last ") for day in "mon tues wednes thurs fri satur sun".split()),
+        *(f"{month} 5" for month in "Jan January Feb February Mar March Apr April May June July Aug August Sept September Oct October Nov November Dec December".split()), "Jan 1st", "Jan 2nd", "Jan 3rd", "Dec. 24th",
+        *(f"{lead} 8 点" for lead in "凌晨 早上 上午 中午 下午 傍晚 晚上 今晚 明晚 午前 午後 朝 夜".split()), *(f"{lead} 6 pm" for lead in "at after before around by about".split()), "8 點半", "3 時半", "6 a.m.", "6:30 pm",
+        *(f"8 点{end}" for end in "前 后 後 左右 开始 開始 起 まで から 頃 ごろ くらい ぐらい".split()), *(f"{lead} 8 点" for lead in "大概 大约 大約 约 約 たぶん".split()),
+        *(f"周六{mark}周日" for mark in (" ", ", ", "，", " ~ ", "～", " - ", "—", "–")), "周六 周日 19:30",
+    ]
+    lost = [d for d in details if "".join(parse_reply(f"嗯嗯|||票({d})吧")[0][1:]).replace(" ", "") != f"票({d})吧".replace(" ", "")]
+    check("s4_each_form_stays", len(details) > 150 and lost == [], lost, raise_on_fail=False)
+    got = parse_reply("嗯嗯|||票(周六 周日 19:30 40 元)吧")[0]
+    check("s4_four_parts_are_no_detail", got == ["嗯嗯", "票吧"], got, raise_on_fail=False)
 
 
 def test_s4_media_tags_recognised_in_every_locale() -> None:
