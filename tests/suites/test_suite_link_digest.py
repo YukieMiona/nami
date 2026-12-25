@@ -381,7 +381,7 @@ def test_s9_backup_search() -> None:
         sent = json.loads(asked[-1].content)
         check(f"s9_backup_gets_the_clean_query_{name}", sent == {"query": "team news", "max_results": 5, "moderation": "moderate"}, sent)
         check(f"s9_backup_names_only_the_app_{name}", asked[-1].headers.get("x-keenable-title") == "Nami" and "-100123" not in str(asked[-1].headers), asked[-1].headers)
-        for shape, backup in (("limit", (429, {"error": "x"})), ("moved", (302, {}))):
+        for shape, backup in (("limit", (429, {"results": [more]})), ("moved", (302, {}))):
             check(f"s9_backup_refused_{name}_{shape}", search(searxng, backup) == words, hosts())
     deep = b'{"results": ' + b"[" * 50_000 + b"]" * 50_000 + b"}"
     for shape in ([], "text", None, {"results": None}, {"results": "x"}, {"error": "x"}, b"<html>", deep):
@@ -405,22 +405,44 @@ def test_s9_backup_search() -> None:
     check("s9_backup_lines_have_no_search_words", {line.split()[2] for line in told} == {"used", "unavailable"}
           and not any("team" in line or "news" in line for line in lines), told)
 
-    async def slow(seconds: float) -> tuple[object, float]:
-        """An answer that comes too late: the time of the backup search ends, also when each read is in time."""
-        async def answer(request: httpx.Request) -> httpx.Response:
-            await asyncio.sleep(5)
-            return httpx.Response(200, json={"results": [more]}, request=request)
-
-        started = asyncio.get_running_loop().time()
-        with patch.object(web_text.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(answer))):
-            got = await web_text._backup_items("x", news=False, seconds=seconds)
-        return got, asyncio.get_running_loop().time() - started
-
-    for seconds in (0.05, -1.0):
-        got, took = asyncio.run(slow(seconds))
-        check(f"s9_backup_ends_in_its_time_{seconds}", got is None and took < 2, (got, took))
+    check("s9_searxng_answer_with_no_list", search((200, {"error": "x"}), enabled=False) == "No results.")
     check("s9_two_searches_fit_the_time_of_the_tools", 2 * web_text.BOTH_TIMEOUT < tools.TOOLS_DEADLINE
           and web_text.SEARCH_TIMEOUT < web_text.BOTH_TIMEOUT)
+
+
+def test_s9_the_time_of_a_search() -> None:
+    """Each search ends in its own time, and the two end in the time of both. The answer tells which limit counted."""
+    print("\n--- Section 9: the time of a search ---")
+    from unittest.mock import patch
+
+    import httpx
+
+    import app.web_text as web_text
+
+    real = httpx.AsyncClient
+    limits = {"SEARCH_TIMEOUT": 0.8, "BACKUP_TIMEOUT": 0.5, "BOTH_TIMEOUT": 1.0}
+
+    def titles(searxng: float, backup: float, *, rows: bool) -> list[str]:
+        """The titles of one search. SearXNG and the backup answer after these seconds; `rows`: SearXNG has a result."""
+        async def answer(request: httpx.Request) -> httpx.Response:
+            first = request.url.host == "search.invalid"
+            await asyncio.sleep(searxng if first else backup)
+            row = {"title": "SearXNG" if first else "Backup", "url": "https://example.net/b"}
+            return httpx.Response(200, json={"results": [row] if rows or not first else []}, request=request)
+
+        # The client of httpx has no limit here: a limit for each read does not end an answer that comes in small parts.
+        with patch.multiple(web_text, **limits), \
+             patch.object(web_text.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(answer))):
+            got = asyncio.run(web_text.search_items("http://search.invalid", "x", backup=True))
+        return [one["title"] for one in got or ()]
+
+    check("s9_time_searxng_in_time", titles(0.0, 0.0, rows=True) == ["SearXNG"])
+    check("s9_time_backup_in_time", titles(0.0, 0.0, rows=False) == ["Backup"])
+    check("s9_time_searxng_too_late", titles(1.5, 0.0, rows=True) == ["Backup"])
+    # 0.75 s is over the limit of the backup, and below the time of both.
+    check("s9_time_backup_too_late", titles(0.0, 0.75, rows=False) == [])
+    # 0.4 s is below the limit of the backup, and 0.7 s + 0.4 s is over the time of both.
+    check("s9_time_both_too_late", titles(0.7, 0.4, rows=False) == [])
 
 
 def test_s9_web_tools() -> None:
@@ -2932,6 +2954,7 @@ def main() -> int:
     test_s8_bilibili_title_from_yt_dlp()
     test_s9_search_items()
     test_s9_backup_search()
+    test_s9_the_time_of_a_search()
     test_s9_web_tools()
     test_s9b_she_opens_no_address_that_she_made()
     test_s10_diary()

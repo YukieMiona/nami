@@ -32,6 +32,7 @@ PAGE_CHARS = 2500
 _BACKUP_SEARCH = "https://api.keenable.ai/v1/search/public"
 # The measured answers took 0.3 to 3.4 seconds. The two searches together end in BOTH_TIMEOUT, so two lookups of one
 # reply stay below its limit (`tools.TOOLS_DEADLINE`).
+# `timeout` of httpx is for each read, so each search also has a limit in total.
 BACKUP_TIMEOUT = 5.0
 BOTH_TIMEOUT = 9.5
 
@@ -73,7 +74,6 @@ async def _backup_items(query: str, *, news: bool, seconds: float) -> list[dict[
         body["published_after"] = "30d"
     status = 0
     try:
-        # `timeout` of httpx is for each read, so a slow answer needs a limit of its own.
         async with asyncio.timeout(seconds), httpx.AsyncClient(timeout=BACKUP_TIMEOUT) as client:
             resp = await client.post(_BACKUP_SEARCH, json=body, headers={"X-Keenable-Title": "Nami"})
             status = resp.status_code
@@ -110,11 +110,11 @@ async def _searxng_items(base_url: str, query: str, *, news: bool) -> list[dict[
     if news:
         params |= {"categories": "news", "time_range": "month"}
     try:
-        async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT, trust_env=False) as client:
+        async with asyncio.timeout(SEARCH_TIMEOUT), httpx.AsyncClient(timeout=SEARCH_TIMEOUT, trust_env=False) as client:
             resp = await client.get(f"{base_url}/search", params=params)
             resp.raise_for_status()
             return _items(resp.json(), "content") or []
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, RecursionError) as exc:
         log.info("Web search unavailable: %s", type(exc).__name__)
         return None
 
