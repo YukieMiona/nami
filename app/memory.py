@@ -773,7 +773,8 @@ class MemoryWorker:
         # A line of another member that names a /forgetme member (the name matcher of the profile
         # path), or that answers a message of one, does not go to the prompt either.
         lines = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
-        transcript = "\n".join(f"[#{int(r['id'])}] {r['name']}：{r['text']}" for r in lines)
+        # One line for each message: with its own line ends, a message could have a line of another member in it.
+        transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['text'].split())}" for r in lines)
         if len(transcript) < 80:
             return 0
 
