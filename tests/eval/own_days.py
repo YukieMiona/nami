@@ -261,8 +261,8 @@ class FakeModel(_Model):
             rng = self._rng["diary"]
             await self._takes(kind, DIARY_SECONDS)
             if rng.random() < 0.1:
-                return '{"write": false}'
-            return json.dumps({"write": True, "text": f"A calm day. Tomorrow I want to {_topic(rng)}."})
+                return '{"what": "", "moved": 1, "text": ""}'
+            return json.dumps({"what": "a calm day", "moved": 9, "text": f"A calm day. Tomorrow I want to {_topic(rng)}."})
         if kind == self.settings.proactive_kind:
             rng = self._rng["owner"]
             await self._takes(kind, OWNER_SECONDS)

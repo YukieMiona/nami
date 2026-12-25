@@ -581,7 +581,7 @@ class WallLLM:
     async def complete(self, system, user, **kwargs):
         self._keep([{"content": system}, {"content": user}])
         if kwargs.get("kind") == "diary":
-            return json.dumps({"write": True, "text": "今天在自己的世界里看了看。"}, ensure_ascii=False)
+            return json.dumps({"what": "", "moved": 9, "text": "今天在自己的世界里看了看。"}, ensure_ascii=False)
         return json.dumps({"observed": "The page says that a patch came out today.", "felt": "nice"})
 
 
@@ -712,7 +712,7 @@ def test_h14_task_text_from_a_prompt_file() -> None:
           and page.splitlines()[-1].startswith('Write the values of "observed" and "felt" in '), page[-200:])
     diary = evening_prompt("zh", "Nami", own=own)
     check("h14_diary_head_then_task", (head + "\n\nThis is your own time in the evening.") in diary, diary[:600])
-    check("h14_diary_braces_of_the_file", '{"write": true, "text": "your entry"} or {"write": false}.' in diary, diary)
+    check("h14_diary_braces_of_the_file", '{"what": "the thing, in a few words, or empty", "moved": a number from 0 to 10,' in diary, diary)
     check("h14_diary_ends_with_the_language", diary.splitlines()[-2:][0] == "Output language:"
           and diary.splitlines()[-1].startswith("Write the text in "), diary[-200:])
     try:
