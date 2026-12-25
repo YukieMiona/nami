@@ -21,6 +21,7 @@ from . import i18n
 from .db import Store
 from .i18n import t
 from .link_transport import PinnedTransport
+from .model_json import whole_text
 
 log = logging.getLogger(__name__)
 
@@ -383,6 +384,8 @@ _TWEET_CHARS = 1500
 # A digest with the label, the note around the post text and the text itself is saved whole: a cut
 # would drop the quote mark that ends the post text.
 _DIGEST_CHARS = _TWEET_CHARS + 500
+# A note with less of the post text than this tells nothing (`digest_note_in`).
+_TWEET_MIN_CHARS = 100
 # X's endpoint gives a link of its own for a quoted post, a page or an article, at the end.
 _TWEET_TAIL_LINKS_RE = re.compile(r"(?:\s*https?://t\.co/\w+)+\s*$", re.I)
 _TWEET_P_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S | re.I)
@@ -396,9 +399,9 @@ _tweet_misses: dict[str, float] = {}
 _TWEET_MISSES_MAX = 500
 
 
-def _cut_post(text: str) -> str:
-    """At most _TWEET_CHARS characters; a cut text ends with an ellipsis, so it does not look complete."""
-    return text if len(text) <= _TWEET_CHARS else text[: _TWEET_CHARS - 1] + "…"
+def _cut_post(text: str, limit: int = _TWEET_CHARS) -> str:
+    """At most `limit` characters; a cut text ends with an ellipsis, so it does not look complete."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _missed_recently(status_id: str) -> bool:
@@ -406,12 +409,20 @@ def _missed_recently(status_id: str) -> bool:
     return at is not None and time.monotonic() - at < _CACHE_RETRY_SECONDS
 
 
+def _post_text_span(digest: str) -> tuple[int, int] | None:
+    """Where a digest has the text of a post on X, or None. The text has no quote mark, so the first one ends it."""
+    for loc in i18n.SUPPORTED_LOCALES:
+        head, end = (part.strip() for part in t("link_twitter_text", text="\x00", locale=loc).split("\x00"))
+        if head in digest:
+            start = digest.index(head) + len(head)
+            stop = digest.find(end, start)
+            return start, stop if stop >= 0 else len(digest)
+    return None
+
+
 def has_post_text(digest: str) -> bool:
     """True when a digest has the text of a post on X: she did read that text."""
-    return any(
-        t("link_twitter_text", text="\x00", locale=loc).split("\x00")[0].strip() in digest
-        for loc in i18n.SUPPORTED_LOCALES
-    )
+    return _post_text_span(digest) is not None
 
 
 def digest_note(digest: str, *, tail: str = "") -> str:
@@ -432,10 +443,22 @@ def digest_note(digest: str, *, tail: str = "") -> str:
     )
 
 
+def digest_note_in(digest: str, room: int) -> str:
+    """`digest_note` in at most `room` characters: the text of a post on X is cut to it. "" when that does not fit."""
+    note = digest_note(digest) if digest else ""
+    if len(note) <= room:
+        return note
+    start, stop = _post_text_span(digest) or (0, 0)
+    keep = stop - start - (len(note) - room)
+    if keep < _TWEET_MIN_CHARS:
+        return ""
+    return digest_note(digest[:start] + _cut_post(digest[start:stop], keep) + digest[stop:])
+
+
 def parse_tweet_oembed(raw: str) -> tuple[str, bool]:
     """(post text, has media) from an oEmbed answer. ("", False) for anything unexpected."""
     try:
-        data = json.loads(raw)
+        data = whole_text(json.loads(raw))
     except (ValueError, RecursionError):
         return "", False
     html_part = data.get("html") if isinstance(data, dict) else None
@@ -452,7 +475,8 @@ def parse_tweet_oembed(raw: str) -> tuple[str, bool]:
 
 def _is_part(text: str) -> bool:
     """True when X's endpoint gave only a part of a post: a long post ends with an ellipsis, and of an
-    article it gives no word, only a link."""
+    article it gives no word, only a link. A whole post can also end so. The length does not tell which it
+    is: X gave 31 characters of a post of 233."""
     body = _TWEET_TAIL_LINKS_RE.sub("", text)
     return bool(text) and (not body or body.endswith("…"))
 
@@ -472,7 +496,7 @@ def parse_fxtwitter(raw: str) -> tuple[str, bool]:
 
     The text of a post with an article is only a link, so the article is its text."""
     try:
-        data = json.loads(raw)
+        data = whole_text(json.loads(raw))
     except (ValueError, RecursionError):
         return "", False
     status = data.get("status") if isinstance(data, dict) else None

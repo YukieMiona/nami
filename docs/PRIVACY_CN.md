@@ -29,7 +29,7 @@
 | 她自己的声音（`TTS_JA_*`） | 语音服务 | 她要说的文字 |
 | 按意思查找记忆（`EMBEDDING_BASE_URL`） | 向量服务 | 她的记忆，以及用来对比的消息 |
 | 网页搜索（`SEARXNG_BASE_URL`） | 你的 SearXNG、它背后的搜索引擎，以及她打开的网站 | 她的搜索词。邮箱、账号和多数电话号码会先删除。 |
-| X 上的帖子（`TWEET_TEXT_ENABLED`） | X；启用 `TWEET_TEXT_FALLBACK_ENABLED` 时还有 api.fxtwitter.com | 帖子的地址 |
+| X 上的帖子（`TWEET_TEXT_ENABLED`） | X；启用 `TWEET_TEXT_FALLBACK_ENABLED` 时还有 api.fxtwitter.com | X 收到帖子的地址。X 没有给出全文时，api.fxtwitter.com 收到帖子的编号。 |
 | 视频（`WATCH_LINKS_ENABLED`） | Bilibili，然后是 AI 模型和语音服务 | 读取视频的请求，然后是视频的画面和声音 |
 | 控制面板应用（`PANEL_URL`） | 你的隧道服务商 | 应用显示的内容：她的聊天、记忆和设置 |
 | 错误报告（`ERROR_ISSUES_REPO`） | 你在 GitHub 上的仓库 | 每类错误，以及她用自己的话写的缺陷报告 |

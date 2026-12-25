@@ -1089,6 +1089,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     for row in linked:
         if found[id(row)]:
             row["link_note"] = digest_note(found[id(row)])
+            row["link_digest"] = found[id(row)]
     if skipped:
         log.info("Context links not fetched chat=%s count=%s limit=%s", chat_id, len(skipped), CONTEXT_LINK_FETCHES)
     if tracing("reply"):

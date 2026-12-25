@@ -1112,8 +1112,8 @@ def test_s13b_post_link_forms_and_paragraphs() -> None:
 
     two = ld.parse_tweet_oembed(oembed("first part<br>same paragraph", 'second part <a href="#">pic.twitter.com/Ab1</a>'))
     check("s13b_each_paragraph", two == ("first part same paragraph second part", True), repr(two))
-    long = ld.parse_tweet_oembed(oembed("x" * 300, "y" * 300))[0]
-    check("s13b_paragraphs_share_the_limit", len(long) == 400 and long.endswith("y…"), f"{len(long)} {long[-5:]}")
+    long = ld.parse_tweet_oembed(oembed("x" * 1000, "y" * 1000))[0]
+    check("s13b_paragraphs_share_the_limit", len(long) == 1500 and long.endswith("y…"), f"{len(long)} {long[-5:]}")
 
 
 def test_s14_set_reminder() -> None:
@@ -1269,6 +1269,7 @@ def test_s13_a_whole_long_post() -> None:
     ld._tweet_misses.clear()
     store = Store(":memory:")
     asked: list[str] = []
+    limits: list[int] = []
     ids = iter(range(100, 200))
 
     def read(x_text: str, status: object, *, fallback: bool = True) -> str:
@@ -1279,6 +1280,7 @@ def test_s13_a_whole_long_post() -> None:
             asked.append(url)
             if url.startswith("https://publish.x.com/"):
                 return json.dumps({"html": f"<blockquote><p>{x_text}</p></blockquote>"})
+            limits.append(kwargs["max_bytes"])
             return "" if status is None else json.dumps({"code": 200, "status": status})
 
         said = f"Look https://x.com/jack/status/{next(ids)} now"
@@ -1311,9 +1313,24 @@ def test_s13_a_whole_long_post() -> None:
         article = {"text": "https://x.com/i/article/1", "article": {"title": "A title", "content": {"blocks": blocks}}}
         got = read(link, article)
         check("s13_an_article_is_read", '"A title First paragraph. Second one."' in got, got)
-        for name, broken in (("text", "x"), ("no_title", {"content": None}), ("blocks", {"title": 5, "content": {"blocks": "x"}})):
+        for name, broken in (("text", "x"), ("no_title", {"content": None}), ("content", {"content": [1]}), ("blocks", {"title": 5, "content": {"blocks": 5}})):
             got = read(link, {"text": "https://x.com/i/article/1", "article": broken})
             check(f"s13_a_broken_article_gives_the_link_{name}", "https://x.com/i/article/1" in got, got)
+        # An article of 3,134 characters was 25 KB, and an article can have 100,000 characters.
+        check("s13_the_answer_can_be_large", min(limits) == 512 * 1024, limits)
+        # Half of a surrogate pair is JSON. SQLite cannot write it, and the reply was lost.
+        for name, x_text, status in (("whole", "The start of…", {"text": "A \ud800 b."}), ("article", link, {"text": "", "article": {"title": "A \ud800 b."}})):
+            got = read(x_text, status)
+            check(f"s13_a_broken_character_is_no_error_{name}", '"A ? b."' in got, got)
+        # With little room, the note of a line of the history has the start of the text, and it ends as it must.
+        for loc, quotes in (("en", '""'), ("zh", "「」"), ("zh-tw", "「」"), ("ja", "「」")):
+            digest = "[X] @jack" + ld.t("link_twitter_text", text="x" * 1500, locale=loc) + ld.t("link_twitter_media", locale=loc)
+            note = ld.digest_note(digest)
+            for less, shown in ((0, "x" * 1500), (1, "x" * 1498 + "…"), (1400, "x" * 99 + "…"), (1401, None)):
+                got = ld.digest_note_in(digest, len(note) - less)
+                want = "" if shown is None else note.replace(quotes[0] + "x" * 1500 + quotes[1], quotes[0] + shown + quotes[1])
+                check(f"s13_a_note_in_less_room_{loc}_{less}", got == want and len(got) <= len(note) - less, got)
+        check("s13_a_preview_has_no_part", ld.digest_note_in("[X] @jack", 60) == "" and ld.digest_note_in("", 60) == "")
     finally:
         store.close()
 
@@ -2532,6 +2549,37 @@ def test_s21_complete_link_notes_share_the_history_budget() -> None:
                   and [r["link_note"] for r in rows] == notes, history)
 
 
+def test_s21_a_long_post_in_a_small_history() -> None:
+    """The line of a long post keeps the start of its text when the history has no room for all of it. The newest is first."""
+    from unittest.mock import AsyncMock, patch
+
+    from tests.doubles import replykit as kit
+
+    from app import prompt_builder as pb
+    from app.handlers import compose
+    from app.i18n import t
+    from app.link_digest import digest_note
+
+    digests = {i: "[X] @jack" + t("link_twitter_text", text=f"Post {i} " + "x" * 1493, locale="en") for i in (1, 2)}
+    rows = tuple(dict(name="Sender", text=f"https://example.invalid/{i}", message_id=900 + i, link_note=digest_note(digests[i]),
+                      link_digest=digests[i]) for i in (1, 2))
+    parts = pb.ReplyParts(chat_id=-100123, bot_name="Bot", chat_title="Test", speaker="A", direct=True, rows=rows, user_line="Hello")
+    for room, want in ((4000, ["all 1", "all 2"]), (3000, ["part 1", "all 2"]), (1000, ["part 2"]), (300, [])):
+        built = pb.build(pb.ReplyState(), parts, settings=kit.settings(history_chars=room))
+        history = "".join(m["content"] for m in built.messages if m["role"] != "system")
+        got = [f"{'all' if f'Post {i} ' + 'x' * 1493 in history else 'part'} {i}" for i in (1, 2) if f"Post {i} xxx" in history]
+        check(f"s21_notes_in_a_history_of_{room}", got == want and dict(built.sizes)["history"] <= room, (got, dict(built.sizes)["history"]))
+    # The same through the reply path: a member asks her about the post of the line before.
+    digest = "[X] @jack" + t("link_twitter_text", text="The start. " + "x" * 1400, locale="en")
+    for room, whole in ((4000, True), (900, False)):
+        settings = kit.settings(history_chars=room, stream_enabled=False, tools_enabled=False, muted_names=())
+        with patch.object(compose, "digest_without_request", AsyncMock(return_value=(digest, ""))):
+            out = kit.reply_once(settings, kit.chat(-100123), [kit.turn("What do you think?", message_id=920)],
+                                 earlier=[kit.Row(102, "Sender", "https://example.invalid/1", message_id=919, ago=30)])
+        dialog = "".join(m["content"] for m in out.llm.prompts[0] if m["role"] != "system")
+        check(f"s21_the_post_of_the_line_before_{room}", "The start. xxx" in dialog and ("x" * 1400 in dialog) == whole, len(dialog))
+
+
 def test_s21_links_in_the_context_lines() -> None:
     """A member posts a post link, and the next message asks her about it. Only the second
     message is her turn, but the line of the link also gets its digest: the cache first, then at most
@@ -2744,6 +2792,7 @@ def main() -> int:
     test_s20_a_refusal_is_a_value()
     test_s21_links_in_the_context_lines()
     test_s21_complete_link_notes_share_the_history_budget()
+    test_s21_a_long_post_in_a_small_history()
     test_a_page_is_read_from_the_address_that_was_checked()
 
     print(f"\nLINK DIGEST DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
