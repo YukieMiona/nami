@@ -1,6 +1,7 @@
 """Typed readers for JSON that a model wrote (AGENTS.md rule 4: model output is untrusted input).
 
-A parser gives the value, or a `Refused` with the reason. It never raises. The reasons:
+A parser gives the value, or a `Refused` with the reason. It never raises. The texts of a value can be written to
+SQLite and to a file (`whole_text`). The reasons:
 
 - `empty`: no text, or a value that is not text;
 - `not_json`: no JSON in the text (also a number with more digits than Python reads, or a nesting
@@ -59,7 +60,7 @@ def _loads(text: str, *, null_non_finite: bool = False) -> Any:
 
 def _read(text: str, null_non_finite: bool) -> Any | Refused:
     try:
-        return _loads(text, null_non_finite=null_non_finite)
+        return whole_text(_loads(text, null_non_finite=null_non_finite))
     except _NotFinite:
         return Refused("not_finite")
     except (ValueError, RecursionError):

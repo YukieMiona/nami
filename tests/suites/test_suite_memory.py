@@ -1844,6 +1844,10 @@ def test_s733_model_json_parsers() -> None:
     check("s733_object_null_non_finite", parse_object('{"a": 1e999, "b": [NaN], "c": "x"}', null_non_finite=True)
           == {"a": None, "b": [None], "c": "x"})
     check("s733_null_non_finite_top_level_is_null", parse_value("1e999", null_non_finite=True) == Refused("null"))
+    # Half of a surrogate pair is JSON, but no file and no SQLite can write it.
+    for options in ({}, {"null_non_finite": True}):
+        got = parse_object('{"a\\ud800": ["b\\udfff", {"c": "\\ud83d\\ude00"}]}', **options)
+        check(f"s733_half_a_pair_is_replaced_{len(options)}", got == {"a?": ["b?", {"c": "\U0001f600"}]}, ascii(got))
     # A value inside an object keeps its JSON type: true stays a bool, 1.5 a float, a big integer an int.
     check("s733_types_kept", parse_object('{"b": true, "f": 1.5, "i": 123456789012345678901234567890, "n": null}')
           == {"b": True, "f": 1.5, "i": 123456789012345678901234567890, "n": None})
