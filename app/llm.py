@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from . import model_settings
+from . import model_settings, providers
 from .cost import REPLY_KINDS
 from .llm_types import (
     TOKEN_COUNT_MAX,
@@ -896,17 +896,13 @@ class LLMClient:
         self._image_total_timeout = max(self._total_timeout, self._image_timeout)
         self.retire_delay = self._image_total_timeout + 5.0
 
-        # Primary provider client instance
-        self._client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"),
-            timeout=httpx.Timeout(timeout, connect=15.0),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                **session_headers(base_url),
-            },
-            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+        # The primary is a model of a provider, as the models of the plans: it gives the connection and the body of a
+        # request. This client sends the request, because its retries, keys and stream limits are not in `providers`.
+        # Not with `providers.build_model`: it refuses an empty key or address, and this client accepts both.
+        self._primary = providers.OpenAIChatModel(
+            base_url=base_url, api_key=api_key, model=model, timeout=timeout, provider=model_settings.PRIMARY,
         )
+        self._client = self._primary.client
 
         # Secondary provider settings and state (lazily initialized client)
         self._fallback_base_url = (fallback_base_url or "").strip().rstrip("/")
@@ -1171,13 +1167,10 @@ class LLMClient:
         """Probe provider endpoint connectivity, returning (success, duration_ms, error)."""
         target_client = self._get_fallback_client() if use_fallback else self._client
         target_model = self._fallback_model if use_fallback else self._model
-        payload: dict[str, Any] = {
-            "model": target_model,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 5,
-            "stream": False,
-        }
-        self._add_reasoning_fields(payload, target_client, thinking=False)
+        payload = self._primary.payload(
+            [{"role": "user", "content": "ping"}], None, 5, False, False, model=target_model,
+            reasoning=self._reasoning(target_client, thinking=False),
+        )
         return await self._ping(target_client, payload)
 
     async def ping_reply(
@@ -1244,39 +1237,25 @@ class LLMClient:
         json_mode: bool = False,
         tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """The body of a chat request. A stream has a penalty only with `thinking`."""
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens or self.max_tokens,
-            "temperature": temperature,
-            "stream": stream,
-        }
-        if stream:
-            payload["stream_options"] = {"include_usage": True}
-        self._add_reasoning_fields(payload, client, thinking=thinking)
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        elif self._penalty and (thinking or not stream):
-            payload["frequency_penalty"] = self._penalty
-        if tools:
-            payload["tools"] = tools
-        return payload
+        """The body of a chat request, also of the fallback (it has the same format). A stream has a penalty only with
+        `thinking`."""
+        return self._primary.payload(
+            messages, tools, max_tokens or self.max_tokens, json_mode, stream, model=model, temperature=temperature,
+            penalty=self._penalty if thinking or not stream else 0.0, reasoning=self._reasoning(client, thinking=thinking),
+        )
 
     # ------------------------------------------------------------------ reasoning
 
-    def _add_reasoning_fields(self, payload: dict[str, Any], client: Any, *, thinking: bool) -> None:
-        """Put `effort` and a `thinking` switch in `payload`, unless the primary must not get them.
+    def _reasoning(self, client: Any, *, thinking: bool) -> dict[str, Any]:
+        """The fields `effort` and `thinking` (a switch) of a request.
 
         With LLM_REASONING_FIELDS=false a request to the primary client has neither field. A request to the
         fallback client keeps them: the fallback is a different endpoint.
         """
         if not self._reasoning_fields and client is self._client:
-            return
-        if self._effort:
-            payload["effort"] = self._effort
-        if not thinking:
-            payload["thinking"] = {"type": "disabled"}
+            return {}
+        fields: dict[str, Any] = {"effort": self._effort} if self._effort else {}
+        return fields if thinking else {**fields, "thinking": {"type": "disabled"}}
 
     def _thinking_enabled(self, thinking: bool) -> bool:
         """Whether reasoning may be paid for on this request.
@@ -1361,15 +1340,11 @@ class LLMClient:
     def build_model_plans(self, settings: Settings) -> Any:
         """The plans of the model settings of `settings`, built and not installed (`providers.build`). This
         client does not change: `install_model_plans` installs them."""
-        from .providers import build
-
-        return build(self, settings)
+        return providers.build(self, settings)
 
     def install_model_plans(self, settings: Settings, built: Any) -> None:
         """Install the plans of `build_model_plans`; the models that left the plans close after `retire_delay`."""
-        from .providers import install
-
-        install(self, settings, built)
+        providers.install(self, settings, built)
         self._close_retired_later()
 
     def apply_model_settings(self, settings: Settings) -> None:
