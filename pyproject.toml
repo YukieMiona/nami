@@ -28,6 +28,8 @@ flake8-tidy-imports.banned-api."app.proactive.set_paused".msg = "Use app.chat_se
 flake8-tidy-imports.banned-api."app.proactive.is_paused".msg = "Use app.chat_settings.is_paused."
 flake8-tidy-imports.banned-api."app.proactive.panel_state".msg = "Use app.chat_settings.panel_state."
 flake8-tidy-imports.banned-api."app.proactive.chat_configured".msg = "Use app.chat_settings.chat_configured."
+# A forwarded message starts no command.
+flake8-tidy-imports.banned-api."aiogram.filters.Command".msg = "Use app.handlers.commands.Command."
 # The room file has one write, `app.room._save`: it records the writer. Callers use `change_thing` or `put_back`.
 flake8-tidy-imports.banned-api."app.room._save".msg = "Write the room through app.room.change_thing or put_back."
 # Jev text checks are app/jev.py; app/closure.py keeps only the end of a talk.

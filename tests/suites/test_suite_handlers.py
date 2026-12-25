@@ -120,7 +120,7 @@ def _set_pacing(state, **values) -> None:
 def test_s0_commands_reach_their_handlers() -> None:
     """The root router sends each command to its handler (it replaces a search of the source text)."""
     print("--- Section 0: Command routes ---")
-    from aiogram.filters import Command
+    from app.handlers.commands import Command
 
     def walk(router):
         yield router
@@ -153,6 +153,61 @@ def test_s0_commands_reach_their_handlers() -> None:
     }
     for cmd, target in expected.items():
         check(f"s0_route_{cmd}", routes.get(cmd) == target, f"got {routes.get(cmd)!r}")
+
+
+def test_s0_a_forward_starts_no_command() -> None:
+    """A forwarded command is a text of the chat: a forward of /new does not end the talk. Each command of each router is
+    examined, so a new one is too."""
+    print("--- Section 0: a forward starts no command ---")
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.filters import Command as AnyCommand  # noqa: TID251
+    from aiogram.types import Chat, Message, MessageOriginChannel, MessageOriginHiddenUser, MessageOriginUser, User
+    from app.handlers import core
+
+    now, member, other = datetime.now(UTC), User(id=5550002, is_bot=False, first_name="Bea"), User(id=5550001, is_bot=False, first_name="Mio")
+    origins = {
+        "another_member": MessageOriginUser(type="user", date=now, sender_user=other),
+        "herself": MessageOriginUser(type="user", date=now, sender_user=member),
+        "a_hidden_user": MessageOriginHiddenUser(type="hidden_user", date=now, sender_user_name="Mio"),
+        "a_channel": MessageOriginChannel(type="channel", date=now, chat=Chat(id=-1005550003, type="channel"), message_id=1),
+    }
+
+    def message(text: str, origin: object = None) -> Message:
+        return Message(message_id=7, date=now, chat=Chat(id=-1005550000, type="supergroup"), from_user=member, text=text, forward_origin=origin)
+
+    def walk(router):
+        yield router
+        for sub in router.sub_routers:
+            yield from walk(sub)
+
+    async def run() -> None:
+        bot, wrong, count = AsyncMock(), [], 0
+        for router in walk(handlers.router):
+            for handler in router.message.handlers:
+                for found in (getattr(f, "callback", f) for f in handler.filters):
+                    for name in found.commands if isinstance(found, AnyCommand) else ():
+                        count += 1
+                        plain = await found(message(f"/{name}"), bot)
+                        passed = [key for key, origin in origins.items() if await found(message(f"/{name}", origin), bot)]
+                        if not plain or passed:
+                            wrong.append((name, bool(plain), passed))
+        check("s0_each_command_ignores_a_forward", count > 30 and wrong == [], (count, wrong))
+
+        store = Store(":memory:")
+        try:
+            ctx = SimpleNamespace(store=store, settings=Settings.load(), bot_name="Nami", bot_id=1001)
+            with patch.object(core, "_handle", AsyncMock()) as chat:
+                store.messages._add(-1005550000, user_id=member.id, name="Bea", text="the talk of now", kind="chat", message_id=5)
+                forward = message("/new", origins["another_member"]).as_(bot)
+                await handlers.router.propagate_event("message", forward, bot=bot, ctx=ctx)
+            check("s0_a_forward_of_new_ends_no_talk", store.plans.get("chat_context_reset", "-1005550000") is None)
+            check("s0_a_forward_of_a_command_is_a_message_of_the_chat", chat.await_count == 1 and chat.await_args.args[2] is forward, chat.await_args)
+        finally:
+            store.close()
+
+    asyncio.run(run())
 
 
 def test_s0_pacing_change_is_owner_only() -> None:
@@ -1657,7 +1712,7 @@ def test_n86_one_good_night_in_a_night() -> None:
 
 def test_sub_routers_mounting_and_zero_duplicate_commands() -> None:
     print("\n--- Section: Sub-routers mounting & zero duplicate commands ---")
-    from aiogram.filters import Command
+    from app.handlers.commands import Command
     from app.handlers.core import router as core_router
 
     def _collect(root):
@@ -9123,7 +9178,7 @@ def test_s39_world_command_route_and_caption_cut() -> None:
         for sub in router.sub_routers:
             yield from walk(sub)
 
-    from aiogram.filters import Command
+    from app.handlers.commands import Command
 
     for router in walk(handlers.router):
         for h in router.message.handlers:
@@ -14940,6 +14995,7 @@ def main() -> int:
     print("=== Domain Test Suite: Handlers and Interaction (test_suite_handlers.py) ===")
     _check_focused_replies()
     test_s0_commands_reach_their_handlers()
+    test_s0_a_forward_starts_no_command()
     test_s0_pacing_change_is_owner_only()
     test_s1_command_dispatch()
     test_s2_inline_panel_and_callbacks()

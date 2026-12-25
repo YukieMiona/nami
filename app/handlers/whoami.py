@@ -19,7 +19,7 @@ except ImportError:
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
-from aiogram.filters import Command, CommandObject
+from aiogram.filters import CommandObject
 from aiogram.types import (
     CallbackQuery,
     InaccessibleMessage,
@@ -37,6 +37,7 @@ from ..persona import (
     affinity_tier,
     count_bucket,
 )
+from .commands import Command
 
 _AFFINITY_TIER_KEYS: dict[str, str] = {
     "初见群友": "affinity_tier_new",
