@@ -47,16 +47,17 @@ from urllib.parse import quote
 import httpx
 
 from .llm_types import (
+    CHAT_COMPLETE,
     OnText,
     ReplyUsage,
     ThoughtsInText,
     ToolCall,
     UsePlan,
+    cut_in_a_tag,
     parse_tool_calls,
     session_headers,
     sse_done,
     sse_payload,
-    without_thoughts,
 )
 from .model_json import Refused, parse_arguments
 from .model_settings import (
@@ -166,8 +167,10 @@ class _Answer:
     text: str = ""
     calls: list[ToolCall] | None = None
     usage: dict[str, int] | None = None
-    # "": a whole answer. "max_tokens": cut by the output limit. "refusal": the model refused.
+    # "": an answer. "max_tokens": cut by the output limit. "refusal": the model refused.
     stop: str = ""
+    # The server tells that the model itself ended the answer.
+    complete: bool = False
 
 
 class _HttpModel:
@@ -293,7 +296,9 @@ class _HttpModel:
         path = self._path(on_text is not None)
         timeout = httpx.Timeout(limit, connect=min(15.0, max(0.01, limit)))
         started = time.monotonic()
-        shown = ""
+        shown = last = ""
+        on_screen = False
+        clean = self.thoughts.clean
         try:
             async with asyncio.timeout(max(0.01, limit)):
                 if on_text is None:
@@ -310,19 +315,19 @@ class _HttpModel:
                         async for line in resp.aiter_lines():
                             if not reader.feed(line):
                                 continue
-                            text = self.thoughts.so_far(reader.text(), clean=reader.own_field).strip()
-                            if not text:
-                                # A closing tag came: the text on the screen was a thought. It is no answer to keep.
-                                shown = ""
-                            if not text or text == shown:
-                                continue
-                            try:
-                                if await on_text(text):
-                                    shown = text
-                            except chat_errors as exc:
-                                # As the push of the primary stream (llm.py): the chat can refuse an
-                                # edit, and the answer still goes on and is sent at the end.
-                                log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            raw = reader.text()
+                            clean = reader.own_field or clean
+                            text = self.thoughts.so_far(raw, clean=clean).strip()
+                            if text and text != last:
+                                last = text
+                                try:
+                                    on_screen = await on_text(text)
+                                except chat_errors as exc:
+                                    # As the push of the primary stream (llm.py): the chat can refuse an
+                                    # edit, and the answer still goes on and is sent at the end.
+                                    log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            # The text to keep when the stream fails now: none when it was a thought, or can be one.
+                            shown = text if on_screen and not cut_in_a_tag(raw) else ""
                     data = reader.data()
                     if data is None:
                         self._fail("stream_ended_early", world)
@@ -352,9 +357,8 @@ class _HttpModel:
         totals.output_tokens += usage.get("output_tokens", 0)
         totals.cache_read += usage.get("cache_read", 0)
         took = int((time.monotonic() - started) * 1000)
-        # An answer in JSON is no proof: a server can keep the model from thinking in it.
-        self.thoughts.learn(answer.text, whole=not answer.stop and not json_mode)
-        text, calls = without_thoughts(answer.text).strip(), (answer.calls or []) if tools else []
+        text = self.thoughts.words(answer.text, complete=answer.complete, clean=clean, json_mode=json_mode)
+        calls = (answer.calls or []) if tools else []
         if answer.stop == "refusal":
             totals.refusals += 1
             log.warning("Reply model refused model=%s category=none took=%d ms", self.model, took)
@@ -515,7 +519,7 @@ class OpenAIChatModel(_HttpModel):
         stop = "max_tokens" if finish == "length" else "refusal" if finish == "content_filter" or message.get("refusal") else ""
         return _Answer(
             text=_content_text(message.get("content")),
-            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop,
+            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop, complete=finish in CHAT_COMPLETE,
         )
 
 
@@ -703,7 +707,7 @@ class OpenAIResponsesModel(_HttpModel):
             stop = "refusal" if reason == "content_filter" else "max_tokens"
         if refused and not texts:
             stop = "refusal"
-        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop)
+        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop, complete=data.get("status") == "completed")
 
 
 # ---------------------------------------------------------------------- the Gemini API
@@ -1001,7 +1005,7 @@ class GeminiGenerateModel(_HttpModel):
             stop = "refusal"
         elif finish == "MAX_TOKENS":
             stop = "max_tokens"
-        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop)
+        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop, complete=finish == "STOP")
 
 
 # ---------------------------------------------------------------------- the Messages API

@@ -1550,7 +1550,8 @@ def _parse_bubbles(
     `python` line before tagged bubbles moved each quote to the wrong bubble).
     """
     text = raw.strip()
-    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", without_thoughts(text))
+    # The client of the model took its thoughts out before (`ThoughtsInText`): a pair that is here is a pair.
+    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", without_thoughts(text, clean=True))
     # Some providers wrap the answer in a fenced block, or embed code fences inside.
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
     text = re.sub(r"```[a-zA-Z]*\s*", "\n", text)

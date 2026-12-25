@@ -25,6 +25,7 @@ import httpx
 from . import model_settings, providers
 from .cost import REPLY_KINDS
 from .llm_types import (
+    CHAT_COMPLETE,
     TOKEN_COUNT_MAX,
     LLMError,
     NoMoney,
@@ -33,11 +34,11 @@ from .llm_types import (
     ReplyUsage,
     ToolCall,
     UsePlan,
+    cut_in_a_tag,
     parse_tool_calls,
     sse_done,
     sse_payload,
     with_pictures,
-    without_thoughts,
 )
 from .trace import trace, turn_kind
 
@@ -2066,8 +2067,12 @@ class LLMClient:
         content = (message.get("content") or "").strip()
         reasoning = (message.get("reasoning_content") or "").strip()
 
-        target.thoughts.learn(content, whole=False)
-        content = without_thoughts(content).strip()
+        finish = choices[0].get("finish_reason")
+        # With no stream, an answer that gives no reason is taken as whole.
+        content = target.thoughts.words(
+            content, complete=not finish or finish in CHAT_COMPLETE, clean=bool(reasoning) or target.thoughts.clean,
+            json_mode=json_mode,
+        )
 
         calls = parse_tool_calls(message) if tools else []
         if content or calls:
@@ -2086,9 +2091,8 @@ class LLMClient:
                 tool_calls_out.extend(calls)
             return content, usage, False
 
-        # If content is empty but reasoning was returned
-        raw_msg_content = str(message.get("content") or "")
-        if reasoning or "<think>" in raw_msg_content or "</think>" in raw_msg_content:
+        # If content is empty but reasoning was returned (in its own field, or as the whole text)
+        if reasoning or str(message.get("content") or "").strip():
             self._record(
                 kind=kind,
                 started=attempt_started,
@@ -2109,7 +2113,6 @@ class LLMClient:
                 self._note_reasoning_empty()
                 return "", usage, False
 
-        finish = choices[0].get("finish_reason")
         log.warning("Model gave an empty reply finish_reason=%s usage=%s", finish, data.get("usage"))
         self._record(
             kind=kind,
@@ -2293,8 +2296,8 @@ class LLMClient:
             # bare `</think>`; text pushed before that tag cannot be retracted.
             # It is safe to stream early only when thinking is off (and no answer
             # of the model had a bare tag) or the provider delivers reasoning in
-            # its own field.
-            content_clean = [not thinking and target.thoughts.clean is not False]
+            # its own field. False: the model is known to leave a bare tag.
+            content_clean: list[bool | None] = [target.thoughts.clean is not False and (not thinking or None)]
             usage: dict[str, Any] = {}
             wait: float | None = None
             retry_reason = initial_retry_reason if attempt_i == 0 else f"retry_after_{last}"
@@ -2314,6 +2317,7 @@ class LLMClient:
                 # finish_reason or [DONE]. A connection that just stops after some
                 # content would otherwise pass for a normal, finished answer.
                 completed = False
+                finish: Any = None
                 stream_error: str | None = None
                 async with target.client.stream(
                     "POST",
@@ -2412,6 +2416,7 @@ class LLMClient:
                         for choice in chunk.get("choices") or []:
                             if choice.get("finish_reason"):
                                 completed = True
+                                finish = choice["finish_reason"]
                             delta = choice.get("delta") or {}
                             note = delta.get("reasoning_content") or ""
                             if note:
@@ -2425,14 +2430,20 @@ class LLMClient:
                                 try:
                                     # "" while the text can still be a thought: the caller sends
                                     # an answer with no tag in one piece at the end.
-                                    filtered_text = target.thoughts.so_far("".join(pieces), clean=content_clean[0]).lstrip()
+                                    full_text = "".join(pieces)
+                                    filtered_text = target.thoughts.so_far(full_text, clean=content_clean[0]).lstrip()
                                     if filtered_text:
                                         await on_text(filtered_text)
+                                    if shown() and (not filtered_text or cut_in_a_tag(full_text)):
+                                        # The text on the screen was a thought, or can be one: it is no answer to keep.
+                                        await on_text("")
                                 except Exception as exc:
                                     log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
 
                     raw_answer = "".join(pieces).strip()
-                    answer = without_thoughts(raw_answer).strip()
+                    answer = target.thoughts.words(
+                        raw_answer, complete=finish in CHAT_COMPLETE, clean=content_clean[0] or target.thoughts.clean,
+                    )
 
                     status = "ok"
                     if stream_error is not None and not completed and not shown() and not retry_no_answer:
@@ -2641,8 +2652,9 @@ class LLMClient:
             async def _on_text_wrapper(text: str) -> None:
                 nonlocal on_screen
                 # True until `on_text` answers: a send that the deadline stops can still arrive in the chat.
-                on_screen = True
-                on_screen = await on_text(text)
+                on_screen = bool(text)
+                if text:
+                    on_screen = await on_text(text)
 
             stream_on_text = _on_text_wrapper
 
@@ -2682,8 +2694,8 @@ class LLMClient:
             return out
         answer, _usage, reasoning_chars, raw_answer = out
         note_answer_route(*by)
-        has_reasoning = bool(reasoning_chars or ("<think>" in raw_answer) or ("</think>" in raw_answer))
-        if not answer and has_reasoning and thinking and not on_screen:
+        # A text with no words in it has only thoughts.
+        if not answer and (reasoning_chars or raw_answer) and thinking and not on_screen:
             log.warning("Stream gave only reasoning chars=%d; a retry without thinking follows", reasoning_chars)
             self._cool_down_thinking()
             return await self.stream(

@@ -37,8 +37,8 @@ from .llm_types import (
     ReplyUsage,
     ThoughtsInText,
     ToolCall,
+    cut_in_a_tag,
     session_headers,
-    without_thoughts,
 )
 from .model_json import Refused, parse_arguments
 from .prompt_files import prompt_text, with_output_language
@@ -505,7 +505,9 @@ class AnthropicReply:
         response with calls and no text is an answer; with none, no text is a failure."""
         params = self._params(messages, limit, tools, max_tokens, json_mode, world)
         started = time.monotonic()
-        shown = ""
+        shown = last = ""
+        on_screen = False
+        clean = self.thoughts.clean
         try:
             async with asyncio.timeout(max(0.01, limit)):
                 if on_text is None:
@@ -518,19 +520,18 @@ class AnthropicReply:
                             if not isinstance(piece, str) or not piece:
                                 continue
                             pieces.append(piece)
-                            text = self.thoughts.so_far("".join(pieces)).strip()
-                            if not text:
-                                # A closing tag came: the text on the screen was a thought. It is no answer to keep.
-                                shown = ""
-                            if not text or text == shown:
-                                continue
-                            try:
-                                if await on_text(text):
-                                    shown = text
-                            except chat_errors as exc:
-                                # As the push of the primary stream (llm.py): the chat can refuse an
-                                # edit, and the answer still goes on and is sent at the end.
-                                log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            raw = "".join(pieces)
+                            text = self.thoughts.so_far(raw, clean=clean).strip()
+                            if text and text != last:
+                                last = text
+                                try:
+                                    on_screen = await on_text(text)
+                                except chat_errors as exc:
+                                    # As the push of the primary stream (llm.py): the chat can refuse an
+                                    # edit, and the answer still goes on and is sent at the end.
+                                    log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            # The text to keep when the stream fails now: none when it was a thought, or can be one.
+                            shown = text if on_screen and not cut_in_a_tag(raw) else ""
                         message = await stream.get_final_message()
         except TimeoutError as exc:
             self._fail("timeout", world)
@@ -551,10 +552,9 @@ class AnthropicReply:
         usage = usage_of(message)
         self._note(usage, world)
         stop = getattr(message, "stop_reason", None)
-        raw = _answer_text(message)
-        # An answer in JSON is no proof: a server can keep the model from thinking in it.
-        self.thoughts.learn(raw, whole=stop not in ("refusal", "max_tokens") and not json_mode)
-        text = without_thoughts(raw).strip()
+        text = self.thoughts.words(
+            _answer_text(message), complete=stop in ("end_turn", "tool_use", "stop_sequence"), clean=clean, json_mode=json_mode,
+        )
         took = int((time.monotonic() - started) * 1000)
         if stop == "refusal":
             (self.world_totals if world else self.totals).refusals += 1

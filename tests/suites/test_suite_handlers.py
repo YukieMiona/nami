@@ -8156,8 +8156,9 @@ def test_a_thought_of_the_model_is_never_a_bubble() -> None:
         check(f"thought_{name}_is_not_shown", "SECRET" not in str(seen) and rows == want, (seen, rows))
     # After a reply with no tag, the stream shows the first line at once: the thoughts of a model that changes can show
     # until its closing tag comes. They do not stay, also when the stream breaks after the tag.
-    for name, end in (("a_late_tag", clean), ("a_late_tag_and_a_break", ("breaks",))):
-        seen, rows = run(clean, (f"{thought}\n", "SECRET 就回一句。", "</think>", *end))
+    for name, end in (("a_late_tag", ("</think>", *clean)), ("a_late_tag_and_a_break", ("</think>", "breaks")),
+                      ("a_break_in_the_tag", ("</thi", "breaks")), ("a_cut_in_the_tag", ("</", "length"))):
+        seen, rows = run(clean, (f"{thought}\n", "SECRET 就回一句。", *end))
         check(f"thought_{name}_does_not_stay", seen == [thought, *want] and rows == want, (seen, rows))
 
 

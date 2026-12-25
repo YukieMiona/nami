@@ -130,43 +130,84 @@ def sse_done(line: str) -> bool:
 
 
 _TAGGED_THOUGHTS = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
-# The start of one of the two tags at the end of a stream so far.
 _CUT_TAG = re.compile(r"</?(?:t|th|thi|thin|think)?\Z")
+#: The finish reasons of a chat completion that tell that the model itself ended the answer. With no reason, or with
+#: another one (`length`, `error`, `abort`), the answer can be cut.
+CHAT_COMPLETE = ("stop", "tool_calls", "function_call")
 
 
-def without_thoughts(text: str) -> str:
+def without_thoughts(text: str, *, clean: bool | None) -> str:
     """`text` without the thoughts of the model: some servers leave them in the answer, as `<think>...</think>`. An opening
-    tag with no end takes all after it. A closing tag with no opening tag (the server removed it) takes all before it."""
+    tag with no end takes all after it. A closing tag with no opening tag (the server removed it) takes all before it.
+
+    `clean`: what the answers of the model showed (`ThoughtsInText.clean`). The thoughts can name the opening tag. So a
+    pair in the middle of the text is a pair only for a model that is known to write no closing tag alone."""
+    if clean is False or (clean is None and not text.lstrip().startswith("<think>")):
+        text = text.rpartition("</think>")[2]
     return _TAGGED_THOUGHTS.sub("", text).rpartition("</think>")[2]
 
 
+def cut_in_a_tag(text: str) -> bool:
+    """True when `text` ends in a part of a tag, so all of it can be a thought: the closing tag did not come whole."""
+    return "</think>" not in text and _CUT_TAG.search(text) is not None
+
+
+def _is_json(text: str) -> bool:
+    """True when the whole text is a JSON object or list, also in a Markdown fence: a tag in it is a word of a value."""
+    text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    if not text.startswith(("{", "[")):
+        return False
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 class ThoughtsInText:
-    """Tells which part of a stream of one model can go out now, from what the answers of the model showed before.
+    """What the answers of one model showed about its thoughts: does it leave them in its text with only a closing tag?
 
     A stream with only a closing tag starts as a stream with no tags does, and a text on the screen cannot be taken back.
     So the text of a stream waits for the closing tag, until one whole answer of the model had no such tag. After an
-    answer with only a closing tag, each stream waits. A stream that has the thoughts in a field of their own never waits."""
+    answer with only a closing tag, each stream waits. A stream that has the thoughts in a field of their own never waits.
+
+    `clean` is True for a model with no closing tag alone, False for a model with it, None when no answer told it. A
+    request reads it one time, at its start: an answer that ends during a stream does not open that stream."""
 
     def __init__(self, clean: bool | None = None) -> None:
-        # True: the text of the model has no closing tag without its opening tag. False: it has. None: no answer told it.
         self.clean = clean
 
-    def learn(self, text: str, *, whole: bool) -> None:
-        """Read the text of an answer. `whole`: the answer is complete, and the model could think in it."""
+    def _note_a_tag_alone(self, text: str) -> None:
         if "</think>" in _TAGGED_THOUGHTS.sub("", text):
             self.clean = False
-        elif whole and text and self.clean is None:
-            self.clean = True
 
-    def so_far(self, text: str, *, clean: bool = False) -> str:
-        """The words of the answer in the `text` of a stream so far. `clean`: this stream has its thoughts in a field
-        of their own, or the model does not think."""
+    def so_far(self, text: str, *, clean: bool | None) -> str:
+        """The words of the answer in the `text` of a stream so far. `clean`: the state at the start of the request, or
+        True when this stream has its thoughts in a field of their own or the model does not think."""
         if "</think>" in text:
-            # Also a stream that breaks later tells it.
-            self.learn(text, whole=False)
+            # Read here and not at the end: a stream that breaks later tells it too.
+            self._note_a_tag_alone(text)
+        elif clean:
+            text = text.partition("<think>")[0]
         else:
-            text = text.partition("<think>")[0] if self.clean or clean else ""
-        return without_thoughts(_CUT_TAG.sub("", text))
+            return ""
+        return without_thoughts(_CUT_TAG.sub("", text), clean=clean)
+
+    def words(self, text: str, *, complete: bool, clean: bool | None, json_mode: bool = False) -> str:
+        """The words in the `text` of an answer that ended; "" when it has only thoughts. `complete`: the model itself
+        ended it. `clean`: as in `so_far`."""
+        if _is_json(text):
+            return text.strip()
+        self._note_a_tag_alone(text)
+        if not complete and (cut_in_a_tag(text) or ("</think>" not in text and self.clean is False and not clean)):
+            return ""  # the answer ended in the thoughts
+        found = without_thoughts(text, clean=clean).strip()
+        # The thoughts of a model with only a closing tag can name the opening tag. An answer in JSON is no proof: a
+        # server can keep the model from thinking in it.
+        told = "</think>" not in text or text.lstrip().startswith("<think>")
+        if complete and found and told and not json_mode and self.clean is None:
+            self.clean = True
+        return found
 
 
 class LLMError(Exception):
