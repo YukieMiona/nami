@@ -4,7 +4,7 @@
 emotion, a quote, a reaction, `[[felt]]`, `[[quiet]]`, `[[pass]]`, `[[wake]]`, `[[thought]]`).
 `stream_reader` gives the part of a streamed answer that the stream shows. The words of the emotions
 of a sticker (`emotion_words`) are here too. The reply, the input checks, her feelings and her messages
-read the same parser, so it imports only the locale catalog and is below each of them.
+read the same parser, so it imports only the locale catalog and the shared types of the model client, and is below each of them.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .i18n import template_variants
+from .llm_types import without_thoughts
 
 _EMOTION_EMOJI: dict[str, list[str]] = {
     "happy": ["😂", "😄", "😁", "😊", "🤣", "😆", "🥳", "😹"],
@@ -1549,10 +1550,8 @@ def _parse_bubbles(
     `python` line before tagged bubbles moved each quote to the wrong bubble).
     """
     text = raw.strip()
-    # Strip embedded reasoning think tags and residual closing tags produced by models.
-    text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text)
-    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", text)
-    text = re.sub(r"^[\s\S]*?</think>", "", text)
+    # The client of the model took its thoughts out before (`ThoughtsInText`): a pair that is here is a pair.
+    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", without_thoughts(text, clean=True))
     # Some providers wrap the answer in a fenced block, or embed code fences inside.
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
     text = re.sub(r"```[a-zA-Z]*\s*", "\n", text)
