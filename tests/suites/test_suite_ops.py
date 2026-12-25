@@ -1194,7 +1194,7 @@ def test_s13_an_answer_that_ends_in_the_thoughts() -> None:
 
     bare, clean = ("SECRET a", "</think>", "最终", "stop"), ("最终", "回复", "stop")
 
-    def run(who: str, how: str, *answers: tuple, thinking: bool = True, **more) -> tuple[list[object], list[str]]:
+    def run(who: str, how: str, *answers: tuple, thinking: bool = True, times: int = 0, **more) -> tuple[list[object], list[str]]:
         """The replies and the number of answers that no request took, and the texts of the stream. With `bare` as the
         first answer there are two replies, else one."""
         left = list(answers)
@@ -1223,7 +1223,7 @@ def test_s13_an_answer_that_ends_in_the_thoughts() -> None:
         async def calls() -> list[object]:
             msgs = [{"role": "user", "content": "hi"}]
             got: list[object] = []
-            for _ in range(2 if answers[0] == bare else 1):
+            for _ in range(times or (2 if answers[0] == bare else 1)):
                 got.append(await (client.chat(msgs, thinking=thinking, **more) if how == "chat"
                                   else client.stream(msgs, on_text=on_text, thinking=thinking)))
             return [*got, len(left)]
@@ -1242,6 +1242,13 @@ def test_s13_an_answer_that_ends_in_the_thoughts() -> None:
             # Also the first answer of a model, when it ends in the tag.
             got, pushed = run(who, how, ("SECRET a.", "</thi", "length"), clean)
             check(f"s13_{who}_{how}_a_first_answer_that_ends_in_the_tag_is_no_reply", got == ["最终回复", 0] and "SECRET" not in str(pushed), (got, pushed))
+            # A server can have its own word for the end of an answer. It does not tell of a cut.
+            got, pushed = run(who, how, bare, ("今晚", "见", "eos"))
+            check(f"s13_{who}_{how}_an_answer_with_an_unknown_reason_is_a_reply", got == ["最终", "今晚见", 0], (got, pushed))
+    # An answer that gives no reason, or an unknown one, does not tell that the text of the model is clean.
+    for end in (None, "eos"):
+        got, _pushed = run("primary", "chat", ("最终", end), ("SECRET <think> 是标签", "</think>", "回复", "stop"), times=2)
+        check(f"s13_the_reason_{end}_does_not_tell_that_a_model_is_clean", got == ["最终", "回复", 0], got)
     # A whole answer of a known model with no tag is an answer.
     got, pushed = run("primary", "stream", bare, clean)
     check("s13_a_whole_answer_of_that_model_is_a_reply", got == ["最终", "最终回复", 0], (got, pushed))
@@ -7539,8 +7546,8 @@ def test_s44c_the_gemini_format() -> None:
 
 def _thinker(fmt: str, *answers: tuple, base_url: str = "https://x.mock/v1", during=lambda: None):
     """A model of `fmt` that gives `answers` in their order. An answer is its parts, then how it ends: "stop", "length",
-    "breaks" (the connection), or "other" (a reason that does not tell that the answer is whole). A part is a text, or
-    `("own", text)`: a thought in a field of its own. `during` is called when a request arrives."""
+    "breaks" (the connection), or "other" (a reason that does not tell that the answer is whole). The chat format takes
+    each other word as its reason. A part is a text, or `("own", text)`: a thought in a field of its own. `during` is called when a request arrives."""
     import json as _json
 
     import httpx
@@ -7559,7 +7566,7 @@ def _thinker(fmt: str, *answers: tuple, base_url: str = "https://x.mock/v1", dur
     def events(parts: tuple, end: str) -> list[dict]:
         if fmt == prov.OPENAI_CHAT:
             found = [{"choices": [{"delta": {"content": p} if isinstance(p, str) else {"reasoning": p[1]}}]} for p in parts]
-            return found + ([] if end == "breaks" else [{"choices": [{"delta": {}, "finish_reason": reasons[end]}]}])
+            return found + ([] if end == "breaks" else [{"choices": [{"delta": {}, "finish_reason": reasons.get(end, end)}]}])
         if fmt == prov.OPENAI_RESPONSES:
             found = [{"type": "response.output_text.delta", "delta": p} if isinstance(p, str)
                      else {"type": "response.reasoning_text.delta", "delta": p[1]} for p in parts]
@@ -7570,7 +7577,7 @@ def _thinker(fmt: str, *answers: tuple, base_url: str = "https://x.mock/v1", dur
 
     def whole(parts: tuple, end: str) -> dict:
         if fmt == prov.OPENAI_CHAT:
-            return {"choices": [{"message": {"content": said(parts)}, "finish_reason": reasons[end]}]}
+            return {"choices": [{"message": {"content": said(parts)}, "finish_reason": reasons.get(end, end)}]}
         if fmt == prov.OPENAI_RESPONSES:
             return {"status": reasons[end],
                     "output": [{"type": "message", "content": [{"type": "output_text", "text": said(parts)}]}]}
@@ -7720,6 +7727,21 @@ def test_s44h_what_an_answer_tells_about_the_thoughts() -> None:
         got = [_thinker_said(_thinker(fmt, (f'{front}{{"a": 1}}', "stop")), stream=False, json_mode=True)[0]
                for front in ("SECRET</think>", "<think>SECRET {</think>", "{SECRET}</think>")]
         check(f"s44h_{fmt}_thoughts_in_front_of_json_go", got == ['{"a": 1}'] * 3, got)
+
+
+def test_s44i_a_reason_that_only_one_server_knows() -> None:
+    """A model that leaves only a closing tag gave an answer with no tag, and the server ended it with its own word. The
+    answer goes out: before, she said nothing on such a server. The word is no proof that the model is clean."""
+    print("\n--- Section 44i: an unknown finish reason loses no answer ---")
+    from app import providers as prov
+
+    bare, words = ("SECRET plan.", "</think>", "Yes. ", "We go.", "stop"), ("Yes. ", "We go.", "eos")
+    model = _thinker(prov.OPENAI_CHAT, bare, words, words)
+    got = [_thinker_said(model), _thinker_said(model), _thinker_said(model, stream=False)]
+    check("s44i_the_answer_goes_out", got == [("Yes. We go.", [])] * 3, got)
+    model = _thinker(prov.OPENAI_CHAT, words, bare)
+    got = [_thinker_said(model), _thinker_said(model)]
+    check("s44i_the_word_opens_no_stream", got == [("Yes. We go.", [])] * 2, got)
 
 
 def test_s44d_the_opencode_session_header() -> None:
@@ -10371,6 +10393,7 @@ def main() -> int:
     test_s44c_the_gemini_format()
     test_s44g_the_thoughts_in_the_text_of_an_answer()
     test_s44h_what_an_answer_tells_about_the_thoughts()
+    test_s44i_a_reason_that_only_one_server_knows()
     test_s44d_the_opencode_session_header()
     test_s44e_the_headers_of_a_provider()
     test_s44f_the_primary_can_send_no_reasoning_fields()

@@ -47,12 +47,12 @@ from urllib.parse import quote
 import httpx
 
 from .llm_types import (
-    CHAT_COMPLETE,
     OnText,
     ReplyUsage,
     ThoughtsInText,
     ToolCall,
     UsePlan,
+    chat_ended,
     cut_in_a_tag,
     parse_tool_calls,
     session_headers,
@@ -169,8 +169,8 @@ class _Answer:
     usage: dict[str, int] | None = None
     # "": an answer. "max_tokens": cut by the output limit. "refusal": the model refused.
     stop: str = ""
-    # The server tells that the model itself ended the answer.
-    complete: bool = False
+    # As in `ThoughtsInText.words`: does the server tell that the model itself ended the answer?
+    complete: bool | None = False
 
 
 class _HttpModel:
@@ -519,7 +519,7 @@ class OpenAIChatModel(_HttpModel):
         stop = "max_tokens" if finish == "length" else "refusal" if finish == "content_filter" or message.get("refusal") else ""
         return _Answer(
             text=_content_text(message.get("content")),
-            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop, complete=finish in CHAT_COMPLETE,
+            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop, complete=chat_ended(finish),
         )
 
 

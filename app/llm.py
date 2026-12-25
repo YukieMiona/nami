@@ -25,7 +25,6 @@ import httpx
 from . import model_settings, providers
 from .cost import REPLY_KINDS
 from .llm_types import (
-    CHAT_COMPLETE,
     TOKEN_COUNT_MAX,
     LLMError,
     NoMoney,
@@ -34,6 +33,7 @@ from .llm_types import (
     ReplyUsage,
     ToolCall,
     UsePlan,
+    chat_ended,
     cut_in_a_tag,
     parse_tool_calls,
     sse_done,
@@ -2068,9 +2068,9 @@ class LLMClient:
         reasoning = (message.get("reasoning_content") or "").strip()
 
         finish = choices[0].get("finish_reason")
-        # With no stream, an answer that gives no reason is taken as whole.
+        # With no stream, no lost connection can cut an answer that gives no reason.
         content = target.thoughts.words(
-            content, complete=not finish or finish in CHAT_COMPLETE, clean=bool(reasoning) or target.thoughts.clean,
+            content, complete=chat_ended(finish) if finish else None, clean=bool(reasoning) or target.thoughts.clean,
             json_mode=json_mode,
         )
 
@@ -2442,7 +2442,7 @@ class LLMClient:
 
                     raw_answer = "".join(pieces).strip()
                     answer = target.thoughts.words(
-                        raw_answer, complete=finish in CHAT_COMPLETE, clean=content_clean[0] or target.thoughts.clean,
+                        raw_answer, complete=chat_ended(finish), clean=content_clean[0] or target.thoughts.clean,
                     )
 
                     status = "ok"

@@ -131,9 +131,16 @@ def sse_done(line: str) -> bool:
 
 _TAGGED_THOUGHTS = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
 _CUT_TAG = re.compile(r"</?(?:t|th|thi|thin|think)?\Z")
-#: The finish reasons of a chat completion that tell that the model itself ended the answer. With no reason, or with
-#: another one (`length`, `error`, `abort`), the answer can be cut.
-CHAT_COMPLETE = ("stop", "tool_calls", "function_call")
+_CHAT_COMPLETE = ("stop", "tool_calls", "function_call")
+_CHAT_CUT = ("length", "max_tokens", "content_filter", "error", "abort", "insufficient_system_resource")
+
+
+def chat_ended(finish: Any) -> bool | None:
+    """What the finish reason of a chat completion tells: True when the model itself ended the answer, False when the
+    answer was cut or has no reason. None for a reason of one server (`eos`): it tells neither."""
+    if finish in _CHAT_COMPLETE:
+        return True
+    return False if not finish or str(finish).lower() in _CHAT_CUT else None
 
 
 def without_thoughts(text: str, *, clean: bool | None) -> str:
@@ -193,13 +200,14 @@ class ThoughtsInText:
             return ""
         return without_thoughts(_CUT_TAG.sub("", text), clean=clean)
 
-    def words(self, text: str, *, complete: bool, clean: bool | None, json_mode: bool = False) -> str:
-        """The words in the `text` of an answer that ended; "" when it has only thoughts. `complete`: the model itself
-        ended it. `clean`: as in `so_far`."""
+    def words(self, text: str, *, complete: bool | None, clean: bool | None, json_mode: bool = False) -> str:
+        """The words in the `text` of an answer that ended; "" when it has only thoughts. `complete`: True when the model
+        itself ended it, False when it was cut, None when nothing tells it: such an answer is not dropped, and it is no
+        proof that the model is clean. `clean`: as in `so_far`."""
         if _is_json(text):
             return text.strip()
         self._note_a_tag_alone(text)
-        if not complete and (cut_in_a_tag(text) or ("</think>" not in text and self.clean is False and not clean)):
+        if complete is False and (cut_in_a_tag(text) or ("</think>" not in text and self.clean is False and not clean)):
             return ""  # the answer ended in the thoughts
         found = without_thoughts(text, clean=clean).strip()
         # The thoughts of a model with only a closing tag can name the opening tag. An answer in JSON is no proof: a
