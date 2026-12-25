@@ -212,6 +212,11 @@ class _HttpModel:
         # The calls that are no reply count apart, as for the reply model.
         self.world_totals = ReplyTotals()
 
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """The connection, with the key and the headers of the provider."""
+        return self._client
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -226,7 +231,7 @@ class _HttpModel:
     def _names(self, data: Any) -> list[str]:
         return names_of(data)
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         raise NotImplementedError
 
     def _reader(self) -> Any:
@@ -288,7 +293,7 @@ class _HttpModel:
         # The limit of a caller is for the visible answer; a thinking model counts its thinking in
         # the limit, so it gets THINKING_ROOM on top (as the reply model).
         out_limit = (max_tokens + THINKING_ROOM) if max_tokens else self._max_tokens
-        payload = self._payload(messages, tools, out_limit, json_mode, on_text is not None)
+        payload = self.payload(messages, tools, out_limit, json_mode, on_text is not None)
         path = self._path(on_text is not None)
         timeout = httpx.Timeout(limit, connect=min(15.0, max(0.01, limit)))
         started = time.monotonic()
@@ -461,14 +466,25 @@ class OpenAIChatModel(_HttpModel):
     format = OPENAI_CHAT
     path = "/chat/completions"
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
-        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": limit, "stream": stream}
-        if self.effort:
+    def payload(
+        self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool, *,
+        model: str = "", temperature: float | None = None, penalty: float = 0.0, reasoning: dict[str, Any] | None = None,
+    ) -> dict:
+        """The body of a request. The four named values are for `LLMClient`: a model name of the plan, two fields that are
+        not sent by default, and the reasoning fields of the LLM_* settings in the place of `reasoning_effort`."""
+        payload: dict[str, Any] = {"model": model or self.model, "messages": messages, "max_tokens": limit}
+        if temperature is not None:
+            payload["temperature"] = temperature
+        payload["stream"] = stream
+        if self.effort and reasoning is None:
             payload["reasoning_effort"] = self.effort
         if stream:
             payload["stream_options"] = {"include_usage": True}
+        payload.update(reasoning or {})
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        elif penalty:
+            payload["frequency_penalty"] = penalty
         if tools:
             payload["tools"] = tools
         return payload
@@ -618,7 +634,7 @@ class OpenAIResponsesModel(_HttpModel):
     format = OPENAI_RESPONSES
     path = "/responses"
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         instructions, items = to_responses_input(messages)
         if not items:
             raise ReplyModelFailed("No user turn for the reply model")
@@ -903,7 +919,7 @@ class GeminiGenerateModel(_HttpModel):
             found.append({"id": name.removeprefix("models/") if isinstance(name, str) else name})
         return names_of({"data": found})
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         system, contents = to_gemini_contents(messages, self._calls)
         if not contents:
             raise ReplyModelFailed("No user turn for the reply model")

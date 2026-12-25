@@ -7533,6 +7533,98 @@ def test_s44f_the_primary_can_send_no_reasoning_fields() -> None:
                       bool(fallback) and all(b.get("effort") == "low" and "thinking" in b for b in fallback), fallback)
 
 
+def _s59_calls(llm, prov, on_text) -> list[tuple[str, dict, object, list[tuple[str, str, bool, str]]]]:
+    """The table of section 59: (name, settings, call, the requests). A request: the host, the key, True with the deadline
+    headers of a reply, and its body after the messages."""
+    tool = '{"type":"function","function":{"name":"t","parameters":{"type":"object"}}}'
+    msgs, tools = _S59_MESSAGES, [{"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}]
+    sse, off, penalty = '"stream":true,"stream_options":{"include_usage":true}', ',"thinking":{"type":"disabled"}', ',"frequency_penalty":0.4'
+    json_mode = ',"response_format":{"type":"json_object"}'
+    reply = '"max_tokens":320,"temperature":1.15,'
+    fallback = {"fallback_base_url": "https://f.mock/v1/", "fallback_model": "fb", "fallback_api_key": "k-fb"}
+
+    async def direct(call):
+        with llm.direct_reply():
+            return await call
+
+    def planned(c, **plan):
+        c.set_plans({"background": llm.UsePlan(**plan)})
+        return c.chat(msgs, kind="memory", max_tokens=90)
+
+    async def pinged(c):
+        ok, _ms, error = await c.ping_provider()
+        return "hi" if ok else error
+
+    other = prov.Provider("other", prov.OPENAI_CHAT, "https://o.mock/v1", "k-other")
+    room = 90 + prov.THINKING_ROOM
+    return [
+        ("a_reply", {}, lambda c: direct(c.stream(msgs, on_text=on_text)),
+         [("p.mock", "k", False, f'{reply}{sse},"effort":"low"{penalty}}}')]),
+        ("a_stream_with_no_thinking", {}, lambda c: c.stream(msgs, thinking=False),
+         [("p.mock", "k", False, f'{reply}{sse},"effort":"low"{off}}}')]),
+        ("a_tool_round_with_the_key_of_replies", {"api_keys": {"reply": "k-reply"}}, lambda c: direct(c.chat(msgs, tools=tools)),
+         [("p.mock", "k-reply", False, f'{reply}"stream":false,"effort":"low"{penalty},"tools":[{tool}]}}')]),
+        ("a_background_call", {}, lambda c: c.chat(msgs, kind="memory", thinking=False, max_tokens=90, temperature=0.4),
+         [("p.mock", "k", False, f'"max_tokens":90,"temperature":0.4,"stream":false,"effort":"low"{off}{penalty}}}')]),
+        ("a_json_call", {}, lambda c: c.chat(msgs, kind="memory", json_mode=True),
+         [("p.mock", "k", False, f'{reply}"stream":false,"effort":"low"{json_mode}}}')]),
+        ("no_effort_and_no_penalty", {"effort": "", "penalty": 0.0}, lambda c: c.chat(msgs),
+         [("p.mock", "k", False, f'{reply}"stream":false}}')]),
+        ("the_fallback_after_a_refusal", {**fallback, "reasoning_fields": False}, lambda c: direct(c.stream(msgs, thinking=False)),
+         [("p.mock", "k", True, f"{reply}{sse}}}"), ("f.mock", "k-fb", False, f'{reply}{sse},"effort":"low"{off}}}')]),
+        ("a_model_name_of_the_plan", {}, lambda c: planned(c, model="p-2"),
+         [("p.mock", "k", False, f'"max_tokens":90,"temperature":1.15,"stream":false,"effort":"low"{penalty}}}')]),
+        ("a_model_of_another_provider", {}, lambda c: planned(c, first=(prov.build_model(other, "o", http_effort="high"),)),
+         [("o.mock", "k-other", False, f'"max_tokens":{room},"stream":false,"reasoning_effort":"high"}}')]),
+        ("a_ping", {}, pinged, [("p.mock", "k", False, f'"max_tokens":5,"stream":false,"effort":"low"{off}}}')]),
+    ]
+
+
+_S59_MESSAGES = [{"role": "user", "content": "合成"}]
+
+
+def test_s59_each_byte_of_a_request() -> None:
+    """The address, the headers and the body of each kind of request, byte for byte. An endpoint can refuse a request for
+    one field, and a field that is lost (the temperature, the penalty) changes how she talks with no error."""
+    print("\n--- Section 59: each byte of a request ---")
+    import httpx
+
+    import app.llm as llm
+    from app import providers as prov
+
+    real_client = httpx.AsyncClient
+    seen: list[tuple[str, dict[str, str], str]] = []
+    words = ""
+    models = {"p.mock": "p", "f.mock": "fb", "o.mock": "o"}
+    by_library = {"accept", "accept-encoding", "connection", "content-length", "host", "user-agent"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((str(req.url), {k: v for k, v in req.headers.items() if k not in by_library}, req.content.decode()))
+        if "x-priority" in req.headers:
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        if b'"stream":true' in req.content:
+            return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]})
+
+    async def on_text(_text: str) -> bool:
+        return False
+
+    def request(host: str, key: str, deadline: bool, body: str, model: str) -> tuple[str, dict[str, str], str]:
+        headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+        if deadline:
+            headers |= {"x-request-deadline-ms": "2000", "x-priority": "interactive"}
+        return f"https://{host}/v1/chat/completions", headers, f'{{"model":"{model}","messages":[{{"role":"user","content":"{words}"}}],{body}'
+
+    with patch("httpx.AsyncClient", lambda **options: real_client(transport=httpx.MockTransport(handler), **options)):
+        for name, more, call, want in _s59_calls(llm, prov, on_text):
+            words = "ping" if name == "a_ping" else _S59_MESSAGES[0]["content"]
+            seen.clear()
+            client = llm.LLMClient(**{"api_key": "k", "base_url": "https://p.mock/v1/", "model": "p", "penalty": 0.4, "timeout": 2.0, **more})
+            answer = asyncio.run(call(client))
+            wanted = [request(*row, "p-2" if name == "a_model_name_of_the_plan" else models[row[0]]) for row in want]
+            check(f"s59_{name}", answer == "hi" and seen == wanted, (answer, seen, wanted))
+
+
 def test_s44e_the_headers_of_a_provider() -> None:
     """A provider has `headers`. They reach each request of the chat, Responses and Gemini formats and the
     client of the Messages SDK; `{session}` is the ID of the process; a header of a provider replaces the built-in
@@ -9905,6 +9997,7 @@ def main() -> int:
     test_s44d_the_opencode_session_header()
     test_s44e_the_headers_of_a_provider()
     test_s44f_the_primary_can_send_no_reasoning_fields()
+    test_s59_each_byte_of_a_request()
     test_s905_the_messages_format_follows_no_redirect()
     test_s44b_a_plan_gives_the_models_of_a_use()
     test_s45_the_model_settings()
