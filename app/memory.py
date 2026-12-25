@@ -729,6 +729,7 @@ class MemoryWorker:
         _EXTRACT_UNAVAILABLE: the model call itself failed (outage, timeout).
         _EXTRACT_MALFORMED: the model answered, but not with usable JSON.
         """
+        changes = self._store.forgetme.changes
         opted_out = {
             uid
             for uid in {int(r.get("user_id") or 0) for r in rows}
@@ -813,10 +814,18 @@ class MemoryWorker:
             )
             return _EXTRACT_MALFORMED
         speakers = {int(r.get("user_id") or 0) for r in rows} - opted_out - {0}
-        if self._any_opted_out(speakers):
+
+        def stale() -> bool:
+            """A /forgetme since the start: the prompt had a line of, about or to that member, who can be no speaker."""
+            return self._store.forgetme.changes != changes and (
+                self._any_opted_out(speakers)
+                or len(self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)) != len(lines)
+            )
+
+        if stale():
             # Someone opted out while the model was answering. Redo the chunk
             # without their lines; the excluded set only grows, so this ends.
-            log.info("Re-extracting chat=%s: a speaker opted out mid-call", chat_id)
+            log.info("Re-extracting chat=%s: a member opted out mid-call", chat_id)
             return await self._extract_rows(
                 chat_id,
                 chat_title,
@@ -873,9 +882,10 @@ class MemoryWorker:
 
         # Embed everything before writing anything, so the consent check below
         # follows the last await and a redo never meets half-stored facts.
-        vectors = [await self._embed(text) for text, _ in candidates]
-        if candidates and self._any_opted_out(speakers):
-            log.info("Re-extracting chat=%s: a speaker opted out while embedding", chat_id)
+        # No text of the chunk goes to the embedding service after a /forgetme: the chunk is redone.
+        vectors = [None if stale() else await self._embed(text) for text, _ in candidates]
+        if candidates and stale():
+            log.info("Re-extracting chat=%s: a member opted out while embedding", chat_id)
             return await self._extract_rows(
                 chat_id,
                 chat_title,
@@ -895,14 +905,6 @@ class MemoryWorker:
             )
             added += 1
 
-        if isinstance(parsed, dict) and not is_replay:
-            mark = shard_mark or initial_mark
-            fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
-            try:
-                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
-            except _STORE_ERRORS as exc:
-                log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
-
         # 自动术语与缩写发现入库：仅在尚未收录时自动写入
         if isinstance(slangs, list):
             existing_slangs = self._store.plans.list_slangs(chat_id)
@@ -919,6 +921,14 @@ class MemoryWorker:
             if slang_added:
                 log.info("Slang learned chat=%s added=%d", chat_id, slang_added)
 
+        if isinstance(parsed, dict) and not is_replay:
+            mark = shard_mark or initial_mark
+            fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
+            try:
+                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
+            except _STORE_ERRORS as exc:
+                log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
+
         if added:
             log.info("Memories added chat=%s added=%d", chat_id, added)
         return added
@@ -929,6 +939,14 @@ class MemoryWorker:
             return
         now = time.time()
         boundary = self._store.messages.context_reset_boundary(chat_id)
+
+        changes = self._store.forgetme.changes
+
+        def forgotten_since() -> bool:
+            """A member used /forgetme during this save. A thought can be about each member of the chat, by name or not, so
+            no other thought is kept."""
+            return self._store.forgetme.changes != changes
+
         for item in items[:3]:
             if not isinstance(item, dict):
                 continue
@@ -936,6 +954,9 @@ class MemoryWorker:
             # Without a known message, /forgetme could not find this thought later.
             sender = sender_of.get(source, 0)
             if not 4 <= len(text) <= 120 or sender in (0, self.bot_id) or is_injection_memory(text):
+                continue
+            # The model did not read a line of such a member, but it can give the ID of one.
+            if self._store.forgetme.opted_out(sender):
                 continue
             if str(item.get("privacy") or "").strip().lower() in ("avoid", "private"):
                 continue
@@ -951,18 +972,23 @@ class MemoryWorker:
             hours_left = hours - int((now - said_at) // 3600)
             if hours_left <= 0:
                 continue
-            # Last, so a note that would be dropped anyway never leaves.
+            # Last, so a note that would be dropped anyway never leaves. A /forgetme can land during each
+            # await of this loop: no note leaves after it (`jev.ask` examines its own wait).
+            if forgotten_since():
+                return
             if await is_sensitive_note(text, self.jev_settings, chat_id, store=self._store):
                 continue
             # A topic of this member that she said in the last 24 hours. Before the checks below: no
             # await may come between them and the save.
+            if forgotten_since():
+                return
             if await notes.topic_said(self._store, self.jev_settings, chat_id, text, sender):
                 continue
             # A reset or /forgetme can land during the Jev calls.
             boundary = self._store.messages.context_reset_boundary(chat_id)
             if boundary.hides({"id": source, "ts": said_at}) or said_at <= boundary.ts:
                 continue
-            if any(self._store.forgetme.opted_out(uid) for uid in set(sender_of.values())):
+            if forgotten_since():
                 return
             motivation = _bounded_int(item.get("motivation"), 1, 5, 3)
             notes.add(

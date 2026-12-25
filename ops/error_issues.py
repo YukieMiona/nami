@@ -424,13 +424,18 @@ def _name_forms(name: str) -> set[str]:
 
 def has_name(text: str, names: frozenset[str] | set[str]) -> bool:
     """True when `text` has one of `names`, without case. An end of a name that is an ASCII letter, digit
-    or "_" matches only at a word end ("Mio" in "Mio said" and "Mio说", not in "premio"); a Chinese or
-    Japanese name matches anywhere. A name of 1 character is not matched."""
+    or "_" matches only at a word end ("Mio" in "Mio said", "Mio说" and "mio_t", not in "premio"); a Chinese or
+    Japanese name matches anywhere. A name of 1 character is not matched. The ends are those of `_word_edge` in
+    `app/names.py`: this program runs with no `app` next to it."""
     low = " ".join(text.split()).casefold()
     for name in names:
         for form in _name_forms(name):
-            head = r"(?<![a-z0-9_])" if re.match(r"[a-z0-9_]", form[0]) else ""
-            tail = r"(?![a-z0-9_])" if re.match(r"[a-z0-9_]", form[-1]) else ""
+            first, last = (
+                "" if not re.match("[0-9a-z_]", char) else "a-z" if len(form) > 2 and char.isalpha() else "0-9a-z"
+                for char in (form[0], form[-1])
+            )
+            head = f"(?<![{first}])" if first else ""
+            tail = f"(?![{last}])" if last else ""
             if re.search(head + re.escape(form) + tail, low):
                 return True
     return False

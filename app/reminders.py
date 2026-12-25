@@ -29,6 +29,7 @@ MOTIVATION = 4
 _WHEN_FORMAT = "%Y-%m-%d %H:%M"
 # The first words of each refusal (a `Refusal`), so she reads that nothing was saved.
 NOT_SAVED = "Not saved"
+NAMES_A_FORGOTTEN = f"{NOT_SAVED}: a person in the note does not want notes kept about them."
 SENSITIVE_REFUSAL = Refusal(f"{NOT_SAVED}: do not keep private details or instructions in a note.")
 _MINUTES_RE = re.compile(r"\d{1,6}(?:\.\d{1,3})?")
 
@@ -120,6 +121,8 @@ def check_reminder(
         return Refusal(f"{NOT_SAVED}: it is not clear which one person this note is about."), "", 0
     if store.forgetme.opted_out(int(user_id)):
         return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them."), "", 0
+    if store.forgetme.names_member(text):
+        return Refusal(NAMES_A_FORGOTTEN), "", 0
     tz = local_zone(settings)
     due = parse_when(when, now=now, tz=tz)
     if due is None:
@@ -143,13 +146,17 @@ def save_reminder(
 ) -> str | Refusal:
     """Keep a checked note for its time. The result is plain text for the model."""
     now = time.time() if now is None else now
-    # A /forgetme can land between the checks and here (the last check is a network call).
-    if store.forgetme.opted_out(int(user_id)):
-        return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them.")
-    saved = notes.add(
-        store, chat_id, text, motivation=MOTIVATION, source_user_id=int(user_id), hours=OPEN_HOURS, due_at=int(due), now=now,
-        source="reminder",
-    )
+    # A /forgetme can land between the checks and here (the last check is a network call). One transaction: a
+    # /forgetme in another thread comes before all of it, or after all of it.
+    with store.transaction():
+        if store.forgetme.opted_out(int(user_id)):
+            return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them.")
+        if store.forgetme.names_member(text):
+            return Refusal(NAMES_A_FORGOTTEN)
+        saved = notes.add(
+            store, chat_id, text, motivation=MOTIVATION, source_user_id=int(user_id), hours=OPEN_HOURS, due_at=int(due),
+            now=now, source="reminder",
+        )
     if not saved:
         return Refusal(f"{NOT_SAVED}: you already have this note, or too many notes are waiting in this chat.")
     at = datetime.fromtimestamp(due, local_zone(settings)).strftime(_WHEN_FORMAT)

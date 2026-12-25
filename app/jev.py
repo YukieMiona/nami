@@ -140,15 +140,20 @@ async def ask(texts: Iterable[tuple[str, str]], questions: dict[str, Any], setti
 
     `texts` has a label (fixed text) and a text for each part of the state. Each text is scrubbed here, with the
     names of the members who used /forgetme from `store` and with `names`, and then cut to `each`. The state is
-    cut to `chars`. If the store cannot give the names, nothing leaves.
+    cut to `chars`. If the store cannot give the names, or a member uses /forgetme while it reads them, nothing leaves.
     """
     if not getattr(settings, "jev_api_key", ""):
         return None
+    changes = store.forgetme.changes
     try:
         forgotten = await store.run(store.forgetme.names, shared=True)
     except (sqlite3.Error, RuntimeError) as exc:
         # RuntimeError: a store that is closing.
         log.warning("Jev not asked for=%s reason=names_not_read error=%s", what.replace(" ", "_"), type(exc).__name__)
+        return None
+    if store.forgetme.changes != changes:
+        # The caller chose its texts before this wait. The names are masked, but a text can be about the member.
+        log.info("Jev not asked for=%s reason=forgetme_during_the_read", what.replace(" ", "_"))
         return None
     muted = getattr(settings, "muted_names", ()) or ()
     state = ""

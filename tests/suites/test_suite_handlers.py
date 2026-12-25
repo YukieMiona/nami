@@ -10778,6 +10778,70 @@ def test_s42_when_no_note_is_kept() -> None:
           and not any("Watch thought task stopped" in x for x in lines), _s42_watch_lines(lines)[-2:])
 
 
+def _note_rows(store) -> int:
+    with store._lock:
+        return store._conn.execute("SELECT COUNT(*) FROM thoughts WHERE source_user_id = ?", (_S42_MEMBER,)).fetchone()[0]
+
+
+def _forgetme_during_the_check(store) -> tuple[list, list[int]]:
+    """Make the next opt-out check of `store` answer, and then let the /forgetme of the member come from another
+    thread, as the button does on the event loop. Returns that thread, and the note rows that the /forgetme found."""
+    import threading
+
+    check_now, threads, found = store.forgetme.opted_out, [], []
+
+    def forget():
+        store.forgetme.set(_S42_MEMBER, True)
+        found.append(_note_rows(store))
+
+    def opted_out(user_id):
+        answer = check_now(user_id)
+        if not threads:
+            threads.append(threading.Thread(target=forget))
+            threads[0].start()
+            # A write that holds the store lock keeps the /forgetme back until it is saved.
+            threads[0].join(0.2)
+        return answer
+
+    store.forgetme.opted_out = opted_out
+    return threads, found
+
+
+def test_s42_no_note_row_after_a_forgetme_between_check_and_save() -> None:
+    """A /forgetme that comes after the opt-out check of a note (a watch note, a reminder) waits for the insert: no
+    row is added after it. (Synthetic IDs and text.)"""
+    from app.reminders import save_reminder
+
+    group = -100123
+
+    async def watched():
+        store = Store(":memory:")
+        try:
+            hooks: list = []
+            await _s42_flush(store, group, [_S42_LINK],
+                             after=lambda s, _state: hooks.append(_forgetme_during_the_check(s)))
+            threads, found = hooks[0]
+            for thread in threads:
+                thread.join(5)
+            return found, _note_rows(store)
+        finally:
+            store.close()
+
+    found, rows = asyncio.run(watched())
+    check("s42_no_watch_note_row_after_a_forgetme", found == [rows], (found, rows))
+
+    store = Store(":memory:")
+    try:
+        threads, found = _forgetme_during_the_check(store)
+        save_reminder(store, _s42_settings(), group, _S42_MEMBER, "ask about the exam", int(time.time()) + 3600)
+        for thread in threads:
+            thread.join(5)
+        rows = _note_rows(store)
+        check("s42_no_reminder_row_after_a_forgetme", found == [rows], (found, rows))
+    finally:
+        store.close()
+
+
 def test_s42_a_note_only_after_a_delivered_reply() -> None:
     """The note task starts only when a reply went out: after the send, after a streamed bubble and
     a failed model call, and not when nothing was delivered. (Synthetic IDs and text.)"""
@@ -14825,6 +14889,11 @@ def _check_focused_replies() -> None:
     test_focused_ack_reaction_is_small()
 
 
+def _check_delivered_notes() -> None:
+    test_s42_a_note_only_after_a_delivered_reply()
+    test_s42_no_note_row_after_a_forgetme_between_check_and_save()
+
+
 def _check_lines_during_a_reply() -> None:
     test_s46_a_line_while_the_model_answers()
     test_s46_a_line_after_the_first_bubble()
@@ -15003,7 +15072,7 @@ def main() -> int:
     test_s42_a_direct_question_while_she_watches()
     test_s42_the_watch_ends_after_the_reply()
     test_s42_when_no_note_is_kept()
-    test_s42_a_note_only_after_a_delivered_reply()
+    _check_delivered_notes()
     test_s43_a_merged_batch_of_one_member_keeps_its_feeling()
     test_s43_a_batch_of_two_members_drops_the_feeling_with_a_line()
     test_s44_the_last_stream_edit_gets_a_second_try()

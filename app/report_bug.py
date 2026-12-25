@@ -211,8 +211,12 @@ async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None
     try:
         if store is None:
             raise RuntimeError("no store")
-        names = await call(store.forgetme.names, shared=True)
         earlier = await call(saved, store)
+        # The names last. A /forgetme can land while they are read: then this report is not checked with all names.
+        changes = store.forgetme.changes
+        names = await call(store.forgetme.names, shared=True)
+        if store.forgetme.changes != changes:
+            raise RuntimeError("the names changed")
     except (sqlite3.Error, RuntimeError) as exc:
         # Without the names, a report about a /forgetme member cannot be found; without the saved
         # reports, the limit cannot be counted: not sent.
@@ -258,12 +262,15 @@ async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None
     item = {"id": uuid.uuid4().hex[:12], "ts": int(stamp), "place": place, "what": what, "expected": expected,
             "chat": _chat_kind(ctx.chat_id), "turn": turn if turn != "-" else ""}
     try:
-        await call(_save, store, item, stamp)
+        if store.forgetme.changes != changes and names_in_text(f"{what}\n{expected}", store.forgetme.names(shared=True)):
+            # A /forgetme while the message went out: the owner has it, and no new row names the member.
+            log_event(log, "Bug report not kept place=%s reason=forgotten_name", place)
+        else:
+            await call(_save, store, item, stamp)
+            log_event(log, "Bug report kept place=%s id=%s", place, item["id"])
     except sqlite3.Error as exc:
         # The owners have the message; only the limit after a restart and the issue are lost.
         log.warning("Bug report not kept place=%s error=%s", place, type(exc).__name__)
-    else:
-        log_event(log, "Bug report kept place=%s id=%s", place, item["id"])
     finally:
         if row in _PENDING:
             _PENDING.remove(row)

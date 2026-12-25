@@ -1967,7 +1967,7 @@ def test_s17_report_bug() -> None:
             self.broken = broken
             self.rows: dict = {}
             # The /forgetme group and the plans group of this store.
-            self.forgetme = SimpleNamespace(names=self._names)
+            self.forgetme = SimpleNamespace(names=self._names, changes=0)
             self.plans = SimpleNamespace(get=self._get, put=self._put)
 
         def _names(self, *, shared=False):
@@ -2309,9 +2309,49 @@ def test_s19_report_bug_keeps_each_report() -> None:
         check("s19_two_reports_at_the_same_time_use_the_limit_once",
               sorted(isinstance(r, str) and r.startswith("Reported") for r in results) == [False, True] and len(kept(store)[1]) == 3, (results, kept(store)[1]))
 
+        # A /forgetme while the saved reports are read: the report that names the member does not go out.
+        rb.reset()
+        lines.lines.clear()
+        store = Store(":memory:")
+        stores.append(store)
+        store.profiles.touch(-100123, 555, "Quillon", "")
+        read_saved = rb.saved
+
+        def forget_then_read(opened):
+            opened.forgetme.set(555, True)
+            return read_saved(opened)
+
+        with patch.object(rb, "saved", forget_then_read):
+            named = run(store, {**good, "what": "Quillon cannot open the door."})
+        check("s19_forgetme_during_the_read_refuses", isinstance(named, Refusal) and "names a person" in named.text, named)
+        # During the read of the names: the check does not have the name.
+        store.messages._add(-100123, 556, "Dovrel", "hello", message_id=556)
+        read_names = store.forgetme.names
+
+        def then_forget(*, shared=False):
+            found = read_names(shared=shared)
+            store.forgetme.set(556, True)
+            return found
+
+        with patch.object(store.forgetme, "names", then_forget):
+            late = run(store, {**good, "what": "The door did not open for Dovrel."})
+        kept_before = len(kept(store)[1])
+
+        async def send_then_forget(chat_id, text):
+            store.messages._add(-100123, 557, "Marrow", "hello", message_id=557)
+            store.forgetme.set(557, True)
+            return True
+
+        rb.configure(send_then_forget)
+        out = run(store, {**good, "what": "The door did not open for Marrow."})
+        rb.configure(sender)
+        check("s19_forgetme_during_the_send_keeps_no_row", isinstance(out, str) and out.startswith("Reported") and len(kept(store)[1]) == kept_before,
+              (out, kept(store)))
+        check("s19_forgetme_during_the_read_of_the_names", isinstance(late, Refusal) and "could not be checked" in late.text, late)
+
         # A store that cannot be read: no report, so the limit cannot be passed.
         class Broken:
-            forgetme = SimpleNamespace(names=lambda *, shared=False: frozenset())
+            forgetme = SimpleNamespace(names=lambda *, shared=False: frozenset(), changes=0)
 
             class plans:  # the plans group of this store
                 @staticmethod

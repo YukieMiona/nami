@@ -555,13 +555,17 @@ async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Ref
         return fn(*call) if runner is None else await runner(fn, *call)
 
     try:
+        changes = ctx.store.forgetme.changes
         refusal, note, due = await on_store(
             check_reminder, ctx.store, ctx.settings, ctx.user_id, args.get("note"), args.get("when")
         )
         if refusal is not None:
             return refusal
         # She can say the note in front of a group: the same last check as a thought.
-        # Last, so a note that is refused anyway never leaves (as `_save_thoughts`).
+        # Last, so a note that is refused anyway never leaves (as `_save_thoughts`). A /forgetme during the
+        # check above: the note can be about that member.
+        if ctx.store.forgetme.changes != changes:
+            return Refusal(f"{NOT_SAVED}: the note could not be saved right now.")
         if await is_sensitive_note(note, ctx.settings, ctx.chat_id, store=ctx.store):
             return SENSITIVE_REFUSAL
         return await on_store(save_reminder, ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due)
