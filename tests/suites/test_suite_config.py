@@ -3364,10 +3364,12 @@ def test_s18_which_page_opened_is_logged() -> None:
         later = control_api.note_ui_seen("script_error", 1061.0)
         other = control_api.note_ui_seen("started", 1030.0)
         strange = [control_api.note_ui_seen(value, 5000.0) for value in ("html_<b>", "x" * 500, "", "Started", "html_asked")]
+        causes = [control_api.note_ui_seen(value, 9000.0) for value in ("old_browser", "memory", "download", "graphics")]
+        check("s18_seen_the_class_of_a_start_error", all(causes), causes)
         check("s18_seen_one_line_for_each_word_in_60_s", (first, again, later, other) == (True, False, True, True),
               (first, again, later, other))
         check("s18_seen_other_values_are_not_logged", not any(strange) and all(
-            line in ("Control app start word=script_error", "Control app start word=started") for line in lines), lines)
+            not any(value in line for value in ("html_", "xx", "Started")) for line in lines), lines)
 
         try:
             from aiohttp import web as aio  # noqa: F401
