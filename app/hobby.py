@@ -311,7 +311,8 @@ class HobbyWorker:
         store = self.store
         locale = normalize_locale()
         query = self.rng.choice(activity.queries_for(locale))
-        items = await search_items(self.settings.searxng_base_url, query, news=not activity.site)
+        items = await search_items(self.settings.searxng_base_url, query, news=not activity.site,
+                                   backup=bool(getattr(self.settings, "search_backup_enabled", False)))
         # Her own view: no chat text (the wall). One read for the run, at the time of the run.
         own = await store.run(own_view, store, self.settings, now=now, did=False)
         name = str(getattr(self.ctx, "bot_name", "") or "") if self.ctx is not None else ""

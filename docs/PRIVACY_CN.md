@@ -29,6 +29,7 @@
 | 她自己的声音（`TTS_JA_*`） | 语音服务 | 她要说的文字 |
 | 按意思查找记忆（`EMBEDDING_BASE_URL`） | 向量服务 | 她的记忆，以及用来对比的消息 |
 | 网页搜索（`SEARXNG_BASE_URL`） | 你的 SearXNG、它背后的搜索引擎，以及她打开的网站 | 她的搜索词。邮箱、账号和多数电话号码会先删除。 |
+| 备用搜索（`SEARCH_BACKUP_ENABLED`） | api.keenable.ai，只在 SearXNG 没有结果时 | 同样的搜索词。这个服务会记录它们，没有固定的保留期限。它的条款允许它使用这些词，包括用于 AI 模型。 |
 | X 上的帖子（`TWEET_TEXT_ENABLED`） | X；启用 `TWEET_TEXT_FALLBACK_ENABLED` 时还有 api.fxtwitter.com | X 收到帖子的地址。如果 X 没有给出内容、只给出链接，或者给出的文字以「…」结尾，api.fxtwitter.com 会收到帖子的编号。 |
 | 视频（`WATCH_LINKS_ENABLED`） | Bilibili，然后是 AI 模型和语音服务 | 读取视频的请求，然后是视频的画面和声音 |
 | 控制面板应用（`PANEL_URL`） | 你的隧道服务商 | 应用显示的内容：她的聊天、记忆和设置 |

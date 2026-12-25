@@ -30,3 +30,5 @@ docker build -t nami-search:<tag> ops/searxng
 ## 检查
 
 在 `nami` 容器里请求 `http://nami-search:8080/search?q=test&format=json`。返回结果必须是 JSON，并且有 `results` 列表。
+
+公共搜索引擎可能会在几小时内拒绝一台服务器，这时列表是空的。如果经常出现这种情况，设置 `SEARCH_BACKUP_ENABLED=true`。之后她会再问另一个服务，那个服务会收到她的搜索词。设置之前，先读 [`docs/PRIVACY_CN.md`](../../docs/PRIVACY_CN.md) 里的说明。

@@ -211,6 +211,7 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "MODEL_USE_VISION",
     "TOOLS_ENABLED",
     "SEARXNG_BASE_URL",
+    "SEARCH_BACKUP_ENABLED",
     "DIARY_ENABLED",
     "DIARY_EVENING_ENABLED",
     "REMINDERS_ENABLED",
@@ -859,6 +860,8 @@ class Settings:
     tools_enabled: bool = False
     # Self-hosted SearXNG with JSON output (ops/searxng). Empty: no web_search.
     searxng_base_url: str = ""
+    # When SearXNG gives no result, ask api.keenable.ai (a third party; it gets and logs the search words).
+    search_backup_enabled: bool = False
     # Her diary: a write_diary tool she uses when she wants to (2026-11-07).
     diary_enabled: bool = False
     # With the diary on: one time each evening, in her own time, she can write the day's entry.
@@ -1292,6 +1295,7 @@ class Settings:
             model_use_vision=_str("MODEL_USE_VISION").strip(),
             tools_enabled=_bool("TOOLS_ENABLED", False),
             searxng_base_url=_str("SEARXNG_BASE_URL").rstrip("/"),
+            search_backup_enabled=_bool("SEARCH_BACKUP_ENABLED", False),
             diary_enabled=_bool("DIARY_ENABLED", False),
             diary_evening_enabled=_bool("DIARY_EVENING_ENABLED", True),
             reminders_enabled=_bool("REMINDERS_ENABLED", False),

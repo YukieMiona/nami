@@ -25,6 +25,10 @@ PAGE_TIMEOUT = 6.0
 PAGE_MAX_BYTES = 256 * 1024
 SEARCH_RESULTS = 5
 PAGE_CHARS = 2500
+# The backup search: the API of Keenable, a company. It needs no account and no key, only the name of the app. It logs
+# the search words with no fixed end date, and its terms let it use them, also for AI models. So it is off by default.
+_BACKUP_SEARCH = "https://api.keenable.ai/v1/search/public"
+BACKUP_TIMEOUT = 6.0
 
 
 def one_line(text: Any, limit: int) -> str:
@@ -40,12 +44,56 @@ def _has_host(url: Any) -> bool:
         return False
 
 
-async def search_items(base_url: str, query: str, *, news: bool = False) -> list[dict[str, str]] | None:
-    """The top SEARCH_RESULTS results from SearXNG (title, url, content), or None when it is unavailable.
+def _items(data: Any, text_key: str) -> list[dict[str, str]]:
+    """The top SEARCH_RESULTS results of a search answer (title, url, content). `text_key` names the text of a result."""
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return []
+    usable = [item for item in results if isinstance(item, dict) and _has_host(item.get("url"))]
+    return [
+        {
+            "title": one_line(item.get("title"), 100),
+            "url": one_line(item.get("url"), 400),
+            "content": one_line(item.get(text_key), 200),
+        }
+        for item in usable[:SEARCH_RESULTS]
+    ]
 
+
+async def _backup_items(query: str, *, news: bool) -> list[dict[str, str]] | None:
+    """The results of the backup search, or None when it is unavailable."""
+    body: dict[str, Any] = {"query": query, "max_results": SEARCH_RESULTS, "moderation": "moderate"}
+    if news:
+        body["published_after"] = "30d"
+    try:
+        async with httpx.AsyncClient(timeout=BACKUP_TIMEOUT) as client:
+            resp = await client.post(_BACKUP_SEARCH, json=body, headers={"X-Keenable-Title": "Nami"})
+            resp.raise_for_status()
+            items = _items(resp.json(), "snippet")
+    except (httpx.HTTPError, ValueError) as exc:
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+        log.warning("Backup search unavailable error=%s status=%d", type(exc).__name__, status)
+        return None
+    log.info("Backup search used results=%d", len(items))
+    return items
+
+
+async def search_items(base_url: str, query: str, *, news: bool = False, backup: bool = False) -> list[dict[str, str]] | None:
+    """The top SEARCH_RESULTS results (title, url, content), or None when the search is unavailable.
+
+    SearXNG is asked first. Only when it gives no result, and only with `backup` (SEARCH_BACKUP_ENABLED), the query goes
+    to the backup search.
     `news`: only the news engines and the last month, so a result is an article and not the front page of a site.
     The values are untrusted web text, cut to one line each. A result with no host in its address is left out.
     """
+    items = await _searxng_items(base_url, query, news=news)
+    if items or not backup:
+        return items
+    found = await _backup_items(query, news=news)
+    return items if found is None else found
+
+
+async def _searxng_items(base_url: str, query: str, *, news: bool) -> list[dict[str, str]] | None:
     params: dict[str, Any] = {"q": query, "format": "json", "safesearch": 1}
     if news:
         params |= {"categories": "news", "time_range": "month"}
@@ -53,21 +101,10 @@ async def search_items(base_url: str, query: str, *, news: bool = False) -> list
         async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT, trust_env=False) as client:
             resp = await client.get(f"{base_url}/search", params=params)
             resp.raise_for_status()
-            data = resp.json()
+            return _items(resp.json(), "content")
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.info("Web search unavailable: %s", type(exc).__name__)
         return None
-    results = data.get("results") if isinstance(data, dict) else None
-    if not isinstance(results, list):
-        return []
-    return [
-        {
-            "title": one_line(item.get("title"), 100),
-            "url": one_line(item.get("url"), 400),
-            "content": one_line(item.get("content"), 200),
-        }
-        for item in [item for item in results if isinstance(item, dict) and _has_host(item.get("url"))][:SEARCH_RESULTS]
-    ]
 
 
 _BLOCK_OPEN_RE = re.compile(r"<(script|style|noscript|svg|head)\b", re.I)
