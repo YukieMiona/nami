@@ -206,7 +206,7 @@ An image without ffmpeg is about 200 MB smaller: `docker compose build --build-a
 
 ## Run without Docker
 
-You need Python 3.12 and a clone of the repository.
+You need Python 3.15 and a clone of the repository.
 
 1. Copy `.env.example` to `.env`. Set `TG_BOT_TOKEN`, `LLM_API_KEY`, `ALLOWED_CHAT_IDS=*`, `DATA_DIR=./data` and `LOG_DIR=./data/logs`.
 2. Run the commands for your system.
@@ -223,7 +223,7 @@ You need Python 3.12 and a clone of the repository.
    Windows (PowerShell):
 
    ```powershell
-   py -3.12 -m venv .venv
+   py -3.15 -m venv .venv
    .venv\Scripts\Activate.ps1
    pip install -r requirements.txt -c requirements-lock.txt
    python -m app.main

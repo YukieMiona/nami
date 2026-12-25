@@ -8147,7 +8147,7 @@ def test_s44e_the_headers_of_a_provider() -> None:
 
 def test_s905_the_messages_format_follows_no_redirect() -> None:
     """The client of the Messages SDK does not follow a redirect. A 307 to another host fails the answer (the
-    next model answers), and the other host gets no request, so no `x-api-key` and no header of the provider. The
+    next model answers), and the other host gets no request, so no key and no header of the provider. The
     real SDK, with a fake transport only."""
     print("\n--- Section 905: the Messages format follows no redirect ---")
     from types import SimpleNamespace
@@ -8160,7 +8160,7 @@ def test_s905_the_messages_format_follows_no_redirect() -> None:
     seen: list[tuple[str, str, str]] = []
 
     def handler(req: httpx2.Request) -> httpx2.Response:
-        seen.append((req.url.host, req.headers.get("x-api-key", ""), req.headers.get("x-title", "")))
+        seen.append((req.url.host, req.headers.get("authorization", ""), req.headers.get("x-title", "")))
         if req.url.host == "a.mock":
             return httpx2.Response(307, headers={"location": "https://b.mock/v1/messages"})
         return httpx2.Response(200, json={"id": "m", "type": "message", "role": "assistant", "model": "m",
@@ -8189,7 +8189,7 @@ def test_s905_the_messages_format_follows_no_redirect() -> None:
             await model.aclose()
 
     outcome = asyncio.run(run())
-    check("s905_a_redirect_is_not_followed", outcome == "ReplyModelFailed" and seen == [("a.mock", "synthetic-key", "synthetic")],
+    check("s905_a_redirect_is_not_followed", outcome == "ReplyModelFailed" and seen == [("a.mock", "Bearer synthetic-key", "synthetic")],
           (outcome, [host for host, _key, _title in seen]))
     check("s905_the_http_client_is_closed_with_the_model", len(made) == 1 and made[0].is_closed
           and made[0].timeout.read == 5.0, made)
