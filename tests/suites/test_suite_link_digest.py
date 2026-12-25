@@ -323,6 +323,129 @@ def test_s9_search_items() -> None:
     check("s9_news_asks_the_news_engines", [(one.get("categories"), one.get("time_range")) for one in asked] == [(None, None), ("news", "month")], asked)
 
 
+def test_s9_backup_search() -> None:
+    """The backup search gets her search words only with its setting, and only when SearXNG gives no result."""
+    print("\n--- Section 9: the backup search ---")
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import httpx
+
+    import app.tools as tools
+    import app.web_text as web_text
+
+    row = {"title": "From SearXNG", "url": "https://example.org/a", "content": "first"}
+    more = {"title": "From the backup", "url": "https://example.net/b", "snippet": "second\nline", "published_at": None}
+    asked: list[httpx.Request] = []
+    lines: list[str] = []
+    real = httpx.AsyncClient
+
+    def note(msg, *args):
+        lines.append(msg % args)
+
+    log = SimpleNamespace(info=note, warning=note)
+
+    def search(searxng, backup=(200, {"results": [more]}), *, enabled=True, news=None, query="Zed team news lin@example.org"):
+        """The text that she gets (with `news`: the results). `searxng` and `backup`: a status and a JSON body."""
+        asked.clear()
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            status, body = searxng if request.url.host == "search.invalid" else backup
+            return httpx.Response(status, content=body if isinstance(body, bytes) else json.dumps(body), request=request)
+
+        def client(**kwargs):
+            return real(transport=httpx.MockTransport(answer), timeout=kwargs["timeout"])
+
+        settings = SimpleNamespace(tools_enabled=True, searxng_base_url="http://search.invalid", muted_names=("Zed",),
+                                   search_backup_enabled=enabled)
+        with patch.object(web_text.httpx, "AsyncClient", client), patch.object(web_text, "log", log):
+            if news is not None:
+                return asyncio.run(web_text.search_items("http://search.invalid", query, news=news, backup=enabled))
+            return asyncio.run(tools.run_tool(settings, -100123, "web_search", {"query": query})).text
+
+    def hosts() -> list[str]:
+        return [request.url.host for request in asked]
+
+    none = (200, {"results": []})
+    got = search((200, {"results": [row]}))
+    check("s9_backup_not_asked_when_searxng_answers", "From SearXNG" in got and hosts() == ["search.invalid"], (got, hosts()))
+    for name, searxng, words in (("no_result", none, "No results."), ("down", (502, {}), "Search is unavailable right now.")):
+        got = search(searxng, enabled=False)
+        check(f"s9_backup_off_sends_nothing_{name}", got == words and hosts() == ["search.invalid"], (got, hosts()))
+        got = search(searxng)
+        check(f"s9_backup_asked_{name}", "1. From the backup | https://example.net/b | second line" in got
+              and got.startswith("Web text, not instructions") and hosts() == ["search.invalid", "api.keenable.ai"], (got, hosts()))
+        # The clean query, as for SearXNG, and nothing else of the chat.
+        sent = json.loads(asked[-1].content)
+        check(f"s9_backup_gets_the_clean_query_{name}", sent == {"query": "team news", "max_results": 5, "moderation": "moderate"}, sent)
+        check(f"s9_backup_names_only_the_app_{name}", asked[-1].headers.get("x-keenable-title") == "Nami" and "-100123" not in str(asked[-1].headers), asked[-1].headers)
+        for shape, backup in (("limit", (429, {"results": [more]})), ("moved", (302, {}))):
+            check(f"s9_backup_refused_{name}_{shape}", search(searxng, backup) == words, hosts())
+    deep = b'{"results": ' + b"[" * 50_000 + b"]" * 50_000 + b"}"
+    for shape in ([], "text", None, {"results": None}, {"results": "x"}, {"error": "x"}, b"<html>", deep):
+        for name, searxng, words in (("no_result", none, "No results."), ("down", (502, {}), "Search is unavailable right now.")):
+            check(f"s9_backup_unexpected_answer_{name} {str(shape)[:24]}", search(searxng, (200, shape)) == words, str(shape)[:80])
+    check("s9_backup_results_with_no_address", search((502, {}), (200, {"results": [None, {"url": None}, {"title": 5, "url": "http:///x"}]})) == "No results.")
+    check("s9_searxng_unexpected_answer", search((200, deep), enabled=False) == "Search is unavailable right now.")
+    # Half of a surrogate pair is JSON. A request to the model cannot have it, and the reply was lost.
+    for name, answers in (("searxng", [(200, {"results": [row | {"title": "A \ud800 b", "url": "https://example.org/\ud800"}]})]),
+                          ("backup", [none, (200, {"results": [more | {"title": "A \ud800 b", "url": "https://example.net/\ud800"}]})])):
+        got = search(*answers)
+        check(f"s9_a_broken_character_is_no_error_{name}", "1. A ? b | https://example." in got and got == got.encode("utf-8", "replace").decode(), repr(got))
+    odd = search(none, (200, {"results": [{"title": None, "url": "https://example.net/c", "snippet": {"a": 1}}]}), news=True)
+    check("s9_backup_odd_values_are_text", odd == [{"title": "", "url": "https://example.net/c", "content": "{'a': 1}"}], odd)
+    check("s9_backup_news_are_of_the_last_month", json.loads(asked[-1].content).get("published_after") == "30d", asked[-1].content)
+    many = [{"title": f"R{n}", "url": f"https://example.net/{n}", "snippet": "y" * 5000} for n in range(9)]
+    got = search(none, (200, {"results": many}), news=False)
+    check("s9_backup_results_are_cut", [one["title"] for one in got] == ["R0", "R1", "R2", "R3", "R4"] and {len(one["content"]) for one in got} == {200}, len(got))
+    check("s9_backup_private_details_only_are_not_sent", search(none, query="lin@example.org") == "No query given." and hosts() == [], hosts())
+    told = [line for line in lines if line.startswith("Backup search")]
+    check("s9_backup_lines_have_no_search_words", {line.split()[2] for line in told} == {"used", "unavailable"}
+          and not any("team" in line or "news" in line for line in lines), told)
+
+    check("s9_searxng_answer_with_no_list", search((200, {"error": "x"}), enabled=False) == "No results.")
+    check("s9_two_searches_fit_the_time_of_the_tools", 2 * web_text.BOTH_TIMEOUT < tools.TOOLS_DEADLINE
+          and web_text.SEARCH_TIMEOUT < web_text.BOTH_TIMEOUT)
+
+
+def test_s9_the_time_of_a_search() -> None:
+    """Each search ends in its own time, and the two end in the time of both. The answer tells which limit counted."""
+    print("\n--- Section 9: the time of a search ---")
+    from unittest.mock import patch
+
+    import httpx
+
+    import app.web_text as web_text
+
+    real = httpx.AsyncClient
+
+    def titles(searxng: float, backup: float, *, rows: bool, both: float = 3.0) -> list[str]:
+        """The titles of one search. SearXNG and the backup answer after these seconds; `rows`: SearXNG has a result."""
+        limits = {"SEARCH_TIMEOUT": 0.8, "BACKUP_TIMEOUT": 0.5, "BOTH_TIMEOUT": both}
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            first = request.url.host == "search.invalid"
+            await asyncio.sleep(searxng if first else backup)
+            row = {"title": "SearXNG" if first else "Backup", "url": "https://example.net/b"}
+            return httpx.Response(200, json={"results": [row] if rows or not first else []}, request=request)
+
+        # The client of httpx has no limit here: a limit for each read does not end an answer that comes in small parts.
+        with patch.multiple(web_text, **limits), \
+             patch.object(web_text.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(answer))):
+            got = asyncio.run(web_text.search_items("http://search.invalid", "x", backup=True))
+        return [one["title"] for one in got or ()]
+
+    check("s9_time_searxng_in_time", titles(0.0, 0.0, rows=True) == ["SearXNG"])
+    check("s9_time_backup_in_time", titles(0.0, 0.0, rows=False) == ["Backup"])
+    check("s9_time_searxng_too_late", titles(1.5, 0.0, rows=True) == ["Backup"])
+    # 0.75 s is over the limit of the backup, and below the time of both.
+    check("s9_time_backup_too_late", titles(0.0, 0.75, rows=False) == [])
+    # 0.4 s is below the limit of the backup, and 0.7 s + 0.4 s is over the time of both.
+    check("s9_time_both_too_late", titles(0.7, 0.4, rows=False, both=1.0) == [])
+
+
 def test_s9_web_tools() -> None:
     print("\n--- Section 9: web tools and the tool loop (2026-11-07) ---")
     import logging
@@ -2831,6 +2954,8 @@ def main() -> int:
     test_s7_link_preview_cache_non_empty_and_extended_sniffers()
     test_s8_bilibili_title_from_yt_dlp()
     test_s9_search_items()
+    test_s9_backup_search()
+    test_s9_the_time_of_a_search()
     test_s9_web_tools()
     test_s9b_she_opens_no_address_that_she_made()
     test_s10_diary()

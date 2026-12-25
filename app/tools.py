@@ -4,7 +4,9 @@ Decision (2026-11-07): when she is not sure of a fact, she uses a tool.
 On 11-07 she called an HLTV ranking a "VRS" ranking and was corrected; a
 search would have answered it. Only read-only tools: no shell, no files, no
 host access (AGENTS.md rule 8). The search goes to a self-hosted SearXNG
-(ops/searxng): only the query leaves the host, through it.
+(ops/searxng): only the query leaves the host, through it. With
+SEARCH_BACKUP_ENABLED, the same query also goes to api.keenable.ai when
+SearXNG gives no result.
 
 Tool results are untrusted web text. They go back to the model as data, and
 the logs record only the tool name, the result size and the time.
@@ -204,12 +206,12 @@ def public_query(query: Any, muted_names: Any = ()) -> str:
     return one_line(text, QUERY_CHARS)
 
 
-async def web_search(base_url: str, query: str, muted_names: Any = ()) -> str:
-    """Top results from SearXNG as numbered lines, or a short reason."""
+async def web_search(base_url: str, query: str, muted_names: Any = (), *, backup: bool = False) -> str:
+    """Top results of the search as numbered lines, or a short reason. `backup`: see `search_items`."""
     query = public_query(query, muted_names)
     if not query:
         return "No query given."
-    items = await search_items(base_url, query)
+    items = await search_items(base_url, query, backup=backup)
     if items is None:
         return "Search is unavailable right now."
     lines = [f"{index}. {item['title']} | {item['url']} | {item['content']}" for index, item in enumerate(items, 1)]
@@ -440,7 +442,8 @@ def _setting(name: str) -> Callable[[ToolContext], bool]:
 
 async def _run_web_search(ctx: ToolContext, args: dict[str, Any]) -> str:
     return await web_search(
-        ctx.settings.searxng_base_url, args.get("query", ""), getattr(ctx.settings, "muted_names", ()) or ()
+        ctx.settings.searxng_base_url, args.get("query", ""), getattr(ctx.settings, "muted_names", ()) or (),
+        backup=bool(getattr(ctx.settings, "search_backup_enabled", False)),
     )
 
 

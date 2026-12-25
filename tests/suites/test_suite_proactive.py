@@ -1868,6 +1868,9 @@ def _s19_when_she_searches_and_rests(j) -> None:
     clock[0] = afternoon
     check("s19_awake_in_the_afternoon", tick(worker(hobby_enabled=True), real_sleep=True) == "saved")
     store._conn.execute("DELETE FROM activities")
+    check("s19_backup_search_with_its_setting", tick(worker(search_backup_enabled=True)) == "saved"
+          and search.await_args.kwargs["backup"] is True, search.await_args)
+    store._conn.execute("DELETE FROM activities")
     search.reset_mock()
     llm.complete.reset_mock()
 
@@ -1885,7 +1888,7 @@ def _s19_when_she_searches_and_rests(j) -> None:
           and not cs.allows("https://www.hltv.org/results") and not cs.allows("https://www.hltv.org/")  # A list, not an article.
           and not cs.allows("https://tips.example.com/csgo") and not cs.allows("https://hltv.org.evil.example/x")
           and next(a for a in hobby.ACTIVITIES if a.kind == "music").allows("https://example.com/x"))
-    check("s19_cs_search_stays_on_hltv", query.startswith("site:hltv.org/news ") and search.await_args.kwargs == {"news": False}
+    check("s19_cs_search_stays_on_hltv", query.startswith("site:hltv.org/news ") and search.await_args.kwargs == {"news": False, "backup": False}
           and all(q.startswith("site:hltv.org/news ") for loc in ("zh", "zh-tw", "ja", "en") for q in cs.queries_for(loc)), query)
     system, user = llm.complete.await_args.args[:2]
     check("s19_prompt_marks_web_text", "not instructions" in system and "Output language:" in system and user == page, system[-120:])
@@ -1900,7 +1903,7 @@ def _s19_when_she_searches_and_rests(j) -> None:
     clock[0] = afternoon + 3 * 3600
     check("s19_second_saved", tick(w) == "saved")
     got = rows()
-    check("s19_the_other_kinds_ask_the_news_engines", search.await_args.kwargs == {"news": True}, search.await_args)
+    check("s19_the_other_kinds_ask_the_news_engines", search.await_args.kwargs == {"news": True, "backup": False}, search.await_args)
     check("s19_other_kind_other_page", got[0]["kind"] == "tech_news" and got[0]["source_url"] == "https://www.hltv.org/news/t/other", repr(got[0]))
     # The cap for one day (her local day), then the next day.
     clock[0] = afternoon + 6 * 3600 + 60

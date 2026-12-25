@@ -487,6 +487,22 @@ def test_s7_an_override_cannot_change_the_token() -> None:
             else: os.environ.pop("UID_ALIASES", None)
 
 
+def test_s7_the_backup_search_is_off_by_default() -> None:
+    """Another company gets her search words only when the owner turns the backup search on."""
+    import json
+    import tempfile
+    from unittest.mock import patch
+
+    for raw, want in ((None, False), ("", False), ("false", False), ("true", True)):
+        with patch.dict(os.environ, {} if raw is None else {"SEARCH_BACKUP_ENABLED": raw}):
+            if raw is None:
+                os.environ.pop("SEARCH_BACKUP_ENABLED", None)
+            check(f"s7_search_backup_{raw}", Settings.load().search_backup_enabled is want, raw)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"DATA_DIR": folder, "SEARCH_BACKUP_ENABLED": "false"}):
+        Path(folder, "env_override.json").write_text(json.dumps({"SEARCH_BACKUP_ENABLED": True}), encoding="utf-8")
+        check("s7_search_backup_in_the_override_file", Settings.load().search_backup_enabled is True)
+
+
 def test_s7_the_timeout_settings() -> None:
     # Test EMBEDDING_TIMEOUT_SECONDS configuration loading and clamping (OPT-06)
     saved_emb_to = os.environ.get("EMBEDDING_TIMEOUT_SECONDS")
@@ -3969,6 +3985,7 @@ def main() -> int:
     test_s7_the_override_file_wins_over_the_environment()
     test_s7_an_override_cannot_change_the_token()
     test_s7_the_timeout_settings()
+    test_s7_the_backup_search_is_off_by_default()
     test_s8_env_example_is_a_start_file()
     test_s9_placeholders_and_feature_names()
     test_s10_model_key_for_each_use()

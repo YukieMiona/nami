@@ -45,7 +45,7 @@ There are two kinds of connection, and each one needs the proxy in a different l
 - a proxy program on the same Linux computer: `HTTPS_PROXY=http://172.17.0.1:<port>`. The program must also accept other computers (in Clash: **Allow LAN**).
 - a proxy on another host: `HTTPS_PROXY=http://<host>:<port>`
 
-For Telegram, the address must start with `http://`. A SOCKS proxy or `ALL_PROXY` does not work for it. Put the names of local services, for example `searxng`, in `NO_PROXY`. These requests do not use the proxy: embeddings, speech, web search and link previews.
+For Telegram, the address must start with `http://`. A SOCKS proxy or `ALL_PROXY` does not work for it. Put the names of local services, for example `searxng`, in `NO_PROXY`. These requests do not use the proxy: embeddings, speech, web search with SearXNG and link previews.
 
 ## Turn on more features
 

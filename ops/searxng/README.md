@@ -30,3 +30,5 @@ docker build -t nami-search:<tag> ops/searxng
 ## Check
 
 From the `nami` container, request `http://nami-search:8080/search?q=test&format=json`. The response must be JSON with a `results` list.
+
+The public engines can refuse a server for some hours, and the list is then empty. If this occurs frequently, set `SEARCH_BACKUP_ENABLED=true`: she then asks a second service, which gets her search words. Read its line in [`docs/PRIVACY.md`](../../docs/PRIVACY.md) first.
