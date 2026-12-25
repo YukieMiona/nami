@@ -89,12 +89,12 @@ def without_forgotten_pin(message: Message, forgetme: Forgetme) -> Message:
 
 
 def without_forgotten_answered(message: Message, forgetme: Forgetme) -> tuple[Message, str | None]:
-    """`message` with no words of a member who used /forgetme in what it answers: a forwarded message of this chat, or a
-    message of another chat (`external_reply`). An answer to a message of the member in this chat stays as it is:
+    """`message` with no words of a member who used /forgetme in what it answers: a forwarded message of this chat, the
+    notice of a pin, or a message of another chat (`external_reply`). An answer to a message of the member in this chat stays as it is:
     `Forgetme.drop_lines` finds it by the user ID.
 
     The second value is None when nothing changed. Else it is the name for `reply_to_name` of an answer to another chat,
-    so that `Forgetme.drop_lines` finds that row too, or "" for an answer to a forward."""
+    so that `Forgetme.drop_lines` finds that row too, or "" for an answer to a forward or to a pin."""
     # First: in a forum topic, Telegram also gives the first message of the topic as `reply_to_message`.
     external = getattr(message, "external_reply", None)
     writer = _forgotten_writer(getattr(external, "origin", None), getattr(message, "from_user", None), forgetme)
@@ -103,6 +103,8 @@ def without_forgotten_answered(message: Message, forgetme: Forgetme) -> tuple[Me
         return message.model_copy(update={"external_reply": blank, "quote": None, "reply_to_message": None}), writer
     answered = getattr(message, "reply_to_message", None)
     shown = without_forgotten_forward(answered, forgetme)
+    if getattr(shown, "pinned_message", None) is not None:
+        shown = without_forgotten_pin(shown, forgetme)
     if shown is answered:
         return message, None
     return message.model_copy(update={"reply_to_message": shown, "quote": None}), ""

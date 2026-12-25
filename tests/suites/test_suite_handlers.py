@@ -11474,6 +11474,13 @@ def test_what_a_forward_of_a_forgotten_member_does_not_change() -> None:
             row = k.row(mid)
             check(f"pin_of_a_message_of_{writer}_by_{pinner}", row["kind"] == "event" and k.users[writer].first_name in row["text"]
                   and ("harbor" in row["text"]) is (mid != 9), row)
+        for mid, writer, words in ((12, FORGOTTEN, False), (13, FORWARDER, True)):
+            for at, extra in ((mid, {}), (mid + 10, {"forward_origin": k.origin(writer)})):
+                pinned = k.message(1, FORWARDER if extra else writer, "a harbor job for me", **extra)
+                k.handle(k.message(at, FORWARDER, "why this pin?", reply_to_message=k.message(at + 20, NORMAL, pinned_message=pinned)))
+                row = k.row(at)
+                check(f"answer_to_the_pin_of_{writer}_{'forward' if extra else 'message'}", row["text"] == "why this pin?"
+                      and row["reply_to_id"] == at + 20 and "Dan" in row["reply_to_name"] and ("harbor" in row["reply_to_text"]) is words, row)
         edited = k.message(5, FORWARDER, "the harbor job!", forward_origin=k.origin(FORGOTTEN))
         asyncio.run(core._handle_edit(k.ctx, edited))
         check("forward_edit_does_not_bring_the_words_back", "harbor" not in k.row(5)["text"], k.row(5))
