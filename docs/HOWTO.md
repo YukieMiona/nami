@@ -202,7 +202,7 @@ The build downloads from these servers:
 
 Behind a proxy, give the proxy to Docker and also to the shell: `sudo HTTPS_PROXY=http://<host>:<port> bash deploy.sh --build`. If only Docker has the proxy, each lookup of a base image waits about 125 seconds.
 
-An image without ffmpeg is about 448 MB smaller: `docker compose build --build-arg WITH_FFMPEG=0`. Then run `docker compose up -d`. She sees only the thumbnail of an animated sticker, and cannot watch videos. `deploy.sh` does not use this option.
+An image without ffmpeg is about 200 MB smaller: `docker compose build --build-arg WITH_FFMPEG=0`. Then run `docker compose up -d`. She sees only the thumbnail of an animated sticker, and cannot watch videos. `deploy.sh` does not use this option.
 
 ## Run without Docker
 
