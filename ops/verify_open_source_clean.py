@@ -126,6 +126,17 @@ def _resolve_scan_context(
 _REAL_API_KEY_RE = re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b")
 # Match live Telegram Bot Tokens (9-10 digits + 35 base64url characters)
 _REAL_TG_TOKEN_RE = re.compile(r"\b\d{9,10}:[A-Za-z0-9_-]{35}\b")
+# Other common key forms. A PGP or SSH signature block is not a private key. A header that a quote closes at once is
+# a mention: a key has a line break or `\n` after it.
+_KEY_FORMS = (
+    ("leaked_private_key", re.compile(r"""-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?!["'`])""")),
+    ("leaked_github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
+    ("leaked_aws_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("leaked_google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
+    ("leaked_slack_token", re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}")),
+    ("leaked_tailscale_key", re.compile(r"\btskey-[A-Za-z0-9]+-[A-Za-z0-9_-]{10,}")),
+)
+_IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 
 def _extract_scannable_text(raw_bytes: bytes, lower_name: str) -> str:
@@ -179,6 +190,10 @@ def scan_text_content(
         if _REAL_TG_TOKEN_RE.search(line):
             violations.append(f"leaked_tg_token:{rel_path}:{line_no}")
             continue
+        key_kind = next((kind for kind, form in _KEY_FORMS if form.search(line)), None)
+        if key_kind:
+            violations.append(f"{key_kind}:{rel_path}:{line_no}")
+            continue
         # If HMAC salt and blacklist digests are configured, verify fingerprints (UIDs, handles, names)
         if active_salt and active_denylist:
             # Candidate 1: Private chat IDs (-100...) and user numeric UIDs
@@ -188,6 +203,12 @@ def scan_text_content(
                 if cand_mac in active_denylist:
                     kind = "leaked_private_chat_id" if cand_val.startswith("-100") else "leaked_private_uid"
                     violations.append(f"{kind}:{rel_path}:{line_no}")
+                    break
+
+            # IPv4 addresses
+            for ip in _IPV4_RE.findall(line):
+                if hmac.new(active_salt, ip.encode(), hashlib.sha256).hexdigest() in active_denylist:
+                    violations.append(f"leaked_private_ip:{rel_path}:{line_no}")
                     break
 
             # Candidate 2: Full names, handles, and CJK text sequences

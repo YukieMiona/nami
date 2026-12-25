@@ -327,6 +327,36 @@ def test_s5_the_hook_stops_a_key() -> None:
             check(f"s5_hook_{name}", min(got.returncode, 1) == code, (got.stdout + got.stderr)[-300:].replace("FAIL", "F-A-I-L").replace("ERROR", "E-R-R-O-R"))
 
 
+def test_s5_the_scan_knows_the_common_key_forms() -> None:
+    print("--- Section 5: the common key forms ---")
+    sys.path.insert(0, str(Path(ROOT) / "ops"))
+    try:
+        from verify_open_source_clean import scan_text_content
+    finally:
+        sys.path.pop(0)
+
+    def kinds(text: str) -> list[str]:
+        return [found.split(":")[0] for found in scan_text_content(text, "x", denylist_hmacs=frozenset(), hmac_salt=b"")]
+
+    header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    cases = (
+        ("leaked_private_key", header),
+        ("leaked_private_key", '{"private_key": "-----BEGIN ' + 'PRIVATE KEY-----\\nMIIsynthetic"}'),
+        ("leaked_private_key", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"),
+        ("leaked_github_token", "token = gh" + "p_" + "a1B2" * 9),
+        ("leaked_github_token", "gh" + "s_" + "a1B2" * 9),
+        ("leaked_github_token", "github" + "_pat_" + "a1B2_" * 8),
+        ("leaked_aws_key_id", "AK" + "IA" + "ABCD1234" * 2),
+        ("leaked_google_api_key", "AI" + "za" + "aB-_1" * 7),
+        ("leaked_slack_token", "xo" + "xb-1234567890-synthetic"),
+        ("leaked_tailscale_key", "ts" + "key-auth-kSynthetic1CNTRL-" + "a1B2" * 6),
+    )
+    for n, (kind, text) in enumerate(cases):
+        check(f"s5_form_{n}_{kind}", kinds(text) == [kind], kinds(text))
+    for n, text in enumerate((f'check("{header}" not in text)', "-----BEGIN " + "PGP SIGNATURE-----", "-----BEGIN " + "PUBLIC KEY-----")):
+        check(f"s5_no_key_{n}", kinds(text) == [], kinds(text))
+
+
 def test_s6_streaming_directive_leak() -> None:
     """The stream never shows a tag, closed or half typed: at each start of the answer, `stream_text` has no
     part of it."""
@@ -1008,6 +1038,7 @@ def main() -> int:
     test_s3_html_and_think_tag_sanitization()
     test_s4_stopword_and_punctuation_purification()
     test_s5_the_hook_stops_a_key()
+    test_s5_the_scan_knows_the_common_key_forms()
     test_s6_streaming_directive_leak()
     test_s6_stream_holds_a_directive_that_spans_a_separator()
     test_s6_stream_shows_only_the_start_of_the_sent_bubble()
