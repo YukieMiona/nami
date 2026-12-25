@@ -1,5 +1,5 @@
 # Pinned by digest so rebuilds use the same base layers. To pick up base-image
-# security fixes, pull python:3.12-slim and update the digest here.
+# security fixes, pull python:3.15-slim and update the digest here.
 #
 # Stages: `miuix` (the bundle of the control app, web-miuix/), `ffmpeg` (ffmpeg and its libraries),
 # `runtime` (the system packages and requirements.txt), `test` (the test image), and the last stage
@@ -24,7 +24,7 @@ RUN bash web-miuix/build.sh /build/cache \
     && cp -r web-miuix/build/dist/wasmJs/productionExecutable/. /bundle/ \
     && find /bundle -name '*.map' -delete
 
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS base
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS base
 
 # ffmpeg, ffprobe and the libraries that they link, in /out. The package of Debian also brings the drivers of
 # graphics cards and a compiler library (libLLVM, libgallium, libz3): more than half of its size, and the two
