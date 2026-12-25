@@ -1,6 +1,6 @@
 # Changes to this repo
 
-This file is for all persons and coding agents that change the code. `.claude/CLAUDE.md` refers to this file. Keep this file about the code. Do not put private deployment data (hosts, IDs, credentials) in the repository.
+This file is for all persons and coding agents that change the code. Keep this file about the code. Do not put private deployment data (hosts, IDs, credentials) in the repository.
 
 ## Before you start
 
