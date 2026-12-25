@@ -28,7 +28,7 @@ from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
 from .events import log_event
-from .her_record import activities_on
+from .her_record import activities_on, take
 from .her_state import attach_link, chosen_link, notes_for_prompt, recent_activities
 from .her_state import build as build_state
 from .i18n import (
@@ -866,6 +866,15 @@ class ProactiveWorker(OwnMessages):
         mark = self._newest_row(chat_id)
         if mark is None:
             return _stopped(chat_id, "history_unreadable")
+        # She does one thing at a time. The note keeps its passes, and the next tick asks again.
+        with take("first message", now) as free:
+            if not free:
+                return _stopped(chat_id, "own_time")
+            return await self._first_message(chat_id, now, thoughts, mark)
+
+    async def _first_message(self, chat_id: int, now: float, thoughts: list[dict], mark: int) -> bool:
+        """The model call and the send of `_tick_chat`, for `thoughts`. `mark` is the newest row before it."""
+        state = self.ctx.state(chat_id)
         if not await self._gate_open(chat_id):
             # No model call. Not her choice, so the note keeps its passes.
             self._hold(state, now)

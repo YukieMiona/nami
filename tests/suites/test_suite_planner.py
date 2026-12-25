@@ -1285,9 +1285,10 @@ def test_s38_the_diary_moment_is_before_her_night() -> None:
     print("\n--- Section 38: the moment of the diary and her plan ---")
     import asyncio
     import tempfile
+    from unittest.mock import patch
 
+    from app import diary_evening, her_record
     from app.diary_evening import DiaryEvening
-    from app.her_record import visit_began, visit_ended
     from app.llm_types import LLMError
 
     # (the sleep of the plan in slots, the times when she is asked, the times when she is not); 24 and more: after midnight.
@@ -1362,13 +1363,43 @@ def test_s38_the_diary_moment_is_before_her_night() -> None:
             check("s38_second_try_before_she_sleeps", look(worker, _at(13, 23, 35)) == "written")
             # She is in her world: the visit ends first.
             _asleep_plan(store, 14, (48, 56))
-            visit_began(_at(14, 23, 3))
             calls = llm.complete.await_count
-            check("s38_a_visit_is_first", look(worker, _at(14, 23, 5)) == "in_world" and llm.complete.await_count == calls)
-            visit_ended()
+            with her_record.take(her_record.WORLD_KIND, _at(14, 23, 3)):
+                check("s38_a_visit_is_first", look(worker, _at(14, 23, 5)) == "busy" and llm.complete.await_count == calls)
+            check("s38_the_wait_is_no_try", store.plans.get(diary_evening.KIND, "2026-11-14") is None)
             check("s38_after_the_visit", look(worker, _at(14, 23, 15)) == "written")
+            # A visit that starts while the last gate is read is seen too.
+            _asleep_plan(store, 15, (48, 56))
+            due = worker._evening
+            with contextlib.ExitStack() as held:
+                def then_a_visit(*args) -> bool:
+                    held.enter_context(her_record.take(her_record.WORLD_KIND, clock[0]))
+                    return due(*args)
+
+                with patch.object(worker, "_evening", then_a_visit):
+                    check("s38_a_visit_that_starts_in_the_last_gate", look(worker, _at(15, 23, 5)) == "busy")
+            # Nothing else of her own starts until the entry is in the file.
+            free: list[tuple[str, bool]] = []
+
+            def others(when: str) -> None:
+                with her_record.take(her_record.WORLD_KIND, clock[0]) as can:
+                    free.append((when, can))
+
+            answer, write = llm.complete.return_value, diary_evening.write_entry
+
+            async def complete(*_a, **_k) -> str:
+                others("the question")
+                return answer
+
+            def write_entry(*args, **kwargs) -> str:
+                others("the file")
+                return write(*args, **kwargs)
+
+            with patch.object(llm, "complete", complete), patch.object(diary_evening, "write_entry", write_entry):
+                check("s38_written_at_the_next_look", look(worker, _at(15, 23, 15)) == "written")
+            others("the end")
+            check("s38_nothing_starts_while_she_writes", free == [("the question", False), ("the file", False), ("the end", True)], str(free))
         finally:
-            visit_ended()
             store.close()
 
 

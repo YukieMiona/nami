@@ -894,7 +894,7 @@ class Settings:
     world_enabled: bool = False
     # Folder for the world file (world.json); empty: <DATA_DIR>/world.
     world_dir: str = ""
-    world_gap_minutes: int = 20
+    world_gap_minutes: int = 30
     world_visits_per_day: int = 24
     world_steps_per_visit: int = 12
     # Her own phone: turns on the phone through ADB and the Portal app. Off by default; an
@@ -1300,7 +1300,7 @@ class Settings:
             room_dir=_str("ROOM_DIR"),
             world_enabled=_bool("WORLD_ENABLED", False),
             world_dir=_str("WORLD_DIR"),
-            world_gap_minutes=_int("WORLD_GAP_MINUTES", 20, min_val=10, max_val=720),
+            world_gap_minutes=_int("WORLD_GAP_MINUTES", 30, min_val=10, max_val=720),
             world_visits_per_day=_int("WORLD_VISITS_PER_DAY", 24, min_val=1, max_val=48),
             world_steps_per_visit=_int("WORLD_STEPS_PER_VISIT", 12, min_val=1, max_val=20),
             phone_enabled=_bool("PHONE_ENABLED", False),

@@ -30,7 +30,8 @@ so an entry sounds like her. Then the "who she is" head of her own time
 - The view starts at the end of the last view that she answered (`_view_start`), and not at the start
   of her day: what comes after an evening is in the view of the next evening. The end of a view is the time
   `updated_at` of its row. A failed try is no answer, so the next evening has that day too.
-- A visit to her world that runs now is first: its note comes at its end, with the time of its start.
+- She does one thing at a time (`her_record.take`): a visit to her world that runs now is first, because its note comes
+  at its end, with the time of its start. Nothing else of her own starts until the entry is written.
 - A written entry leaves a row of the kind DIARY_KIND in `activities`, with no text. So she knows later that she
   wrote, in each chat. What she wrote is only in her diary (`read_diary` and its rules).
 - The entry goes through `diary.write_entry`, the writer of the tool, so the
@@ -85,7 +86,7 @@ from .diary import (
 )
 from .dm_groups import LINE_CHARS
 from .events import log_event
-from .her_record import COCOA_KIND, DIARY_KIND, WORLD_KIND, visit_running
+from .her_record import COCOA_KIND, DIARY_KIND, WORLD_KIND, take
 from .hobby import KEEP_HOURS, REST
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
@@ -483,8 +484,12 @@ class DiaryEvening:
                 return "done"
         if not await self._on_store(self._evening, now, settings):
             return "not_yet"
-        if visit_running():
-            return "in_world"
+        with take(DIARY_KIND, now) as free:
+            return await self._ask(now, settings, day_key, tries) if free else "busy"
+
+    async def _ask(self, now: float, settings: Any, day_key: str, tries: int) -> str:
+        """The question and the entry of this evening, after `tries` tries."""
+        store = self.store
         # Set first: an error that is not listed here must not give a model call on each tick.
         self._next_try = now + RETRY_SECONDS
         # The try counts before the call: an exception of any type, or a restart, keeps it.

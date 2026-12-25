@@ -8,7 +8,7 @@ and compare the counts.
 
     python tests/eval/own_days.py --seed 1
     python tests/eval/own_days.py --seed 1 --json > before.json
-    python tests/eval/own_days.py --seed 1 --set world_gap_minutes=30 --json > after.json
+    python tests/eval/own_days.py --seed 1 --set world_gap_minutes=45 --json > after.json
     python tests/eval/own_days.py --compare before.json after.json
 
 - The clock: an event loop whose time goes to the next timer when nothing else can run (`SimLoop`). `time.time()` has
