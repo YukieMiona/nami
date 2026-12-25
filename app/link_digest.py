@@ -482,21 +482,26 @@ def digest_note(digest: str, *, tail: str = "") -> str:
 def digest_note_in(digest: str, room: int) -> str:
     """`digest_note` in at most `room` characters, or "" when that does not fit.
 
-    A long text of a quoted post is cut first, down to `_TWEET_MIN_CHARS`. A text that is not longer stays
-    whole, and the text of the post is cut first. When that is not sufficient, the part about the quoted post
-    goes, and then the text of the post is cut."""
+    The text of a quoted post is cut first, and then the text of the post, each down to `_TWEET_MIN_CHARS`. When that
+    is not sufficient, or when only a picture of the quoted post is told, the part about the quoted post goes, and the text
+    of the post is cut again from its full length."""
     note = digest_note(digest) if digest else ""
     if len(note) <= room:
         return note
     at = _quoted_at(digest)
-    quotes = at < len(digest)
-    start, stop = _text_span(digest, "link_twitter_quoted_text") or (0, 0)
-    if not quotes or 0 < stop - start <= _TWEET_MIN_CHARS:
-        start, stop = _text_span(digest) or (0, 0)
-    keep = stop - start - (len(note) - room)
-    if keep < _TWEET_MIN_CHARS:
-        return digest_note_in(digest[:at].rstrip(), room) if quotes else ""
-    return digest_note(digest[:start] + _cut_post(digest[start:stop], keep) + digest[stop:])
+    quoted = _text_span(digest[at:], "link_twitter_quoted_text")
+    spans = [(at + quoted[0], at + quoted[1])] if quoted else []
+    if quoted or at == len(digest):
+        spans.append(_text_span(digest) or (0, 0))
+    # The quoted text is behind the text of the post, so its cut does not move the second span.
+    cut = digest
+    for start, stop in spans:
+        keep = max(_TWEET_MIN_CHARS, stop - start - (len(note) - room))
+        cut = cut[:start] + _cut_post(cut[start:stop], keep) + cut[stop:]
+        note = digest_note(cut)
+        if len(note) <= room:
+            return note
+    return digest_note_in(digest[:at].rstrip(), room) if at < len(digest) else ""
 
 
 def parse_tweet_oembed(raw: str) -> tuple[str, bool]:

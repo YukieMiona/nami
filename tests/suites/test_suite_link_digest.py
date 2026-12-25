@@ -1596,18 +1596,24 @@ def test_s13_the_note_of_a_quoted_post() -> None:
         check(f"s13q_the_note_tells_whose_words_{loc}", "by its own author, not by the author of this post and not by the person" in note, note[-400:])
         check(f"s13q_no_quote_no_word_of_it_{loc}", "quote" not in ld.digest_note(post) and "quote" not in ld.digest_note(post + pic).split(pic)[1], loc)
         alone = len(ld.digest_note(post))
-        for name, room, want in (
-            ("all", len(note), post + quoted("q" * 500)),
-            ("a_cut_quote", len(note) - 1, post + quoted("q" * 498 + "…")),
-            ("a_short_quote", len(note) - 400, post + quoted("q" * 99 + "…")),
-            ("no_quote", len(note) - 401, post),
-            ("the_post", alone, post),
-            ("a_cut_post", alone - 1, post.replace("x" * 1000, "x" * 998 + "…")),
-            ("nothing", alone - 901, None),
+        cut_post, least_post = (post.replace("x" * 1000, "x" * size + "…") for size in (998, 99))
+        long_quote, least_quote = post + quoted("q" * 500), quoted("q" * 99 + "…")
+        for name, digest, room, want in (
+            ("all", long_quote, len(note), long_quote),
+            ("a_cut_quote", long_quote, len(note) - 1, post + quoted("q" * 498 + "…")),
+            ("a_short_quote", long_quote, len(note) - 400, post + least_quote),
+            ("a_short_quote_and_a_cut_post", long_quote, len(note) - 401, cut_post + least_quote),
+            ("the_least_of_both", long_quote, len(note) - 1300, least_post + least_quote),
+            ("the_post", post, alone, post),
+            ("a_cut_post", post, alone - 1, cut_post),
+            ("the_least_post", long_quote, alone - 900, least_post),
+            ("nothing", long_quote, alone - 901, None),
         ):
-            got = ld.digest_note_in(post + quoted("q" * 500), room)
+            got = ld.digest_note_in(digest, room)
             check(f"s13q_little_room_{loc}_{name}", got == (ld.digest_note(want) if want else "") and len(got) <= room, got)
-        # A short quoted text stays whole: the post is cut first, and the part goes only when both do not fit.
+        got = ld.digest_note_in(long_quote, len(note) - 1301)
+        check(f"s13q_little_room_{loc}_no_quote", got == ld.digest_note_in(post, len(note) - 1301) and "x" * 99 in got, got)
+        # A short quoted text stays whole: the post is cut, and the part goes only when both do not fit.
         for size in (60, 100):
             both = post + quoted("q" * size)
             full = len(ld.digest_note(both))
