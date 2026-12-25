@@ -3,4 +3,4 @@ httpx==0.28.1
 edge-tts==7.3.1
 yt-dlp==2026.10.26
 holidays==0.108
-anthropic==1.17.0
+anthropic==2.24.0
