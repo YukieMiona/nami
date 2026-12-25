@@ -3152,7 +3152,7 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
 
     from app import link_digest as ld
     from app import tools
-    from app.model_json import whole_text
+    from app.model_json import Refused, parse_arguments, whole_text
 
     nested = '{"a": ' * 5000 + "1" + "}" * 5000
     store = Store(":memory:")
@@ -3162,6 +3162,7 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
         ("an_embed", lambda: ld.parse_tweet_oembed('{"html": "<p>x</p>", "more": ' + nested + "}") == ("", False)),
         ("tool_arguments", lambda: isinstance(asyncio.run(
             tools.run_tool(settings, -100123, "search_chat", {"query": json.loads(nested)}, store=store, user_id=111)).text, str)),
+        ("parsed_arguments", lambda: parse_arguments(json.loads(nested)) == Refused("not_json")),
     )
     collections: list[str] = []
 
@@ -3178,6 +3179,8 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
                 gc.set_threshold(1, 1_000_000, 1_000_000)
                 try:
                     usual = call()
+                except RecursionError:
+                    usual = False
                 finally:
                     gc.set_threshold(*before)
             check(f"s22_{name}_gives_the_usual_refusal", usual)
