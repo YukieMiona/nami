@@ -2712,8 +2712,8 @@ def _s16_waited_kit():
         sent = datetime.fromtimestamp(time.time() - ago, UTC)
         return kit.fake_message(text, kit.chat(chat_id, "Hall"), uid, f"M{uid}", message_id=mid, date=sent, **fields)
 
-    def run(*messages, store=None, up=3.0, **overrides):
-        """`up`: how long ago the process started. `texts` are the bubbles, `lines` the log lines of the handlers."""
+    def run(*messages, store=None, up=3.0, apart=0.0, **overrides):
+        """`up`: how long ago the process started. `apart`: the time from one arrival to the next. `texts` are the bubbles, `lines` the log lines of the handlers."""
         settings = kit.settings(**{"owner_ids": frozenset({111}), "allowed_chat_ids": frozenset(), "aggregate_delay": 0.3,
                                    "ack_reactions": ("\U0001f44d",), "interject_probability": 1.0, **overrides})
         llm, bot, own = kit.FakeLLM("来啦"), kit.FakeBot(), store is None
@@ -2725,7 +2725,11 @@ def _s16_waited_kit():
         level = logger.level
 
         async def go() -> None:
-            await asyncio.gather(*(core._handle(ctx, bot, one) for one in messages))
+            async def arrive(number, one):
+                await asyncio.sleep(number * apart)
+                await core._handle(ctx, bot, one)
+
+            await asyncio.gather(*(arrive(number, one) for number, one in enumerate(messages)))
             for _ in range(3):
                 await bg.drain_background()
 
@@ -2768,6 +2772,9 @@ def _s16_waited_private_messages() -> None:
     check("s16_waited_lines_get_no_early_sign", got.early == 0 and got.reactions == [], (got.early, got.reactions))
     got = run(said("我刚下班。", 111, 40, 1), said("好累啊！", 111, 0, 2))
     check("s16_a_new_line_takes_the_waited_one_along", got.texts == ["来啦"] and "我刚下班" in got.user, (got.texts, got.user[-300:]))
+
+    got = run(said("我刚下班。", 111, 45, 1), said("好累啊！", 111, 40, 2), apart=0.1)
+    check("s16_waited_lines_that_arrive_apart_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
 
     # The limit is the one of a running process.
     for ago, want in ((core.BACKLOG_AGE_SECONDS - 20, 1), (core.BACKLOG_AGE_SECONDS + 20, 0)):
