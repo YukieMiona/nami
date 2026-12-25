@@ -327,6 +327,301 @@ def test_s5_the_hook_stops_a_key() -> None:
             check(f"s5_hook_{name}", min(got.returncode, 1) == code, (got.stdout + got.stderr)[-300:].replace("FAIL", "F-A-I-L").replace("ERROR", "E-R-R-O-R"))
 
 
+_DENY_SALT = "synthetic-salt"
+_DENY_NAME = "synthetic-person"
+_DENY_IP = "192.0.2.7"  # a documentation address
+_FAKE_KEY = "sk-" + "a1B2" * 12
+
+
+def _quiet(text: str) -> str:
+    """Output of a refused command, safe to print: the test runner reads these two words as a failure."""
+    return text[-600:].replace("FAIL", "F-A-I-L").replace("ERROR", "E-R-R-O-R")
+
+
+def _push_tests_can_run() -> bool:
+    import shutil
+
+    if os.name == "posix" and shutil.which("git"):
+        return True
+    print("  s5 push unavailable: it needs a POSIX shell and git")
+    return False
+
+
+class _PushRepo:
+    """A temporary repository and a local bare remote. `main` is on the remote; then the hooks of this worktree are on."""
+
+    def __init__(self, tmp: str) -> None:
+        self.tmp = Path(tmp)
+        self.work, self.bare = self.tmp / "work", self.tmp / "remote.git"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "OPEN_SOURCE_"))}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, PYTHON=sys.executable)
+        self.work.mkdir()
+        self.ok("init", "-q", "--bare", "--object-format=sha256", str(self.bare))
+        self.ok("init", "-q", "-b", "main", "--object-format=sha256")
+        self.ok("remote", "add", "origin", str(self.bare))
+        # In the config, not in GIT_AUTHOR_*: the test runner removes a variable with AUTH in its name from a child.
+        self.ok("config", "user.name", "Synthetic")
+        self.ok("config", "user.email", "dev@example.org")
+        self.commit("base.txt", "base\n")
+        self.ok("push", "-q", "origin", "main")
+        self.ok("config", "core.hooksPath", str(Path(ROOT) / ".githooks"))
+
+    def run(self, command: list[str], stdin: str | None = None, **env: str) -> tuple[int, str]:
+        import subprocess
+
+        got = subprocess.run(command, cwd=self.work, env={**self.env, **env}, input=stdin, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace")
+        return got.returncode, got.stdout + got.stderr
+
+    def ok(self, *args: str, **env: str) -> str:
+        code, out = self.run(["git", *args], **env)
+        if code:
+            raise AssertionError(f"git {args[0]} gave {code}: {_quiet(out)}")
+        return out.strip()
+
+    def script(self, *args: str, stdin: str | None = None, **env: str) -> tuple[int, str]:
+        return self.run([sys.executable, str(Path(ROOT) / "ops" / "verify_open_source_clean.py"), *args], stdin, **env)
+
+    def commit(self, file: str, text: str | None, message: str = "change", *options: str) -> str:
+        """Commit with no pre-commit hook, as a rebase or a cherry-pick does. `text` None removes the file."""
+        if text is None:
+            self.ok("rm", "-q", file)
+        else:
+            (self.work / file).write_text(text, encoding="utf-8")
+            self.ok("add", "-f", file)
+        self.ok("commit", "-q", "--no-verify", "-m", message, *options)
+        return self.ok("rev-parse", "HEAD")
+
+    def deny(self, *values: str) -> Path:
+        """Write a deny list file of these values and set `nami.denylist` to it."""
+        import hashlib
+        import hmac
+
+        digests = ",".join(hmac.new(_DENY_SALT.encode(), v.encode(), hashlib.sha256).hexdigest() for v in values)
+        path = self.tmp / "denylist"
+        path.write_text(f"# synthetic\nOPEN_SOURCE_HMAC_SALT={_DENY_SALT}\nOPEN_SOURCE_DENYLIST_HASHES={digests}\n", encoding="utf-8")
+        self.ok("config", "nami.denylist", str(path))
+        return path
+
+    def remote_refs(self) -> str:
+        return self.ok("--git-dir", str(self.bare), "for-each-ref")
+
+    def remote_has(self, oid: str) -> bool:
+        return self.run(["git", "--git-dir", str(self.bare), "cat-file", "-e", oid])[0] == 0
+
+
+def test_s5_the_push_hook_refuses_private_data() -> None:
+    """A push that carries a key or a private value is refused, also when a later commit removed it again."""
+    print("--- Section 5: the pre-push hook refuses ---")
+    import tempfile
+
+    if not _push_tests_can_run():
+        return
+
+    def removed_later(r: _PushRepo) -> str:
+        r.commit("config.py", f"KEY = '{_FAKE_KEY}'\n")
+        r.commit("config.py", None)
+        return "main"
+
+    def in_a_message(r: _PushRepo) -> str:
+        r.commit("a.txt", "a\n", f"add a\n\nthe key was {_FAKE_KEY}")
+        return "main"
+
+    def in_the_author(r: _PushRepo) -> str:
+        r.commit("a.txt", "a\n", "add a", f"--author=Synthetic <{_DENY_NAME}@example.org>")
+        return "main"
+
+    def in_a_tag(r: _PushRepo) -> str:
+        r.ok("tag", "-a", "v1", "-m", f"thanks {_DENY_NAME}")  # the commit of the tag is on the remote already
+        return "refs/tags/v1"
+
+    def in_a_branch_name(r: _PushRepo) -> str:
+        return f"main:refs/heads/{_DENY_NAME}"
+
+    def an_address(r: _PushRepo) -> str:
+        r.commit("hosts.txt", f"host = {_DENY_IP}\n")
+        return "main"
+
+    def env_file(r: _PushRepo) -> str:
+        r.commit(".env", "A=1\n")
+        r.commit(".env", None)
+        return "main"
+
+    def env_file_in_a_first_commit(r: _PushRepo) -> str:
+        r.ok("checkout", "-q", "--orphan", "other")
+        r.commit(".env", "A=1\n")
+        return "other"
+
+    def env_file_in_a_merge(r: _PushRepo) -> str:
+        r.ok("checkout", "-q", "-b", "side")
+        r.commit("side.txt", "side\n")
+        r.ok("checkout", "-q", "main")
+        r.ok("merge", "-q", "--no-ff", "--no-commit", "--no-verify", "side")
+        r.commit(".env", "A=1\n", "merge")
+        r.ok("rm", "-q", "--cached", ".env")
+        r.ok("commit", "-q", "--no-verify", "-m", "drop it")
+        return "main"
+
+    def behind_a_replace_ref(r: _PushRepo) -> str:
+        bad = r.commit("a.txt", f"{_FAKE_KEY}\n")
+        r.ok("checkout", "-q", "-b", "clean", "HEAD~1")
+        good = r.commit("a.txt", "a\n")
+        r.ok("replace", bad, good)  # git shows `good` in place of `bad`, and a push sends `bad`
+        return "main"
+
+    cases = (
+        ("a_key_that_a_later_commit_removes", removed_later, "leaked_api_key:", ":config.py:1"),
+        ("a_key_in_a_message", in_a_message, "leaked_api_key:", ":message:"),
+        ("a_name_in_the_author", in_the_author, "leaked_real_name:", ":message:"),
+        ("a_name_in_a_tag_message", in_a_tag, "leaked_real_name:", ":message:"),
+        ("a_name_in_a_branch_name", in_a_branch_name, "leaked_real_name:", ":ref:1"),
+        ("an_ip_address", an_address, "leaked_private_ip:", ":hosts.txt:1"),
+        ("an_env_file", env_file, "forbidden_env_file:", ":.env"),
+        ("an_env_file_in_a_first_commit", env_file_in_a_first_commit, "forbidden_env_file:", ":.env"),
+        ("an_env_file_in_a_merge", env_file_in_a_merge, "forbidden_env_file:", ":.env"),
+        ("a_key_behind_a_replace_ref", behind_a_replace_ref, "leaked_api_key:", ":a.txt:1"),
+    )
+    for name, make, kind, where in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _PushRepo(tmp)
+            repo.deny(_DENY_NAME, _DENY_IP)
+            ref = make(repo)
+            source = ref.split(":")[0]
+            listed = repo.ok("--no-replace-objects", "rev-list", "--objects", source, "--not", "--remotes=origin").splitlines()
+            new = [oid for oid in (line.split()[0] for line in listed) if not repo.remote_has(oid)]
+            before = repo.remote_refs()
+            code, out = repo.run(["git", "push", "origin", ref])
+            found = any(kind in line and where in line for line in out.splitlines())
+            check(f"s5_push_refuses_{name}", code != 0 and found, _quiet(out))
+            check(f"s5_push_does_not_print_the_value_of_{name}", not any(v in out for v in (_FAKE_KEY, _DENY_NAME, _DENY_IP)), _quiet(out))
+            reached = [oid for oid in new if repo.remote_has(oid)]
+            check(f"s5_push_sent_nothing_of_{name}", repo.remote_refs() == before and not reached, reached)
+
+
+def test_s5_the_push_hook_lets_clean_work_go() -> None:
+    """A clean push goes through, the scan reads only what is new, and a branch can always be deleted."""
+    print("--- Section 5: the pre-push hook lets a clean push go ---")
+    import tempfile
+
+    if not _push_tests_can_run():
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = _PushRepo(tmp)
+        head = repo.commit("a.txt", "a\n", "add a file")
+        code, out = repo.run(["git", "push", "origin", "HEAD^{/add a file}:refs/heads/main"])
+        check("s5_push_lets_a_clean_commit_go", code == 0 and repo.remote_has(head), _quiet(out))
+        check("s5_push_says_that_it_has_no_deny_list", "No deny list (git config nami.denylist)" in out, _quiet(out))
+
+        # A key that is on the remote already is not sent again, so it does not stop the next push.
+        repo.commit("old.py", f"KEY = '{_FAKE_KEY}'\n")
+        repo.ok("push", "-q", "--no-verify", "origin", "main")
+        head = repo.commit("b.txt", "b\n")
+        repo.deny(_DENY_NAME)
+        code, out = repo.run(["git", "push", "origin", "main"])
+        check("s5_push_scans_only_the_new_commits", code == 0 and repo.remote_has(head) and "checked=2 files" in out, _quiet(out))
+        check("s5_push_with_a_deny_list_says_nothing_about_it", "No deny list" not in out, _quiet(out))
+
+        repo.ok("push", "-q", "--no-verify", "origin", f"main:refs/heads/{_DENY_NAME}")
+        code, out = repo.run(["git", "push", "origin", f":{_DENY_NAME}"])
+        check("s5_push_lets_a_deletion_go", code == 0 and _DENY_NAME not in repo.remote_refs(), _quiet(out))
+
+        # The removal of a forbidden file that is on the remote can go out.
+        repo.commit(".env", "A=1\n")
+        repo.ok("push", "-q", "--no-verify", "origin", "main")
+        head = repo.commit(".env", None)
+        code, out = repo.run(["git", "push", "origin", "main"])
+        check("s5_push_lets_the_removal_of_a_forbidden_file_go", code == 0 and repo.remote_has(head), _quiet(out))
+
+        # The two environment variables win over the file of the setting.
+        repo.ok("config", "nami.denylist", str(repo.tmp / "missing"))
+        head = repo.commit("c.txt", "c\n")
+        code, out = repo.run(["git", "push", "origin", "main"], OPEN_SOURCE_HMAC_SALT=_DENY_SALT, OPEN_SOURCE_DENYLIST_HASHES="0" * 64)
+        check("s5_push_takes_the_environment_first", code == 0 and repo.remote_has(head), _quiet(out))
+
+
+def test_s5_a_push_is_refused_when_the_check_cannot_run() -> None:
+    """A deny list that cannot be read, or a git that fails, is a refusal and never a pass."""
+    print("--- Section 5: the pre-push hook cannot run ---")
+    import tempfile
+
+    if not _push_tests_can_run():
+        return
+    bad_lists = {
+        "a_missing_file": None,
+        "a_bad_digest": f"OPEN_SOURCE_HMAC_SALT={_DENY_SALT}\nOPEN_SOURCE_DENYLIST_HASHES=abc\n",
+        "one_line_only": f"OPEN_SOURCE_HMAC_SALT={_DENY_SALT}\n",
+        "another_line": f"OPEN_SOURCE_HMAC_SALT={_DENY_SALT}\nOPEN_SOURCE_DENYLIST_HASHES={'0' * 64}\nSALT=x\n",
+    }
+    for name, text in bad_lists.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _PushRepo(tmp)
+            path = repo.tmp / "denylist"
+            if text is not None:
+                path.write_text(text, encoding="utf-8")
+            repo.ok("config", "nami.denylist", str(path))
+            head = repo.commit("a.txt", "a\n")
+            code, out = repo.run(["git", "push", "origin", "main"])
+            check(f"s5_push_refuses_{name}", code != 0 and "Invalid denylist configuration" in out and not repo.remote_has(head), _quiet(out))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = _PushRepo(tmp)
+        head = repo.commit("a.txt", "a\n")
+        broken = repo.work / ".git" / "refs" / "remotes" / "origin" / "broken"
+        broken.write_text("1" * 64 + "\n", encoding="utf-8")  # rev-list cannot read it
+        code, out = repo.run(["git", "push", "origin", "main"])
+        check("s5_push_refuses_when_rev_list_fails", code != 0 and "audit failed: git rev-list" in out and not repo.remote_has(head), _quiet(out))
+        broken.unlink()
+
+        line = f"refs/heads/main {head} refs/heads/main {'0' * 64}\n"
+        code, out = repo.script("--push", "origin", stdin=line)
+        check("s5_script_passes_the_same_line", code == 0, _quiet(out))
+        code, out = repo.script("--push", "origin", stdin="refs/heads/main\n")
+        check("s5_script_refuses_another_form_of_input", code == 1 and "another form" in out, _quiet(out))
+
+
+def test_s5_the_commit_hook_and_the_ci_scan_use_the_same_rules() -> None:
+    """pre-commit reads the deny list file too, and `--commits` (the CI) reads each commit of a range."""
+    print("--- Section 5: the pre-commit hook and the CI scan ---")
+    import tempfile
+
+    if not _push_tests_can_run():
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = _PushRepo(tmp)
+        repo.deny(_DENY_NAME)
+        (repo.work / "a.txt").write_text(f"{_DENY_NAME}\n", encoding="utf-8")
+        repo.ok("add", "a.txt")
+        code, out = repo.run(["git", "commit", "-m", "add"])
+        check("s5_commit_reads_the_deny_list_file", code != 0 and "leaked_real_name:a.txt:1" in out, _quiet(out))
+        repo.ok("reset", "-q", "--hard")
+
+        (repo.work / ".env").write_text("A=1\n", encoding="utf-8")
+        repo.ok("add", "-f", ".env")
+        code, out = repo.run(["git", "commit", "-m", "add"])
+        check("s5_commit_refuses_an_env_file", code != 0 and "forbidden_env_file:.env" in out, _quiet(out))
+        sys.path.insert(0, str(Path(ROOT) / "ops"))
+        try:
+            from verify_open_source_clean import audit_repository
+        finally:
+            sys.path.pop(0)
+        found = audit_repository(repo.work, denylist_hmacs=frozenset(), hmac_salt=b"")["violations"]
+        check("s5_tree_scan_refuses_an_env_file", found == ["forbidden_env_file:.env"], found)
+        repo.ok("reset", "-q", "--hard")
+
+        repo.ok("checkout", "-q", "-b", "work")
+        repo.commit("a.txt", "a\n")
+        code, out = repo.script("--commits", "main..HEAD")
+        check("s5_commits_passes_a_clean_range", code == 0 and "checked=2 files" in out, _quiet(out))
+        repo.commit("config.py", f"KEY = '{_FAKE_KEY}'\n")
+        repo.commit("config.py", None)
+        code, out = repo.script("--commits", "main..HEAD")
+        check("s5_commits_finds_a_removed_key", code == 1 and "leaked_api_key:" in out and ":config.py:1" in out, _quiet(out))
+        code, out = repo.script("--commits", "no-such-ref..HEAD")
+        check("s5_commits_refuses_a_bad_range", code == 1 and "audit failed" in out, _quiet(out))
+        code, out = repo.script("--commits", "main..main", "--require-denylist")
+        check("s5_commits_requires_the_list_from_the_environment", code == 1 and "requires OPEN_SOURCE_HMAC_SALT" in out, _quiet(out))
+
+
 def test_s5_the_scan_knows_the_common_key_forms() -> None:
     print("--- Section 5: the common key forms ---")
     sys.path.insert(0, str(Path(ROOT) / "ops"))
@@ -1038,6 +1333,10 @@ def main() -> int:
     test_s3_html_and_think_tag_sanitization()
     test_s4_stopword_and_punctuation_purification()
     test_s5_the_hook_stops_a_key()
+    test_s5_the_push_hook_refuses_private_data()
+    test_s5_the_push_hook_lets_clean_work_go()
+    test_s5_a_push_is_refused_when_the_check_cannot_run()
+    test_s5_the_commit_hook_and_the_ci_scan_use_the_same_rules()
     test_s5_the_scan_knows_the_common_key_forms()
     test_s6_streaming_directive_leak()
     test_s6_stream_holds_a_directive_that_spans_a_separator()
