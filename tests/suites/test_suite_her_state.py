@@ -330,11 +330,8 @@ def test_h8_where_and_wants() -> None:
             check("h8_in_bed_without_a_summary", "in bed, in your home" in build(
                 store, settings(world_enabled=True), now=NOW, parts=WORLD_PARTS).where)
             her_record.remember(_summary())
-            her_record.visit_began(STAMP - 120)
-            try:
+            with her_record.take(her_record.WORLD_KIND, STAMP - 120):
                 busy = build(store, on, now=NOW, parts=WORLD_PARTS).where
-            finally:
-                her_record.visit_ended()
             check("h8_visit_beats_bed", "in your own world of blocks" in busy and "in bed" not in busy, busy)
         finally:
             her_state.sleep_state = real_sleep
@@ -347,11 +344,8 @@ def test_h8_where_and_wants() -> None:
         check("h8_no_summary_is_empty", none.where == "" and none.wants == "", none.render())
         # A visit that runs now: she is there, and the line does not say what she does.
         her_record.remember(_summary())
-        her_record.visit_began(STAMP - 120)
-        try:
+        with her_record.take(her_record.WORLD_KIND, STAMP - 120):
             there = build(store, on, now=NOW, parts=WORLD_PARTS)
-        finally:
-            her_record.visit_ended()
         check("h8_where_during_a_visit", "in your own world of blocks (you came 2 minutes ago)" in there.where
               and "Old oak" not in there.where and there.where.count("\n") == 0
               and len(there.where) <= her_record.WHERE_CHARS, there.where)

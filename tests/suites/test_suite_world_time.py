@@ -663,14 +663,13 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
     her_record.remember(her_record.Summary(last_visit=now - 3 * 3600, place="Old oak"))
     try:
         there = first_prompt(4242, world_enabled=True)
-        her_record.visit_began(now - 120)
-        for name, chat in (("private", 4242), ("group", -100123)):
-            text = first_prompt(chat, world_enabled=True)
-            check(f"w9_first_message_{name}_has_where_she_is", here in text, text[-600:])
-        check("w9_no_place_with_the_world_off", "Where you are now" not in first_prompt(4242, world_enabled=False))
-        check("w9_a_follow_up_has_no_place", first_prompt(4242, "(a follow-up)", world_enabled=True) == "(a follow-up)")
+        with her_record.take(her_record.WORLD_KIND, now - 120):
+            for name, chat in (("private", 4242), ("group", -100123)):
+                text = first_prompt(chat, world_enabled=True)
+                check(f"w9_first_message_{name}_has_where_she_is", here in text, text[-600:])
+            check("w9_no_place_with_the_world_off", "Where you are now" not in first_prompt(4242, world_enabled=False))
+            check("w9_a_follow_up_has_no_place", first_prompt(4242, "(a follow-up)", world_enabled=True) == "(a follow-up)")
     finally:
-        her_record.visit_ended()
         her_record.clear_summary()
     check("w9_first_message_after_a_visit", '(Where you are now: not in your world of blocks. At your last visit (3 hours ago) you '
           'stopped at "Old oak".)' in there, there[-600:])
@@ -749,7 +748,7 @@ def test_w10_settings() -> None:
     with patch.dict(os.environ, clean, clear=True):
         base = Settings.load()
     check("w10_defaults", (base.world_enabled, base.world_dir, base.world_gap_minutes, base.world_visits_per_day,
-                           base.world_steps_per_visit) == (False, "", 20, 24, 12))
+                           base.world_steps_per_visit) == (False, "", 30, 24, 12))
     good = {"WORLD_ENABLED": "true", "WORLD_DIR": "/data/w", "WORLD_GAP_MINUTES": "720", "WORLD_VISITS_PER_DAY": "48",
             "WORLD_STEPS_PER_VISIT": "20"}
     with patch.dict(os.environ, {**clean, **good}, clear=True):
@@ -763,7 +762,7 @@ def test_w10_settings() -> None:
     bad = {"WORLD_GAP_MINUTES": "9", "WORLD_VISITS_PER_DAY": "49", "WORLD_STEPS_PER_VISIT": "1e999"}
     with patch.dict(os.environ, {**clean, **bad}, clear=True):
         out = Settings.load()
-    check("w10_out_of_range_gives_default", (out.world_gap_minutes, out.world_visits_per_day, out.world_steps_per_visit) == (20, 24, 12))
+    check("w10_out_of_range_gives_default", (out.world_gap_minutes, out.world_visits_per_day, out.world_steps_per_visit) == (30, 24, 12))
     from app import trace
 
     check("w10_trace_topic", "world" in trace.TOPICS and trace.parse_topics("world") == frozenset({"world"}))
@@ -1266,10 +1265,10 @@ def test_w21_look_during_a_visit() -> None:
 
         try:
             now = _time.time()
-            asyncio.run(worker(store, ScriptLLM([look_now]), s, [now - 3600]).visit(now - 3600))
+            tick(worker(store, ScriptLLM([look_now]), s, [now - 7200]))
             check("w21_first_visit_running", seen[-1:] == [world_chat.FIRST_VISIT], seen[-1:])
             check("w21_flag_cleared", her_record.visit_running() == 0.0)
-            asyncio.run(worker(store, ScriptLLM([look_now]), s, [now - 120]).visit(now - 120))
+            tick(worker(store, ScriptLLM([look_now]), s, [now - 120]))
             check("w21_second_visit_running", seen[-1].startswith(
                 "Your own world of blocks. You are there right now; this is how it was when you came.\n"
                 "This visit began 2 minutes ago.") and "you are not there now" not in seen[-1], seen[-1][:300])
@@ -1281,7 +1280,7 @@ def test_w21_look_during_a_visit() -> None:
 
             raised = False
             try:
-                asyncio.run(worker(store, ScriptLLM([boom]), s, [now]).visit(now))
+                tick(worker(store, ScriptLLM([boom]), s, [now + 7200]))
             except ValueError:
                 raised = True
             check("w21_flag_cleared_after_a_fault", raised and her_record.visit_running() == 0.0)
@@ -2023,11 +2022,8 @@ def _w27_world_look_while_she_is_there() -> None:
             engine.note_visit(world, AFTERNOON)
             world.inside = inside
             engine.save(s, world)
-            her_record.visit_began(AFTERNOON + 600)
-            try:
+            with her_record.take(her_record.WORLD_KIND, AFTERNOON + 600):
                 text = world_chat.look_text(s, [], AFTERNOON + 700, room.opted_out_check(None))
-            finally:
-                her_record.visit_ended()
             line = world_chat.RUNNING_INSIDE if inside else world_chat.RUNNING_ROOM
             check(f"w27_running_no_room_things_inside_{inside}", line in text and "#1" not in text
                   and "Your room has" not in text and "of at most 60 things" not in text, text[-700:])
@@ -3075,6 +3071,8 @@ def test_o1_a_synthetic_day() -> None:
 
 def test_o2_a_planted_fault_is_seen() -> None:
     print("\n--- Section O2: a change of a gate changes the counts ---")
+    from app import diary_evening, hobby, proactive
+
     od = _own_days()
     options = od.Options(days=1, seed=1, rounds=(1, 1))
     before = od.simulate(options)
@@ -3084,7 +3082,11 @@ def test_o2_a_planted_fault_is_seen() -> None:
         """The gate with no gap and no limit of the day: only her sleep stops a visit."""
         return await gate(store, s, [], now, **kwargs)
 
-    with patch.object(wt, "closed_gate", no_gap):
+    with contextlib.ExitStack() as patches:
+        patches.enter_context(patch.object(wt, "closed_gate", no_gap))
+        # The rule of one thing at a time, taken out.
+        for module in (wt, hobby, proactive, diary_evening):
+            patches.enter_context(patch.object(module, "take", lambda _kind, _now: contextlib.nullcontext(True)))
         after = od.simulate(options)
     one, two = before["counts"], after["counts"]
     check("o2_more_overlaps", two["overlaps"]["total"] > one["overlaps"]["total"]
@@ -3195,6 +3197,166 @@ def test_o4_the_command() -> None:
     check("o4_real_needs_the_model_settings", code == 2 and "LLM_API_KEY" in text, text)
 
 
+def test_o6_one_thing_at_a_time_also_in_the_evening() -> None:
+    print("\n--- Section O6: 14 days with the default settings: no two things at once, and evenings with a visit or a page ---")
+    od = _own_days()
+    counts = od.simulate(od.Options(days=14, seed=1, rounds=(1, 1)))["counts"]
+    check("o6_no_two_things_at_once", counts["overlaps"] == {"total": 0}, str(counts["overlaps"]))
+    check("o6_each_activity_is_there", all(counts["activities"][kind] > 0 for kind in od.ACTIVITIES), str(counts["activities"]))
+    late = counts["days_with_a_visit_or_page_in_the_last_4_h_awake"]
+    check("o6_the_evenings", late >= 12, str(late))
+
+
+# ---- she does one thing of her own at a time -------------------------------------------------------------------
+
+
+def _hobby(store, s, clock, *, pick: int = -1):
+    """The hobby worker: `pick` -1 is a rest, 0 is a page."""
+    from app import hobby
+
+    return hobby.HobbyWorker(store, ScriptLLM(), s, rng=SimpleNamespace(choice=lambda seq: list(seq)[pick]),
+                             clock=lambda: clock[0])
+
+
+def _own_time_settings(folder: str, **over) -> SimpleNamespace:
+    return settings(folder, world_gap_minutes=10, hobby_enabled=True, searxng_base_url="http://search.invalid", hobby_per_day=6,
+                    phone_enabled=True, phone_adb_serial="synthetic", **over)
+
+
+def test_t1_she_does_one_thing_at_a_time() -> None:
+    print("\n--- Section T1: a visit, a page, a rest and a phone turn wait for each other, and no turn is lost ---")
+    with tempfile.TemporaryDirectory() as folder:
+        s = _own_time_settings(folder, world_visits_per_day=5)
+        store = Store(":memory:")
+        clock = [AFTERNOON]
+        rest, page = _hobby(store, s, clock), _hobby(store, s, clock, pick=0)
+        phone = pt.PhoneWorker(store, ScriptLLM(), s, clock=lambda: clock[0])
+        seen: list[tuple] = []
+
+        async def in_the_visit():
+            seen.append((await rest.tick(), (await phone.turn(clock[0])).end, her_record.visit_running()))
+            return ("bye", [])
+
+        def rows() -> list[str]:
+            return [r["kind"] for r in store.activities.since(0)]
+
+        visits = worker(store, ScriptLLM([in_the_visit]), s, clock)
+        try:
+            check("t1_a_rest_and_the_phone_wait_for_a_visit", tick(visits) == "visited"
+                  and seen == [("busy", "busy", AFTERNOON)] and "rest" not in rows(), str(seen))
+            clock[0] = AFTERNOON + 60
+            check("t1_the_rest_comes_at_the_next_tick", tick(rest) == "rest" and rows() == ["rest"], str(rows()))
+            # The gap of 10 minutes is over at 600, and the rest was at 60.
+            clock[0] = AFTERNOON + 659
+            check("t1_a_visit_waits_10_minutes_after_a_rest", tick(visits) == "pause")
+            clock[0] = AFTERNOON + 660
+            check("t1_the_wait_is_no_visit", tick(visits) == "visited" and visits._visits == [AFTERNOON, AFTERNOON + 660],
+                  str(visits._visits))
+
+            async def search(*_a, **_k):
+                seen.append((await visits.tick(), her_record.visit_running()))
+                return []
+
+            clock[0] = AFTERNOON + 4 * 3600
+            with patch("app.hobby.search_items", search):
+                check("t1_a_visit_waits_for_a_page", tick(page) == "nothing" and seen[-1] == ("busy", 0.0), str(seen[-1]))
+
+            async def on_the_phone(*_a):
+                seen.append((await visits.tick(), await rest.tick()))
+
+            clock[0] = AFTERNOON + 8 * 3600
+            with patch("app.planner.sleep_state", lambda *a, **k: False), patch.object(pt.PhoneWorker, "_turn", on_the_phone):
+                asyncio.run(phone.turn(clock[0]))
+            check("t1_a_visit_and_a_rest_wait_for_the_phone", seen[-1] == ("busy", "busy"), str(seen[-1]))
+            # A cup of cocoa is no page and no rest.
+            store.activities.add(her_record.COCOA_KIND, "", hours=1, now=clock[0] - 60)
+            check("t1_then_the_visit_starts", tick(visits) == "visited")
+            # The clock was 3 hours ahead for a time: the rest of that time is no pause now, and the rest before it is one.
+            clock[0] += 3600
+            store.activities.add("rest", "", hours=36, now=clock[0] + 3 * 3600)
+            check("t1_a_rest_in_the_future_is_no_pause", tick(visits) == "visited")
+            clock[0] += 3600
+            store.activities.add("rest", "", hours=36, now=clock[0] - 60)
+            check("t1_a_rest_behind_it_is_a_pause", tick(visits) == "pause")
+            # Rows that cannot be read: no visit now, and one WARN line.
+            GRAB.lines.clear()
+            clock[0] += 3600
+            with patch.object(store.activities, "since", side_effect=sqlite3.OperationalError("synthetic")):
+                check("t1_unreadable_rows_are_a_pause", tick(visits) == "pause" and any(
+                    "World activity read unavailable error=OperationalError" in x for x in lines("WARN")), str(lines("WARN")))
+        finally:
+            store.close()
+
+
+def test_t2_a_fault_does_not_leave_her_busy() -> None:
+    print("\n--- Section T2: a fault, a cancel and a second job do not leave her busy ---")
+
+    def free() -> bool:
+        with her_record.take("test", 0.0) as taken:
+            return taken and her_record.visit_running() == 0.0
+
+    with tempfile.TemporaryDirectory() as folder:
+        s = _own_time_settings(folder)
+        store = Store(":memory:")
+        clock = [AFTERNOON]
+
+        async def cancelled() -> bool:
+            there = asyncio.Event()
+
+            async def hangs():
+                there.set()
+                await asyncio.Event().wait()
+
+            task = asyncio.create_task(worker(store, ScriptLLM([hangs]), s, clock).tick())
+            await there.wait()
+            busy = her_record.visit_running() == AFTERNOON
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return busy and task.cancelled()
+
+        async def broken(*_a, **_k):
+            raise ValueError("synthetic")
+
+        try:
+            with patch("app.planner.sleep_state", lambda *a, **k: False):
+                check("t2_a_cancelled_visit", asyncio.run(cancelled()) and free())
+            raised = False
+            with patch("app.hobby.search_items", broken):
+                try:
+                    tick(_hobby(store, s, clock, pick=0))
+                except ValueError:
+                    raised = True
+            check("t2_a_page_with_an_error", raised and free())
+            # The end of a job that got no turn is not the end of the first thing.
+            clock[0] += 3600
+            with her_record.take("phone", clock[0]):
+                words = [tick(worker(store, ScriptLLM(), s, clock)) for _ in range(2)]
+            check("t2_the_first_thing_goes_on", words == ["busy", "busy"] and free(), str(words))
+        finally:
+            store.close()
+
+
+def test_t3_another_thing_starts_during_a_gate() -> None:
+    print("\n--- Section T3: a thing that starts while a job reads its gates is seen, and the wait is free ---")
+    with tempfile.TemporaryDirectory() as folder:
+        s = _own_time_settings(folder)
+        store = Store(":memory:")
+        clock = [AFTERNOON]
+        try:
+            for name, job, did in (("visit", worker(store, ScriptLLM(), s, clock), "visited"), ("rest", _hobby(store, s, clock), "rest")):
+                with contextlib.ExitStack() as held:
+                    def awake(*_a, _held=held, **_k) -> bool:
+                        _held.enter_context(her_record.take("phone", clock[0]))
+                        return False
+
+                    word = tick(job, sleep=awake)
+                check(f"t3_the_{name}_waits", word == "busy", word)
+                word = tick(job)
+                check(f"t3_the_{name}_comes_at_the_next_tick", word == did, word)
+        finally:
+            store.close()
+
+
 def main() -> int:
     print("=== Domain Suite: her own time in her world (test_suite_world_time.py) ===")
     test_w1_happy_path()
@@ -3248,6 +3410,10 @@ def main() -> int:
     test_o3_the_counts_of_a_made_day()
     test_o4_the_command()
     test_o5_the_diary_is_in_the_last_hour()
+    test_o6_one_thing_at_a_time_also_in_the_evening()
+    test_t1_she_does_one_thing_at_a_time()
+    test_t2_a_fault_does_not_leave_her_busy()
+    test_t3_another_thing_starts_during_a_gate()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 

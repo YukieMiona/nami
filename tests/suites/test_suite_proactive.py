@@ -4478,6 +4478,75 @@ def test_s681_each_gate_stop_writes_one_line() -> None:
           == [("send_pause", group, 2, 100)], str(lines))
 
 
+def test_her_first_message_waits_for_her_own_time() -> None:
+    """A first message during a visit to her world: she wrote while her state said that she was in her world. It now
+    waits for the end of the visit. The wait costs no model call, no pass of the note and no hold, so the next tick
+    sends it. While she writes it, no visit and no page starts. (Synthetic IDs and text.)"""
+    print("\n--- Her first message waits for the end of a visit ---")
+    import asyncio
+    import contextlib
+    import time
+    from unittest.mock import AsyncMock
+
+    from app import her_record, notes
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    group = -100123
+    store = Store(":memory:")
+    try:
+        w = _private_rules_worker(store, proactive_idle_seconds=600, proactive_self_cooldown=1800,
+                                  proactive_stale_seconds=86400, proactive_think_cap=20)
+        now = time.time()
+        store.messages._add(group, 222, "Mio", "a synthetic line", message_id=1, ts=int(now - 1200))
+        note = notes.add(store, group, "a synthetic note about a teapot", motivation=3, now=now)
+        w._compose = AsyncMock(return_value="[[pass]]")
+        w._speak = AsyncMock(return_value=SpeakOutcome.SENT)
+
+        def passes() -> int:
+            return next(int(t["passes"]) for t in store.thoughts.open(group, now=int(now)) if int(t["id"]) == int(note))
+
+        def in_a_visit() -> None:
+            with her_record.take(her_record.WORLD_KIND, now):
+                asyncio.run(w.tick(now))
+
+        lines = [(line["gate"], line["chat"]) for line in _s681_gate_lines(in_a_visit) if line["chat"] == group]
+        check("own_time_the_message_waits", lines == [("own_time", group)] and w._compose.await_count == 0, str(lines))
+        snapshot = w._snapshot
+
+        def in_the_last_read() -> None:
+            """A visit starts while the tick reads the facts of the chat: the tick asks after its last `await`."""
+            with contextlib.ExitStack() as held:
+                async def facts(*args):
+                    found = await snapshot(*args)
+                    held.enter_context(her_record.take(her_record.WORLD_KIND, now))
+                    return found
+
+                w._snapshot = facts
+                asyncio.run(w.tick(now))
+            w._snapshot = snapshot
+
+        lines = [line["gate"] for line in _s681_gate_lines(in_the_last_read) if line["chat"] == group]
+        check("own_time_a_visit_that_starts_in_the_last_read", lines == ["own_time"] and w._compose.await_count == 0, str(lines))
+        check("own_time_the_wait_costs_nothing", passes() == 0 and w.ctx.state(group).proactive_wait_until == 0.0)
+
+        seen: list[bool] = []
+
+        async def compose(*_a, **_k) -> str:
+            with her_record.take(her_record.WORLD_KIND, now) as free:
+                seen.append(free)
+            return "a synthetic first message about the teapot"
+
+        w._compose = compose
+        sent = asyncio.run(w.tick(now))
+        check("own_time_the_next_tick_sends_it", sent == 1 and w._speak.await_count == 1, f"{sent} {w._speak.await_count}")
+        check("own_time_no_visit_while_she_writes", seen == [False], str(seen))
+        with her_record.take(her_record.WORLD_KIND, now) as free:
+            check("own_time_free_after_it", free)
+    finally:
+        store.close()
+
+
 def test_s924_the_first_message_states_the_real_gap_and_count() -> None:
     """Her first message in a group said "quiet ... you only glanced" also 11 minutes after a member line,
     and she asked how the talk of those minutes ended. The prompt now gives the time since the last member line and
@@ -4892,6 +4961,7 @@ def main() -> int:
     test_s915_a_waiting_group_note_takes_no_place()
     test_s915_a_note_of_a_group_is_not_told_in_both_chats()
     test_s921_her_first_message_links_the_page()
+    test_her_first_message_waits_for_her_own_time()
     test_s924_the_first_message_states_the_real_gap_and_count()
     test_s930_gate_stopped_once_per_change()
     test_s930_a_proactive_turn_logs_why()

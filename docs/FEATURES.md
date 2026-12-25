@@ -72,7 +72,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 
 - **Starts at:** `app/proactive.py` `ProactiveWorker.tick()` (a task of `app/main.py`), the follow-up loop: `app/follow_up.py` `FollowUpWorker.tick()` (`followup` in `llm_calls`).
 - **A user causes it:** nobody: she starts a talk when a chat of `PROACTIVE_CHAT_IDS` is quiet. An owner pauses it for one chat (`chat_settings.set_paused`) in `/panel` or in the control app.
-- **Operate:** the counts of today: `nami_cli.py api "GET /api/discover"` (`own_messages`). The decisions: the `DEBUG` topic `proactive`.
+- **Operate:** the counts of today: `nami_cli.py api "GET /api/discover"` (`own_messages`). The decisions: the `DEBUG` topic `proactive` (the gate `own_time`: a visit, a page, her diary or a phone turn runs, and the next tick asks again).
 - **Suites:** `proactive`.
 - **Pitfalls:** the outcomes are `sent`, `passed` (she chose not to speak), `dropped` (ready, then not sent: the chat moved on, or the send failed) and `failed` (no answer of the model). A note of her thoughts that a member removed with `/forgetme` must stop a message that was built on it. A note that is read in another chat takes the lock and the gates of its home chat.
 
@@ -116,7 +116,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **A user causes it:** nobody for a visit (her own time); `/world` shows it; a member can ask about it in a talk. An owner looks at her room in the control app (Discover → Her room): `GET /api/room`, drawn by `web-miuix/src/wasmJsMain/kotlin/RoomPage.kt`, which has the shape of each kind of `room.KINDS`.
 - **Operate:** the `DEBUG` topic `world` (each action, her note and her goal), and the `DEBUG` topic `phone` (each screen and each action of a phone turn). `tests/eval/nami_cli.py visit` and `phone` run one visit or one phone turn with a fake model.
 - **Suites:** `planner`, `handlers`, `world_time` (also the phone).
-- **Pitfalls:** a visit can stop with no build. A maintainer reads her own world notes of production only with approval. A reply offers `room_look` and `room_change` only in a turn about her room: a room word of `app/room.py` (`mentions_room`) in the members' own words of the turn (not the chat title or an image description), in the quoted message, or in the last 4 history rows of the last 10 minutes. The `DEBUG` topic `tools` has a line when the topic leaves them out. Test a line that tells her an action: do that action in a world like hers. Three lines that were each correct alone kept her 2 days from one block.
+- **Pitfalls:** she does one thing of her own at a time (`app/her_record.py`). A new job of her own time does its work in `take`. A visit can stop with no build. A maintainer reads her own world notes of production only with approval. A reply offers `room_look` and `room_change` only in a turn about her room: a room word of `app/room.py` (`mentions_room`) in the members' own words of the turn (not the chat title or an image description), in the quoted message, or in the last 4 history rows of the last 10 minutes. The `DEBUG` topic `tools` has a line when the topic leaves them out. Test a line that tells her an action: do that action in a world like hers. Three lines that were each correct alone kept her 2 days from one block.
 
 ## area/config — settings
 

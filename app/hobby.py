@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 from .config import local_zone
 from .events import log_event
+from .her_record import take
 from .i18n import normalize_locale
 from .input_checks import is_injection_memory
 from .link_digest import is_safe_public_url
@@ -301,11 +302,14 @@ class HobbyWorker:
         choices: list[Activity | None] = [a for a in ACTIVITIES if a.kind != last_kind]
         if last_kind != REST:
             choices.append(None)  # rest, which costs nothing
-        picked = self.rng.choice(choices)
-        if picked is None:
-            await store.run(store.activities.add, REST, "", hours=KEEP_HOURS, now=now)
-            return REST
-        return await self._look_at(picked, now)
+        with take("hobby", now) as free:
+            if not free:
+                return "busy"
+            picked = self.rng.choice(choices)
+            if picked is None:
+                await store.run(store.activities.add, REST, "", hours=KEEP_HOURS, now=now)
+                return REST
+            return await self._look_at(picked, now)
 
     async def _look_at(self, activity: Activity, now: float) -> str:
         store = self.store

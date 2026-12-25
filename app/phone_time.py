@@ -56,6 +56,7 @@ from typing import Any, Protocol
 
 from .cost import background_limit
 from .events import log_event
+from .her_record import take
 from .i18n import normalize_locale
 from .input_checks import is_injection_memory
 from .llm import tool_messages
@@ -610,7 +611,8 @@ class PhoneTurn:
     # How many times a blocked app or page was in front and the code sent BACK and HOME.
     blocked: int = 0
     # stopped (she answered with no call), done, steps, time, stuck, error (the model), phone (a command
-    # failed), unreadable (the screen could not be read), off (no transport).
+    # failed), unreadable (the screen could not be read), off (no transport), busy (she did another
+    # thing of her own, and the turn did not start).
     end: str = "stopped"
     error: str = ""
     note: str = ""
@@ -709,7 +711,11 @@ class PhoneWorker:
         started = self.monotonic()
         turn = PhoneTurn(started=now)
         try:
-            await self._turn(turn, now, started)
+            with take("phone", now) as free:
+                if free:
+                    await self._turn(turn, now, started)
+                else:
+                    turn.end = "busy"
         finally:
             turn.seconds = self.monotonic() - started
             self._log(turn)
