@@ -6,8 +6,8 @@
 # 2026-11-15: pydantic 2.9.2 -> 2.12.5 (with pydantic_core 2.41.5 and its new
 # dependency typing-inspection). `import aiogram` used 429 MB with 2.9.2 and
 # 206 MB with 2.12.5 (aiogram 3.31.0 allows pydantic >=2.4.1,<2.14).
-# 2026-11-16: anthropic 1.17.0 for REPLY_PROVIDER=anthropic, with its new
-# dependencies docstring_parser, httpcore2, httpx2, jiter, opentelemetry-api and truststore.
+# 2026-11-16: anthropic for REPLY_PROVIDER=anthropic, with its new dependencies docstring_parser,
+# httpcore2, httpx2, jiter, opentelemetry-api and truststore.
 # 2026-12-25: aiohttp 3.10.11 -> 3.14.5 for its published security fixes. aiogram 3.33.0 allows
 # aiohttp >=3.9.0,<3.15.
 aiofiles==25.1.0
@@ -16,7 +16,7 @@ aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
 aiosignal==1.4.0
 annotated-types==0.8.0
-anthropic==1.17.0
+anthropic==2.25.0
 anyio==4.16.0
 attrs==26.1.0
 certifi==2026.11.20

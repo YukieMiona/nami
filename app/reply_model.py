@@ -401,7 +401,7 @@ class AnthropicReply:
         # `app/providers.py`); with none the SDK uses its default.
         more = {"base_url": base_url} if base_url else {}
         if client is None:
-            # The HTTP client of the SDK follows a redirect by default, with `x-api-key` and the headers of
+            # The HTTP client of the SDK follows a redirect by default, with the key and the headers of
             # the provider. `DefaultAsyncHttpxClient` keeps the connection limits of the SDK; a
             # redirect is then an `APIStatusError`, and the next model answers. `close` closes it.
             http = sdk.DefaultAsyncHttpxClient(timeout=float(timeout), follow_redirects=False)
