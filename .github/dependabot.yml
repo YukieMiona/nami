@@ -19,23 +19,20 @@ updates:
     labels:
       - "dependencies"
       - "python"
-    # constraints.txt also pins packages that only aiogram needs. aiogram caps
-    # their versions (e.g. aiohttp<3.11, pydantic<2.10), so a lone bump can't be
-    # installed. They move when aiogram itself is upgraded.
+    # One PR a month for the small steps: each one needs a new test image. aiogram caps the versions of
+    # aiofiles, aiohttp and magic-filter, so each of them gets its own PR: when a cap refuses one, the
+    # others still go in.
+    groups:
+      small-steps:
+        patterns: ["*"]
+        exclude-patterns: ["aiofiles", "aiohttp", "magic-filter"]
+        update-types: ["minor", "patch"]
     ignore:
-      - dependency-name: "aiofiles"
-      - dependency-name: "aiohttp"
-      - dependency-name: "aiohappyeyeballs"
-      - dependency-name: "aiosignal"
-      - dependency-name: "annotated-types"
-      - dependency-name: "attrs"
-      - dependency-name: "frozenlist"
-      - dependency-name: "magic-filter"
-      - dependency-name: "multidict"
-      - dependency-name: "propcache"
+      # pydantic accepts one exact version of pydantic_core, which is not always the newest one: change
+      # the two by hand.
       - dependency-name: "pydantic"
       - dependency-name: "pydantic-core"
       - dependency-name: "pydantic_core"
-      - dependency-name: "typing-extensions"
-      - dependency-name: "typing_extensions"
-      - dependency-name: "yarl"
+      # holidays accepts python-dateutil 2 only.
+      - dependency-name: "python-dateutil"
+        update-types: ["version-update:semver-major"]

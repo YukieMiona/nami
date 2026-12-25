@@ -2814,6 +2814,43 @@ def test_s14_the_settings_of_the_server_and_its_start() -> None:
         # `nami_cli.py api --http` sends the same requests through a server on a local port.
 
 
+def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
+    """The HTTP library must not write out the whole compressed body of a request that has no login: the
+    control app has a public address. The two ends of a socket pair stand for the connection."""
+    import asyncio
+    import socket
+    import tracemalloc
+    import zlib
+
+    from aiohttp import web
+
+    b = _s14_base()
+    packer = zlib.compressobj(9)
+    body = b"".join(packer.compress(bytes(1 << 20)) for _ in range(64)) + packer.flush()
+    head = b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
+
+    async def ask(ctx) -> tuple[bytes, int]:
+        runner = web.AppRunner(b.control_api.build_app(ctx), access_log=None)
+        await runner.setup()
+        ours, theirs = socket.socketpair()
+        await asyncio.get_running_loop().connect_accepted_socket(runner.server, theirs)
+        reader, writer = await asyncio.open_connection(sock=ours)
+        tracemalloc.start()
+        try:
+            writer.write(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            answer = await asyncio.wait_for(reader.readline(), 20)
+            return answer, tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            writer.close()
+            await runner.cleanup()
+
+    with _s14_api(b) as env:
+        answer, peak = asyncio.run(ask(env.ctx))
+    check("s14_a_compressed_body_of_a_stranger_is_refused", b" 401 " in answer, answer)
+    check("s14_a_compressed_body_of_a_stranger_stays_small", peak < 8 << 20, f"{len(body)} bytes became {peak >> 20} MB")
+
+
 def _config_allowed() -> frozenset:
     from app.config import ALLOWED_CONFIG_KEYS
 
@@ -4014,6 +4051,7 @@ def main() -> int:
     test_s14_a_restart_request()
     test_s14_the_files_of_the_page()
     test_s14_the_settings_of_the_server_and_its_start()
+    test_s14_a_compressed_body_of_a_stranger_stays_small()
     test_s15_the_list_of_chats()
     test_s15_the_tone_of_a_chat()
     test_s15_the_pacing_her_own_messages_and_the_language_of_a_chat()
