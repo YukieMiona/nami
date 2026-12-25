@@ -7743,7 +7743,7 @@ def test_s44i_a_reason_that_only_one_server_knows() -> None:
     got = [_thinker_said(model), _thinker_said(model)]
     check("s44i_the_word_opens_no_stream", got[0] == ("Yes. We go.", []) and "SECRET" not in str(got) and got[1][0] == "Yes. We go.", got)
     # A word that tells of a cut: the answer ended in the thoughts.
-    for end in ("model_length", "MAX_TOKENS", "context_window_exceeded", "insufficient_system_resource", "content_filter",
+    for end in ("model_length", "MAX_TOKENS", "context_window_exceeded", "insufficient_system_resource", "content_filtered",
                 "sensitive", "network_error", "abort", "cancelled"):
         model = _thinker(prov.OPENAI_CHAT, bare, ("SECRET plan.", end))
         got = [_thinker_said(model), _thinker_said(model)]
