@@ -1218,15 +1218,19 @@ def build_app(ctx: Any, *, clock: Any = time.time, restart: Any = None) -> Any:
 
 
 def _without_the_request(record: logging.LogRecord) -> bool:
-    """aiohttp writes an ERROR line with the text of the exception for a request that it cannot read, and that text can
-    quote the request (a header, a login). Keep the type and the place. A stranger can cause it, so it is a WARN line."""
+    """aiohttp writes an ERROR line with the text of the exception, and that text can quote the request (a header, a login).
+    Keep the type and the place. A stranger can send a request that cannot be read, so its line is a WARN line."""
     from aiohttp.http_exceptions import HttpProcessingError
+    from aiohttp.web_protocol import RequestPayloadError
 
     exc = record.exc_info[1] if record.exc_info else None
-    if exc is not None:
-        record.msg, record.args = "Control API request not read error=%s at=%s", (type(exc).__name__, raised_at(exc))
-        record.exc_info = record.exc_text = None
-        if record.levelno == logging.ERROR and isinstance(exc, HttpProcessingError):
+    if exc is None:
+        return True
+    record.msg, record.args = "Control API request failed error=%s at=%s", (type(exc).__name__, raised_at(exc))
+    record.exc_info = record.exc_text = None
+    if isinstance(exc, (HttpProcessingError, RequestPayloadError)):
+        record.msg = "Control API request not read error=%s at=%s"
+        if record.levelno > logging.WARNING:
             record.levelno, record.levelname = logging.WARNING, "WARNING"
     return True
 

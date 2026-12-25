@@ -2887,12 +2887,19 @@ def test_s14_a_request_that_the_server_cannot_read() -> None:
         def emit(self, record: logging.LogRecord) -> None:
             lines.append((record.levelname, self.format(record)))
 
-    async def ask(ctx) -> tuple[bytes, float]:
+    async def ask(ctx) -> tuple[list[bytes], float]:
         runner = b.control_api.make_runner(ctx)
         await runner.setup()
         try:
-            request = b"GET /api/settings HTTP/1.1\r\nHost: example.org\r\nAuthorization: tma " + b"private" * 3000 + b"\r\n\r\n"
-            return await _s14_send(runner, request), runner.server().keepalive_timeout
+            head = b" /api/settings HTTP/1.1\r\nHost: example.org\r\n"
+            long = b"GET" + head + b"Authorization: tma " + b"private" * 3000 + b"\r\n\r\n"
+            broken = b"POST" + head + b"Content-Encoding: deflate\r\nContent-Length: 7\r\n\r\nprivate"
+            answers = [await _s14_send(runner, long), await _s14_send(runner, broken)]
+            try:
+                raise RuntimeError("private")
+            except RuntimeError:
+                http.exception("Error handling request from %s", "192.0.2.1")
+            return answers, runner.server().keepalive_timeout
         finally:
             await runner.cleanup()
 
@@ -2900,12 +2907,14 @@ def test_s14_a_request_that_the_server_cannot_read() -> None:
     http.addHandler(keep)
     try:
         with _s14_api(b) as env:
-            answer, idle = asyncio.run(ask(env.ctx))
+            answers, idle = asyncio.run(ask(env.ctx))
     finally:
         http.removeHandler(keep)
-    check("s14_an_unreadable_request_gets_400", b" 400 " in answer, answer)
-    check("s14_an_unreadable_request_is_one_warn_line", [level for level, _ in lines] == ["WARNING"]
-          and lines[0][1].startswith("Control API request not read error=LineTooLong at="), lines)
+    check("s14_an_unreadable_request_gets_400", b" 400 " in answers[0] and b" 401 " in answers[1], answers)
+    check("s14_one_line_for_each_error_with_its_level", [(level, line.split(" at=")[0]) for level, line in lines] == [
+        ("WARNING", "Control API request not read error=LineTooLong"),
+        ("WARNING", "Control API request not read error=RequestPayloadError"),
+        ("ERROR", "Control API request failed error=RuntimeError")], lines)
     check("s14_the_log_has_no_part_of_the_request", "private" not in str(lines), str(lines)[:300])
     check("s14_an_idle_connection_ends_after_75_seconds", idle == 75, idle)
 
