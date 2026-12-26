@@ -16229,7 +16229,7 @@ def test_rate_across_chats() -> None:
             async with state.busy:
                 join = await gates.gate_batch(ctx, bot, hall, state, [], direct=False, requeue=lambda *_: None)
             check("rate_across_full_target", sent is True and [s.text for s in bot.sends] == ["full"]
-                  and count == 2 and join.rule == "rate_window", (count, join.rule))
+                  and count == 2 and not join.allowed and join.rule == "rate_window", (count, join.allowed, join.rule))
             ctx.settings = dataclasses.replace(settings, reply_window_short_cap=0)
             tool = SimpleNamespace(settings=ctx.settings, chat_id=owner, user_id=owner, store=store, say=send)
             first = asyncio.create_task(say_across.say_in_chat(tool, call.arguments))
