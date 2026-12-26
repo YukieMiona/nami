@@ -640,6 +640,12 @@ def _clock_tag(row: dict, tz: Zone) -> str:
     return f"[{at:%Y-%m-%d %H:%M}] "
 
 
+def her_message(row: dict, bot_id: int, aliases: Iterable[str]) -> bool:
+    """A stored account survives a rename. Only a row without an account needs the old name check."""
+    sender = int(row.get("user_id") or 0)
+    return sender == bot_id if sender else (row.get("name") or TRANSCRIPT_NO_NAME) in aliases
+
+
 def format_transcript(
     rows: list[dict],
     bot_name: str,
@@ -648,6 +654,7 @@ def format_transcript(
     tz: Zone = 8.0,
     now_ts: int = 0,
     private: bool = False,
+    bot_id: int = 0,
 ) -> list[dict]:
     """将存储的聊天记录行转换为会话消息列表，支持别名角色对齐、尾段编号锚定与时间戳。"""
     aliases = {bot_name, *(self_names or ())}
@@ -686,7 +693,7 @@ def format_transcript(
                 # A clip, a file or a voice note is still worth remembering.
                 body = "[媒体]"
         react_tag = _reaction_suffix(row)
-        if who in aliases:
+        if her_message(row, bot_id, aliases):
             # Bot own prior messages retain reference pointers to clarify contextual conversation targets.
             # She knows which line she said aloud. As a note of more than 4 characters in round brackets, a copy of
             # it in an answer does not go out (`reply_parse`).

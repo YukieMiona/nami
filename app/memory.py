@@ -136,7 +136,7 @@ def _closest_row(text: str, rows: list[dict]) -> int:
     return best_id
 
 
-def _memory_source(item: object) -> tuple[str, int, int]:
+def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple[str, int, int]:
     """One model item as (text, id of its message, lifetime in days).
 
     The lifetime is optional and only meant for facts that stop being true on
@@ -151,11 +151,21 @@ def _memory_source(item: object) -> tuple[str, int, int]:
     text = item.get("text") or item.get("fact") or item.get("memory") or item.get("content") or ""
     if not isinstance(text, str):
         return "", 0, 0
-    source = item.get("msg_id") or item.get("message_id") or item.get("id") or 0
-    try:
-        source = int(source)
-    except (TypeError, ValueError, OverflowError):
-        source = 0
+    for key in ("msg_id", "message_id", "id"):
+        raw = item.get(key)
+        if isinstance(raw, bool) or raw not in (None, "", 0):
+            break
+    ids = []
+    for value in raw if isinstance(raw, list) else [raw]:
+        if value is None or value == "" or (type(value) in (int, float) and value == 0):
+            continue
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        match = re.fullmatch(r"#?([0-9]{1,19})|\[#([0-9]{1,19})\]", str(value).strip())
+        if not match or (senders is not None and int(match[1] or match[2]) not in senders):
+            return text, -1, 0
+        ids.append(int(match[1] or match[2]))
+    source = ids[0] if ids and (senders is None or len({senders[mid] for mid in ids}) == 1) else 0
     days = item.get("expires_in_days") or item.get("expires_in") or 0
     try:
         days = int(float(days))
@@ -745,7 +755,7 @@ class MemoryWorker:
             return
         try:
             result = await asyncio.to_thread(
-                self._store.memories.dedupe, threshold=0.8, apply=True, chat_id=chat_id
+                self._store.memories.dedupe, threshold=0.8, apply=True, chat_id=chat_id, bot_id=self.bot_id
             )
             dropped = int((result or {}).get("superseded") or 0)
         except _STORE_ERRORS as exc:  # 辅助去重异常不中断记忆抽取主流程
@@ -833,8 +843,8 @@ class MemoryWorker:
 
         # One date per batch is what made every memory of a slow pass claim the
         # same day. Each line is stamped with the message it came from instead.
-        by_id = {int(r["id"]): int(r.get("ts") or 0) for r in rows}
-        sender_of = {int(r["id"]): int(r.get("user_id") or 0) for r in rows}
+        by_id = {int(r["id"]): int(r.get("ts") or 0) for r in lines}
+        sender_of = {int(r["id"]): int(r.get("user_id") or 0) for r in lines}
 
         # An answer that does not parse, or parses into something other
         # than the expected schema, is malformed and spends retry budget.
@@ -884,16 +894,18 @@ class MemoryWorker:
             )
         candidates: list[tuple[str, dict]] = []
         for item in items:
-            text, source, expires_in = _memory_source(item)
+            text, source, expires_in = _memory_source(item, sender_of)
             if not 4 <= len(text) <= 120:
                 continue
             if is_injection_memory(text):
                 continue
             # Only a message the model named says whose fact this is; a guessed
             # line is close enough to date the memory but not to attribute it.
+            if source and source not in by_id:
+                continue
             sender = sender_of.get(source, 0)
-            if source not in by_id:
-                source = _closest_row(text, rows)
+            if not source:
+                source = _closest_row(text, lines)
             # Privacy tier determination: honor model's privacy tag while preserving keyword avoidance fallback.
             raw_priv = str(item.get("privacy") if isinstance(item, dict) else "").strip().lower()
             if raw_priv in ("avoid", "private"):
@@ -947,25 +959,38 @@ class MemoryWorker:
             self._store.memories.add(
                 chat_id,
                 text,
-                embedding=vec,
+                embedding=vec, bot_id=self.bot_id,
                 embedding_model=self._embedding_model if vec is not None else "",
                 **fields,
             )
             added += 1
 
-        # 自动术语与缩写发现入库：仅在尚未收录时自动写入
-        if isinstance(slangs, list):
-            existing_slangs = self._store.plans.list_slangs(chat_id)
+        if slangs:
+            # Only the body of one visible member line can attest a term. Names and bot replies cannot.
+            bodies = [" ".join(r["text"].split()) for r in lines
+                      if (sender := sender_of[int(r["id"])]) > 0 and sender != self.bot_id]
+            existing_slangs = {word.casefold() for word in self._store.plans.list_slangs(chat_id)}
             slang_added = 0
             for s_item in slangs:
                 if not isinstance(s_item, dict):
                     continue
                 term = str(s_item.get("term") or "").strip()
                 meaning = str(s_item.get("meaning") or "").strip()
-                if 2 <= len(term) <= 16 and 2 <= len(meaning) <= 80 and term not in existing_slangs:
-                    self._store.plans.set_slang(chat_id, term, meaning)
-                    existing_slangs[term] = meaning
-                    slang_added += 1
+                if not (2 <= len(term) <= 16 and 2 <= len(meaning) <= 80) or term.casefold() in existing_slangs:
+                    continue
+                word = re.escape(term.casefold())
+                left = r"(?<![a-z0-9])" if term[0].isascii() and term[0].isalnum() else ""
+                right = r"(?![a-z0-9])" if term[-1].isascii() and term[-1].isalnum() else ""
+                pattern = left + word + right
+                for body in bodies:
+                    if match := re.search(pattern, body.casefold()):
+                        positions = [i for i, ch in enumerate(body) for _ in ch.casefold()]
+                        shown = body[positions[match.start()]:positions[match.end() - 1] + 1]
+                        if shown.casefold() == term.casefold():
+                            self._store.plans.set_slang(chat_id, shown, meaning)
+                            existing_slangs.add(shown.casefold())
+                            slang_added += 1
+                            break
             if slang_added:
                 log.info("Slang learned chat=%s added=%d", chat_id, slang_added)
 
@@ -977,8 +1002,8 @@ class MemoryWorker:
             except _STORE_ERRORS as exc:
                 log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
 
-        if added:
-            log.info("Memories added chat=%s added=%d", chat_id, added)
+        if items:
+            log.info("Memories added chat=%s added=%d refused=%d", chat_id, added, len(items) - added)
         return added
 
     async def _save_thoughts(self, chat_id: int, items: Any, sender_of: dict[int, int], sent_at: dict[int, int]) -> None:
@@ -998,7 +1023,7 @@ class MemoryWorker:
         for item in items[:3]:
             if not isinstance(item, dict):
                 continue
-            text, source, _ = _memory_source(item)
+            text, source, _ = _memory_source(item, sender_of)
             # Without a known message, /forgetme could not find this thought later.
             sender = sender_of.get(source, 0)
             if not 4 <= len(text) <= 120 or sender in (0, self.bot_id) or is_injection_memory(text):
@@ -1105,7 +1130,7 @@ class MemoryWorker:
             if user_rows:
                 mine = user_rows
         long_mems = self._store.memories.sample_of_member(
-            chat_id, name, limit=28, user_id=user_id
+            chat_id, name, limit=28, user_id=user_id, bot_id=self.bot_id
         )
         if not mine and not long_mems:
             return None
