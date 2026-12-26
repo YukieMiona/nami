@@ -3585,6 +3585,44 @@ def test_memory_bridge_and_claim_weight() -> None:
         check("memory_bridge_and_claim_weight", not failures, failures, raise_on_fail=False)
 
 
+def test_avoid_before_retirement() -> None:
+    from unittest.mock import patch
+
+    from app.db import memories
+
+    a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
+    c = a.replace("小林", "小陈")
+    b = c.replace("早上", "晚上")
+    failures = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        plan = memories.plan_dedupe_clusters
+        # One pass must hide both sides, even if a later pass cannot see the retired link.
+        for chat, (case, authors, words, secret) in enumerate((
+            ("retired", (101, 101, 900), (c, b, a), c), ("expired", (101, 101, 900), (c, b, a), c),
+            ("reverse", (101, 101, 900), (c, b, a), a), ("fanout", (900, 101, 102), (c, a, b), c),
+            ("after_merge", (101, 101, 900), (a, c, b), a),
+        ), 501):
+            with patch("app.db.memories.near_duplicate", return_value=False):
+                for text, author in zip(words, authors, strict=True):
+                    m.add(chat, text, source_user_id=author, bot_id=900)
+            if case == "expired":
+                m.invalidate(chat, m.list_admin(chat)[1]["id"])
+
+            def label(*args, target=chat, private=secret, **kwargs):
+                result = plan(*args, **kwargs)
+                store._conn.execute("UPDATE memories SET privacy='avoid' WHERE chat_id=? AND content=?", (target, private))
+                return result
+
+            with patch.object(memories, "plan_dedupe_clusters", label):
+                m.dedupe(chat_id=chat, apply=True, bot_id=900)
+            if m.newest(chat, 10):
+                failures.append(case)
+        if failures:
+            print("avoid_before_retirement", failures, file=sys.stderr)
+        check("avoid_before_retirement", not failures, failures, raise_on_fail=False)
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4434,22 +4472,27 @@ from tests.suites._properties import PROPS, property_result
 @seed(6111)
 @prop_settings(PROPS, max_examples=32)
 @example(steps=[0, 1, 2, 5])
-@given(steps=st.lists(st.integers(0, 5), min_size=1, max_size=15))
+@example(steps=[2, 0, 6])
+@example(steps=[0, 1, 7, 5])
+@given(steps=st.lists(st.integers(0, 8), min_size=1, max_size=15))
 def test_member_memory_has_a_near_successor(steps):
     from app.db.search import near_duplicate
 
     a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
     c = a.replace("小林", "小陈")
     b = c.replace("早上", "晚上")
-    inputs = [(a, 101), (b, 102), (c, 900), (a, 900), (b, 0)]
+    inputs = [(a, 101), (b, 102), (c, 900), (a, 900), (b, 0), None, (c, 0), (c, 900), (a, 101)]
     with contextlib.closing(Store(":memory:")) as store:
         live = set()
         for step in steps:
-            if step == len(inputs):
+            if inputs[step] is None:
+                private = [r["content"] for r in store.memories.list_admin(-100631) if r["privacy"] == "avoid"]
                 store.memories.dedupe(apply=True, bot_id=900)
+                for public in store.memories.newest(-100631, 10):
+                    assert not any(near_duplicate(public, t) for t in private), (public, private)
             else:
                 text, author = inputs[step]
-                store.memories.add(-100631, text, source_user_id=author, bot_id=900)
+                store.memories.add(-100631, text, source_user_id=author, bot_id=900, privacy="avoid" if step >= 7 else "public")
             after = {r[0] for r in store._conn.execute("SELECT content FROM memories WHERE superseded=0 AND source_user_id!=900")}
             for lost in live - after:
                 assert any(near_duplicate(lost, kept) for kept in after), (lost, after)
@@ -4603,6 +4646,7 @@ def main() -> None:
     test_bot_rewording_keeps_the_original()
     test_member_repeats_the_latest_bot_wording()
     test_memory_bridge_and_claim_weight()
+    test_avoid_before_retirement()
     test_member_memory_has_a_near_successor()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
