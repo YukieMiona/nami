@@ -54,12 +54,11 @@ class _Calls(ast.NodeVisitor):
             self.generic_visit(node)
             return
         if name in _CALLS:
+            forwards_options = (self.module, self.function) in {
+                ("app.tools", "ask_with_tools"), ("app.llm", "chat_with_tools"),
+            }
             for arg in node.keywords:
-                if arg.arg == "kind":
-                    self._check(arg.value)
-                elif arg.arg is None and (self.module, self.function) not in {
-                    ("app.tools", "ask_with_tools"), ("app.llm", "chat_with_tools"),
-                }:
+                if arg.arg == "kind" or (arg.arg is None and not forwards_options):
                     self._check(arg.value)
         self.generic_visit(node)
 
