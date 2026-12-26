@@ -66,15 +66,21 @@ def _failure_report(stdout: str, stderr: str, fallback: list[str]) -> list[str]:
     checks: dict[str, str] = {}
     traceback: list[str] = []
 
+    listed: list[str] = []
+
     def remember(item: str) -> None:
-        name, _, detail = " ".join(item.splitlines()).partition(": ")
-        if name and not checks.get(name):
-            checks[name] = detail[:200]
+        key = item[:300]
+        name, sep, detail = key.partition(": ")
+        checks[key] = name + sep + detail[:200]
 
     for stream in (stdout, stderr):
         in_trace = False
+        pending = ""
         for raw in stream.splitlines():
             line = raw.strip()
+            if pending and line:
+                remember(pending + line)
+                pending = ""
             if line == "Traceback (most recent call last):":
                 traceback = [line]
                 in_trace = True
@@ -87,18 +93,31 @@ def _failure_report(stdout: str, stderr: str, fallback: list[str]) -> list[str]:
                 except (SyntaxError, ValueError, RecursionError):
                     continue
                 if isinstance(items, list):
-                    for item in items:
-                        if isinstance(item, str):
-                            remember(item)
+                    listed.extend(" ".join(item.splitlines())[:300] for item in items if isinstance(item, str))
             elif line.startswith(("[FAIL] ", "FAIL ")):
-                remember(line.split(maxsplit=1)[1])
+                item = raw.split(maxsplit=1)[1]
+                if item.endswith(": "):
+                    pending = item
+                else:
+                    remember(item)
+        if pending:
+            remember(pending.rstrip())
 
+    # A summary can repeat the name without its detail. Names can contain colons too.
+    prefixes = {key[:i] for key in checks for i in range(len(key)) if key.startswith(": ", i)}
+    for item in listed:
+        if item not in checks and item not in prefixes:
+            remember(item)
     if not checks and not traceback:
         return [line[:240] for line in fallback]
     lines = [f"{len(checks)} failed checks (first 40):"] if len(checks) > 40 else []
-    for name, detail in list(checks.items())[:40]:
-        lines.append(f"[FAIL] {name}: {detail}" if detail else f"[FAIL] {name}")
+    lines.extend(f"[FAIL] {item}" for item in list(checks.values())[:40])
     return lines + traceback
+
+
+def _tail(stdout: str, stderr: str) -> str:
+    lines = (stdout.splitlines() + stderr.splitlines())[-20:]
+    return "--- Output tail ---\n" + "\n".join("    " + line[:300] for line in lines) + "\n-------------------"
 
 
 def _run_one_suite(
@@ -203,7 +222,7 @@ def _run_one_suite(
         record_failure_log(run_id, name, res.stdout or "", res.stderr or "", repo_root=BOT_DIR)
         return {
             "status": "fail",
-            "lines": [f"[FAIL] {name:<30} ({reason_str}: {note})"],
+            "lines": [f"[FAIL] {name:<30} ({reason_str}: {note})", _tail(res.stdout, res.stderr)],
             "report": {
                 "name": name,
                 "reason": reason_str,
@@ -221,7 +240,7 @@ def _run_one_suite(
         record_failure_log(run_id, name, stdout, stderr, repo_root=BOT_DIR)
         return {
             "status": "fail",
-            "lines": [f"[FAIL] {name:<30} (timeout > {timeout}s: {note})"],
+            "lines": [f"[FAIL] {name:<30} (timeout > {timeout}s: {note})", _tail(stdout, stderr)],
             "report": {
                 "name": name,
                 "reason": f"timeout > {timeout}s",

@@ -1429,11 +1429,12 @@ def test_feelings_eval_runner_execution_with_mock_client() -> None:
         before = FAIL
         check("n2_mock_runner_executed_cleanly", rc in (0, 1), f"rc={rc}")
         check("n2_mock_runner_called_complete", mock_client.complete.await_count == 11, f"calls={mock_client.complete.await_count}")
-        for line in output.getvalue().splitlines():
-            if FAIL > before:
+        lines = output.getvalue().splitlines()
+        unexpected = [line for line in lines if line.startswith("[ERROR]") or (line.startswith("[FAIL]") and " got=warm " not in line)]
+        check("n2_mock_runner_parsed_replies", not unexpected, unexpected[:3])
+        if FAIL > before:
+            for line in lines:
                 print(f"Mock evaluation: {line}")
-            elif line.startswith("[ERROR]") or (line.startswith("[FAIL]") and " got=warm " not in line):
-                print(line)
 
 
 def test_reasoning_leak_is_not_sent() -> None:

@@ -179,7 +179,7 @@ def find_fail_markers(output: str) -> list[str]:
         has_real_failure = False
 
         # The token scanner can mistake a closing bracket or a list for a count.
-        if line.startswith(("[FAIL]", "FAILED: [")):
+        if line.startswith("[FAIL]") or re.match(r"(?:FAILED|FAIL ITEMS): \[\s*[^\s\]]", line):
             hits.append(line)
             continue
 
