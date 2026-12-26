@@ -127,7 +127,9 @@ fun ModelsPage(frame: Frame) {
         ProvidersCard(page)
     }
     val use = data.list("uses").firstOrNull { it.text("use") == adding } ?: return
-    key(opened) { AddModelSheet(page, use, shown) { shown = false } }
+    // The late answer of a sheet that was closed before must not close the sheet that is open now.
+    val mine = opened
+    key(opened) { AddModelSheet(page, use, shown) { if (mine == opened) shown = false } }
 }
 
 private fun usePath(use: JsonElement): String = "/api/models/use/" + use.text("use")

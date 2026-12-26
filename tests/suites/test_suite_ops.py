@@ -10166,14 +10166,15 @@ def test_app_ui_check_finds_each_mistake() -> None:
 
     # Other forms of a mistake that a rule also finds.
     more_bad = {
-        "separator": [kotlin('Text(a + " | " + b)'), kotlin('Text("$a ・ $b")'), kotlin('Text("""a · "b"""")'),
+        "separator": [kotlin('Text(a + " | " + b)'), kotlin('Text("$a ・ $b")'), kotlin('val c = """x""""; Text("a · b")'),
                       kotlin('/* a /* b */ " */ val c = \'"\'; Text("${f("x")} · ")'), {"texts": {"notice_x": "a · b"}}],
         "vague-button": [kotlin('Question(asked, "OK") { }'), kotlin('DialogButtons("Back", done = "Yes", onBack = f)')],
         "all-caps": [kotlin("Text(name.uppercase())"), {"texts": {"setgroup_x": "MODELS"}}, {"texts": {"choice_x_y": "ON"}},
                      {"texts": {"stats_kind_x": "REPLY"}}],
         "emoji": [kotlin('Text("\\uD83D\\uDD04")')],
         "weight-by-selection": [kotlin("Text(t, fontWeight = when { on -> a else -> b })")],
-        "unread-page-text": [{"code": 'fun A() { when (x) { "title" -> f("($n)") } }', "page": {"title": "app_title"}}],
+        "unread-page-text": [{"code": 'fun A() { when (x) { "title" -> f("($n)") } }', "page": {"title": "app_title"}},
+                             {"code": 'fun A() { Text("$a") }', "page": {"title": "app_title"}}],
         "unread-catalog-key": [{"texts": {"app_gone": "Old"}, "python": 'key = f"app_{a}_title"'}],
     }
     # Correct code that looks like a mistake.
@@ -10183,6 +10184,7 @@ def test_app_ui_check_finds_each_mistake() -> None:
         "all-caps": [kotlin("name.replaceFirstChar { it.uppercase() }")],
         "unread-page-text": [
             {"code": 'fun A() { val key = "felt_$kind"; Text(texts[key]) }', "page": {"felt_warm": "app_felt_warm"}},
+            {"code": 'fun A() { Text(texts["felt_$kind-title"]) }', "page": {"felt_warm-title": "app_felt_warm"}},
             {"code": 'fun A() { Text(texts["use_${u}_title"]) }', "page": {"use_reply_title": "app_use"}}],
         "unread-catalog-key": [{"texts": {"app_feature_x": "X"}, "python": 'key = "app_feature_" + name'},
                                {"texts": {"app_use_reply_title": "X"}, "python": 'key = f"app_use_{use}_title"'}],
@@ -10203,12 +10205,13 @@ def test_app_ui_check_finds_each_mistake() -> None:
     outcomes = []
     good = files(**cases["separator"][1])
     trees = [files(**cases["separator"][0]), good, {**good, "locales/zh.json": "{"},
-             {**good, "app/control_api.py": "PAGE_TEXTS = {}\n"}, {}]
+             {**good, "app/control_api.py": "PAGE_TEXTS = {}\n"}, {**good, "app/control_api.py": "PAGE_TEXTS = f()\n"},
+             {**good, "locales/ja.json": b"\xff"}, {}]
     for tree in trees:
         with tempfile.TemporaryDirectory() as root:
             for path, text in tree.items():
                 Path(root, path).parent.mkdir(parents=True, exist_ok=True)
-                Path(root, path).write_text(text, encoding="utf-8")
+                Path(root, path).write_bytes(text if isinstance(text, bytes) else text.encode())
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 status = ui.main(["--root", root])
@@ -10216,7 +10219,8 @@ def test_app_ui_check_finds_each_mistake() -> None:
     check("app_ui_a_finding_gives_its_line_and_status_1", outcomes[0][0] == 1
           and f"{ui.KOTLIN}App.kt:1: [separator] · -> give each fact" in outcomes[0][1], outcomes[0])
     check("app_ui_no_finding_gives_status_0", outcomes[1][0] == 0 and "no finding" in outcomes[1][1], outcomes[1])
-    names = ("locales/zh.json", "app/control_api.py: no table PAGE_NOTICES", "no file in web-miuix/")
+    names = ("locales/zh.json", "app/control_api.py: no table PAGE_NOTICES", "app/control_api.py: PAGE_TEXTS",
+             "locales/ja.json", "no file in web-miuix/")
     check("app_ui_an_unreadable_tree_gives_status_2_and_its_file",
           all(status == 2 and name in out for (status, out), name in zip(outcomes[2:], names, strict=True)), outcomes[2:])
 

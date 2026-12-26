@@ -191,7 +191,10 @@ class Tree:
         for node in ast.parse(self.read(API), API).body:
             targets = getattr(node, "targets", None) or [getattr(node, "target", None)]
             if isinstance(node, ast.Assign | ast.AnnAssign) and getattr(targets[0], "id", "") == name and node.value:
-                return ast.literal_eval(node.value)
+                try:
+                    return ast.literal_eval(node.value)
+                except ValueError as exc:
+                    raise ValueError(f"{API}: {name}: {exc}") from exc
         # Without its table, half of the rules read nothing and pass.
         raise ValueError(f"{API}: no table {name}")
 
@@ -450,7 +453,14 @@ def main(argv: list[str] | None = None) -> int:
     root = parser.parse_args(argv).root
     patterns = (KOTLIN + "**/*.kt", "locales/*.json", "app/**/*.py")
     names = [p.relative_to(root).as_posix() for pattern in patterns for p in root.glob(pattern)]
-    tree = Tree(names, lambda path: (root / path).read_text(encoding="utf-8"))
+
+    def read(path: str) -> str:
+        try:
+            return (root / path).read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+
+    tree = Tree(names, read)
     try:
         if not tree.kotlin:
             raise ValueError(f"no file in {KOTLIN}")
