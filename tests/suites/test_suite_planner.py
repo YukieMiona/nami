@@ -800,9 +800,12 @@ def test_s22_clock_change_diary() -> None:
                 clock[0] = (start + timedelta(hours=21, minutes=10)).timestamp()
                 if not worker._evening(clock[0], settings):
                     failed.append(f"slots_{length}")
-                results = [asyncio.run(worker.tick()) for _ in range(2)]
-                if results != ["written", "done"] or llm.complete.await_count != 1:
-                    failed.append(f"once_{length}")
+                first = asyncio.run(worker.tick())
+                # A restart removes the in-memory wait. The saved day key must prevent a second entry.
+                restarted = DiaryEvening(store, llm, SimpleNamespace(settings=settings), clock=lambda: clock[0])
+                again = asyncio.run(restarted.tick())
+                if (first, again, llm.complete.await_count) != ("written", "done", 1):
+                    failed.append(f"once_{length}:{first}/{again}/{llm.complete.await_count}")
                 when = (start + timedelta(hours=3 if month == 3 else 2, minutes=30)).replace(fold=1)
                 write_entry(settings, "a walk", now=when)
                 entry = read_day(settings, start.date())

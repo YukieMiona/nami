@@ -73,10 +73,12 @@ _FALSE = ("0", "false", "no", "off")
 class Setting:
     """One row of the table.
 
-    `kind` is `bool`, `int`, `float`, `choice`, `text` (a zone name) or `topics` (a list of debug topics, `trace.TOPICS`). `low` and `high` are the limits of a
-    number (None: no limit on that side). `choices` are the values of a `choice`. `live`: a change
-    is in effect at once; else after the next start. The field of `Settings` is the name in
-    lower case. `part`: the part of the group that a page puts the row in (its title is the text
+    `kind` is `bool`, `int`, `float`, `choice`, `text` (a zone name) or `topics` (a list from `trace.TOPICS`).
+    `low` and `high` are the limits of a number (None: no limit on that side). `choices` lists the permitted values.
+    A `live` change takes effect at once. Other changes take effect at the next start.
+
+    The field of `Settings` is the name in lower case.
+    `part`: the part of the group that a page puts the row in (its title is the text
     `setpart_<part>`), "" for a group with no parts. `under`: the row, before this one in the same part,
     that must be on (or more than 0) for this one to have an effect.
     """
@@ -297,10 +299,10 @@ def overrides(data_dir: str) -> dict[str, str]:
     """The settings that the override file in `data_dir` gives the bot (`Settings.load`), as texts. Raises OSError,
     ValueError or RecursionError for a file that is no JSON object: the bot does not use such a file."""
     return {
-        name: str(value).strip()
+        name: text
         for name, value in _read(os.path.join(data_dir, OVERRIDE_FILE)).items()
         if name in ALLOWED_CONFIG_KEYS and value is not None and not isinstance(value, (dict, list))
-        and (str(value).strip() or name == "TZ_NAME")
+        and ((text := str(value).strip()) or name == "TZ_NAME")
     }
 
 
@@ -476,9 +478,7 @@ def _store(ctx: Any, row: Setting, text: str | None, by: int, expect: Any = None
         forget_env_before_override(row.key)
     if row.live:
         _go_live(ctx, row, value)
-    # A value of the table is a number, a switch, a choice of the table or a list of topic names:
-    # it is not chat text, not free text and not a secret.
-    # A model setting has a base URL: the line has only its length.
+    # For a provider URL or a zone name, log only the length.
     log_event(
         log, "Setting changed key=%s value=%s live=%s override=%s by=%s",
         row.key, f"{len(str(value))}_chars" if row.kind in ("models", "text") else value, row.live,
@@ -560,7 +560,7 @@ def change_key(ctx: Any, provider: str, key: str | None, *, by: int = 0) -> Chan
     old = ctx.settings
     settings = replace(
         old, llm_api_key=new.llm_api_key, llm_fallback_api_key=new.llm_fallback_api_key,
-        anthropic_api_key=new.anthropic_api_key, provider_keys=new.provider_keys,
+        anthropic_api_key=new.model_defaults.key, provider_keys=new.provider_keys,
     )
     llm = ctx.llm
     build = getattr(llm, "build_model_plans", None)
@@ -980,8 +980,7 @@ def fixed_clock(settings: Any) -> str:
 
 def describe(ctx: Any) -> dict[str, Any]:
     """The table with the values of now, as plain data for JSON: the groups in the order of
-    `GROUPS`, each with its rows. A value of the table is a number, a switch, a zone name, a choice or a list of
-    topic names: no chat text and no secret."""
+    `GROUPS`, each with its rows. Rows contain no chat text or secrets."""
     new = stored(ctx)
     in_file = overridden(ctx.settings)
     waiting = {row.key for row in pending(ctx, new)}

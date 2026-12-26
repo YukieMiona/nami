@@ -16,7 +16,7 @@ def zone_of(zone: Zone) -> tzinfo:
 
 def named_zone(name: str) -> ZoneInfo | None:
     """Only zone keys, never a path or the host's local clock. Use the same check at each input."""
-    if not name or len(name) > 255 or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", name):
+    if not isinstance(name, str) or not name or len(name) > 255 or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", name):
         return None
     if name in ("localtime", "posixrules") or name.startswith(("posix/", "right/")):
         return None

@@ -1,20 +1,7 @@
-"""The model for her direct replies, when it is not the primary model.
+"""The Messages transport for models of a use plan.
 
-With `REPLY_PROVIDER=anthropic`, the answer of a direct reply (a member called her)
-comes from the Anthropic Messages API, through the official `anthropic` SDK. Joins,
-follow-ups, the tool rounds and all other uses keep the primary client of `app/llm.py`.
-With `REPLY_MODEL_FOR=all` the scope is wider: a reply where she joins and a message that she
-starts herself (a first message and its follow-up) go to this model also.
-
-`LLMClient` calls `AnthropicReply.answer()` inside a `direct_reply()` scope. When the
-answer fails (an API error, a timeout, a refusal, `max_tokens` before text, no text),
-`answer()` raises `ReplyModelFailed` (an `LLMError`), and `LLMClient` sends the same
-request on its usual path: the primary, then the fallback. When a failure comes after text
-went to the chat, that text is the answer if it ends at the end of a sentence; else the
-primary answers, and the streamer edits the bubble to the answer of the primary.
-
-The SDK is imported only when the provider is built, so the bot and the suites run
-without the package when the setting is off.
+The SDK is imported only when the provider is built. `LLMClient` selects the next model
+when a request raises `ReplyModelFailed`. The exception also carries the text on screen.
 """
 
 from __future__ import annotations
@@ -582,55 +569,3 @@ class AnthropicReply:
             self._fail("empty", world)
             raise ReplyModelFailed(EMPTY, usage=usage, shown=shown)
         return text, calls, usage
-
-
-def model_orders(settings: Any) -> dict[str, str]:
-    """The uses of the reply model and the order of each, for `LLMClient.set_reply_model`: `reply`
-    with REPLY_PROVIDER=anthropic (order REPLY_MODEL_ORDER), `world` with WORLD_MODEL_PROVIDER=anthropic
-    (order WORLD_MODEL_ORDER). A use with no provider is not in it: the primary answers its calls."""
-    orders: dict[str, str] = {}
-    if settings.reply_provider == "anthropic":
-        orders["reply"] = settings.reply_model_order
-    if settings.world_model_provider == "anthropic":
-        orders["world"] = settings.world_model_order
-    return orders
-
-
-def build_reply_model(
-    settings: Any, *, sdk: Any = None, transport_error: type[BaseException] | None = None,
-) -> AnthropicReply | None:
-    """The reply model of the settings, or None (the primary answers the direct replies).
-
-    With `REPLY_PROVIDER=anthropic` and the SDK not installed, an ERROR line tells it and the
-    primary answers. `sdk` and `transport_error` (the base error of its HTTP library) are for tests.
-    """
-    provider = str(getattr(settings, "reply_provider", "") or "").strip().lower()
-    world = str(getattr(settings, "world_model_provider", "") or "").strip().lower()
-    # One object for both uses; `model_orders` gives the uses and their orders to `LLMClient.set_reply_model`.
-    if provider != "anthropic" and world != "anthropic":
-        return None
-    key = str(getattr(settings, "anthropic_api_key", "") or "").strip()
-    if not key:
-        log.error("Reply model not used provider=anthropic reason=no_ANTHROPIC_API_KEY")
-        return None
-    if sdk is None:
-        try:
-            import anthropic as sdk
-            import httpx2
-        except ImportError:
-            log.error("Reply model not used provider=anthropic reason=sdk_not_installed")
-            return None
-        transport_error = httpx2.HTTPError
-    model = str(getattr(settings, "reply_model", "") or "").strip() or DEFAULT_MODEL
-    effort = str(getattr(settings, "reply_effort", "") or "low").strip().lower()
-    reply = AnthropicReply(
-        sdk=sdk, api_key=key, model=model, effort=effort, timeout=float(getattr(settings, "llm_timeout", 60.0)),
-        workspace_id=str(getattr(settings, "anthropic_workspace_id", "") or "").strip(),
-        transport_error=transport_error,
-        style=str(getattr(settings, "reply_model_style", "") or "").strip().lower(),
-    )
-    log.info(
-        "Reply model on provider=anthropic model=%s effort=%s style=%s",
-        reply.model, reply.effort, reply.style or "off",
-    )
-    return reply

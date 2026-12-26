@@ -13085,6 +13085,7 @@ def test_s562_the_cli_can_use_the_real_model() -> None:
     check("s562_a_tool_call_needs_the_fake_model", "--tool" in with_tool, with_tool)
     # The client of production closes the client of its reply model too.
     from app.llm import LLMClient
+    from app.llm_types import UsePlan
 
     closed: list[str] = []
 
@@ -13095,7 +13096,7 @@ def test_s562_the_cli_can_use_the_real_model() -> None:
             closed.append("reply")
 
     production = LLMClient(api_key="synthetic", base_url="http://127.0.0.1:9/v1", model="synthetic-model")
-    production.set_reply_model(Reply(), orders={"reply": "first"})
+    production.set_plans({"reply": UsePlan(first=(Reply(),))})
     asyncio.run(production.aclose())
     check("s562_the_model_client_closes_its_reply_model", closed == ["reply"], closed)
     check("s562_bad_earlier_rows_are_refused", "--earlier" in bad_rows, bad_rows)

@@ -590,7 +590,7 @@ def _by_label(rows: list[dict[str, Any]], locale: str) -> list[dict[str, Any]]:
 
 
 def _clock(ts: int, tz: tzinfo) -> str:
-    """HH:MM of a time in the time zone of the bot (TZ_OFFSET), as "today" is."""
+    """HH:MM of a time in the time zone of the bot, as "today" is."""
     return datetime.fromtimestamp(ts, tz).strftime("%H:%M")
 
 
