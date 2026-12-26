@@ -5689,6 +5689,213 @@ def test_s35_the_errors_become_issues() -> None:
         check("s35_a_missing_log_is_told", job.run_once(Path(tmp) / "absent.log", state_file, gh, "x/y")[1][0].startswith("error_issues: no log"), "")
 
 
+def _error_job_install(home):
+    import hashlib
+    import json
+    import sqlite3
+
+    uid = int(os.getenv("SUDO_UID", "0")) or 65534
+    home.chmod(0o755)
+    ops, data = home / "ops", home / "data"
+    ops.mkdir(mode=0o700)
+    for name in ("error_issues.py", "backup_user.py", "verify_open_source_clean.py"):
+        shutil.copyfile(Path(ROOT) / "ops" / name, ops / name)
+    sys.path.insert(0, str(ops))
+    os.environ["OPS_HOME"] = str(ops)
+    import backup_user
+    import error_issues as job
+
+    (home / ".env").write_text("ERROR_ISSUES_REPO=x/y\nMUTED_NAMES=Sunrise\n")
+    (home / ".env").chmod(0o600)
+    log, state = data / "logs/errors.log", home / "run/error_issues.json"
+    log.parent.mkdir(parents=True)
+    os.chown(data, uid, uid)
+    log.touch()
+    (data / "env_override.json").write_text('{"MUTED_NAMES":"Sunset"}')
+    calls, trace = [], (home / "trace").open("ab", buffering=0)
+
+    def audit(event, args):
+        if event == "sqlite3.connect" or (event == "open" and isinstance(args[0], str) and args[0].startswith(str(home))):
+            name = "bot.db" if event == "sqlite3.connect" else Path(args[0]).name
+            if event == "open" and name != "error_issues.tmp" and not str(args[1]).startswith("r"):
+                return
+            if name in {"bot.db", "errors.log", "errors.log.1", "env_override.json", ".env", "error_issues.tmp"}:
+                trace.write(f"{name}:{os.geteuid()}\n".encode())
+
+    def gh(args):
+        calls.append(args)
+        trace.write(f"gh:{os.geteuid()}\n".encode())
+        return "[]" if args[1] == "list" else "/issues/7"
+
+    job.gh = gh
+    db = data / "bot.db"
+    with sqlite3.connect(db) as con:
+        con.executescript("CREATE TABLE plans(kind,key,payload); CREATE TABLE profiles(name,username); CREATE TABLE messages(name);")
+        reports = [dict(id=f"{n:012x}", ts=1800000000, place="tool", what=what, expected="A file", chat="none", turn="abcd1234")
+                   for n, what in enumerate(("Missing file", "Sunrise", "Sunset"))]
+        con.execute("INSERT INTO plans VALUES ('bug_report','sent',?)", (json.dumps(reports),))
+    con.close()
+    db.rename(home / "offline")
+    sys.addaudithook(audit)
+    assert job.main([]) == 0 and not calls
+    log.write_text("01-01 00:01:00 ERROR app.x: Broken turn=aaaa1111\n")
+    assert job.main([]) == 0
+    with log.open("a") as handle:
+        handle.write("01-01 00:02:00 ERROR app.y: Lost\n")
+    log.rename(log.with_name("errors.log.1"))
+    log.write_text("01-01 00:03:00 ERROR app.z: Late\n")
+    (home / "offline").rename(db)
+    assert job.main([]) == 0
+    report_state = job.load_state(state)["reports"]
+    assert sorted(report_state.values()) == ["posted #7", "refused muted_name", "refused muted_name"]
+    digest = hashlib.sha256(json.dumps(calls).encode()).hexdigest()
+    seen = set((home / "trace").read_text().splitlines())
+    print("posts", digest, "opens", sorted(seen))
+    expected = {f"{p}:{uid}" for p in ("bot.db", "errors.log", "errors.log.1", "env_override.json")}
+    expected.update({"gh:0", ".env:0", "error_issues.tmp:0"})
+    # The complete gh argument vectors on this fixture before the credential change.
+    same_posts = digest == "4392844eb5b49932ea14ad32e449477909ba7208b0aab6c8cec8ca85f3d74995"
+    check("s35_data_reader_and_host", seen == expected and state.stat().st_uid == 0 and same_posts,
+          (seen, digest), raise_on_fail=False)
+    before = state.read_bytes(), len(calls)
+    with patch.object(backup_user, "run", return_value={"inode": True, "offset": -1, "lines": [7]}):
+        check("s35_invalid_worker_response", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    with patch.object(job, "backup_user", None, create=True), contextlib.redirect_stderr(io.StringIO()) as warning:
+        check("s35_partial_upgrade", job.main([]) == 1 and "copy the full ops/ folder" in warning.getvalue()
+              and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    home.chmod(0o700)
+    with contextlib.redirect_stderr(io.StringIO()) as warning:
+        check("s35_host_layout_notice", job.main([]) == 0 and warning.getvalue().count("keeps uid=0") == 1,
+              raise_on_fail=False)
+    home.chmod(0o755)
+    # A successful run saves the same state with the reports key first.
+    assert (json.loads(before[0]), before[1]) == (job.load_state(state), len(calls))
+    before = state.read_bytes(), len(calls)
+    with patch.object(job, "MAX_READ_BYTES", 8):
+        check("s35_worker_response_limit", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    _error_job_sources(job, backup_user, home, calls, reports)
+    raise SystemExit(int(FAIL > 0))
+
+
+def _error_job_sources(job, worker, home, calls, reports):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    data = home / "data"
+    db, override = data / "bot.db", data / "env_override.json"
+    state = home / "run/filter-state.json"
+    state.write_text('{"reports": {}}')
+    escaped = len(json.dumps("\0")) - 2
+    check("s35_two_full_logs_fit", job.MAX_READ_BYTES >= 2 * 10 * 1024 * 1024 * escaped + 1024,
+          raise_on_fail=False)
+
+    def read():
+        with (home / "output").open("w+") as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code, lines = job.run_reports(db, state, job.gh, "x/y", root=home)
+            output.seek(0)
+            return code, output.read() + "\n".join(lines)
+
+    initial = state.read_bytes()
+
+    def refused(name, source):
+        state.write_bytes(initial)
+        count = len(calls)
+        code, text = read()
+        check("s35_" + name, code == 1 and source in text and "PrivateMarker" not in text
+              and "copy the full ops/ folder" not in text and state.read_bytes() == initial and len(calls) == count,
+              raise_on_fail=False)
+
+    def bad_row():
+        raise sqlite3.OperationalError("PrivateMarker")
+
+    with (home / "output").open("w+") as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with contextlib.suppress(worker.JobError):
+            worker.run(bad_row)
+        output.seek(0)
+        text = output.read()
+    check("s35_shared_worker_no_value", "OperationalError" in text and "PrivateMarker" not in text, raise_on_fail=False)
+    # A person who repairs a backup needs the path; an error of the file system has no value of a row.
+    with (home / "output").open("w+") as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with contextlib.suppress(worker.JobError):
+            worker.run(lambda: {"size": (home / "no-such-file").stat().st_size})
+        output.seek(0)
+        check("s35_shared_worker_path", "no-such-file" in output.read(), raise_on_fail=False)
+        code, lines = job.run_once(data, state, job.gh, "x/y")
+    with patch.object(worker, "run", return_value={"failure": ["PrivateMarker"]}):
+        refused("bad_failure_type", "invalid data worker response")
+    check("s35_log_folder_reason", code == 1 and "IsADirectoryError" in lines[0], str(lines), raise_on_fail=False)
+    with (patch.object(os, "getuid", return_value=1), patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+          contextlib.redirect_stdout(io.StringIO()) as warning):
+        test_s35_data_reader_rights()
+    check("s35_no_sudo_notice", "unavailable" in warning.getvalue() and "sudo" in warning.getvalue(), raise_on_fail=False)
+    with patch.object(job, "MAX_READ_BYTES", 8):
+        refused("size_limit_reason", "size limit")
+    with patch.object(worker, "run", side_effect=worker.JobError("synthetic layout reason")):
+        refused("job_error_reason", "synthetic layout reason")
+    with closing(sqlite3.connect(db)) as con:
+        def execute(sql, params=()):
+            con.execute(sql, params)
+            con.commit()
+
+        execute("INSERT INTO messages VALUES (CAST(? AS TEXT))", (b"PrivateMarker\xff",))
+        refused("bad_utf8_name", "OperationalError")
+        execute("DELETE FROM messages")
+        execute("UPDATE plans SET payload=CAST(? AS TEXT)", (b"PrivateMarker\xff",))
+        refused("bad_utf8_report", "OperationalError")
+        execute("UPDATE plans SET payload=?", (json.dumps(reports),))
+        for name, value in (("broken", "{PrivateMarker"), ("object", "{}"), ("number", "42"), ("entry", "[42]")):
+            execute("INSERT INTO plans VALUES ('profile_optout','1',?)", (value,))
+            refused("forgotten_" + name, "profile_optout")
+            execute("DELETE FROM plans WHERE kind='profile_optout'")
+        execute("INSERT INTO plans VALUES ('profile_optout','1','')")  # /rememberme clears the row.
+        for name, value in (("broken", "{PrivateMarker"), ("list", "[]"), ("number", '{"MUTED_NAMES":42}')):
+            override.write_text(value)
+            refused("override_" + name, "env_override.json")
+        override.write_text('{}')
+        override.chmod(0o600)
+        refused("override_unreadable", "env_override.json")
+        override.unlink()
+        (home / ".env").rename(home / "saved")
+        (home / ".env").mkdir()  # Even root cannot read a directory as a configuration file.
+        refused("env_unreadable", ".env")
+        (home / ".env").rmdir()
+        (home / "saved").rename(home / ".env")
+        execute("UPDATE plans SET payload=? WHERE kind='bug_report'", (json.dumps([*reports, dict(reports[0], id=123456789012)]),))
+    state.write_bytes(initial)
+    disk = home / "disk"
+    disk.mkdir()
+    data.rename(disk / "data")
+    data.symlink_to(disk / "data")
+    (disk / ".env").write_text("MUTED_NAMES=Sunset\n")
+    (disk / ".env").chmod(0o600)
+    code, _ = read()
+    check("s35_linked_data_private_env", code == 0 and sorted(job.load_state(state)["reports"].values())
+          == ["posted #7", "refused muted_name", "refused muted_name"], raise_on_fail=False)
+
+
+def test_s35_data_reader_rights() -> None:
+    import subprocess
+
+    if sys.platform != "linux":
+        print("s35: mixed ownership unavailable: requires Linux")
+        return
+    root = os.getuid() == 0
+    if not root:
+        if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+            print("s35: mixed ownership unavailable: sudo is restricted to GitHub-hosted runners")
+            return
+        if not shutil.which("sudo") or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
+            print("s35: mixed ownership unavailable: non-interactive sudo is not available")
+            return
+    with tempfile.TemporaryDirectory(dir="/tmp" if root else None) as tmp:
+        Path(tmp).chmod(0o711)
+        cmd = [sys.executable, "-B", __file__, "--error-job", tmp]
+        result = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=60)
+        failures = [line for line in result.stdout.splitlines() if "[FAIL]" in line]
+        check("s35_error_job_install", result.returncode == 0, " ".join(failures) + "\n" + result.stderr)
+
+
 def test_s37_her_reports_become_issues() -> None:
     """`ops/error_issues.py` reads her bug reports read-only from the database, posts each one
     one time as an issue with the label `from-nami`, and refuses a report with a name, a URL, an @mention,
@@ -10954,6 +11161,7 @@ def main() -> int:
     test_s930_a_text_value_has_its_own_cap()
     test_s930_the_model_line_names_the_chat_and_the_caller()
     test_s35_the_errors_become_issues()
+    test_s35_data_reader_rights()
     test_s37_her_reports_become_issues()
     test_s36_the_reply_style_prompt()
     test_s38_the_deadline_of_a_reply_call()
@@ -11015,4 +11223,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--error-job"]:
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as home:
+            _error_job_install(Path(home))
     sys.exit(main())
