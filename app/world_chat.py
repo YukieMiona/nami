@@ -11,7 +11,7 @@
 - A world file that is missing (she did not go there yet) or that cannot be read gives a short
   text, not an exception: the reply path must not break (AGENTS.md rule 2).
 - Her room is the inside of her home (app/world_room.py). When she stopped inside, the text has her
-  room as `room_look` gives it (her words, except for a member who used /forgetme); else one line
+  room as `room_look` gives it (visit words and the words visible in this chat); else one line
   tells how many things her room has.
 - The summary: the world job makes a small `Summary` of the world file
   (`keep_summary`): when her last visit began, where she stopped, her goal and her wishes. It keeps the
@@ -115,7 +115,7 @@ RUNNING_ROOM = ("Your home has an inside: your own room. What is in it can chang
 
 
 def _around(settings: Any, world: engine.World, now: float, tz: Zone, hidden: Callable[[int], bool],
-            running: bool) -> tuple[list[str], list[str]]:
+            running: bool, chat_id: int) -> tuple[list[str], list[str]]:
     """What is around her where she stopped: (the land, her room). Inside her home: no land, and her room as
     room_look shows it (one text, app/world_room.py). Outside, with the room on: the land, and one line of
     her room. While a visit runs: one line of her room, with no things and no count."""
@@ -125,14 +125,16 @@ def _around(settings: Any, world: engine.World, now: float, tz: Zone, hidden: Ca
         return ([] if inside else engine.look_text(world, now, tz).splitlines()), [RUNNING_INSIDE if inside else RUNNING_ROOM]
     if inside:
         window = engine.window_text(world, now, tz)
-        return [], ["You are inside your home, in your room.", *room_for_reply(settings, hidden, now, window).splitlines()]
+        text = room_for_reply(settings, hidden, now, window, chat_id=chat_id)
+        return [], ["You are inside your home, in your room.", *text.splitlines()]
     land = engine.look_text(world, now, tz).splitlines()
     if room_door is None:
         return land, []
     return land, [f"Your home has an inside: your own room. {engine.room_count_text(room_door)}"]
 
 
-def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[int], bool] | None = None) -> str:
+def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[int], bool] | None = None,
+              *, chat_id: int = 0) -> str:
     """The text of world_look: English for the model. Reads the world file and never writes it.
 
     `notes` are her `activities` rows of kind `world`, newest first. `hidden(user_id)` is true for a member
@@ -161,7 +163,7 @@ def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[in
             "Your own world of blocks. You go there in your own time; you are not there now.",
             f"Your last visit began {ago(now - engine.last_visit(world))}. Where you stopped, and what is there now:",
         ]
-    around, room_part = _around(settings, world, now, tz, hidden or (lambda _user: True), bool(running))
+    around, room_part = _around(settings, world, now, tz, hidden or (lambda _user: True), bool(running), chat_id)
     wishes = list(world.wishes)
     notes_shown = list(reversed([line for line in (_note_line(row, now) for row in notes[:NOTES_SHOWN]) if line]))
     # Lines with a muted name are left out before the wishes get their numbers. The room part is whole: its
@@ -226,7 +228,7 @@ def _fit(head: list[str], around: list[str], wishes: list[str], notes: list[str]
     return text
 
 
-async def look_for_reply(settings: Any, store: Any, *, now: float | None = None) -> str:
+async def look_for_reply(settings: Any, store: Any, *, chat_id: int, now: float | None = None) -> str:
     """world_look in a reply: her notes from the store, then the text in a thread (the file can be 4 MB)."""
     now = time.time() if now is None else now
     rows: list[dict] = []
@@ -239,7 +241,7 @@ async def look_for_reply(settings: Any, store: Any, *, now: float | None = None)
             # A fallback: the text has the world without her notes.
             log.warning("World notes for a reply unavailable error=%s; the text has no notes", type(exc).__name__)
             rows = []
-    return await asyncio.to_thread(look_text, settings, rows, now, opted_out_check(store))
+    return await asyncio.to_thread(look_text, settings, rows, now, opted_out_check(store), chat_id=chat_id)
 
 
 @dataclass(frozen=True)

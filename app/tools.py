@@ -535,17 +535,17 @@ async def _run_read_diary(ctx: ToolContext, args: dict[str, Any]) -> str:
 
 async def _run_room_look(ctx: ToolContext, args: dict[str, Any]) -> str:
     # The room with the window of her world (the hour and the weather there, app/world_room.py).
-    return await asyncio.to_thread(room_for_reply, ctx.settings, opted_out_check(ctx.store))
+    return await asyncio.to_thread(room_for_reply, ctx.settings, opted_out_check(ctx.store), chat_id=ctx.chat_id)
 
 
 async def _run_room_change(ctx: ToolContext, args: dict[str, Any]) -> str:
     # The words of the result follow the rule of room_look (/forgetme: rule 1).
-    return await asyncio.to_thread(room_change, ctx.settings, args, user_id=ctx.user_id,
+    return await asyncio.to_thread(room_change, ctx.settings, args, chat_id=ctx.chat_id, user_id=ctx.user_id,
                                    hidden=opted_out_check(ctx.store))
 
 
 async def _run_world_look(ctx: ToolContext, args: dict[str, Any]) -> str:
-    return await look_for_reply(ctx.settings, ctx.store)
+    return await look_for_reply(ctx.settings, ctx.store, chat_id=ctx.chat_id)
 
 
 async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Refusal:

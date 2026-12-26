@@ -598,7 +598,7 @@ def room_view(ctx: Any, *, now: float) -> dict[str, Any]:
     """`GET /api/room`: what the picture of her room needs. Her words about a thing go through `room.shown`, as in
     `room_look`: not those from an answer to a member who used /forgetme (rule 1)."""
     settings = ctx.settings
-    things = room.shown(room.load(settings), settings, hidden=room.opted_out_check(ctx.store))
+    things = room.shown(room.load(settings), settings, hidden=room.opted_out_check(ctx.store), owner_view=True)
     return {
         "x": room.ROOM_X, "y": room.ROOM_Y,
         "hour": datetime.fromtimestamp(now, local_zone(settings, default=0)).hour,
