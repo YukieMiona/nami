@@ -1,8 +1,8 @@
 version: 2
 updates:
-  # Maintain Docker base image dependencies
+  # Maintain Docker base image dependencies: the bot and the optional services
   - package-ecosystem: "docker"
-    directory: "/"
+    directories: ["/", "/ops/searxng", "/ops/sensevoice", "/ops/qwen-embed"]
     schedule:
       interval: "monthly"
     labels:
@@ -30,6 +30,18 @@ updates:
       - "dependencies"
     groups:
       app:
+        patterns: ["*"]
+
+  # The packages of the speech service: one PR a month for all of them.
+  - package-ecosystem: "pip"
+    directory: "/ops/sensevoice"
+    schedule:
+      interval: "monthly"
+    labels:
+      - "dependencies"
+      - "python"
+    groups:
+      speech:
         patterns: ["*"]
 
   # Maintain Python dependencies in requirements/
