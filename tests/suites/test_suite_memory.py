@@ -3669,6 +3669,51 @@ def test_permanent_memory_outlasts_a_repeat() -> None:
             assert permanent == expected, (case, permanent, expected)
 
 
+def test_temporary_statement_keeps_a_lasting_fact() -> None:
+    from app.db.search import near_duplicate
+
+    start = 1_800_000_000
+    fact = "The club likes the piano concert every Sunday morning in the park"
+    change = fact.replace("likes", "dislikes")
+    assert near_duplicate(fact, change)
+    failed = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        store.clock.set(start)
+        m.add(-21, fact, source_user_id=101)
+        m.add(-21, fact, source_user_id=102, expires_in=1)
+        assert [r["invalid_at"] for r in m.list_admin(-21)] == [0]
+        m.add(-22, change, source_user_id=102, expires_in=1)
+        m.add(-22, fact, source_user_id=101)
+        assert m.texts(-22) == [fact]
+
+        store.clock.set(start + 86400)
+        m.add(-23, fact, source_user_id=101)
+        store.clock.set(start + 2 * 86400)
+        m.add(-23, change, source_user_id=102, expires_in=1)
+        dated = m.recall_dated(-23, "piano concert", 10)
+        if {r["content"]: r["ts"] for r in dated} != {fact: start + 86400, change: start + 2 * 86400}:
+            failed.append("both_dates")
+        store.clock.set(start + 3 * 86400)
+        if [r["content"] for r in m.page(-23)[1]] != [fact] or m.recall(-23, "piano concert", 10) != [fact]:
+            failed.append("lasting_at_expiry")
+
+        for chat, private in ((-24, fact), (-25, change)):
+            for line, days in ((fact, 0), (change, 1)):
+                m.add(chat, line, source_user_id=101 + days, expires_in=days, privacy="avoid" if line == private else "public")
+            if len(m.list_admin(chat)) != 2 or m.newest(chat, 10) or any(r["privacy"] != "avoid" for r in m.list_admin(chat)):
+                failed.append(f"privacy_{chat}")
+        m.add(-26, fact, source_user_id=101, bot_id=900)
+        for i in range(8):
+            line = change + "!" * i
+            m.add(-26, line, source_user_id=102, expires_in=1, bot_id=900)
+            m.add(-26, line + ".", source_user_id=900, expires_in=1, bot_id=900)
+            m.dedupe(chat_id=-26, apply=True, bot_id=900)
+            if set(m.texts(-26)) != {fact, line, line + "."}:
+                failed.append(f"bounded_{i}")
+        assert not failed, failed
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4698,6 +4743,7 @@ def main() -> None:
     test_memory_bridge_and_claim_weight()
     test_avoid_before_retirement()
     test_permanent_memory_outlasts_a_repeat()
+    test_temporary_statement_keeps_a_lasting_fact()
     test_member_memory_has_a_near_successor()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
