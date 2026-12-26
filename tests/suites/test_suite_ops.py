@@ -3573,7 +3573,8 @@ def test_s25_the_probe_tests_the_reply_key() -> None:
             client.set_plans({"reply": UsePlan(model="reply-model")})
             with patch.object(client._primary.client, "post", AsyncMock(return_value=httpx.Response(500))) as post:
                 await client.ping_provider()
-            check("s25_probe_model", post.await_args.kwargs["json"]["model"] == "reply-model", raise_on_fail=False)
+            check("s25_probe_model", post.await_args.kwargs["json"]["model"] == "reply-model"
+                  and client.provider_status()["probe_model"] == "reply-model", raise_on_fail=False)
             check("s25_probe_safe_logs", not any("private marker" in m or "sk-test" in m for _, m in capture.lines))
         finally:
             await client.aclose()

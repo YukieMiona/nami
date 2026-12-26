@@ -1134,6 +1134,9 @@ class LLMClient:
             "fallback_configured": self._has_fallback,
             "fallback_model": self._fallback_model if self._has_fallback else "",
             "active_model": next_model if primary_in_cooldown else self._model,
+            # The names that `ping_provider` tests: the plan of the replies can name another model of the same provider.
+            "probe_model": self._plan("reply").model or self._model,
+            "probe_fallback_model": (self._plan("reply").fallback_model or self._fallback_model) if self._has_fallback else "",
             # The model that writes the direct replies first; "" when the primary does (no reply
             # model, or REPLY_MODEL_ORDER=second). `second_model`: the reply model in the order second.
             "reply_model": self._model_name(self._plan("reply").first),
@@ -1158,7 +1161,8 @@ class LLMClient:
         """Test the key and the model that replies use on the primary, once. A retry with the default key can hide a refusal.
 
         The error goes to a chat, so it has the status and the name of the setting to repair, and no text of the provider."""
-        target = self._get_fallback() if use_fallback else self._primary.named(self._plan("reply").model)
+        plan = self._plan("reply")
+        target = self._get_fallback().named(plan.fallback_model) if use_fallback else self._primary.named(plan.model)
         payload = target.payload(
             [{"role": "user", "content": "ping"}], None, 5, False, False, reasoning=self._reasoning(target, thinking=False),
         )
