@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable
 from itertools import islice, takewhile
 from typing import Any, NamedTuple
 
+from ..i18n import media_tag_prefixes
 from ..names import name_forms, names_in_text
 from .forgetme import Forgetme
 from .plans import Plans
@@ -27,14 +28,21 @@ from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
 VISION_NOTE_MARK = " ｜ "
 
 
-def authored_text(text: str | None, kind: str | None) -> str:
-    """Keep literal separators in plain text. A stored media caption can end with a generated description.
-
-    On media rows the first separator is the safe boundary: the store has no separate caption length.
-    Treat rows of unknown kind like media rows.
-    """
+def before_description(text: str | None, kind: str | None) -> str:
+    """Media rows have no separate caption length. Only plain text and polls keep a literal separator."""
     value = text or ""
     return value if kind in ("text", "poll") else value.partition(VISION_NOTE_MARK)[0]
+
+
+def authored_text(text: str | None, kind: str | None) -> str:
+    """Only words from the sender can supply a page. A sticker note or a pin can repeat the bot's words."""
+    if kind not in ("text", "poll", "photo", "video", "animation", "document", "media", "voice"):
+        return ""
+    # Without a caption, these rows can start with a generated label, even before the description.
+    # A truncated label can lack its closing bracket.
+    if kind in ("animation", "media", "document") and (text or "").lstrip().startswith(media_tag_prefixes()):
+        return ""
+    return before_description(text, kind)
 
 
 class ContextResetBoundary(NamedTuple):

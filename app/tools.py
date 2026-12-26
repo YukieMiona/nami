@@ -32,7 +32,7 @@ from .config import local_zone
 from .db.messages import authored_text
 from .diary import READ_DIARY, WRITE_DIARY, chat_source, read_entries, write_entry
 from .events import log_event
-from .her_state import is_front_page
+from .her_state import has_page, is_front_page
 from .i18n import stored_locale
 from .jev import is_sensitive_note
 from .link_digest import is_safe_public_url
@@ -295,11 +295,15 @@ class PageSources:
         until, page = self.shared.get(key, (0, ""))
         return self.members.get(key) or self.web.get(key) or (page if until > time.monotonic() else None)
 
-    def delivered(self, texts: Iterable[str], attached: str = "") -> None:
+    def delivered(self, texts: Iterable[str], selected: str = "") -> None:
         """Remember up to 50 public pages for 24 hours in this chat. A member's address stays in the turn."""
         for text in texts:
-            for key in _addresses([text]):
-                url = attached if attached and key == _address_key(attached) else self.web.get(key)
+            pages = _addresses([text])
+            activity = _address_key(selected) if selected and has_page(text, selected) else ""
+            if activity:
+                pages[activity] = selected
+            for key in pages:
+                url = selected if key == activity else self.web.get(key)
                 if key in self.members or not url or not is_safe_public_url(url) or is_front_page(url):
                     continue
                 self.shared.pop(key, None)
@@ -319,11 +323,13 @@ def preview_options(text: str, given: PageSources | None = None, page: str = "")
     """Pin the preview to a supplied address. The final words can select a source but cannot change its URL."""
     from aiogram.types import LinkPreviewOptions
 
-    if page and (text == page or text.endswith("\n" + page)) and is_safe_public_url(page) and not is_front_page(page):
-        return LinkPreviewOptions(url=page)
+    if page and has_page(text, page):
+        clean = page.rstrip(".,!?;:")
+        if is_safe_public_url(clean) and not is_front_page(clean):
+            return LinkPreviewOptions(url=clean)
     if given:
         for key in _addresses([text]):
-            source = given.lookup(key)
+            source = (given.lookup(key) or "").rstrip(".,!?;:")
             if source and is_safe_public_url(source) and not is_front_page(source):
                 return LinkPreviewOptions(url=source)
     return LinkPreviewOptions(is_disabled=True)
@@ -342,8 +348,7 @@ def address_to_open(url: str, given: PageSources) -> str | None:
 
 
 ADDRESS_NOT_GIVEN = (
-    "That address was not opened: it is not in the chat and not in a search result. "
-    "Use web_search first, or open the front page of the site."
+    "That address was not opened. No member message or search result available now gives it. You can ask for it again."
 )
 
 

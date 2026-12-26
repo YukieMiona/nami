@@ -219,7 +219,7 @@ class Delivery:
     """The preview sources for this turn and the words and page that Telegram accepted."""
 
     sources: PageSources = dataclasses.field(repr=False)
-    added_page: str = dataclasses.field(default="", repr=False)
+    selected_page: str = dataclasses.field(default="", repr=False)
 
     texts: list[str] = dataclasses.field(default_factory=list)
     linked: str = ""
@@ -713,7 +713,7 @@ class OwnMessages:
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.info("Typing status unavailable chat=%s: %s", chat_id, type(exc).__name__)
             try:
-                options = preview_options(segment, delivery.sources, delivery.added_page) if delivery else preview_options(segment)
+                options = preview_options(segment, delivery.sources, delivery.selected_page) if delivery else preview_options(segment)
                 if index == 0 and voice is not None:
                     message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False,
                                                     link_preview_options=options)
@@ -747,7 +747,7 @@ class OwnMessages:
             )
             if delivery is not None:
                 delivery.texts.append(segment)
-                delivery.sources.delivered([segment], delivery.added_page)
+                delivery.sources.delivered([segment], delivery.selected_page)
             sent += 1
         if not sent:
             return (SpeakOutcome.SEND_FAILED if send_failed else SpeakOutcome.DISCARDED), started
@@ -1446,8 +1446,7 @@ class ProactiveWorker(OwnMessages):
                 return SpeakOutcome.DEFERRED
         if delivery is None:
             delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
-        if segments != words:
-            delivery.added_page = url
+        delivery.selected_page = url
         outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
         if outcome is SpeakOutcome.SENT:
             if url:

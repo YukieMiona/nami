@@ -140,7 +140,7 @@ async def send_reply(
                 trace("reply", "link kept", chat=chat_id, link=page.link_id, bubble=index + 1, of=len(texts))
         if delivered:
             if reply.sources is not None:
-                reply.sources.delivered(texts, page.url if page and added and added in texts else "")
+                reply.sources.delivered(texts, page.url if page else "")
             after_delivery(texts)
 
     planned_bubbles = len(segments)
@@ -162,7 +162,7 @@ async def send_reply(
             if first != segments[0]:
                 added = first
         try:
-            first_done = await streamer.finish(first, page=page.url if page and added else "")
+            first_done = await streamer.finish(first, page=page.url if page else "")
         except asyncio.CancelledError:
             # The bubble stays on the screen, so what it told applies. `_on_cancel_restore` books it.
             if streamer.shown:
@@ -224,7 +224,7 @@ async def send_reply(
             max_messages=reply_cap,
             arousal=cur_arousal,
             report=(sent_report := {}),
-            voice=voice, sources=reply.sources, page=page.url if page and added else "",
+            voice=voice, sources=reply.sources, page=page.url if page else "",
         )
     except asyncio.CancelledError:
         # Cancelled mid-delivery: some segments may be out. Count it, so a

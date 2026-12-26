@@ -469,7 +469,7 @@ class AppContext:
         return tuple(dict.fromkeys(n for n in names if n))
 
 
-def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
+def _say_elsewhere(ctx: AppContext, bot: Bot, sources: PageSources | None = None) -> SaySender:
     """The sender for `say_in_chat` (app/say_across.py): her line goes to another chat and into its history."""
 
     async def say(chat_id: int, text: str) -> bool | Refusal:
@@ -484,7 +484,7 @@ def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
 
     async def send(chat_id: int, text: str) -> bool:
         try:
-            sent = await bot.send_message(chat_id, text, link_preview_options=preview_options(text))
+            sent = await bot.send_message(chat_id, text, link_preview_options=preview_options(text, sources))
         except TELEGRAM_ERRORS as exc:
             log.warning("Line for another chat not sent chat=%s: %s", chat_id, type(exc).__name__)
             return False
@@ -1429,7 +1429,7 @@ async def _ask_model(run: ReplyRun) -> Answer | None:
             # The feeling of a numbered batch goes to its member only when each line is to her.
             one_member=bool(note_owner) and all(t.direct for t in turns),
             # Only when an owner spoke to her: not when she joins a talk on her own.
-            say=_say_elsewhere(ctx, bot) if direct and note_owner in ctx.settings.owner_ids else None,
+            say=_say_elsewhere(ctx, bot, run.sources) if direct and note_owner in ctx.settings.owner_ids else None,
             # The echo guard of the `guards` stage reads each member message of the batch. It calls
             # this after the model call, and not when the first bubble is on screen.
             said=lambda: [batching.incoming_for(turn, "") for turn in turns],
