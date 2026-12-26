@@ -89,7 +89,7 @@ from ..messages import (
     without_forgotten_forward,
     without_forgotten_pin,
 )
-from ..names import mask_muted
+from ..names import mask_muted, mentions_muted
 from ..near_text import repeats_topic
 from ..pacing import Pacing
 from ..persona import (
@@ -2810,6 +2810,11 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
     style = ""
     if ja_url:
         style, content = ja_style(content, getattr(ctx.settings, "tts_ja_voice", ""))
+    if mentions_muted(content.casefold(), (name.casefold() for name in ctx.settings.muted_names)):
+        log.info("/say refused chat=%s reason=muted_name", message.chat.id)
+        # A reply preview can show the name again in the group.
+        await message.answer(i18n_t("say_muted"))
+        return
     if len(content) > _SAY_MAX_CHARS:
         await message.reply(i18n_t("say_too_long", limit=_SAY_MAX_CHARS))
         return

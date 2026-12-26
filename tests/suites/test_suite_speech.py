@@ -297,7 +297,7 @@ def test_say_command_wire() -> None:
             reply=AsyncMock(), reply_voice=AsyncMock(side_effect=TelegramBadRequest(method=MagicMock(), message="voice forbidden")),
         )
 
-    ctx = SimpleNamespace(store=MagicMock(), settings=SimpleNamespace(owner_ids=frozenset({88888888}), tts_base_url="edge-tts"))
+    ctx = SimpleNamespace(store=MagicMock(), settings=SimpleNamespace(owner_ids=frozenset({88888888}), muted_names=(), tts_base_url="edge-tts"))
     usage = say_message("/say", -100771)
     asyncio.run(core.on_say_command(usage, ctx, None))
     check("say_usage_has_html_parse_mode", usage.reply.await_args.kwargs.get("parse_mode") == "HTML", usage.reply.await_args)
@@ -497,7 +497,7 @@ def test_say_uses_the_japanese_voice() -> None:
                 return Answer(json["response_format"])
 
         settings = SimpleNamespace(
-            owner_ids=frozenset({12345}), tts_base_url="edge-tts", tts_voice="alloy", tts_ja_voice=default,
+            owner_ids=frozenset({12345}), muted_names=(), tts_base_url="edge-tts", tts_voice="alloy", tts_ja_voice=default,
             tts_ja_base_url=url if engine else "", tts_ja_cute="v-cute [lively, soft] 明るく、元気に。", tts_ja_calm="v-calm 静かに、ゆっくり。")
         message = SimpleNamespace(
             text=f"/say {text}", chat=SimpleNamespace(id=-100774, type="supergroup"), from_user=SimpleNamespace(id=user),
@@ -1093,9 +1093,7 @@ def main() -> int:
     test_faster_whisper_server_auth_and_limits()
     test_stt_telemetry_failure_keeps_transcript()
     test_speech_exception_narrowing_and_boundary_resilience()
-    from contextlib import redirect_stdout
-    with redirect_stdout(sys.stderr):
-        test_say_refuses_muted_names_before_speech()
+    test_say_refuses_muted_names_before_speech()
 
     print("==========================================")
     print(f"TEST_SUITE_SPEECH FINISHED: PASS={passed_checks}, FAIL={failed_checks}")
