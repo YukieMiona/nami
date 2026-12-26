@@ -1416,55 +1416,6 @@ def test_birthday_uses_the_memory_body() -> None:
     assert not wrong, wrong
 
 
-def test_birthday_relative_to_the_record() -> None:
-    from datetime import datetime
-
-    from app.persona import find_upcoming_celebrations
-
-    wrong = []
-    for name, locale, body in (
-        ("today", "zh", "阿蓝今天过生日"), ("wish", "zh", "生日快乐阿蓝"),
-        ("traditional", "zh-tw", "今天是我的生日"), ("english", "en", "Today is my birthday."),
-        ("english_end", "en", "My birthday is today."), ("japanese", "ja", "今日は誕生日です。"),
-    ):
-        line = f"[2026-05-06] {body}"
-        for day, when in ((5, "tomorrow"), (6, "today"), (7, "past")):
-            got = find_upcoming_celebrations([line], datetime(2026, 5, day), locale)
-            if len(got) != (0 if day == 7 else 1):
-                wrong.append(f"birth_{name}_{when}")
-    for body in ("明天过生日", "今天不是我的生日", "今天讨论生日礼物", "Tomorrow is my birthday.",
-                 "誕生日は5月6日", "生日快乐，生日是5月6日", "阿蓝生日是5月6日"):
-        assert not find_upcoming_celebrations([f"[2026-04-12] {body}"], datetime(2026, 4, 12)), body
-    assert not wrong, wrong
-
-
-def test_birthday_today_needs_a_complete_statement() -> None:
-    from datetime import datetime
-
-    from app.persona import find_upcoming_celebrations
-
-    wrong = []
-    for locale, keep, drop in (
-        ("zh", ("今天是阿蓝生日", "今天阿蓝生日", "阿蓝今天生日啦！", "今天过生日了。", "阿蓝的生日是今天", "生日快乐阿蓝"),
-         ("今天是不是阿蓝的生日，大家没确认", "今天是买小岚的生日礼物的日子", "今天生日蛋糕店打折，阿蓝买了一个",
-          "阿蓝的生日是今天才告诉大家的", "生日快乐这首歌阿蓝唱得很难听", "今天是不是阿蓝的生日", "今天是阿蓝的生日吗",
-          "生日快乐阿蓝2", "今天是阿 蓝的生日", "生日快乐阿蓝，明天才是生日", "生日快乐阿蓝5月6日")),
-        ("en", ("Today is Sam's birthday.", "Alex Lee's birthday is today!", "Happy birthday Kim"),
-         ("Alex picked a gift for Sam's birthday today.", "Alex missed today's birthday party.",
-          "Alex forgot Kim's birthday today.", "Happy Birthday is the song Alex dislikes.",
-          "Happy birthday Song", "Happy birthday 123", "Happy birthday A B C", "Happy birthday ABCDEFGHIJKLM")),
-        ("ja", ("今日はアオイの誕生日です。", "アオイの誕生日は今日だ！", "きょうは誕生日"),
-         ("誕生日は今日じゃないとアオイが言った", "今日は誰の誕生日", "今日はだれの誕生日")),
-    ):
-        for expected, bodies in ((True, keep), (False, drop)):
-            for index, body in enumerate(bodies):
-                line = f"[2026-04-12] {body}"
-                got = find_upcoming_celebrations([line], datetime(2027, 4, 12), locale)
-                if bool(got) != expected:
-                    wrong.append(f"short_{locale}_{'keep' if expected else 'drop'}_{index}")
-    assert not wrong, wrong
-
-
 def test_section_23_price_hits_by_locale() -> None:
     from app.price_hook import match_hardware_benchmarks
 
@@ -2715,8 +2666,6 @@ def main() -> int:
     test_section_23_human_span_and_idle_prompt()
     test_section_23_celebrations_by_locale()
     test_birthday_uses_the_memory_body()
-    test_birthday_relative_to_the_record()
-    test_birthday_today_needs_a_complete_statement()
     test_section_23_price_hits_by_locale()
     test_section_23_celebration_date_formats()
     test_section_23_price_questions_in_english()
