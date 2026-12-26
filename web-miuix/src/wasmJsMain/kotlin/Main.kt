@@ -18,7 +18,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -69,25 +68,25 @@ private const val FONT_WAIT_MS = 20_000L
 
 /** The theme of miuix with the font MiSans for each text style. The canvas of Compose has no font of
  * the device, so the text of the catalogs (Chinese, Japanese) needs this font: without it, each letter is a box.
- * The loading screen stays until the font is there, for at most FONT_WAIT_MS. */
+ * The canvas covers the loading screen as soon as it draws, so it draws nothing until the font is there, for at
+ * most FONT_WAIT_MS. */
 @OptIn(ExperimentalResourceApi::class)
 @Composable
 fun Themed(content: @Composable () -> Unit) {
     val font by preloadFont(Res.font.misans_regular)
     val family = font?.let { FontFamily(it) }
     val resolver = LocalFontFamilyResolver.current
-    // `namiStarted` ends the loading screen and the start check of bridge.js.
+    var ready by remember { mutableStateOf(false) }
     LaunchedEffect(family) {
         if (family != null) {
             resolver.preload(family)
-            withFrameNanos { }
-            namiStarted()
+            ready = true
         }
     }
     // The font did not come: a page with boxes is better than none.
     LaunchedEffect(Unit) {
         delay(FONT_WAIT_MS)
-        namiStarted()
+        ready = true
     }
     // The emoji font (Fluent UI Emoji): a preloaded font is a fallback for each glyph that MiSans has not.
     val emoji by preloadFont(Res.font.nami_emoji)
@@ -107,6 +106,9 @@ fun Themed(content: @Composable () -> Unit) {
         title1 = base.title1.copy(fontFamily = family), title2 = base.title2.copy(fontFamily = family),
         title3 = base.title3.copy(fontFamily = family), title4 = base.title4.copy(fontFamily = family),
     )
+    if (!ready) return
+    // After the first composition is applied: the loading screen and the start check of bridge.js end.
+    LaunchedEffect(Unit) { namiStarted() }
     MiuixTheme(colors = if (namiDark()) darkColorScheme() else lightColorScheme(), textStyles = styles, content = content)
 }
 
@@ -172,6 +174,11 @@ fun App() {
             delay(4000)
             message = ""
         }
+    }
+    // The names of the tabs come with the settings: no bar before them.
+    if (settings == null) {
+        Waiting(problem)
+        return
     }
     val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
     val frame = Frame(
@@ -243,7 +250,6 @@ fun App() {
                             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
                         ) { (shownTab, shownPage) ->
                             when {
-                                settings == null -> Waiting(problem)
                                 shownTab == 0 -> StatusTab(texts)
                                 shownTab == 1 -> ChatsTab(frame, shownPage)
                                 shownTab == 2 -> DiscoverTab(frame, shownPage)
