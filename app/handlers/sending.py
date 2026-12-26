@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..access import chat_allowed, is_private_chat
 from ..events import log_event
-from ..her_state import has_page
+from ..her_state import attach_link, has_page
 from ..messages import actor_id, topic_of
 from ..reply_parse import Fitted
 from ..trace import trace
@@ -125,6 +125,7 @@ async def send_reply(
     )
     page = reply.page
     link_index = page.index if page else -1
+    added = ""
 
     def book(texts: list[str], *, delivered: bool = True) -> None:
         if page:
@@ -132,7 +133,8 @@ async def send_reply(
             if index is None:
                 trace("reply", "link lost", chat=chat_id, link=page.link_id, reason="not_delivered", bubbles=len(texts))
             else:
-                log_event(log, "Reply link added chat=%s link=%s", chat_id, page.link_id)
+                if added and added in texts:
+                    log_event(log, "Reply link added chat=%s link=%s", chat_id, page.link_id)
                 trace("reply", "link kept", chat=chat_id, link=page.link_id, bubble=index + 1, of=len(texts))
         if delivered:
             after_delivery(texts)
@@ -151,10 +153,10 @@ async def send_reply(
             link_index = fit_before.link_index
         first = segments[0] if segments else ""
         only_first = (fit_before.limit if fit_before else reply_cap) == 1
-        if page and first and (only_first or link_index == 0) and not any(
-            has_page(text, page.url) for text in (segments[:1] if only_first else segments)
-        ):
-            first += "\n" + page.url
+        if page and first and (only_first or link_index == 0):
+            first = attach_link(segments[:1] if only_first else segments, page.url, 0)[0]
+            if first != segments[0]:
+                added = first
         try:
             first_done = await streamer.finish(first)
         except asyncio.CancelledError:
@@ -188,8 +190,9 @@ async def send_reply(
     )
     segments, seg_anchors, reply_cap, kept = list(limited.segments), list(limited.anchors), limited.cap, limited.kept
     voice = for_first_bubble(reply.voice, segments, chat_id)
-    if page and limited.link_index >= 0 and not any(has_page(text, page.url) for text in segments):
-        segments[limited.link_index] += "\n" + page.url
+    if page and (linked := attach_link(segments, page.url, limited.link_index)) != segments:
+        segments = linked
+        added = segments[limited.link_index]
         if voice is not None:
             voice.line = segments[0]
     pick = anchor_after_limit(ctx, chat_id, limited.anchor, seg_anchors, first_done=first_done)

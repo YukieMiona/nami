@@ -253,7 +253,7 @@ def _note_spans(text: str) -> list[tuple[int, int, bool]]:
     return spans
 
 
-def _strip_notes(text: str, slot: str = "", *, open_too: bool = False) -> str:
+def _strip_notes(text: str, slot: str = "", *, open_too: bool = False, link_id: str = "") -> str:
     """The text with `slot` in the place of each closed note. With `open_too`, an open square note at the start of a
     line takes the rest of the text."""
     kept: list[str] = []
@@ -261,6 +261,8 @@ def _strip_notes(text: str, slot: str = "", *, open_too: bool = False) -> str:
     for start, end, closed in _note_spans(text):
         if closed:
             kept += text[last:start], slot
+            if link_id and any(m[1].strip().lower() == link_id for m in LINK_DIRECTIVE_RE.finditer(text, start, end)):
+                kept.append(f"[[link:{link_id}]]")
             last = end
         elif open_too and text[start] in "[【" and text[start - 1 : start] in ("", "\n"):
             return "".join((*kept, text[last:start], slot))
@@ -956,9 +958,9 @@ _CLOCK = (
     r"(?:\d{1,2}[:：]\d{2}|\d{1,2} ?(?:[点點]半?|時半?)|\d{1,2}(?:[:.]\d{2})? ?[ap]\.?m\.?)(?: ?(?:前|后|後|左右|开始|開始|起|まで|から|頃|ごろ|くらい|ぐらい))?"
 )
 _DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
+_ARGUMENT = r"(?<=[a-zA-Z])\([a-zA-Z]\)"
 _DETAIL_RE = re.compile(
-    # A function call keeps its argument only for a single variable.
-    r"(?<=[a-zA-Z])\([a-zA-Z]\)|"
+    rf"{_ARGUMENT}|"
     rf"(?<=[\w」”》%\ue001]) ?[(（](?:大概|大约|大約|约|約|about |たぶん)? ?{_DETAIL_PART}(?: ?[,，~～—–-]? ?{_DETAIL_PART}){{0,2}}[)）]", re.IGNORECASE,
 )
 
@@ -1066,6 +1068,9 @@ def _bigrams(text: str) -> set[str]:
     # not alike, while （气鼓鼓） and （气鼓鼓） still are.
     # A detail in brackets does not count: the bubble after it can say the same price. A time such as (12:30) is a face for
     # _FACE_RE and counts, as each face: two bubbles with other times are not alike.
+    # One changed argument can change the entire answer. Compare these expressions as complete units.
+    if re.search(_ARGUMENT, text):
+        return {"".join(text.split())}
     words = _put_for_details(text, lambda m: m.group() if _FACE_RE.fullmatch(m.group().strip()) else "")
     words = _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], words)
     compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", words)
@@ -1312,10 +1317,10 @@ class _Bubble:
     linked: bool = False
 
 
-def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int, bool]], int | None]:
+def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int]], int | None]:
     """Replace tags by spaces. Keep the positions of the quotes and the selected page in that same text."""
     out: list[str] = []
-    marks: list[tuple[int, int, bool]] = []
+    marks: list[tuple[int, int]] = []
     link_at = None
     size = 0
     last = 0
@@ -1324,9 +1329,7 @@ def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int
         out += before, " "
         size += len(before)
         if quote := _QUOTE_DIRECTIVE_RE.fullmatch(found.group()):
-            line_start = text.rfind("\n", 0, found.start()) + 1
-            at_start = not text[line_start : found.start()].strip()
-            marks.append((size, int(quote.group(2)), at_start))
+            marks.append((size, int(quote.group(2))))
         elif link_id and link_at is None and (link := LINK_DIRECTIVE_RE.fullmatch(found.group())) and link[1].strip().lower() == link_id:
             link_at = size
         last = found.end()
@@ -1352,14 +1355,19 @@ def bubble_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _chunk_of_mark(text: str, spans: list[tuple[int, int]], pos: int, at_start: bool) -> int | None:
-    """The chunk that a quote tag belongs to, or None.
+def _chunk_of_mark(text: str, spans: list[tuple[int, int]], pos: int, *, page: bool = False) -> int | None:
+    """The chunk of a quote or page after all tags became spaces, or None.
 
     A tag at the start of a line belongs to the chunk that it starts: the chunk around it with only
     spaces before it (a removed directive or an indent), else the next chunk. A tag on the last line
     with no words after it belongs to no chunk. A tag in a line belongs to the chunk around it; if
     a separator took its space, to the chunk before.
     """
+    lead = text[text.rfind("\n", 0, pos) + 1:pos].rstrip()
+    at_start = not lead or lead.endswith("||")
+    if page and at_start:
+        # A page on a line of its own goes with the preceding words.
+        at_start = bool(text[pos:].partition("\n")[0].strip())
     if at_start:
         for index, (start, end) in enumerate(spans):
             if start >= pos or (start <= pos <= end and not text[start:pos].strip()):
@@ -1596,14 +1604,14 @@ def _parse_bubbles(
     )
     # Strip dangling trailing directives before segment partitioning.
     text = _DANGLING_DIRECTIVE_RE.sub(" ", text)
-    text = _strip_notes(text, _NOTE_SLOT, open_too=True)
+    text = _strip_notes(text, _NOTE_SLOT, open_too=True, link_id=link_id)
     text, marks, link_at = _take_bubble_tags(text, link_id)
 
     spans = bubble_spans(text)
-    linked_chunk = _chunk_of_mark(text, spans, link_at, False) if link_at is not None else None
+    linked_chunk = _chunk_of_mark(text, spans, link_at, page=True) if link_at is not None else None
     chunk_ids: list[int] = [0] * len(spans)
-    for pos, quote_id, at_start in marks:
-        index = _chunk_of_mark(text, spans, pos, at_start)
+    for pos, quote_id in marks:
+        index = _chunk_of_mark(text, spans, pos)
         if index is not None and quote_id > 0 and not chunk_ids[index]:
             chunk_ids[index] = quote_id
 
@@ -1651,7 +1659,7 @@ def _parse_bubbles(
         elif tagged and not repeated:
             # A tag with no words of its own, as on a line by itself, goes to the next bubble.
             pending = tagged
-    if linked_chunk is not None and bubbles and not any(b.linked for b in bubbles):
+    if link_id and bubbles and not any(b.linked for b in bubbles):
         bubbles[0].linked = True
     fitted, merged, left_out = _fit_bubbles(bubbles, max_segments)
     if changes is not None:

@@ -29,7 +29,7 @@ from .cost import background_limit, day_start
 from .db import Store
 from .events import log_event
 from .her_record import activities_on, take
-from .her_state import attach_link, has_page, notes_for_prompt, recent_activities
+from .her_state import attach_link, chosen_link, has_page, notes_for_prompt, recent_activities
 from .her_state import build as build_state
 from .i18n import (
     current_locale,
@@ -52,6 +52,7 @@ from .reply_parse import (
     is_reasoning_leak,
     mend_directives,
     parse_reply,
+    parse_reply_bubbles,
     said_thought,
     wake_hours,
 )
@@ -644,23 +645,24 @@ class OwnMessages:
         names = her_names(self.ctx.bot_name, self.settings) | self._shown_names.get(chat_id, set()) | set(self.settings.muted_names)
         return {"max_segments": self._max_bubbles(chat_id), "names": names}
 
-    def _parse(self, chat_id: int, raw: str, changes: list[str] | None = None) -> list[str]:
-        """The bubbles of a message that she starts."""
-        return parse_reply(raw, sticker_enabled=False, changes=changes, **self._parse_options(chat_id))[0]
+    def _parse(self, chat_id: int, raw: str) -> list[str]:
+        """The draft for the gates and the lock selection."""
+        return parse_reply(raw, sticker_enabled=False, **self._parse_options(chat_id))[0]
 
     def _segments(self, chat_id: int, raw: str) -> list[str]:
-        """把模型写好的一段话切成气泡。空列表：没有能发的话。
+        return self._bubbles(chat_id, raw, "")[0]
 
-        分段、截断、相似去重、盘古之白全走 ``reply_parse.parse_reply``：主动开口和
-        被回复走的是同一套出站规矩。贴纸不参与 —— 没有哪条消息可挂。
-        """
-        segments = self._parse(chat_id, raw, changes=(changes := []))
+    def _bubbles(self, chat_id: int, raw: str, link_id: str) -> tuple[list[str], int]:
+        """The words and the page position from the same parse as a reply."""
+        bubbles, _ = parse_reply_bubbles(raw, sticker_enabled=False, changes=(changes := []), link_id=link_id,
+                                         **self._parse_options(chat_id))
+        segments = [b.text for b in bubbles]
         if changes:
             log_event(self._log, "Proactive line changed by the parse chat=%s changes=%s", chat_id, ",".join(changes))
         if not segments:
             self._log.info("Proactive line discarded chat=%s reason=empty_after_parse chars=%d", chat_id, len(raw or ""))
             trace("proactive", "discarded", chat=chat_id, reason="empty after the parse", answer=trace_text(raw or ""))
-        return segments
+        return segments, next((i for i, b in enumerate(bubbles) if b.linked), -1)
 
     async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None,
                     delivery: _Delivery | None = None) -> tuple[SpeakOutcome, float]:
@@ -966,6 +968,10 @@ class ProactiveWorker(OwnMessages):
                 # sends after it counts on the new day, so that day has no extra message.
                 self._note(chat_id, "sent", time.time())
                 # Under the locks: the next turn of a group sees its note as said.
+                if how == "topic" and delivery.texts:
+                    # Never close a note outside the set whose home locks we took before the send.
+                    heard = self._notes_told(" ".join(delivery.texts), thoughts)
+                    told = [note for note in told if note in heard]
                 await self._notes_said(told, how=how)
         if outcome in (SpeakOutcome.SENT, True):
             if voice is not None and voice.note is not None and voice.note.waking is not None:
@@ -1369,10 +1375,6 @@ class ProactiveWorker(OwnMessages):
                 return (int(now - ts), earlier)
         return None
 
-    def _bubble_count(self, text: str, chat_id: int) -> int:
-        """The number of bubbles of `text` in the parse of her first message in the chat (`_segments`)."""
-        return len(self._parse(chat_id, text))
-
     async def _speak(self, chat_id: int, raw: str, *, links: list[tuple[str, str]] | None = None,
                      voice: VoiceBox | None = None, delivery: _Delivery | None = None) -> SpeakOutcome:
         """Send her first message: the parse, the topic check, then the send step.
@@ -1382,8 +1384,11 @@ class ProactiveWorker(OwnMessages):
         activities of her prompt), a [[link:ID]] of `raw` puts the page under its bubble
         (`her_state.attach_link`) after the topic checks, so the address does not count as words of the topic.
         """
-        segments = self._segments(chat_id, raw)
+        linked = chosen_link(raw, links, topic="proactive", chat_id=chat_id) if links else ""
+        segments, index = self._bubbles(chat_id, raw, linked)
         if not segments:
+            if linked:
+                trace("proactive", "link lost", chat=chat_id, link=linked, reason="empty_after_parse")
             return SpeakOutcome.DISCARDED
         recent_bot = self._recent_bot_topics(chat_id, with_hidden=True)
         if not is_novel_proactive(segments[0], recent_bot):
@@ -1407,13 +1412,10 @@ class ProactiveWorker(OwnMessages):
                   age_seconds=age, window_seconds=OWN_REPEAT_SECONDS, line=trace_text(text), her_message=trace_text(earlier))
             return SpeakOutcome.REPEATED
         note = voice.note_for(segments, **self._parse_options(chat_id)) if voice is not None else None
-        linked = ""
         words = segments
-        if links:
-            segments, linked = attach_link(
-                segments, raw, links, bubbles=lambda text: self._bubble_count(text, chat_id), topic="proactive",
-                chat_id=chat_id,
-            )
+        url = dict(links)[linked] if linked and links else ""
+        if url:
+            segments = attach_link(words, url, index)
         if not is_private_chat(chat_id):
             # The rate window holds for the whole message: the bubbles go out together
             # or not at all, so a message is never
@@ -1427,11 +1429,11 @@ class ProactiveWorker(OwnMessages):
             delivery = _Delivery()
         outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
         if outcome is SpeakOutcome.SENT:
-            if linked and links:
-                url = dict(links)[linked]
+            if url:
                 if any(has_page(text, url) for text in delivery.texts):
                     delivery.linked = linked
-                    log_event(self._log, "Proactive link added chat=%s link=%s", chat_id, linked)
+                    if segments != words:
+                        log_event(self._log, "Proactive link added chat=%s link=%s", chat_id, linked)
                 # The send stops at the first rejection. An added address is not part of the topic.
                 delivery.texts = words[:len(delivery.texts)]
             self._mark_dm_sent(chat_id, started)

@@ -1886,6 +1886,8 @@ async def compose_reply(
         # The guards only remove bubbles. Keep the original target, or move the page to the nearest kept bubble.
         index = min(range(len(positions)), key=lambda i: abs(positions[i] - parsed.link_index))
         page = ReplyPage(link_id, dict(links)[link_id], index)
+    elif link_id:
+        trace("reply", "link lost", chat=chat_id, link=link_id, reason="empty_after_parse", bubbles=0)
     quote_ref = _kept_quote(parsed, quote_ids, prompt, batch_mids or {}, int(getattr(ctx, "bot_id", 0) or 0))
     quoted = [quote_ref[1]] if quote_ref is not None and quote_ref[0] == "history" else []
     quoted += [mid for mid in quote_ids if mid > 0 and not (batch_mids and mid in batch_mids)]
