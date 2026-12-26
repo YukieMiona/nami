@@ -130,13 +130,21 @@ def docker(args):
         require(service["image"] == IMAGE + ":latest" and service["environment"]["TG_BOT_TOKEN"] == page.TOKEN,
                 "Compose did not load the image and bot settings")
         return 0
-    folder = home / "nami"
-    require(args == ["run", "-it", "--rm", "-u", "0", "-v", f"{folder}:/setup", IMAGE, "python", "-m", "app.setup"],
-            "docker run arguments or mount")
+    require(args[:6] == ["run", "-it", "--rm", "-u", "0", "-v"] and args[7:] == [IMAGE, "python", "-m", "app.setup"],
+            f"docker run arguments: {len(args)}")
+    source, sep, target = args[6].rpartition(":")
+    folder = Path(source)
+    require(sep and target == "/setup" and folder.is_absolute() and folder.samefile(home / "nami"),
+            f"incorrect mount: {args[6]!a}")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [record.parent, Path(__file__).parent, ROOT])))
     process = subprocess.run([sys.executable, "-m", "app.setup", folder], cwd=ROOT, env=env,
                              creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=30)
     record.with_suffix(".exit").write_text(str(process.returncode))
+    if process.returncode not in (0, 130):
+        print("Setup exit:", process.returncode, flush=True)
+        for suffix in (".failure", ".screen"):
+            if record.with_suffix(suffix).exists():
+                print(suffix, record.with_suffix(suffix).read_text(), flush=True)
     return process.returncode
 
 
@@ -144,7 +152,7 @@ def paste(line, home, mode, cli):
     work = home.parent
     record = work / "calls.jsonl"
     record.write_bytes(b"")
-    for suffix in (".exit", ".screen"):
+    for suffix in (".exit", ".screen", ".failure"):
         record.with_suffix(suffix).unlink(missing_ok=True)
     env = dict(os.environ, USERPROFILE=str(home), HOME=str(home), PATH=str(work) + os.pathsep + os.environ["PATH"],
                FIRST_PY=sys.executable, FIRST_TEST=str(Path(__file__).resolve()), RECORD=str(record), PASTE=mode, COMPOSE_CLI=cli)
@@ -158,7 +166,10 @@ if ((Convert-Path ~) -ne $env:USERPROFILE) { throw 'Unexpected home' }
     stopped = mode == "stop"
     folder = home / "nami"
     calls = [json.loads(row) for row in record.read_text(encoding="utf-8").splitlines()]
-    require(len(calls) == 2 and all(c[1:4] == [str(folder), str(home), mode] for c in calls), "calls, folders or environment")
+    require(len(calls) == 2 and all(Path(c[1]).samefile(folder) and Path(c[2]).samefile(home) and c[3] == mode for c in calls),
+            f"calls, folders or environment: {len(calls)}")
+    if calls[0][1] != str(folder):
+        print(f"Same folder: {calls[0][1]!a} and {str(folder)!a}", flush=True)
     require(calls[0][0][0] == "run" and calls[1][0] == ["compose", "up", "-d"], "command order")
     require(calls[1][4] == (not stopped) and result.returncode == int(stopped), "Compose readiness and exit")
     require(record.with_suffix(".exit").read_text() == ("130" if stopped else "0"), "setup exit")
@@ -180,11 +191,20 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         (work / "docker.cmd").write_text('@"%FIRST_PY%" "%FIRST_TEST%" --docker %*\n@exit /b %errorlevel%\n', encoding="ascii")
-        (work / "sitecustomize.py").write_text('''try:
+        (work / "sitecustomize.py").write_text('''import os, sys, traceback
+from pathlib import Path
+
+def report(kind, exc, tb):
+    where = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(tb)]
+    Path(os.environ["RECORD"]).with_suffix(".failure").write_text(kind.__name__ + ascii(where))
+
+sys.excepthook = report
+try:
     import first_page_windows
     first_page_windows.setup_console()
-except BaseException as exc:
-    raise SystemExit("Console setup: " + type(exc).__name__) from exc
+except BaseException:
+    report(*sys.exc_info())
+    raise SystemExit(1) from None
 ''', encoding="ascii")
         for name in ("plain", "two words", "小河", "interrupted"):
             home = work / name
