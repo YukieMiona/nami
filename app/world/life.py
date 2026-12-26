@@ -12,7 +12,7 @@ import functools
 import math
 from typing import NamedTuple
 
-from ..local_time import Zone
+from ..local_time import Zone, wall_times
 from .blocks import BLOCKS, FLOWERS, ID, SEA, SIZE_X, SIZE_Z
 from .gen import inside, tree_shape
 from .noise import mix
@@ -37,7 +37,10 @@ class Clock(NamedTuple):
 
 def clock(now: float, tz_offset: Zone = 0.0) -> Clock:
     """The day number (days since 1970 on her clock), the hour and the date of the world."""
-    offset = tz_offset.utcoffset(None).total_seconds() if isinstance(tz_offset, datetime.timezone) else tz_offset * HOUR
+    if isinstance(tz_offset, datetime.tzinfo):
+        offset = datetime.datetime.fromtimestamp(now, tz_offset).utcoffset().total_seconds()
+    else:
+        offset = tz_offset * HOUR
     seconds = math.floor(now + offset)
     day, of_day = divmod(seconds, 86400)
     return Clock(day, of_day / HOUR, _EPOCH + datetime.timedelta(days=day), of_day // 60)
@@ -135,6 +138,15 @@ def day_weather(seed: int, day: int) -> tuple[tuple[float, float, str], ...]:
 def weather_part(seed: int, now: float, tz_offset: Zone = 0.0) -> tuple[float, float, str]:
     """The part of the weather at `now`: (its start, its end, as seconds since 1970, and its kind)."""
     when = clock(now, tz_offset)
+    if isinstance(tz_offset, datetime.tzinfo) and not isinstance(tz_offset, datetime.timezone):
+        # A span can lose an hour or contain it twice. Resolve its endpoints on the local calendar.
+        base = datetime.datetime.combine(when.date, datetime.time(), tzinfo=tz_offset)
+        begin = wall_times(base)[0]
+        for _, end, kind in day_weather(seed, when.day):
+            finish = wall_times(base + datetime.timedelta(hours=end))[0]
+            if now < finish:
+                return begin, finish, kind
+            begin = finish
     midnight = now - when.hour * HOUR
     for start, end, kind in day_weather(seed, when.day):
         if start <= when.hour < end:

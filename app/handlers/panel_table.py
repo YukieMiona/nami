@@ -217,6 +217,9 @@ def _value_buttons(chat_id: int, row: table.Setting, now: Any) -> list[list[Inli
     def one(label: str, value: str, on: bool) -> InlineKeyboardButton:
         return _button(f"{'✅ ' if on else ''}{label}", f"{at}:{value}")
 
+    if row.kind == "text":
+        # Telegram buttons have no text field. The stored value can still be reset here.
+        return []
     if row.kind == "bool":
         return [[one(i18n_t("btn_value_on"), "true", now is True), one(i18n_t("btn_value_off"), "false", now is False)]]
     if row.kind == "choice":
@@ -247,7 +250,7 @@ def build_setting(
     now = getattr(ctx.settings, row.field, None)
     lines = [
         f"<b>{html.escape(i18n_t(f'set_{row.key}'))}</b>  <code>{row.key}</code>",
-        html.escape(i18n_t(f"set_{row.key}_about")),
+        *([] if row.kind == "text" else [html.escape(i18n_t(f"set_{row.key}_about"))]),
         "",
         i18n_t("panel_table_value_now", value=html.escape(_row_value(row, now))),
     ]

@@ -38,7 +38,7 @@ busy chat cannot push the others out.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import datetime, tzinfo
 from typing import Any
 
 from .access import her_chats, is_group_chat
@@ -76,7 +76,7 @@ def quoted(name: Any) -> str:
     return f'"{clean or "?"}"'
 
 
-def _line(row: dict, tz: timezone, own: bool) -> str:
+def _line(row: dict, tz: tzinfo, own: bool) -> str:
     """One line, at most LINE_CHARS: the time, `you` or the quoted name, and the text."""
     text = " ".join(str(row.get("text") or "").split())
     when = datetime.fromtimestamp(float(row.get("ts") or 0), tz)
@@ -139,7 +139,7 @@ def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, no
     )
 
 
-def _shown(rows: list[dict], *, tz: timezone, muted: Iterable[str], bot_id: int) -> list[str]:
+def _shown(rows: list[dict], *, tz: tzinfo, muted: Iterable[str], bot_id: int) -> list[str]:
     """The lines of `rows` that can be shown: a line with a muted name is left out."""
     lines = []
     for row in rows:
@@ -153,7 +153,7 @@ def _chats_shown(
     found: list[tuple[int, list[dict], list[dict]]],
     titles: dict[int, str],
     *,
-    tz: timezone,
+    tz: tzinfo,
     muted: Iterable[str],
     bot_id: int,
 ) -> list[tuple[str, list[str], list[str]]]:

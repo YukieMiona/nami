@@ -100,7 +100,7 @@ import signal
 import sqlite3
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -382,7 +382,7 @@ def page_view(data: dict[str, Any], locale: str) -> dict[str, Any]:
         group["title"] = _plain_text(i18n_t(f"setgroup_{group['name']}", locale=locale))
         for row in group["settings"]:
             row["name"] = _plain_text(i18n_t(f"set_{row['key']}", locale=locale))
-            row["about"] = _plain_text(i18n_t(f"set_{row['key']}_about", locale=locale))
+            row["about"] = "" if row["kind"] == "text" else _plain_text(i18n_t(f"set_{row['key']}_about", locale=locale))
             row["short"] = _short_name(row["key"], locale)
             row["part_title"] = _plain_text(i18n_t(f"setpart_{row['part']}", locale=locale)) if row["part"] else ""
             # The words for the values, in the order of `choices`: the page shows these and posts the value.
@@ -589,7 +589,7 @@ def _by_label(rows: list[dict[str, Any]], locale: str) -> list[dict[str, Any]]:
     return sorted(out.values(), key=lambda item: (-item["attempts"], item["label"]))
 
 
-def _clock(ts: int, tz: timezone) -> str:
+def _clock(ts: int, tz: tzinfo) -> str:
     """HH:MM of a time in the time zone of the bot (TZ_OFFSET), as "today" is."""
     return datetime.fromtimestamp(ts, tz).strftime("%H:%M")
 
@@ -608,7 +608,7 @@ def room_view(ctx: Any, *, now: float) -> dict[str, Any]:
 
 
 def discover_view(ctx: Any, locale: str, user_id: int, *, now: float | None = None) -> dict[str, Any]:
-    """`GET /api/discover`: the facts of today (from 00:00 of TZ_OFFSET). Counts, kinds, model names
+    """`GET /api/discover`: the facts of today (from local midnight). Counts, kinds, model names
     and times only: no chat text, no chat ID, no title, and not the `error` field of a failed
     attempt (it can hold a part of the message of a provider). An error of the database goes to
     the caller."""

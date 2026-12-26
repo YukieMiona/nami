@@ -12,12 +12,13 @@ from __future__ import annotations
 import math
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, tzinfo
 from typing import Any
 
 from . import notes
 from .config import local_zone
 from .input_checks import thought_text_blocked
+from .local_time import wall_times
 from .refusal import Refusal
 
 NOTE_CHARS = 200
@@ -64,7 +65,7 @@ SET_REMINDER = {
 }
 
 
-def parse_when(when: Any, *, now: float, tz: timezone) -> int | None:
+def parse_when(when: Any, *, now: float, tz: tzinfo) -> int | None:
     """The time of the note in epoch seconds, or None when `when` cannot be used.
 
     Model output (AGENTS.md rule 4): `when` can be null, a bool, a list, `1e999`, an
@@ -86,7 +87,8 @@ def parse_when(when: Any, *, now: float, tz: timezone) -> int | None:
             due = now + float(text) * 60
         else:
             try:
-                due = datetime.strptime(text, _WHEN_FORMAT).replace(tzinfo=tz).timestamp()
+                local = datetime.strptime(text, _WHEN_FORMAT).replace(tzinfo=tz)
+                due = next((at for at in wall_times(local) if at - now >= MIN_AHEAD_SECONDS), None)
             except (ValueError, OverflowError):
                 due = None
     if due is None or not MIN_AHEAD_SECONDS <= due - now <= MAX_AHEAD_SECONDS:

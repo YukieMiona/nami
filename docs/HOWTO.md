@@ -30,6 +30,15 @@ To remove a group or an owner, delete its ID from `ALLOWED_CHAT_IDS` or `OWNER_I
 
 If a number is not valid, she uses the default, and the log has a line `Setting ignored name=<NAME>`.
 
+## Follow summer time
+
+At the clock question in setup, enter an IANA time zone such as `Europe/Berlin` instead of the current time.
+For an existing installation, set `TZ_NAME=Europe/Berlin` in `.env` and restart the bot.
+To keep a fixed offset, leave `TZ_NAME` empty. The log clock is separate.
+
+Saved reminders keep their original instants. If the clock skips a new reminder time, the reminder uses the first valid time after the jump.
+If a time occurs twice, the first occurrence within the reminder limits applies.
+
 ## Behind a proxy
 
 There are two kinds of connection, and each one needs the proxy in a different location.

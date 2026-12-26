@@ -34,6 +34,7 @@ from typing import Any, NamedTuple
 
 from .access import her_chats, is_group_chat, is_private_chat
 from .config import local_zone
+from .local_time import wall_times
 from .names import mask_muted
 
 log = logging.getLogger(__name__)
@@ -211,8 +212,11 @@ def wrote_between(settings: Any, start: float, end: float) -> bool:
             entries = []
         for entry in entries:
             clock = re.match(r"- ([01][0-9]|2[0-3]):([0-5][0-9]) ", entry)
-            if clock and start <= datetime(day.year, day.month, day.day, *map(int, clock.groups()), tzinfo=tz).timestamp() <= end:
-                return True
+            if clock:
+                # Old entries have only HH:MM. Either occurrence can be the one she wrote.
+                local = datetime(day.year, day.month, day.day, *map(int, clock.groups()), tzinfo=tz)
+                if any(start <= at <= end for at in wall_times(local)):
+                    return True
         day += timedelta(days=1)
     return False
 

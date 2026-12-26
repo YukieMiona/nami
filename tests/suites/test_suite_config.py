@@ -848,6 +848,8 @@ def _s13_wanted(row, now):
     if row.kind == "choice":
         value = next(c for c in row.choices if c != now)
         return value, value
+    if row.kind == "text":
+        return "Europe/Berlin", "Europe/Berlin"
     return "reply,tools", ("reply", "tools")
 
 
@@ -2651,7 +2653,8 @@ def test_s14_the_texts_and_the_language_of_the_page() -> None:
         tone = panel_table.table.BY_KEY["PERSONA_TONE"]
         shown = [panel_table._row_value(tone, value) for value in ("unlisted", "normal")]
         check("s14_an_unknown_choice_value_shows_as_it_is", shown[0] == "unlisted" and shown[1] not in ("normal", ""), shown)
-        all_texts = list(en["texts"].values()) + [r[k] for g in en["groups"] for r in g["settings"] for k in ("name", "about")]
+        all_texts = list(en["texts"].values()) + [r[k] for g in en["groups"] for r in g["settings"]
+                                                  for k in (("name",) if r["key"] == "TZ_NAME" else ("name", "about"))]
         check("s14_the_page_texts_have_no_tags", set(en["texts"]) == set(control_api.PAGE_TEXTS) and all(all_texts)
               and not any("<" in text or text.startswith(("set_", "btn_", "panel_", "toast_")) for text in all_texts),
               [t for t in all_texts if "<" in t][:3])

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .i18n import t as i18n_t
-from .local_time import Zone, zone_of
+from .local_time import Zone, start_on, zone_of
 
 # The kind of a model request (`llm_calls.kind`) -> the catalog key of its label. /stats and the
 # control app use it; a kind with no entry is shown with its own name.
@@ -71,9 +71,8 @@ class DaySpend:
 
 def day_start(ts: float, tz_offset: Zone) -> int:
     """The unix time of the local midnight of the day of `ts`: the start of the day for the budgets and the stats."""
-    local = datetime.fromtimestamp(ts, zone_of(tz_offset))
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return int(midnight.timestamp())
+    zone = zone_of(tz_offset)
+    return int(start_on(datetime.fromtimestamp(ts, zone).date(), zone))
 
 
 def day_spend(store: Any, since: int, overrides: dict[str, tuple[float, float, float]] | None = None) -> DaySpend:
