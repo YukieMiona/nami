@@ -1093,7 +1093,9 @@ def main() -> int:
     test_faster_whisper_server_auth_and_limits()
     test_stt_telemetry_failure_keeps_transcript()
     test_speech_exception_narrowing_and_boundary_resilience()
-    test_say_refuses_muted_names_before_speech()
+    from contextlib import redirect_stdout
+    with redirect_stdout(sys.stderr):
+        test_say_refuses_muted_names_before_speech()
 
     print("==========================================")
     print(f"TEST_SUITE_SPEECH FINISHED: PASS={passed_checks}, FAIL={failed_checks}")
