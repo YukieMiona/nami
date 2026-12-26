@@ -325,7 +325,7 @@ def _read(action, notice) -> dict:
             return {"failure": type(exc).__name__}
 
     reader = getattr(backup_user, "run", None)
-    options = dict(max_bytes=MAX_READ_BYTES, notice=notice, read_home=_root())
+    options = {"max_bytes": MAX_READ_BYTES, "notice": notice, "read_home": _root()}
     try:
         inspect.signature(reader).bind(collect, **options)
     except (TypeError, ValueError):
