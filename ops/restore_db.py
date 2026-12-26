@@ -28,10 +28,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import backup_user
-else:
-    import backup_user
+try:
+    if __package__:
+        from . import backup_user
+    else:
+        import backup_user
+except ImportError:
+    backup_user = None
 
 # Module-level constants
 DEFAULT_BACKUP_DIR = "/opt/nami/backups"
@@ -656,6 +659,9 @@ def run(argv: list[str] | None = None) -> int:
         sys.stderr.write("用法错误: 缺少必填参数 --target\n")
         return 1
 
+    if backup_user is None:
+        print("Missing backup_user.py; copy the full ops/ folder.", file=sys.stderr)
+        return 2
     try:
         return backup_user.run(lambda: {"code": _restore(args)}, write=not args.dry_run)["code"]
     except backup_user.JobError as exc:

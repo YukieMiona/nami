@@ -164,15 +164,13 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 - One job makes a backup each day at 04:15, in `/opt/nami/backups`.
 - One job makes a GitHub issue for each kind of error. It is off until you set `ERROR_ISSUES_REPO`. Use a private repository. It needs the `gh` command, signed in for root.
 
-The jobs work only with the code in `/opt/nami`. For an upgrade, update the full `ops/` folder together.
+The jobs work only with the code in `/opt/nami`. Update `ops/` as a unit. The default layout needs no manual migration.
 
-When root starts a job, the database work runs as the owner of `data`. This includes restore, retention and the watchdog's backup check. If root owns `data` or the caller is not root, the job reports and keeps its current user. Keep the deploy root and `000 temp` under host control. The data owner needs access through both directories.
+Check `run/backup.log` for warnings:
 
-The first backup transfers real root-owned `backups` and `000 temp/trashbin` directories to the data owner. It does not change file owners or follow links for this transfer. A link to `data/backups` can stay.
-
-If root owns `data/backups`, stop the bot. Check that it is a real directory. Give that directory to the data owner before the next backup.
-
-Check `run/backup.log` for warnings. When the job cannot reset the timestamp of an old copy, it copies the file to the trash directory. This needs space for one more copy. The job checks its size before removing the original. Unreadable copies stay in place beyond the retention limit. After you check those copies, grant the data owner read access for rotation and restore.
+- If the job keeps root privileges, check access to the named directory. The data owner needs traversal access but must not control the deploy root or `000 temp`.
+- If root owns `data/backups`, stop the bot. Check that it is a real directory. Give it to the data owner.
+- Unreadable old files stay past the retention limit. Check them before granting the data owner read access. Rotation can need space for one more copy.
 
 To restore, `python3 ops/restore_db.py --help` shows the options. Choose a separate directory writable by the data owner. The program examines the backup and writes it to a new location. It does not write over the live database.
 

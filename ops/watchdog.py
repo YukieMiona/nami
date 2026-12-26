@@ -510,10 +510,13 @@ def verify_backup_freshness(
     check_integrity: bool = True,
 ) -> BackupCheckDetails:
     """Read the manifest and database without the watchdog's host privileges."""
-    if __package__:
-        from . import backup_user
-    else:
-        import backup_user
+    try:
+        if __package__:
+            from . import backup_user
+        else:
+            import backup_user
+    except ImportError:
+        return BackupCheckDetails(valid=False, stale=True, reason="Missing backup_user.py; copy the full ops/ folder.")
 
     def inspect():
         return asdict(_inspect_backup(dest_dir, now, max_age_hours, min_bytes, check_integrity))

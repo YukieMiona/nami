@@ -12,16 +12,44 @@ from pathlib import Path
 from typing import Any
 
 HOME = Path(__file__).resolve().parent.parent
+TEMP = HOME / "000 temp"
 
 
 class JobError(RuntimeError):
     """The host job cannot start or finish its database work."""
 
 
-def _trusted_parent(path: Path, uid: int) -> None:
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid == uid or info.st_mode & 0o022:
-        raise JobError(f"Make {path} a real host directory, not writable by the bot, group or others.")
+def _identity(*, write: bool) -> tuple[int, int, str]:
+    """Only host layout can keep the original identity. Never retry a worker failure as root."""
+    caller, group = os.geteuid(), os.getegid()
+    if caller:
+        return caller, group, "non-root caller"
+    try:
+        data = (HOME / "data").stat()
+    except FileNotFoundError:
+        if (HOME / "data").is_symlink():
+            raise JobError(f"Check the data link under {HOME}.") from None
+        return caller, group, f"no data directory at {HOME / 'data'}"
+    if not stat.S_ISDIR(data.st_mode):
+        raise JobError(f"Use a directory for {HOME / 'data'}.")
+    uid, gid = data.st_uid, data.st_gid or data.st_uid
+    if uid == 0:
+        return caller, group, "root owns data"
+    for path in (HOME, *HOME.parents):
+        info = path.stat()
+        search = 0o100 if info.st_uid == uid else 0o010 if info.st_gid == gid else 0o001
+        if not info.st_mode & search:
+            return caller, group, f"uid={uid} cannot traverse {path}"
+    for path in ((HOME, TEMP) if write else (HOME,)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue  # The host creates the trash parent on the first write.
+        if not stat.S_ISDIR(info.st_mode):
+            raise JobError(f"Use a real directory for {path}.")
+        if info.st_uid == uid or info.st_mode & 0o002 or (info.st_gid == gid and info.st_mode & 0o020):
+            return caller, group, f"uid={uid} can change entries in {path}"
+    return uid, gid, ""
 
 
 def _transfer(path: Path, uid: int, gid: int) -> None:
@@ -31,23 +59,23 @@ def _transfer(path: Path, uid: int, gid: int) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode):
         raise JobError(f"Use a real directory for {path}.")
-    if info.st_uid == 0:
+    if info.st_uid != uid:
         os.chown(path, uid, gid, follow_symlinks=False)
-    elif info.st_uid != uid:
-        raise JobError(f"Check ownership of {path}; expected uid={uid}.")
 
 
 def _prepare(uid: int, gid: int, destination: str | None) -> None:
-    _trusted_parent(HOME, uid)
-    backups = HOME / "backups"
-    if destination and Path(destination).absolute() == backups and not backups.is_symlink():
-        _transfer(backups, uid, gid)
-    temp = HOME / "000 temp"
+    if destination:
+        path = Path(destination)
+        if path.name == "backups" and path.parent.resolve() == HOME and not (HOME / "backups").is_symlink():
+            _transfer(HOME / "backups", uid, gid)
     with contextlib.suppress(FileExistsError):
-        temp.mkdir(mode=0o711)
-        temp.chmod(0o711)  # A restrictive cron umask must not block traversal of the new parent.
-    _trusted_parent(temp, uid)
-    _transfer(temp / "trashbin", uid, gid)
+        TEMP.mkdir(mode=0o711)
+    info = TEMP.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise JobError(f"Use a real directory for {TEMP}.")
+    if not info.st_mode & (0o010 if info.st_gid == gid else 0o001):
+        TEMP.chmod(stat.S_IMODE(info.st_mode) | 0o011)
+    _transfer(TEMP / "trashbin", uid, gid)
 
 
 def _notice(text: str) -> None:
@@ -61,16 +89,10 @@ def run(
     """Fork after imports: the bot does not need permission to read the host scripts."""
     if os.name != "posix":
         return action()
-    if os.geteuid() != 0:
-        notice(f"Database job keeps uid={os.geteuid()} (non-root caller)")
-        return action()
     try:
-        data = (HOME / "data").lstat()
-        if not stat.S_ISDIR(data.st_mode):
-            raise JobError("Use a real data directory next to ops, not a link.")
-        uid, gid = data.st_uid, data.st_gid
-        if uid == 0:
-            notice("Database job keeps uid=0 (root owns data)")
+        uid, gid, reason = _identity(write=write)
+        if reason:
+            notice(f"Database job keeps uid={uid} ({reason})")
             return action()
         if write:
             _prepare(uid, gid, destination)
@@ -89,12 +111,15 @@ def run(
         code = 1
         try:
             os.close(reader)
+            empty = os.open(os.devnull, os.O_RDONLY)
+            if empty != 0:
+                os.dup2(empty, 0)
+                os.close(empty)
             os.setgroups([])
             os.setgid(gid)
             os.setuid(uid)
-            os.umask(0o077)
-            if write and not os.access(HOME / "000 temp/trashbin", os.W_OK | os.X_OK | os.R_OK):
-                raise PermissionError("The data owner cannot use the trash directory")
+            if write and not os.access(TEMP / "trashbin", os.W_OK | os.X_OK | os.R_OK):
+                raise PermissionError(f"The data owner cannot use {TEMP / 'trashbin'}")
             result = action()
             with os.fdopen(writer, "w", encoding="utf-8") as pipe:
                 json.dump(result, pipe)
@@ -102,7 +127,7 @@ def run(
             sys.stderr.flush()
             code = 0
         except Exception as exc:
-            print(f"Database worker stopped: {type(exc).__name__}", file=sys.stderr, flush=True)
+            print(f"Database worker stopped at {HOME}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         finally:
             os._exit(code)
     # Close our writer for EOF. Drain the pipe before waitpid, even for a long result.
@@ -113,5 +138,5 @@ def run(
     finally:
         _, status = os.waitpid(pid, 0)
     if status != 0:
-        raise JobError(f"Check that uid={uid} can traverse the deploy root and access data, backups and trash.")
+        raise JobError(f"Check that uid={uid} can access data, backups and trash under {HOME} (status={status}).")
     return json.loads(message)

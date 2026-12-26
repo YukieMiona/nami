@@ -28,10 +28,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import backup_user
-else:
-    import backup_user
+try:
+    if __package__:
+        from . import backup_user
+    else:
+        import backup_user
+except ImportError:
+    backup_user = None
 
 try:
     from ops import db_validation  # type: ignore
@@ -177,7 +180,7 @@ def remove_sidecars(db_path: str | Path) -> list[str]:
     base_str = str(db_path)
     for suffix in SIDECAR_SUFFIXES:
         p = Path(base_str + suffix)
-        if p.is_file():
+        if p.is_file() and os.access(p, os.R_OK):
             _quarantine_file(p, prefix="quarantined")
             deleted.append(p.name)
     deleted.sort()
@@ -201,7 +204,7 @@ def prune_sidecars(dest_dir: str | Path) -> list[str]:
                     base_name = name[:-len(suffix)]
                     if NAME_RE.match(base_name):
                         main_db = dest_path / base_name
-                        if not main_db.is_file():
+                        if not main_db.is_file() and os.access(entry, os.R_OK):
                             _quarantine_file(entry, prefix="pruned")
                             deleted.append(name)
     except QuarantineError:
@@ -259,7 +262,7 @@ def cleanup_parts(
         for part in parts:
             try:
                 st = part.stat()
-                if (now_ts - float(st.st_mtime)) > max_age_seconds:
+                if (now_ts - float(st.st_mtime)) > max_age_seconds and os.access(part, os.R_OK):
                     _quarantine_file(part, prefix="retired")
                     remove_sidecars(part)
                     deleted.append(part.name)
@@ -757,10 +760,13 @@ def run(argv: list[str] | None = None) -> int:
             watchdog.log_line(Path(args.lock).with_name("backup.log"), text)
 
     try:
-        try:
-            result = backup_user.run(work, write=write, destination=args.dest, notice=notice)
-        except backup_user.JobError as exc:
-            result = {"code": 2, "alerts": [f"[Database Backup] {exc}"]}
+        if backup_user is None:
+            result = {"code": 2, "alerts": ["[Database Backup] Missing backup_user.py; copy the full ops/ folder."]}
+        else:
+            try:
+                result = backup_user.run(work, write=write, destination=args.dest, notice=notice)
+            except backup_user.JobError as exc:
+                result = {"code": 2, "alerts": [f"[Database Backup] {exc}"]}
         for text in result["alerts"]:
             notice(text)
             if write:
@@ -848,8 +854,9 @@ def _job(args: argparse.Namespace, alerts: list[str]) -> int:
 
     cleaned_parts = cleanup_parts(dest)
     deleted = prune_backups(dest)
-    if any(not os.access(Path(dest) / name, os.R_OK) for name, _ in list_backups(dest)):
-        alerts.append("[Database Backup] Old copies are unreadable. Check them and grant the data owner read access for rotation.")
+    if any((NAME_RE.fullmatch(p.name) or p.name.endswith((PART_SUFFIX, *SIDECAR_SUFFIXES)))
+           and p.is_file() and not os.access(p, os.R_OK) for p in Path(dest).iterdir()):
+        alerts.append("[Database Backup] Old copies or sidecars are unreadable. Check them and grant the data owner read access for rotation.")
     print(f"Backup succeeded: {target.name}, pruned old backups: {deleted}, cleaned parts: {cleaned_parts}")
     pruned_sidecars = prune_sidecars(dest)
     sidecars_str = ", ".join(pruned_sidecars) if pruned_sidecars else "None"
