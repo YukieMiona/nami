@@ -11809,11 +11809,14 @@ def test_member_words_and_shared_material() -> None:
         card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
         check("words_card", '"Sat"' in card and "Bluefin" not in card and "Catwalk" not in card and "cello" not in card
               and "forwarded a message" in card and "sent a video" in card, card)
+        for locale, action in (("zh", "转发了一条消息"), ("zh-tw", "轉發了一則訊息"), ("ja", "メッセージを転送しました")):
+            translated = summaries.build_group_digest(k.store, k.group, "Hall", locale)
+            check(f"words_card_{locale}", action in translated and "cello" not in translated and "Bluefin" not in translated, translated)
         rows = k.store.messages.recent(k.group, 10)
         history = str(format_transcript(rows, "Nami"))
         check("words_history", "[forwarded] I play cello" in history and "Sat ｜ Bluefin wins" in history, history)
         check("words_closure", "cello" not in str(lines_for_hint(k.store, k.group, 999)), history)
-        for term, label in (("Bluefin", "[photo shows: Bluefin wins]"), ("cello", "[forwarded] I play cello")):
+        for term, label in (("Bluefin", "[photo description] Bluefin wins"), ("cello", "[forwarded] I play cello")):
             found = tools.search_chat(k.store, k.ctx.settings, k.group, term)
             check(f"words_search_{term}", label in found, found)
         add(13, "animation", "[GIF] ｜ Foxglove parade")
@@ -11835,6 +11838,15 @@ def test_member_words_and_shared_material() -> None:
         card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
         check("words_literal_mark", '"Rain"' in card and "sent a photo" in card and "Cat naps" not in card
               and "Wind" not in card and "Coralbay ｜ Sunset" in card, card)
+        add(18, "photo", "Summer ｜ " + "sand " * 70 + "Lighthouse")
+        snippet = tools.search_chat(k.store, k.ctx.settings, k.group, "Lighthouse")
+        check("words_late_hit", "[photo description]" in snippet and "Lighthouse" in snippet, snippet)
+        k.handle(k.message(19, FORWARDER, forward_origin=k.origin(NORMAL), caption="My red scarf https://page.example/silk",
+                           photo=[dict(file_id="p", file_unique_id="pu", width=8, height=8)]))
+        sources = tools.PageSources(999)
+        found = tools.search_chat(k.store, k.ctx.settings, k.group, "scarf", found=sources)
+        check("words_forward_photo", "[forwarded] My red scarf" in found and "scarf" not in k.reads()["profile"]
+              and tools.address_to_open("https://page.example/silk", sources) == "https://page.example/silk", found)
     finally:
         set_context_locale(saved)
         k.close()
