@@ -20,6 +20,8 @@ from ..messages import (
 )
 from ..summaries import SUMMARY_MARK, maybe_summarize
 from ..tg_errors import TELEGRAM_ERRORS
+from .reply_trace import Decision
+from .reply_trace import note as note_decision
 
 if TYPE_CHECKING:
     from ..handlers import AppContext
@@ -85,10 +87,13 @@ async def _refresh_closure(ctx, chat_id: int) -> None:
     hint = await assess(ctx.store, settings, chat_id, ctx.bot_id)
     # A reset, a pass or a recheck during the call makes this result old.
     if (state.topic_gen, state.closure_gen) != seen:
+        note_decision(Decision("gate", "change", "closure_stale", "Closure hint ignored"), chat_id=chat_id)
         return
     offer = should_offer_stop(hint, settings.closure_min_confidence)
     state.stop_offer_until = time.time() + settings.closure_cooldown if offer else 0.0
-    if hint is not None:
+    if hint is None:
+        note_decision(Decision("gate", "change", "closure_missing", "No closure hint"), chat_id=chat_id)
+    else:
         log_event(
             log,
             "Closure chat=%s label=%s confidence=%.2f open_question=%s offer=%s",

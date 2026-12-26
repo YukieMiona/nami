@@ -371,6 +371,10 @@ def bubble_anchors(
         return "main" if mid == anchor else "matched"
 
     result = BubbleAnchors(tuple(seg_anchors), tuple(source(i, mid) for i, mid in enumerate(seg_anchors)))
+    if any(q and q != mid for q, mid in zip(explicit_qids, seg_anchors, strict=False)):
+        note_decision(Decision("anchor", "change", "quote_reassigned", "Bubble target changed", {
+            "requested": explicit_qids, "selected": list(result.ids), "max_age": max_age,
+        }), chat_id=chat_id)
     note_decision(Decision("anchor", "go", "bubble_targets", "anchor: each bubble", {
         "bubbles": len(segments), "ids": list(result.ids), "sources": list(result.sources),
         "quoting": result.quoting, "max_age": max_age, "first_done": first_done,

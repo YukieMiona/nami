@@ -110,6 +110,12 @@ def window_over(settings: Settings, short: int, long: int) -> bool:
     return bool(settings.reply_window_long_cap and long >= settings.reply_window_long_cap)
 
 
+def _admit(chat_id: int, rule: str, joined: bool = False, **values: Any) -> bool:
+    """Admission runs before the flush opens a reply turn."""
+    note_decision(Decision("admit", "go" if joined else "drop", rule, "Join decision", values), chat_id=chat_id)
+    return joined
+
+
 def check_early_dismiss(
     state: ChatState,
     *,
@@ -129,6 +135,7 @@ def check_early_dismiss(
     """
     # 1. Ignore interactions addressed to competing bots.
     if addressed_elsewhere:
+        _admit(chat_id, "other_addressee")
         return True
 
     # 2. Shutup and silence suppression guard.
@@ -145,12 +152,14 @@ def check_early_dismiss(
         return True
 
     if is_group and held_by_silence(state, direct, now, good_night=good_night):
+        _admit(chat_id, "silence")
         return True
 
     # 3. Punctuation-only input suppression.
     if is_group and not direct:
         cleaned_punct = (text or "").strip()
         if len(cleaned_punct) <= 2 and all(ch in "？?！!。.~～…" for ch in cleaned_punct):
+            _admit(chat_id, "punctuation")
             return True
 
     return False
@@ -239,21 +248,24 @@ def _join_gates_open(ctx: AppContext, chat_id: int, state: ChatState, now: float
     """The roll and the pacing gates after the odds: burst, cooldown, hourly cap, window."""
     settings = ctx.settings
     # With Jev, she_joins replaces this roll after the cheaper gates below.
-    if not jev_decides(settings, chat_id) and random.random() >= state.join_odds:
-        return False
+    if not jev_decides(settings, chat_id) and (roll := random.random()) >= state.join_odds:
+        return _admit(chat_id, "join_draw", roll=roll, odds=state.join_odds)
     # Burst silence guard: hold back interjections during rapid human dialogue.
     if state.is_chat_burst(settings.chat_velocity_burst):
-        return False
+        return _admit(chat_id, "burst", limit=settings.chat_velocity_burst)
     # Dynamic cooldown decay increasing delay on successive interjections.
     eff_cooldown = state.pacing.interject_cooldown(
         settings.interject_cooldown, settings.interject_decay_step
     )
     if now - state.last_reply < eff_cooldown:
-        return False
+        return _admit(chat_id, "cooldown", elapsed=now - state.last_reply, limit=eff_cooldown)
     if not state.pacing.allow_hourly(settings.interject_hourly_cap):
-        return False
+        return _admit(chat_id, "hourly_limit", cap=settings.interject_hourly_cap)
     # Window capacity gate suppressing unprompted interjections.
-    return not window_over(settings, *window_counts(ctx, chat_id, settings, now))
+    counts = window_counts(ctx, chat_id, settings, now)
+    if window_over(settings, *counts):
+        return _admit(chat_id, "rate_window", short=counts[0], long=counts[1])
+    return True
 
 
 def evaluate_interjection_gates(ctx: AppContext, chat_id: int, state: ChatState, line: GroupLine) -> bool:
@@ -288,11 +300,11 @@ def evaluate_interjection_gates(ctx: AppContext, chat_id: int, state: ChatState,
     score = _necessity_score(ctx, chat_id, state, line)
     state.last_human_msg = line.now
     if line.is_group and is_incomplete_utterance_opener(line.text):
-        return False
+        return _admit(chat_id, "unfinished_line")
     pacing, _ = chat_settings.pacing_of(ctx.store, chat_id, ctx.settings.interject_probability)
     odds = _join_odds(ctx.settings, pacing, score=score, now=line.now)
     if odds is None:
-        return False
+        return _admit(chat_id, "pace_zero")
     state.join_odds = odds
     return line.good_night or _join_gates_open(ctx, chat_id, state, line.now)
 
@@ -308,26 +320,26 @@ async def she_joins(ctx: AppContext, chat_id: int, state: ChatState, now: float)
     odds = state.join_odds
     roll = random.random()
     if odds >= JOIN_SURE_ODDS:
-        return roll < odds
+        return _admit(chat_id, "join_sure_draw", roll < odds, roll=roll, odds=odds)
     # Rolled first, so a turn that cannot join sends nothing to Jev.
     if roll >= min(1.0, odds * JOIN_OPEN_BOOST):
-        return False
+        return _admit(chat_id, "join_precheck", roll=roll, odds=odds, boost=JOIN_OPEN_BOOST)
     if now - state.last_join_check < JOIN_CHECK_SECONDS:
         # A refusal holds for the whole wait.
-        return state.join_open and roll < odds
+        return _admit(chat_id, "join_cached", state.join_open and roll < odds, open=state.join_open, roll=roll, odds=odds)
     state.last_join_check = now
     state.join_open = True
     topic, last_reply = state.topic_gen, state.last_reply
     score = await join_score(ctx.store, ctx.settings, chat_id, ctx.bot_id)
     # A reset or a reply can land during the call.
     if state.topic_gen != topic or state.last_reply != last_reply:
-        return False
+        return _admit(chat_id, "join_stale", reset=state.topic_gen != topic)
     if score is None:
-        return roll < odds
+        return _admit(chat_id, "join_fallback", roll < odds, roll=roll, odds=odds)
     joined = score >= JOIN_MIN
     state.join_open = joined
     log_event(log, "Join check chat=%s score=%.2f odds=%.2f joined=%s", chat_id, score, odds, joined)
-    return joined
+    return _admit(chat_id, "join_score", joined, score=score, threshold=JOIN_MIN, odds=odds)
 
 
 # Bounds on pacing retry wait timers avoiding busy spin cycles.
@@ -605,6 +617,7 @@ async def stop_offer_holds(ctx: AppContext, chat_id: int) -> bool:
             assess(ctx.store, settings, chat_id, ctx.bot_id), timeout=settings.closure_timeout * 2
         )
     except TimeoutError:
+        note_decision(Decision("gate", "change", "closure_timeout", "Closure recheck timed out"), chat_id=chat_id)
         hint = None
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError) as exc:
         log.warning("Closure recheck failed chat=%s error=%s", chat_id, type(exc).__name__)
@@ -613,6 +626,8 @@ async def stop_offer_holds(ctx: AppContext, chat_id: int) -> bool:
     state = ctx.state(chat_id)
     state.closure_gen += 1
     if not holds:
+        rule = "closure_unavailable" if hint is None else "closure_rejected"
+        note_decision(Decision("gate", "change", rule, "Stop offer removed"), chat_id=chat_id)
         state.stop_offer_until = 0.0
     return holds
 

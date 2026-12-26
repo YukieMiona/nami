@@ -44,6 +44,7 @@ from unittest.mock import AsyncMock
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 
+from app import activity, trace
 from app.config import Settings
 from app.db import Store
 from app.handlers import core
@@ -434,7 +435,15 @@ def reply_once(
             # `after` (an async function) runs in the same event loop, also when the turn raises:
             # a real model client closes its connections there.
             try:
-                await core._flush(ctx, bot, in_chat.id)
+                with trace.turn("reply") as turn_id:
+                    await core._flush(ctx, bot, in_chat.id)
+                if not (bot.sends or bot.voices or bot.stickers or bot.reactions or bot.albums):
+                    # Use the current turn ID. A preceding go or change does not explain a stop.
+                    summary = activity.find(turn_id)
+                    steps = summary["steps"] if summary else []
+                    assert steps and steps[-1]["verdict"] in ("wait", "drop") and steps[-1]["rule"] not in (
+                        "none", "other", "",
+                    ), ("silent_reply", steps)
                 if after is not None:
                     # The tasks that the turn started (a summary, a closure check) use the model too.
                     from app.handlers import bg
