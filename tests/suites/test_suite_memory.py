@@ -4350,10 +4350,71 @@ def test_b27_vector_scan_reads_without_the_store_lock() -> None:
             store.close()
 
 
-from hypothesis import example, given, settings as prop_settings
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import PROPS, property_result
+
+
+@seed(6101)
+@prop_settings(PROPS, max_examples=48)
+@example(steps=[(101, 0, "keep"), (900, 1, "keep"), (0, 0, "merge"), (101, 0, "forget")])
+@example(steps=[(101, 0, "day"), (0, 0, "expire"), (102, 0, "avoid"), (900, 0, "keep"), (101, 1, "keep")])
+@example(steps=[(900, 0, "keep"), (101, 0, "keep"), (101, 0, "forget"), (900, 0, "keep"), (102, 0, "keep")])
+@example(steps=[(101, 0, "keep"), (900, 1, "avoid"), (0, 0, "merge"), (101, 0, "keep")])
+@given(steps=st.lists(st.tuples(st.sampled_from([101, 102, 900, 0]), st.integers(0, 1),
+                               st.sampled_from(["keep", "day", "avoid", "merge", "expire", "forget"])), min_size=1, max_size=16))
+def test_order_memory(steps):
+    """A near repeat cannot move a member's words to the bot, even after a merge (#100)."""
+    chat, bot, now = -100611, 900, 1_800_000_000
+    texts = [f"The club {verb} the piano concert every Sunday morning in the park" for verb in ("likes", "dislikes")]
+    authors, hidden, sealed = set(), set(), set()
+    with contextlib.closing(Store(":memory:")) as store:
+        store.clock.set(lambda: now)
+        live = {}
+        for user, index, op in steps:
+            text = texts[index]
+            protected = {}
+            if user not in hidden and op in ("avoid", "day", "keep"):
+                if user and text not in live:
+                    protected[text] = user
+                elif user in (101, 102) and (live.get(text) == bot or live.get(text) in hidden):
+                    protected[text] = user
+                if text not in live and (op == "avoid" or any(t in sealed for t in live)):
+                    sealed.add(text)
+                    if user == bot and op == "avoid":
+                        sealed.update(live)
+            if op == "forget":
+                if user in (101, 102):
+                    store.forgetme.set(user, True)
+                    hidden.add(user)
+            elif op == "expire":
+                now += 86400
+            elif op == "merge":
+                protected = {t: u for t, u in live.items() if u != bot and bot in live.values()}
+                store.memories.dedupe(chat_id=chat, bot_id=bot, apply=True)
+            elif user not in hidden:
+                if user == bot:
+                    protected.update((t, u) for t, u in live.items() if u != bot)
+                authors.add((text, user))
+                if op == "avoid":
+                    sealed.add(text)
+                store.memories.add(chat, text, source_user_id=user, bot_id=bot,
+                                   expires_in=int(op == "day"), privacy="avoid" if op == "avoid" else "public")
+            rows = store._conn.execute("SELECT content, source_user_id, privacy, invalid_at FROM memories WHERE superseded=0").fetchall()
+            live = {t: u for t, u, _, end in rows if not end or end > now}
+            assert all((t, u) in authors for t, u, _, _ in rows), ("author", live, authors)
+            assert protected.items() <= live.items(), ("member", protected, live)
+            assert len(live) == sum(not end or end > now for _, _, _, end in rows), ("repeat", live)
+            for t, _, privacy, _ in rows:
+                if privacy == "avoid":
+                    sealed.add(t)
+                assert t not in sealed or privacy == "avoid", ("privacy", t)
+            visible = {t for t, u in live.items() if u not in hidden}
+            listed = store.memories.page(chat)[1]
+            assert {r["content"] for r in listed} == visible, ("page", listed, visible)
+            assert set(store.memories.newest(chat, 10)) == visible - sealed, ("newest", visible, sealed)
+            assert set(store.memories.recall(chat, "piano concert", 10)) <= visible - sealed, ("recall", visible, sealed)
 
 
 def test_p2_vectors_are_finite_float32() -> None:
@@ -4474,6 +4535,7 @@ def test_p36_empty_gram_marker_on_insert_and_reopen() -> None:
 def main() -> None:
     test_p36_empty_gram_marker_on_insert_and_reopen()
     test_p28_replay_and_public_search()
+    test_order_memory()
     test_p29_vector_candidate_pages()
     test_p2_vectors_are_finite_float32()
     test_qwen_embed_steady_backfill_and_dims()
