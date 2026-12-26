@@ -21,7 +21,7 @@ import httpx
 
 from .access import is_group_chat
 from .events import log_refused_key
-from .names import name_spans, whole_name
+from .names import muted_spans, name_spans, whole_name
 from .prompt_files import with_output_language
 from .reply_parse import parse_reply
 
@@ -77,12 +77,13 @@ _URL_RE = re.compile(
 )
 
 
-def _mask(text: str, forgotten: Iterable[tuple[int, int]], others: Iterable[tuple[int, int]] = ()) -> str:
-    """`text` with two circles in the place of each name, or one for a single character ("ß" reads as "ss"): a mask is not
-    longer than the name, so a cut to a limit stays correct. Names that overlap are one place, so no part of one of them
-    stays. A place with a name of /forgetme keeps `_MASKED` for its first and its last character if they are ASCII."""
+def _mask(text: str, protected: Iterable[tuple[int, int]], others: Iterable[tuple[int, int]] = ()) -> str:
+    """Use at most two circles per name. Combine overlaps so that no part of a name stays.
+
+    Muted and forgotten names keep `_MASKED` at ASCII letter or digit edges for the address patterns.
+    """
     places: list[list[int]] = []
-    for start, end, gone in sorted([(*span, 1) for span in forgotten] + [(*span, 0) for span in others]):
+    for start, end, gone in sorted([(*span, 1) for span in protected] + [(*span, 0) for span in others]):
         if places and start < places[-1][1]:
             places[-1][1:] = max(places[-1][1], end), max(places[-1][2], gone)
         else:
@@ -102,8 +103,9 @@ def scrub(text: str, muted_names: Any, forgotten: Iterable[str], names: Iterable
     `ask` does this for each text; a caller does it only before a cut of its own.
     """
     # Each name is found in the text as she or a member wrote it: after a mask, a name next to it can look different.
-    muted = [found.span() for name in muted_names if name for found in re.finditer(re.escape(name), text)]
-    text = _mask(text, name_spans(text, forgotten), [*name_spans(text, names), *muted])
+    # Keep ASCII edges inside addresses until the patterns below remove the whole address.
+    protected = [*name_spans(text, forgotten), *muted_spans(text, muted_names)]
+    text = _mask(text, protected, name_spans(text, names))
     text = _HANDLE_RE.sub("@someone", _URL_RE.sub("[link]", _EMAIL_RE.sub("[email]", text)))
     text = text.replace(_MASKED, "◯").strip()[:limit]
     # A name that was a part of a longer word is a word now if a mask or the cut took the rest of that word. And the text
