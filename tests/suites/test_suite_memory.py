@@ -3510,6 +3510,50 @@ def test_bot_rewording_keeps_the_original() -> None:
         check("bot_rewording_keeps_original", not failed, failed, raise_on_fail=True)
 
 
+def test_member_repeats_the_latest_bot_wording() -> None:
+    from unittest.mock import patch
+
+    chat, member, bot = -100611, 101, 900
+    base = "The club meets at the old station on Sunday mornings to discuss astronomy"
+    failures = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        for i in range(8):
+            text = base + "!" * i
+            m.add(chat, text, source_user_id=member, bot_id=bot)
+            if m.texts(chat) != [text]:
+                failures.append(f"claim_{i}")
+            m.add(chat, text + "!", source_user_id=bot, bot_id=bot)
+            m.dedupe(chat_id=chat, apply=True, bot_id=bot)
+            if m.texts(chat) != [text, text + "!"]:
+                failures.append(f"batch_{i}")
+        store.forgetme.set(member, True)
+        assert m.texts(chat) == [base + "!" * 8]
+
+        chat -= 1
+        m.add(chat, base, source_user_id=102, bot_id=bot, privacy="avoid")
+        m.add(chat, base + "!", source_user_id=bot, bot_id=bot)
+        for author in (0, member, bot):
+            m.add(chat, base + "!", source_user_id=author, bot_id=bot)
+            assert m.texts(chat) == [base, base + "!"] and not m.newest(chat, 10)
+        m.add(chat, base + "!", source_user_id=102, bot_id=bot)
+        if m.texts(chat) != [base + "!"] or m.newest(chat, 10):
+            failures.append("claim_avoid")
+
+        # Reproduce a stored cluster independently of the check during insertion.
+        for first, last in ((102, 103), (0, 102), (102, 0)):
+            chat -= 1
+            with patch("app.db.memories.near_duplicate", return_value=False):
+                for i, author in enumerate((first, last, bot, bot)):
+                    m.add(chat, base + "!" * i, source_user_id=author, bot_id=bot, weight=i, privacy="avoid" if not i else "public")
+            m.dedupe(chat_id=chat, apply=True, bot_id=bot)
+            rows = store._conn.execute("SELECT content, source_user_id, weight, privacy FROM memories"
+                                       " WHERE chat_id=? AND superseded=0 ORDER BY id", (chat,))
+            if list(map(tuple, rows)) != [(base + "!", last, 1, "avoid"), (base + "!!!", bot, 5, "avoid")]:
+                failures.append(f"stored_{first}_{last}")
+        assert not failures, failures
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4501,6 +4545,7 @@ def main() -> None:
     test_sources_in_the_shown_batch()
     test_shared_name_profiles()
     test_bot_rewording_keeps_the_original()
+    test_member_repeats_the_latest_bot_wording()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()
