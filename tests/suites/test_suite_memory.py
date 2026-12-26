@@ -1841,13 +1841,11 @@ def _answer_matrix() -> None:
                         "slangs": [{"term": "flint", "meaning": "a club"}]}}
     extra = {
         "week": [{"days": {**days, key: item}} for item in (None, {}, {"blocks": "x"}, {"blocks": [*blocks, None]})],
-        "day": [{"slots": [item, *slots[1:]]} for item in (None, slots[1], {**slots[0], "s": []},
-                {**slots[0], "t": ["Asleep"]}, {**slots[0], "i": "false"})],
+        "day": [{"slots": slots[:39]}, {"slots": slots[:16] + [{**s, "t": ""} for s in slots[16:]]}],
         "mood": [{"events": []}, {"baseline": True, "events": []}, {"baseline": 2, "events": []},
                  *({"baseline": 0, "events": [ev]} for ev in (None, {**event, "weight": 2}, {**event, "time": "25:00"}))],
         "memory": [{"memories": None}, {"slangs": "x"}, {"thoughts": {}}, {"memories": [False]},
-                   {"slangs": [{"term": "flint", "meaning": ["club"]}]},
-                   {"memories": [{"text": "Mio plays the cello", "msg_id": 1, "privacy": ["avoid"]}]}],
+                   {"slangs": [{"term": "flint", "meaning": ["club"]}]}],
     }
 
     def result(kind, raw, store):
@@ -1890,6 +1888,32 @@ def _answer_matrix() -> None:
                 else:
                     ok = requests == calls * 2 and stored == saved and saved[0] == "done"
                 check(f"answer_{kind}_{index}", ok and len(calls) == 1, (len(requests), str(stored)[:110]))
+
+    fact = valid["memory"]["memories"][0]
+    mixed = {
+        "memory": {"memories": [None, fact, {}], "thoughts": [False],
+                   "slangs": [*valid["memory"]["slangs"], {"term": "cello", "meaning": ["music"]}]},
+        "week": {"days": {**days, key: {"base": 0.1, "blocks": [None, *blocks]}}},
+        "day": {"slots": [{"s": 0, "t": "Asleep"}, {**slots[1], "i": "false"}, *slots[2:39], {**slots[39], "i": "true"}]},
+        "mood": {"baseline": 0.2, "events": [None, event, {**event, "weight": 2}]},
+    }
+    for kind, obj in mixed.items():
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result(kind, json.dumps(obj), store)
+            if kind == "memory":
+                ok = saved == (12, {"flint": "a club"}, [(fact["text"], "public", 211)])
+            elif kind == "week":
+                ok = json.loads(saved[1]) == valid[kind]
+            elif kind == "day":
+                padded = [{"s": i, "t": "日常", "i": True} for i in range(40, 48)]
+                ok = json.loads(saved[1])["slots"] == [{**slots[0], "i": True}, *slots[1:40], *padded]
+            else:
+                ok = saved[1] == 0.2 and json.loads(saved[2]) == [event]
+            check(f"mixed_{kind}", len(calls) == 1 and ok, (len(calls), str(saved)[:120]))
+    for index, privacy in enumerate((["avoid"], "unknown", None)):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("memory", json.dumps({"memories": [{**fact, "privacy": privacy}]}), store)
+            check(f"mixed_privacy_{index}", len(calls) == 1 and saved == (12, {}, [(fact["text"], "avoid", 211)]), saved)
 
     settings = SimpleNamespace(jev_api_key="fake", closure_timeout=1, jev_base_url="https://example.org")
     with contextlib.closing(Store(":memory:")) as store, patch.object(jev, "get_jev_client") as client:

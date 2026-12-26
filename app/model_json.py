@@ -30,6 +30,7 @@ class Refused:
     """A model answer that a parser did not accept, and why (see the module docstring)."""
 
     reason: str
+    dropped: int = 0
 
 
 class _NotFinite(Exception):
@@ -174,6 +175,8 @@ class Extraction:
     memories: list[str | dict]
     slangs: list[tuple[str, str]]
     thoughts: list[dict]
+    dropped: int
+    restricted: int
 
 
 def memory_text(item: dict) -> str:
@@ -183,7 +186,7 @@ def memory_text(item: dict) -> str:
 
 def parse_extraction(raw: Any) -> Extraction | Refused:
     """Check the whole answer before the first write. A bare list is the older format for facts."""
-    data = parse_value(raw)
+    data = parse_value(raw, null_non_finite=True)
     if isinstance(data, Refused):
         return data
     if isinstance(data, list):
@@ -194,23 +197,31 @@ def parse_extraction(raw: Any) -> Extraction | Refused:
     if any(k in data and not isinstance(data[k], list) for k in fields):
         return Refused("expected_list")
     facts, terms, thoughts = (data.get(k, []) for k in fields)
-    for group in (facts, thoughts):
+    total = len(facts) + len(terms) + len(thoughts)
+    restricted = 0
+    memories: list[str | dict] = []
+    notes: list[dict] = []
+    for group, kept in ((facts, memories), (thoughts, notes)):
         for item in group:
             if group is facts and isinstance(item, str) and item.strip():
+                memories.append(item)
                 continue
-            if not isinstance(item, dict):
-                return Refused("item")
-            if not memory_text(item).strip():
-                return Refused("text")
+            if not isinstance(item, dict) or not memory_text(item).strip():
+                continue
             privacy = item.get("privacy", "public")
             if not isinstance(privacy, str) or privacy.strip().lower() not in ("public", "avoid", "private"):
-                return Refused("privacy")
+                # A duplicate inherits avoid. A malformed tag must never make a fact public.
+                item["privacy"] = "avoid"
+                restricted += 1
+            kept.append(item)
     slangs = []
     for term in terms:
-        if not isinstance(term, dict) or not all(isinstance(term.get(k), str) for k in ("term", "meaning")):
-            return Refused("slang")
-        slangs.append((term["term"].strip(), term["meaning"].strip()))
-    return Extraction(facts, slangs, thoughts)
+        if isinstance(term, dict) and all(isinstance(term.get(k), str) and term[k].strip() for k in ("term", "meaning")):
+            slangs.append((term["term"].strip(), term["meaning"].strip()))
+    count = len(memories) + len(slangs) + len(notes)
+    if total and not count:
+        return Refused("no_usable_items", total)
+    return Extraction(memories, slangs, notes, total - count, restricted)
 
 
 def _number(value: Any, low: float, high: float) -> bool:

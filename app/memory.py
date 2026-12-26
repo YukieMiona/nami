@@ -854,9 +854,12 @@ class MemoryWorker:
         # than the expected schema, is malformed and spends retry budget.
         parsed = parse_extraction(raw)
         if isinstance(parsed, Refused):
-            log.warning("Memory extraction answer refused chat=%s reason=%s", chat_id, parsed.reason)
+            log.warning("Memory extraction refused chat=%s kept=0 dropped=%d reason=%s", chat_id, parsed.dropped, parsed.reason)
             return _EXTRACT_MALFORMED
         items, slangs = parsed.memories, parsed.slangs
+        if parsed.dropped or parsed.restricted:
+            log.warning("Memory extraction repaired chat=%s kept=%d dropped=%d restricted=%d reason=invalid_fields",
+                        chat_id, len(items) + len(slangs) + len(parsed.thoughts), parsed.dropped, parsed.restricted)
         speakers = {int(r.get("user_id") or 0) for r in rows} - opted_out - {0}
 
         def stale() -> bool:
