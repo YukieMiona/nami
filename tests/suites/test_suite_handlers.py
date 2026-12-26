@@ -16290,10 +16290,6 @@ def test_rate_report_during_a_store_read() -> None:
 
 
 def _check_echo_voice_inline_and_forwards() -> None:
-    test_rate_report_during_a_store_read()
-    test_rate_at_delivery_and_at_the_window_edge()
-    test_rate_across_chats()
-    test_rate_sound_already_offered()
     test_n62_an_echo_obeys_the_rate_window()
     test_n62_an_echo_rechecks_after_the_pause()
     test_n62_echo_reset_and_storage_errors()
@@ -16509,13 +16505,17 @@ def main() -> int:
     test_s930_a_turn_logs_its_input_and_prompt_text()
     test_s930_the_reply_logs_its_context_and_guards()
     _check_echo_voice_inline_and_forwards()
+    test_rate_report_during_a_store_read()
+    test_rate_at_delivery_and_at_the_window_edge()
+    test_rate_across_chats()
+    test_rate_sound_already_offered()
 
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
         print("FAILURES:")
         for f in FAILURES:
-            print(f"  - {f}")
+            print(f"  - {f}", file=sys.stderr)
         return 1
     return 0
 

@@ -4889,6 +4889,7 @@ def test_rate_own_message_at_the_window_edge() -> None:
     from app.db import Store
 
     chat, start = -100123, 1_800_000_000
+    expired = []
     for seconds, short, long in ((60, 1, 0), (600, 0, 1)):
         with contextlib.closing(Store(":memory:")) as store:
             store.clock.set(start)
@@ -4896,7 +4897,9 @@ def test_rate_own_message_at_the_window_edge() -> None:
             worker = _private_rules_worker(store, reply_window_short=60, reply_window_short_cap=short,
                                            reply_window_long=600, reply_window_long_cap=long)
             check(f"rate_own_full_{seconds}", worker._over_window(chat, start + seconds - 1))
-            check(f"rate_own_open_{seconds}", not worker._over_window(chat, start + seconds), raise_on_fail=False)
+            if not worker._over_window(chat, start + seconds):
+                expired.append(seconds)
+    check("rate_own_open_at_window_edge", expired == [60, 600], f"opened: {expired}")
 
 
 def test_p14_a_list_of_titles_has_no_sentences() -> None:
