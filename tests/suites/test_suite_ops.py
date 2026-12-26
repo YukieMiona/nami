@@ -5698,6 +5698,94 @@ def test_s35_the_errors_become_issues() -> None:
         check("s35_a_missing_log_is_told", job.run_once(Path(tmp) / "absent.log", state_file, gh, "x/y")[1][0].startswith("error_issues: no log"), "")
 
 
+def _error_job_install(home):
+    import hashlib
+    import json
+    import sqlite3
+
+    uid = int(os.getenv("SUDO_UID", "0")) or 65534
+    home.chmod(0o755)
+    ops, data = home / "ops", home / "data"
+    ops.mkdir(mode=0o700)
+    for name in ("error_issues.py", "backup_user.py", "verify_open_source_clean.py"):
+        shutil.copyfile(Path(ROOT) / "ops" / name, ops / name)
+    sys.path.insert(0, str(ops))
+    os.environ["OPS_HOME"] = str(ops)
+    import backup_user
+    import error_issues as job
+
+    (home / ".env").write_text("ERROR_ISSUES_REPO=x/y\nMUTED_NAMES=Sunrise\n")
+    (home / ".env").chmod(0o600)
+    log, state = data / "logs/errors.log", home / "run/error_issues.json"
+    log.parent.mkdir(parents=True)
+    os.chown(data, uid, uid)
+    log.touch()
+    (data / "env_override.json").write_text('{"MUTED_NAMES":"Sunset"}')
+    calls, trace = [], (home / "trace").open("ab", buffering=0)
+
+    def audit(event, args):
+        if event == "sqlite3.connect" or (event == "open" and isinstance(args[0], str) and args[0].startswith(str(home))):
+            name = "bot.db" if event == "sqlite3.connect" else Path(args[0]).name
+            if event == "open" and name != "error_issues.tmp" and not str(args[1]).startswith("r"):
+                return
+            if name in {"bot.db", "errors.log", "errors.log.1", "env_override.json", ".env", "error_issues.tmp"}:
+                trace.write(f"{name}:{os.geteuid()}\n".encode())
+
+    def gh(args):
+        calls.append(args)
+        trace.write(f"gh:{os.geteuid()}\n".encode())
+        return "[]" if args[1] == "list" else "/issues/7"
+
+    job.gh = gh
+    db = data / "bot.db"
+    with sqlite3.connect(db) as con:
+        con.executescript("CREATE TABLE plans(kind,key,payload); CREATE TABLE profiles(name,username); CREATE TABLE messages(name);")
+        reports = [dict(id=f"{n:012x}", ts=1800000000, place="tool", what=what, expected="A file", chat="none", turn="abcd1234")
+                   for n, what in enumerate(("Missing file", "Sunrise", "Sunset"))]
+        con.execute("INSERT INTO plans VALUES ('bug_report','sent',?)", (json.dumps(reports),))
+    con.close()
+    db.rename(home / "offline")
+    sys.addaudithook(audit)
+    assert job.main([]) == 0 and not calls
+    log.write_text("01-01 00:01:00 ERROR app.x: Broken turn=aaaa1111\n")
+    assert job.main([]) == 0
+    with log.open("a") as handle:
+        handle.write("01-01 00:02:00 ERROR app.y: Lost\n")
+    log.rename(log.with_name("errors.log.1"))
+    log.write_text("01-01 00:03:00 ERROR app.z: Late\n")
+    (home / "offline").rename(db)
+    assert job.main([]) == 0
+    report_state = job.load_state(state)["reports"]
+    assert sorted(report_state.values()) == ["posted #7", "refused muted_name", "refused muted_name"]
+    digest = hashlib.sha256(json.dumps(calls).encode()).hexdigest()
+    seen = set((home / "trace").read_text().splitlines())
+    print("posts", digest, "opens", sorted(seen))
+    expected = {f"{p}:{uid}" for p in ("bot.db", "errors.log", "errors.log.1", "env_override.json")}
+    expected.update({"gh:0", ".env:0", "error_issues.tmp:0"})
+    check("s35_data_reader_and_host", seen == expected and state.stat().st_uid == 0, seen, raise_on_fail=False)
+    before = state.read_bytes(), len(calls)
+    with patch.object(backup_user, "run", return_value={"inode": True, "offset": -1, "lines": [7]}):
+        check("s35_invalid_worker_response", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    job.MAX_READ_BYTES = 8
+    check("s35_worker_response_limit", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    raise SystemExit(int(FAIL > 0))
+
+
+def test_s35_data_reader_rights() -> None:
+    import subprocess
+
+    if sys.platform != "linux":
+        return
+    root = os.getuid() == 0
+    if not root and not (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"):
+        return
+    with tempfile.TemporaryDirectory(dir="/tmp" if root else None) as tmp:
+        Path(tmp).chmod(0o711)
+        cmd = [sys.executable, "-B", __file__, "--error-job", tmp]
+        result = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=60)
+        check("s35_error_job_install", result.returncode == 0, result.stdout + result.stderr)
+
+
 def test_s37_her_reports_become_issues() -> None:
     """`ops/error_issues.py` reads her bug reports read-only from the database, posts each one
     one time as an issue with the label `from-nami`, and refuses a report with a name, a URL, an @mention,
@@ -10862,6 +10950,7 @@ def main() -> int:
     test_s930_a_text_value_has_its_own_cap()
     test_s930_the_model_line_names_the_chat_and_the_caller()
     test_s35_the_errors_become_issues()
+    test_s35_data_reader_rights()
     test_s37_her_reports_become_issues()
     test_s36_the_reply_style_prompt()
     test_s38_the_deadline_of_a_reply_call()
@@ -10922,4 +11011,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--error-job"]:
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as home:
+            _error_job_install(Path(home))
     sys.exit(main())
