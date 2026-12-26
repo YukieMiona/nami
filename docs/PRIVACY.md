@@ -73,7 +73,8 @@ What she remembers from one chat stays in that chat, with these exceptions:
 
 - **Her impression of you.** In a chat where she has none yet, she uses the one from a different chat. Her secret note about you stays in its chat.
 - **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list. For 36 hours after an evening entry, she also knows in each chat that she wrote in her diary and when, but not what.
-- **Her room** (`ROOM_ENABLED`, off by default). All chats see the same room, with the names and notes that she gives to her things.
+- **Her room** (`ROOM_ENABLED`, off by default). All chats share the things and their positions. Names and notes from a reply appear only in that chat. Other chats see the kind of thing. If the source chat is unknown, no chat sees those words. Names and notes from a visit to her world appear in every chat.
+  The owner can read names and notes from all sources in the control app. The filters for `/forgetme` and muted names still apply. An older version of the bot can expose these words in other chats.
 - **What was said in her other chats** (`SELF_ACROSS_CHATS`, off by default). She then knows what was said in her other groups and in the private chat of the owner.
 - **The groups of the owner, in the private chat of the owner** (always on). There, she reads messages of each group where the owner wrote in the last 24 hours. She reads at most 12 for each group, up to the newest message of the owner. The messages of members who used `/forgetme` stay out. Another member with a private chat gets only the names of the groups where that member wrote.
 - **What the owner tells her about a sticker.** She knows it in every chat. What another member tells her about a sticker stays in that chat.
