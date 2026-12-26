@@ -2809,9 +2809,24 @@ def _s16_waited_private_messages() -> None:
     got = run(*moves)
     check("s16_waited_game_moves_get_one_answer", got.texts == ["来啦"] and got.calls == 1
           and all(move.reply.await_count == 0 for move in moves), (got.texts, got.calls, [m.reply.await_count for m in moves]))
-    move = said("石头", 111, 0, 1)
-    run(move)
-    check("s16_a_new_game_move_is_played", move.reply.await_count == 1, move.reply.await_args_list)
+    from tests.doubles.replykit import BOT_ID
+
+    for index, (word, earlier, game) in enumerate((
+        ("石头", [], False), ("剪刀", [], False), ("布", [], False), ("paper", [], False), ("我选布", [], False),
+        ("猜拳，我出石头", [], True), ("布", [(BOT_ID, "来猜拳吧！")], True),
+        ("剪刀", [(111, "玩猜拳吗"), (BOT_ID, "好呀")], True),
+        ("rock", [(BOT_ID, "Let's play rock-paper-scissors!")], True),
+        ("布", [(BOT_ID, "不玩猜拳了")], False), ("石头", [(111, "猜拳"), (BOT_ID, "不玩")], False),
+        ("剪刀", [(BOT_ID, "来猜拳吧"), (111, "算了")], False),
+        ("布", [(BOT_ID, "猜拳是什么意思？")], False), ("布", [(BOT_ID, "来猜拳吧")], False),
+    )):
+        with contextlib.closing(Store(":memory:")) as store:
+            for mid, (uid, words) in enumerate(earlier, 1):
+                store.messages._add(111, uid, "Player", words, message_id=mid, ts=time.time() - (600 if index == 13 else 2))
+            move = said(word, 111, 0, 10)
+            got = run(move, store=store)
+            check(f"s16_private_move_{index}", (move.reply.await_count, got.calls) == (int(game), int(not game)),
+                  (word, move.reply.await_count, got.calls), raise_on_fail=False)
 
 
 def _s16_waited_group_messages() -> None:

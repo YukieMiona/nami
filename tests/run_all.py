@@ -196,6 +196,9 @@ def _run_one_suite(
             timeout=timeout,
         )
 
+        for line in res.stdout.splitlines():
+            if any(marker in line for marker in ("p16_function_", "p16_keep_", "p16_technical_", "s16_private_move_", "s37_echo_dropped_")):
+                print(line[:200], flush=True)
         passed, reason_str, highlights = evaluate_suite_result(
             res.returncode,
             res.stdout or "",

@@ -2188,6 +2188,19 @@ and her laugh （草草 at an open bracket."""
         shown = stream_text(raw, names=("Nami",))
         check(f"p16_{name}_without_name_or_action", (sent, shown) == ([words, "好"], words), (sent, shown), raise_on_fail=False)
 
+    @prop_settings(PROPS, max_examples=24)
+    @given(n=st.integers(1000, 9999), year=st.integers(1900, 2099), unit=st.sampled_from(("kg", "cm", "m/s", "千米")))
+    def details(n, year, unit):
+        for words in ("len(items)", f"arr[{n}]", f"f(x + {n})", f"2 * (x + {n})", f"Film ({year})", f"距离（{n} {unit}）"):
+            raw = words + "（她慢慢低下头）|||好"
+            assert parse_reply(raw)[0] == [words, "好"] and stream_text(raw) == words, (words, parse_reply(raw), stream_text(raw))
+
+    check("p16_technical_details", *property_result(details), raise_on_fail=False)
+    for sample, words in (("code", "len(items)"), ("index", "arr[0]"), ("math", "2 * (x + 1234)"),
+                          ("year", "Film (2026)"), ("unit", "距离（1500 米）")):
+        got = parse_reply(words)[0], stream_text(words + "|||")
+        check(f"p16_keep_{sample}", got == ([words], words), got, raise_on_fail=False)
+
     for left, right in (("f(x) = 0", "f(y) = 0"), ("P(A) 是多少", "P(B) 是多少")):
         raw = left + "|||" + right
         got = parse_reply(raw)[0], stream_text(raw)
