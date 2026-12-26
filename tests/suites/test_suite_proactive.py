@@ -4617,7 +4617,7 @@ def test_s921_her_first_message_links_the_page() -> None:
     other_page = "https://news.example.net/b/7"
 
     def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False, partial: bool = False,
-            member_line: str = "synthetic member line, an hour ago", her_line: str = ""):
+            member_line: str = "synthetic member line, an hour ago", her_line: str = "", kind: str = "text"):
         """(sent texts, the prompt of the model, the link IDs of the activities, the worker, the store)."""
         store = Store(":memory:")
         now = time.time()
@@ -4638,7 +4638,7 @@ def test_s921_her_first_message_links_the_page() -> None:
         ids["note"] = notes.add(store, chat, topic, motivation=4, now=now - 3600)
         if her_line:
             store.messages._add(chat, worker.ctx.bot_id, "N", her_line, message_id=9199, ts=int(now - 7200))
-        store.messages._add(chat, member, "Lin", member_line, message_id=9200, ts=int(now - 3600))
+        store.messages._add(chat, member, "Lin", member_line, kind=kind, message_id=9200, ts=int(now - 3600))
         worker.llm.complete = AsyncMock(return_value=answer.format(**ids))
         asyncio.run(worker._tick_chat(chat, now))
         sent = [c.args[1] for c in worker.bot.send_message.await_args_list]
@@ -4673,6 +4673,12 @@ def test_s921_her_first_message_links_the_page() -> None:
     options = [c.kwargs.get("link_preview_options") for c in worker.bot.send_message.await_args_list]
     check("preview_own_previous_line_off", other_page in prompt and len(options) == 1 and options[0].is_disabled is True,
           (other_page in prompt, sent, options), raise_on_fail=False)
+
+    caption = "https://caption.example/item"
+    sent, prompt, _, worker, store, _ = run("这个 " + other_page + "|||还有 " + caption, member_line=caption + " ｜ " + other_page, kind="photo")
+    store.close()
+    previews = [c.kwargs["link_preview_options"].url for c in worker.bot.send_message.await_args_list]
+    check("preview_own_photo", other_page in prompt and previews == [None, caption], (sent, previews), raise_on_fail=False)
 
     with patch("app.proactive.log_event") as events:
         sent, _, _, _, store, _ = run("看这里 " + page + " [[link:{first}]]")

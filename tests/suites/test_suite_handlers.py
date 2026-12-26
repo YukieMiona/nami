@@ -13838,6 +13838,33 @@ def test_preview_address_authors() -> None:
             opened, previews, _, out = answer(store, **args)
             check(f"preview_source_{name}", (opened, previews) == ([page], [page]), (opened, previews, out.bubbles))
 
+    # A stored photo line has two authors. A literal separator in a text or Telegram quote has just one.
+    from app.handlers import compose
+    caption = "https://caption.example/item"
+    read_caption = ToolCall(id="cap", name="read_page", arguments={"url": caption})
+    for name in ("history", "search", "late_search", "text", "quote"):
+        row = caption + " ｜ " + ("detail " * 32 if name == "late_search" else "") + "archive " + page
+        with contextlib.closing(Store(":memory:")) as store:
+            args = dict(answer=page + "|||See " + caption, script=[("", [read, read_caption])])
+            if name == "quote":
+                args.update(quote=Quote("Lin", row), reply_to_message=kit.fake_message(row, kit.chat(chat), 222, "Lin"))
+            else:
+                store.messages._add(chat, 222, "Lin", row, kind="text" if name == "text" else "photo", message_id=11, ts=time.time() - 700)
+                if name.endswith("search"):
+                    store.messages._add(chat, member, "Mio", "newer", message_id=12)
+                    args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), *args["script"]])
+            opened, previews, _, out = answer(store, **args)
+            visible = page in (str(out.llm.prompts[1]) if name.endswith("search") else out.first_prompt)
+            expected = [page if name in ("text", "quote") else None, None if name == "late_search" else caption]
+            check(f"preview_photo_{name}", visible and previews == expected and sorted(opened) == sorted(filter(None, expected)),
+                  (visible, opened, previews, out.bubbles))
+
+    with contextlib.closing(Store(":memory:")) as store, patch.object(compose, "digest_without_request", AsyncMock(return_value=("", ""))) as digest:
+        store.messages._add(chat, 222, "Lin", "[Photo] ｜ " + page, kind="photo", message_id=11)
+        opened, previews, _, out = answer(store, script=[("", [read])])
+        check("preview_photo_digest", page in out.first_prompt and not digest.await_count and not opened and previews == [None],
+              (digest.await_count, opened, previews))
+
     for name in ("made", "web", "activity", "page", "member", "not_sent", "other_chat"):
         with contextlib.closing(Store(":memory:")) as store, patch.object(core, "AppContext", partial(core.AppContext, states={})), \
                 patch.object(tools, "web_search", AsyncMock(return_value="Result: " + page)):
