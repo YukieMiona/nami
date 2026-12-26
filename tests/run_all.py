@@ -19,6 +19,7 @@ Passing --lenient (or -l) restores legacy behavior: evaluates status solely base
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import os
 import subprocess
@@ -58,6 +59,46 @@ except BaseException as exc:
 HAS_AIOGRAM = importlib.util.find_spec("aiogram") is not None
 IN_CONTAINER = os.path.exists("/.dockerenv")
 DEFAULT_MAX_WORKERS = 1 if IN_CONTAINER else min(8, max(2, os.cpu_count() or 4))
+
+
+def _failure_report(stdout: str, stderr: str, fallback: list[str]) -> list[str]:
+    """Collect named checks before logs can displace them. Some suites repeat checks on stderr."""
+    checks: dict[str, str] = {}
+    traceback: list[str] = []
+
+    def remember(item: str) -> None:
+        name, _, detail = " ".join(item.splitlines()).partition(": ")
+        if name and not checks.get(name):
+            checks[name] = detail[:200]
+
+    for stream in (stdout, stderr):
+        in_trace = False
+        for raw in stream.splitlines():
+            line = raw.strip()
+            if line == "Traceback (most recent call last):":
+                traceback = [line]
+                in_trace = True
+            elif in_trace:
+                traceback.append(raw[:240])
+                in_trace = not raw or raw[0].isspace()
+            elif line.startswith(("FAILED: [", "FAIL ITEMS: [")):
+                try:
+                    items = ast.literal_eval(line.partition(": ")[2])
+                except (SyntaxError, ValueError, RecursionError):
+                    continue
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, str):
+                            remember(item)
+            elif line.startswith(("[FAIL] ", "FAIL ")):
+                remember(line.split(maxsplit=1)[1])
+
+    if not checks and not traceback:
+        return [line[:240] for line in fallback]
+    lines = [f"{len(checks)} failed checks (first 40):"] if len(checks) > 40 else []
+    for name, detail in list(checks.items())[:40]:
+        lines.append(f"[FAIL] {name}: {detail}" if detail else f"[FAIL] {name}")
+    return lines + traceback
 
 
 def _run_one_suite(
@@ -126,7 +167,7 @@ def _run_one_suite(
 
     try:
         res = subprocess.run(
-            [py_exec, script_path],
+            [py_exec, "-u", script_path],  # Preserve printed checks when a timeout stops the suite.
             cwd=BOT_DIR,
             env=suite_env,
             capture_output=True,
@@ -160,19 +201,14 @@ def _run_one_suite(
 
         # Failure handling: retain full logs
         record_failure_log(run_id, name, res.stdout or "", res.stderr or "", repo_root=BOT_DIR)
-        combined = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
-        tail = "\n".join("    " + line for line in combined.splitlines()[-20:])
         return {
             "status": "fail",
-            "lines": [
-                f"[FAIL] {name:<30} ({reason_str}: {note})",
-                f"--- Output tail ---\n{tail}\n-------------------",
-            ],
+            "lines": [f"[FAIL] {name:<30} ({reason_str}: {note})"],
             "report": {
                 "name": name,
                 "reason": reason_str,
                 "note": note,
-                "highlights": highlights,
+                "highlights": _failure_report(res.stdout, res.stderr, highlights),
             },
         }
     except subprocess.TimeoutExpired as exc:
@@ -190,7 +226,7 @@ def _run_one_suite(
                 "name": name,
                 "reason": f"timeout > {timeout}s",
                 "note": note,
-                "highlights": [f"Timed out after {timeout} seconds"],
+                "highlights": _failure_report(stdout, stderr, [f"Timed out after {timeout} seconds"]),
             },
         }
     except Exception as e:

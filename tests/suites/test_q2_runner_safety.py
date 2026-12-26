@@ -784,15 +784,16 @@ def test_case_17_failure_report() -> None:
 
     from tests import run_all
 
-    noise = "print('log line\\n' * 500, file=sys.stderr)\n"
+    noise = "print('log line: RuntimeError\\n' * 500, file=sys.stderr)\n"
     scripts = {
         "checks": "print('[FAIL] alpha: ' + 'x' * 201)\nprint('FAIL beta: mismatch')\n"
                   "print('[FAIL] alpha: ' + 'x' * 201, file=sys.stderr)\nprint(\"FAILED: ['gamma']\")\n" + noise + "sys.exit(1)",
         "crash": "import atexit\natexit.register(lambda: print('noise\\n' * 500, file=sys.stderr))\n"
                  "print('[FAIL] delta: stopped')\nraise AssertionError('delta: stopped')",
-        "slow": "import time\nprint('[FAIL] before_timeout: pending', flush=True)\ntime.sleep(60)",
+        "slow": "import time\nprint('[FAIL] before_timeout: pending')\ntime.sleep(60)",
         "many": "for i in range(43): print(f'[FAIL] case_{i}: detail')",
-        "clean": "print('ordinary output')",
+        "listed": "print(\"  FAILED: ['only_list: wrong', 'second_item']\")",
+        "clean": "print('[PASS] ordinary output mentions [FAIL]')\nprint('fail=0 FAIL=0')",
     }
     suites, output = [], io.StringIO()
     with tempfile.TemporaryDirectory() as folder:
@@ -811,7 +812,8 @@ def test_case_17_failure_report() -> None:
         "traceback": "Traceback (most recent call last):" in report and "crash.py" in report and "AssertionError: delta: stopped" in report,
         "timeout": "timeout > 2s" in report and "before_timeout: pending" in report,
         "first_40": "43 failed checks" in report and "case_39:" in report and "case_40:" not in text,
-        "unchanged_status": rc == 1 and "SUMMARY pass=1 fail=4 skip=0" in text and "ordinary output" not in text,
+        "list_only": "[FAIL] only_list: wrong" in report and "[FAIL] second_item" in report,
+        "strict_status": rc == 1 and "SUMMARY pass=1 fail=5 skip=0" in text and "ordinary output" not in text,
     }
     _assert(all(cases.values()), f"failure report: {[name for name, ok in cases.items() if not ok]}")
 

@@ -1426,11 +1426,16 @@ def test_feelings_eval_runner_execution_with_mock_client() -> None:
         # The fixed warm answer misses other feelings. Keep unexpected diagnostics visible.
         with contextlib.redirect_stdout(io.StringIO()) as output:
             rc = asyncio.run(run_feelings_eval.run_evaluation())
-        for line in output.getvalue().splitlines():
-            if not (line.startswith("[FAIL]") and " expected=" in line and " got=warm " in line):
-                print(line)
+        before = FAIL
         check("n2_mock_runner_executed_cleanly", rc in (0, 1), f"rc={rc}")
         check("n2_mock_runner_called_complete", mock_client.complete.await_count == 11, f"calls={mock_client.complete.await_count}")
+        for line in output.getvalue().splitlines():
+            if FAIL > before:
+                print(f"Mock evaluation: {line}")
+            elif line.startswith("[ERROR]") or (line.startswith("[FAIL]") and " got=warm " not in line):
+                print(line)
+
+
 def test_reasoning_leak_is_not_sent() -> None:
     """Plain planning text must not reach the group (2026-11-01). (Synthetic text.)"""
     from app.reply_parse import drop_reasoning_lines, is_reasoning_leak
