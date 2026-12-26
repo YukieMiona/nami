@@ -16106,7 +16106,7 @@ def _check_lines_during_a_reply() -> None:
 
 
 def test_rate_at_delivery_and_at_the_window_edge() -> None:
-    """The time of delivery, not admission, decides the hour. Only live rows take bubble places."""
+    """The time of delivery decides the hour. Only live rows take bubble places."""
     from unittest.mock import patch
 
     from app.handlers import core, record, topic
@@ -16191,7 +16191,7 @@ def test_rate_across_chats() -> None:
             tool = SimpleNamespace(settings=ctx.settings, chat_id=owner, user_id=owner, store=store, say=send)
             stamp = 10.0
             first = asyncio.create_task(say_across.say_in_chat(tool, call.arguments))
-            await entered.wait()
+            await asyncio.wait_for(entered.wait(), 5)
             stamp += say_across.SAY_GAP_SECONDS
             second = await say_across.say_in_chat(tool, call.arguments)
             resume.set()
@@ -16235,7 +16235,7 @@ def test_rate_sound_already_offered() -> None:
             bot.send_voice = slow
             task = asyncio.create_task(voice.late_voice(bot, store, settings, core.ChatState(), chat, note,
                                                        allowed=lambda: True, quiet_until=0))
-            await upload.wait()
+            await asyncio.wait_for(upload.wait(), 5)
             if finished:
                 release.set()
                 await task
