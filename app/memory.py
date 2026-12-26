@@ -854,7 +854,7 @@ class MemoryWorker:
         # than the expected schema, is malformed and spends retry budget.
         parsed = parse_extraction(raw)
         if isinstance(parsed, Refused):
-            log.warning("Memory extraction refused chat=%s kept=0 dropped=%d reason=%s", chat_id, parsed.dropped, parsed.reason)
+            log.warning("Memory extraction answer refused chat=%s chars=%d reason=%s", chat_id, len((raw or "").strip()), parsed.reason)
             return _EXTRACT_MALFORMED
         items, slangs = parsed.memories, parsed.slangs
         if parsed.dropped or parsed.restricted:

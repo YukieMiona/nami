@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -30,7 +29,6 @@ class Refused:
     """A model answer that a parser did not accept, and why (see the module docstring)."""
 
     reason: str
-    dropped: int = 0
 
 
 class _NotFinite(Exception):
@@ -184,8 +182,23 @@ def memory_text(item: dict) -> str:
     return text if isinstance(text, str) else ""
 
 
+def _restrict(item: dict) -> bool:
+    """Make a label that is not one of the known words `avoid`, and tell if it was changed. No label means public."""
+    privacy = item.get("privacy")
+    if privacy is None or privacy == "":
+        return False
+    if isinstance(privacy, str) and privacy.strip().lower() in ("public", "avoid", "private"):
+        return False
+    item["privacy"] = "avoid"
+    return True
+
+
 def parse_extraction(raw: Any) -> Extraction | Refused:
-    """Check the whole answer before the first write. A bare list is the older format for facts."""
+    """The facts, terms and thoughts of one answer. A bare list is the older format for facts.
+
+    One bad item, or one bad field beside a good one, is dropped and counted: a refused answer is asked again, and after
+    three of them the lines are skipped, so a hard check here loses the good facts.
+    """
     data = parse_value(raw, null_non_finite=True)
     if isinstance(data, Refused):
         return data
@@ -194,103 +207,17 @@ def parse_extraction(raw: Any) -> Extraction | Refused:
     fields = ("memories", "slangs", "thoughts")
     if not isinstance(data, dict) or (data and not any(k in data for k in fields)):
         return Refused("extraction")
-    if any(k in data and not isinstance(data[k], list) for k in fields):
+    if data and not any(isinstance(data.get(k), list) for k in fields):
         return Refused("expected_list")
-    facts, terms, thoughts = (data.get(k, []) for k in fields)
-    total = len(facts) + len(terms) + len(thoughts)
-    restricted = 0
-    memories: list[str | dict] = []
-    notes: list[dict] = []
-    for group, kept in ((facts, memories), (thoughts, notes)):
-        for item in group:
-            if group is facts and isinstance(item, str) and item.strip():
-                memories.append(item)
-                continue
-            if not isinstance(item, dict) or not memory_text(item).strip():
-                continue
-            privacy = item.get("privacy", "public")
-            if not isinstance(privacy, str) or privacy.strip().lower() not in ("public", "avoid", "private"):
-                # A duplicate inherits avoid. A malformed tag must never make a fact public.
-                item["privacy"] = "avoid"
-                restricted += 1
-            kept.append(item)
-    slangs = []
-    for term in terms:
-        if isinstance(term, dict) and all(isinstance(term.get(k), str) and term[k].strip() for k in ("term", "meaning")):
-            slangs.append((term["term"].strip(), term["meaning"].strip()))
-    count = len(memories) + len(slangs) + len(notes)
-    if total and not count:
-        return Refused("no_usable_items", total)
-    return Extraction(memories, slangs, notes, total - count, restricted)
-
-
-def _number(value: Any, low: float, high: float) -> bool:
-    # Compare before converting: even a finite JSON integer can overflow float().
-    return type(value) in (int, float) and low <= value <= high
-
-
-def _clock(value: Any) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value))
-
-
-def week_blocks(data: dict, day: str) -> list[list[str]] | Refused:
-    """Read a required date. Only an end time can be 24:00."""
-    entry = get_object(get_object(data, "days"), day)
-    blocks = get_list(entry, "blocks")
-    if not entry or not blocks or not _number(entry.get("base"), -1, 1):
-        return Refused("day")
-    usable = []
-    for block in blocks:
-        if not isinstance(block, list) or len(block) != 3:
-            continue
-        start, end, label = block
-        if not _clock(start) or not (_clock(end) or end == "24:00") or start >= end:
-            continue
-        if isinstance(label, str) and label.strip():
-            usable.append(block)
-    return usable or Refused("blocks")
-
-
-def day_slots(data: dict) -> list[dict] | Refused:
-    """Return each half hour once, in time order, with the fields the planner saves."""
-    slots = get_list(data, "slots")
-    if not slots or len(slots) < 40:
-        return Refused("slots")
-    indexed = {s["s"]: s for s in slots if isinstance(s, dict) and type(s.get("s")) is int}
-    ordered = []
-    missing = 0
-    for index in range(48):
-        slot = indexed.get(index, slots[index] if index < len(slots) else None)
-        label = slot.get("t") if isinstance(slot, dict) else None
-        flag = slot.get("i") if isinstance(slot, dict) else None
-        if not isinstance(label, str) or not label.strip():
-            missing += 1
-            label = "日常"
-        if not isinstance(flag, bool):
-            flag = not (isinstance(flag, str) and flag.strip().lower() == "false")
-        ordered.append({"s": index, "t": label, "i": flag})
-    return Refused("activity") if missing > 24 else ordered
-
-
-def mood_values(data: dict) -> tuple[float, list[dict]] | Refused:
-    """Keep the original events for storage, including the older slot and hour forms."""
-    events = get_list(data, "events")
-    if events is None or not _number(data.get("baseline"), -1, 1):
-        return Refused("expected finite baseline and events")
-    usable = []
-    for event in events:
-        if not isinstance(event, dict) or not isinstance(event.get("desc", ""), str):
-            continue
-        if not _number(event.get("weight", event.get("w")), -0.5, 0.5):
-            continue
-        if "time" in event:
-            valid = _clock(event["time"])
-        elif "slot" in event:
-            valid = type(event["slot"]) is int and 0 <= event["slot"] < 48
-        else:
-            valid = _number(event.get("t"), 0, 24) and event["t"] < 24
-        if valid:
-            usable.append(event)
-    if events and not usable:
-        return Refused("events")
-    return float(data["baseline"]), usable
+    facts, terms, notes = (get_list(data, k) or [] for k in fields)
+    dropped = sum(1 for k in fields if data.get(k) and not isinstance(data[k], list))
+    memories = [item for item in facts if (item.strip() if isinstance(item, str) else isinstance(item, dict) and memory_text(item).strip())]
+    if facts and not memories:
+        return Refused("no_usable_facts")
+    thoughts = [item for item in notes if isinstance(item, dict) and memory_text(item).strip()]
+    slangs = [(t["term"].strip(), t["meaning"].strip()) for t in terms
+              if isinstance(t, dict) and isinstance(t.get("term"), str) and isinstance(t.get("meaning"), str)]
+    # A list or an unknown word as the label was stored as public before.
+    restricted = sum(_restrict(item) for item in (*memories, *thoughts) if isinstance(item, dict))
+    dropped += len(facts) + len(notes) + len(terms) - len(memories) - len(thoughts) - len(slangs)
+    return Extraction(memories, slangs, thoughts, dropped, restricted)
