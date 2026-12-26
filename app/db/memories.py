@@ -31,7 +31,7 @@ except ImportError:
 from typing import Any, NamedTuple
 
 from ..config import MEMORY_RECENT_FILL_MAX, recent_fill_from_env
-from ..names import names_in_text
+from ..names import ANONYMOUS_BOT_ID, TELEGRAM_SERVICE_USER_IDS, names_in_text
 from ..trace import trace
 from .forgetme import Forgetme
 from .profiles import Profiles
@@ -291,6 +291,7 @@ class Memories(TableGroup):
         embedding: Sequence[float] | bytes | None = None,
         embedding_model: str = "",
         source_user_id: int = 0,
+        bot_id: int = 0,
     ) -> None:
         """Store one memory, collapsing exact and near repeats.
 
@@ -378,7 +379,7 @@ class Memories(TableGroup):
                     # makes it theirs, so the purge does not take their statement with it.
                     # An unattributed repeat (0) never clears an opt-out.
                     " source_user_id = CASE WHEN ? > 0"
-                    f" AND source_user_id IN {OPTED_OUT_IDS}"
+                    f" AND ? != ? AND (source_user_id IN {OPTED_OUT_IDS} OR (? > 0 AND source_user_id = ?))"
                     f" AND ? NOT IN {OPTED_OUT_IDS}"
                     " THEN ? ELSE source_user_id END,"
                     " embedding = COALESCE(embedding, ?),"
@@ -389,7 +390,7 @@ class Memories(TableGroup):
                         1 if reweight else 0,
                         privacy,
                         new_inv,
-                        int(source_user_id or 0),
+                        int(source_user_id or 0), bot_id, int(source_user_id or 0), bot_id, bot_id,
                         int(source_user_id or 0),
                         int(source_user_id or 0),
                         emb_bytes,
@@ -419,14 +420,14 @@ class Memories(TableGroup):
                 if len(head_grams) >= 2:
                     hits = " + ".join("(content LIKE ?)" for _ in head_grams)
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy FROM memories"
+                        "SELECT id, content, privacy, source_user_id FROM memories"
                         f" WHERE chat_id = ? AND superseded = 0 AND (({hits}) >= 2)",
                         (chat_id, *[f"%{g}%" for g in sorted(head_grams)]),
                     ).fetchall()
                 else:
                     # Fallback to 8-character prefix exact matching for short strings under two bigrams.
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy FROM memories"
+                        "SELECT id, content, privacy, source_user_id FROM memories"
                         " WHERE chat_id = ? AND superseded = 0 AND substr(content, 1, 8) = ?",
                         (chat_id, content[:8]),
                     ).fetchall()
@@ -436,8 +437,12 @@ class Memories(TableGroup):
                     if dup is not None and int(row["id"]) == int(dup["id"]):
                         continue
                     if near_duplicate(str(row["content"]), content):
-                        stale.append(int(row["id"]))
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
+                        if bot_id and source_user_id == bot_id and row["source_user_id"] != bot_id:
+                            if privacy == "avoid":
+                                self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (row["id"],))
+                            continue
+                        stale.append(int(row["id"]))
 
             # A rewording of an avoid row must not make that fact public.
             if stale_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
@@ -539,6 +544,7 @@ class Memories(TableGroup):
         apply: bool = False,
         sample: int = 6,
         chat_id: int | None = None,
+        bot_id: int = 0,
     ) -> dict:
         """Collapse near-duplicate memories, keeping the newest row of each cluster.
 
@@ -570,6 +576,15 @@ class Memories(TableGroup):
             with self._lock:
                 # A row can change while the lock is free, so each step reads it now.
                 for spoke, survivor in plan:
+                    # A near match can reverse the meaning. Keep both texts with their original authors.
+                    if bot_id and (pair := self._conn.execute(
+                        "SELECT a.privacy, b.privacy FROM memories a, memories b WHERE a.id=? AND b.id=?"
+                        " AND a.source_user_id != ? AND b.source_user_id = ? AND a.superseded=0 AND b.superseded=0",
+                        (spoke, survivor, bot_id, bot_id),
+                    ).fetchone()):
+                        if "avoid" in tuple(pair):
+                            self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id IN (?, ?)", (spoke, survivor))
+                        continue
                     grown = self._conn.execute(
                         "UPDATE memories SET"
                         " weight = weight + COALESCE((SELECT m.weight FROM memories m WHERE m.id = ?), 0),"
@@ -1245,6 +1260,8 @@ class Memories(TableGroup):
         name: str,
         limit: int = 28,
         user_id: int | None = None,
+        *,
+        bot_id: int = 0,
     ) -> list[str]:
         """Sample member long-term memories using MMR (Maximal Marginal Relevance) diversity ranking across periods.
 
@@ -1269,15 +1286,30 @@ class Memories(TableGroup):
         if not tokens:
             return []
 
-        clauses = " OR ".join("lower(content) LIKE ?" for _ in tokens[:4])
-        params: list[object] = [int(chat_id), self._clock.now()] + [f"%{t}%" for t in tokens[:4]]
         with self._lock:
+            # Current profiles supersede old display names. Messages fill gaps for IDs with no profile.
+            owners = self._conn.execute(
+                "SELECT user_id, name FROM profiles WHERE chat_id = ? UNION SELECT user_id, name FROM messages m"
+                " WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.chat_id=m.chat_id AND p.user_id=m.user_id)",
+                (chat_id, chat_id),
+            )
+            key = " ".join(raw_name.split()).casefold()
+            same_name = {uid for uid, other in owners if uid > 0 and uid not in (bot_id, ANONYMOUS_BOT_ID)
+                         and uid not in TELEGRAM_SERVICE_USER_IDS and " ".join(other.split()).casefold() == key}
+            if user_id:
+                same_name.add(user_id)
+            shared = len(same_name) > 1
+            if shared and not user_id:
+                return []
+            keys = [*tokens[:3], str(user_id)] if shared else tokens[:4]
+            clauses = " OR ".join("lower(content) LIKE ?" for _ in keys)
+            params: list[object] = [int(chat_id), self._clock.now(), bot_id, bot_id, *(f"%{t}%" for t in keys)]
             # The rows of `_live()` that have no end date (`invalid_at = 0`): a row with an end date
             # was never in the sample of a member (the first version of this read).
             rows = self._conn.execute(
-                f"SELECT content, COALESCE(NULLIF(valid_from, 0), ts) AS m_ts FROM memories"
+                f"SELECT content, source_user_id, COALESCE(NULLIF(valid_from, 0), ts) AS m_ts FROM memories"
                 f" WHERE chat_id = ? AND {_live()} AND invalid_at = 0"
-                f" AND ({clauses}) ORDER BY id ASC",
+                f" AND (? = 0 OR source_user_id != ?) AND ({clauses}) ORDER BY id ASC",
                 tuple(params),
             ).fetchall()
 
@@ -1289,6 +1321,11 @@ class Memories(TableGroup):
             txt = str(r["content"] or "").strip()
             if not txt:
                 continue
+            sender = r["source_user_id"]
+            if shared:
+                subjects = re.findall(r"(?:(?<![a-z])(?:user\s*id|uid|id)|(?:用户|用戶|ユーザー)\s*(?:id)?)\s*[:：]?\s*(\d+)", txt, re.I)
+                if (set(subjects) if subjects else {str(sender)}) != {str(user_id)}:
+                    continue
             txt = self._profiles.resolve_uid_mentions(chat_id, txt)
             m_ts = int(r["m_ts"] or 0)
             if m_ts > 0:

@@ -2763,17 +2763,20 @@ def _s16_waited_kit():
 
 def _s16_waited_private_messages() -> None:
     """A private message that waited for the start gets an answer, and only one."""
+    from unittest.mock import patch
+
     from app.db import Store
     from app.handlers import core
 
     k = _s16_waited_kit()
     run, said = k.run, k.said
 
-    got = run(said("在吗，我到家了。", 111, 40, 1))
+    with patch("time.time", return_value=int(time.time())):
+        got = run(said("在吗，我到家了。", 111, 40, 1))
     check("s16_waited_private_message_gets_one_answer", got.texts == ["来啦"], (got.texts, got.all_lines))
     check("s16_waited_message_keeps_its_time", time.time() - got.rows[0]["ts"] > 38, got.rows)
     check("s16_waited_message_has_a_log_line", len(got.lines) == 1 and " id=1 " in got.lines[0] and "gets a turn" in got.lines[0]
-          and " age=4" in got.lines[0], got.lines)
+          and " age=40s " in got.lines[0], got.lines)
     got = run(*(said(line, 111, ago, mid) for mid, (line, ago) in enumerate((("在吗", 45), ("我刚下班。", 40), ("好累啊！", 12)), 1)))
     check("s16_three_waited_lines_get_one_answer", got.texts == ["来啦"] and got.calls == 1, (got.texts, got.calls))
     check("s16_the_answer_reads_all_waited_lines", all(line in got.user for line in ("在吗", "我刚下班", "好累啊")), got.user[-400:])
@@ -3748,8 +3751,9 @@ def _s18_what_a_reply_knows(k) -> None:
     mock_llm.chat_with_tools = capture_tools
     no_cup = noted(-100801, hobby=True, cocoa=True)
     check("s18_no_cup_no_line", bool(no_cup) and "cup of hot cocoa" not in no_cup and "Team Alpha" in no_cup, no_cup[-300:])
-    cocoa_mod.make_cocoa(store)
-    cup = noted(-100802, hobby=True, cocoa=True)
+    with patch("time.time", return_value=time.time()):
+        cocoa_mod.make_cocoa(store)
+        cup = noted(-100802, hobby=True, cocoa=True)
     check("s18_cup_in_reply", "You made yourself a cup of hot cocoa 1 minute ago" in cup and "do not need to mention it" in cup, cup[-400:])
     check("s18_cup_takes_no_activity_place", "Team Alpha beat Team Beta" in cup and "What it said: You made yourself" not in cup, cup[-400:])
     cup_off = noted(-100803, hobby=True)
@@ -4179,7 +4183,8 @@ def _s18_watching_a_link(k) -> None:
     _, text_l2 = flush_with(-100972, link_turn(502, -100972, direct=False, posted_ago=301), seen)
     check("p36_link_watched_comment", "You watched this video" in text_l2 and "一个 CS 残局" in text_l2, text_l2[-300:])
 
-    _, text_l3 = flush_with(-100973, link_turn(503, -100973, direct=True, posted_ago=20), seen)
+    with patch("time.time", return_value=time.time()):
+        _, text_l3 = flush_with(-100973, link_turn(503, -100973, direct=True, posted_ago=20.999), seen)
     check("p36_link_direct_partial", "started watching this video 20 seconds ago" in text_l3 and "一个 CS 残局" not in text_l3, text_l3[-300:])
 
     _, text_l4 = flush_with(-100974, link_turn(504, -100974, direct=False, posted_ago=301), None)
@@ -5753,6 +5758,7 @@ def test_s29_private_reply_keeps_its_bubbles() -> None:
     print("\n--- Section 29: a private reply keeps its bubbles (11-11) ---")
     import logging
     from dataclasses import replace as dataclasses_replace
+    from unittest.mock import patch
 
     from tests.doubles import replykit as kit
 
@@ -5800,8 +5806,9 @@ def test_s29_private_reply_keeps_its_bubbles() -> None:
     with tempfile.TemporaryDirectory() as folder:
         trace.configure("reply,prompt", folder, with_text=False)
         try:
-            reply(hall, "Game Hall", earlier=5)
-            reply(owner, None, earlier=5)
+            with patch("time.time", return_value=time.time()):
+                reply(hall, "Game Hall", earlier=5)
+                reply(owner, None, earlier=5)
             for handler in logging.getLogger("nami.trace").handlers:
                 handler.flush()
             debug = (Path(folder) / "debug.log").read_text(encoding="utf-8").splitlines()
@@ -5909,6 +5916,8 @@ def test_s30_a_decision_is_one_debug_line() -> None:
 def test_s30_the_gates_write_their_decision() -> None:
     """Through the real path, the gate line tells the stage, the verdict and the rule. (Synthetic IDs and text.)"""
     print("\n--- Section 30: the gates write their decision ---")
+    from unittest.mock import patch
+
     from tests.doubles import replykit as kit
 
     owner, bot_id, hall = 111, 999, -100972
@@ -5927,14 +5936,16 @@ def test_s30_the_gates_write_their_decision() -> None:
             llm=kit.FakeLLM("第一句|||第二句|||第三句"), bot=kit.FakeBot(bot_id=bot_id), bot_id=bot_id,
         ))
 
-    got = _debug_lines(lambda: reply(True))
+    with patch("time.time", return_value=time.time()):
+        got = _debug_lines(lambda: reply(True))
     passed = [line for line in got if "[reply] gates passed" in line]
     check("s30_direct_over_the_window_goes_with_one_bubble",
           len(passed) == 1 and f"chat={hall} stage=gate verdict=go rule=rate_window " in passed[0]
           and "in_short_window=5/2" in passed[0] and "bubble_cap=1" in passed[0], str(got[:3]))
     # One bubble with all the text (before: "第一句" only).
     check("s30_direct_reply_is_sent", out[-1].bubbles == ["第一句，第二句，第三句"], str(out[-1].bubbles))
-    got = _debug_lines(lambda: reply(False))
+    with patch("time.time", return_value=time.time()):
+        got = _debug_lines(lambda: reply(False))
     dropped = [line for line in got if "[reply] gate: rate window" in line]
     check("s30_not_direct_over_the_window_is_dropped",
           len(dropped) == 1 and f"chat={hall} stage=gate verdict=drop rule=rate_window " in dropped[0]
@@ -7360,7 +7371,7 @@ def test_s37_the_prompt_builder_order() -> None:
     notes = tool_notes(list(spec))
     parts = pb.ReplyParts(
         chat_id=hall, bot_name="Nami", chat_title="Game Hall", speaker="Mio", direct=True,
-        user_line="USER LINE s37", rows=rows, rules=("RULE1 s37", "RULE2 s37"),
+        user_line="USER LINE s37", bot_id=999, rows=rows, rules=("RULE1 s37", "RULE2 s37"),
         summaries=({"day": "2026-11-11", "text": "SUMMARY s37"},), around=("AROUND1 s37", "AROUND2 s37"),
         memories=("MEMORY s37",), tools=spec,
     )
@@ -7411,6 +7422,39 @@ def test_s37_the_prompt_builder_order() -> None:
     last = str(made.messages[-1]["content"])
     check("s37_user_line_is_made", made.messages[-1]["role"] == "user" and "Mio" in last and "看这个 s37" in last
           and "[Game Hall]" in last, last)
+
+
+def test_s38b_history_authors() -> None:
+    from tests.doubles import replykit as kit
+
+    from app.handlers import compose
+    from app.prompt_builder import ReplyState
+
+    settings = kit.settings(self_names=("Wave",), history_chars=90)
+    ctx = SimpleNamespace(settings=settings, bot_id=900)
+    message = SimpleNamespace(chat=SimpleNamespace(id=-100123), from_user=None)
+
+    def build(rows):
+        known = compose.ReplyContext("Hall", (), (), ReplyState(), False, "normal", None, (), "", tuple(rows), (), (), ())
+        return compose._build_prompt(ctx, message, known, bot_name="Tide", direct=True, quote=None, incoming="hi",
+                                     user_line="turn", self_title="", say=None)
+
+    # The name-only path is the old formatter. Include pauses, links, aliases, and both sides of the budget.
+    for count in range(1, 17):
+        ctx.settings = dataclasses.replace(settings, history_chars=90 if count % 2 == 0 else 2048)
+        rows = [dict(name=("Reed", "Tide", "Vale", "Wave")[i % 4], text=f"word {i}", message_id=10 + i,
+                     ts=1700000000 + i * 3600, link_note="[note]" * (i % 3)) for i in range(count)]
+        old = build(rows)
+        new = build([{**row, "user_id": 900 if i % 2 else 101 + i} for i, row in enumerate(rows)])
+        check(f"s38b_same_bytes_{count}", json.dumps(new.messages, ensure_ascii=False).encode() == json.dumps(old.messages, ensure_ascii=False).encode())
+    rows = [dict(name=name, user_id=uid, text=word) for name, uid, word in (
+        ("Tide", 101, "cabin"), ("Wave", 102, "tent"), ("Old", 900, "canoe"), ("Wave", 0, "camp"))]
+    sent = build(rows).messages[1:]
+    check("s38b_who_said_it", [m["role"] for m in sent] == ["user", "assistant", "user"]
+          and "Tide：cabin" in sent[0]["content"] and "Wave：tent" in sent[0]["content"]
+          and "canoe" in sent[1]["content"] and "camp" in sent[1]["content"], sent)
+    clipped = build([{**rows[0], "link_note": "x" * 120}])
+    check("s38b_author_budget", dict(clipped.sizes)["history"] <= 90 and "Tide：cabin" in clipped.messages[-1]["content"], clipped.sizes)
 
 
 def test_s38b_rendered_history_fits_after_a_pause() -> None:
@@ -12295,6 +12339,8 @@ def test_s438_where_she_is_and_what_she_wants_in_a_reply() -> None:
     """A reply in each chat has one line of where she is in her world; only
     a reply to the owner in a private chat has what she wants there. (Synthetic IDs and text.)"""
     print("\n--- Section 438: where she is in each reply, what she wants only in the owner's private chat ---")
+    from unittest.mock import patch
+
     from tests.doubles import replykit as kit
 
     from app import her_record, world_chat
@@ -12305,15 +12351,18 @@ def test_s438_where_she_is_and_what_she_wants_in_a_reply() -> None:
     settings = _s41_settings(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({hall, owner, member}),
                              direct_cooldown=0, world_enabled=True, planner_enabled=False)
 
+    now = time.time()
+
     def system_text(chat, user_id, on=settings):
-        got = kit.reply_once(on, chat, [kit.turn("Nami 你在干嘛 s438", user_id, f"M{user_id}")], llm=kit.FakeLLM("嗯 s438"))
+        with patch("time.time", return_value=now):
+            got = kit.reply_once(on, chat, [kit.turn("Nami 你在干嘛 s438", user_id, f"M{user_id}")], llm=kit.FakeLLM("嗯 s438"))
         return "\n".join(str(m.get("content")) for m in got.llm.prompts[-1] if m.get("role") == "system"), got
 
     where = "Where you are now: not in your world of blocks. At your last visit (2 hours ago) you stopped at home."
     try:
         her_record.remember(her_record.Summary(
-            last_visit=time.time() - 2 * 3600 - 30, place="", goal="a small garden by home s438",
-            wishes=(("see the sapling as a tree s438", time.time() - 3 * 3600 - 30),)))
+            last_visit=now - 2 * 3600 - 30, place="", goal="a small garden by home s438",
+            wishes=(("see the sapling as a tree s438", now - 3 * 3600 - 30),)))
         group, got = system_text(kit.chat(hall, "Game Hall"), member)
         check("s438_group_reply_has_the_where_line", group.count(where) == 1 and got.bubbles == ["嗯 s438"], group[-600:])
         check("s438_group_reply_has_no_wants", "garden by home" not in group and "sapling as a tree" not in group
@@ -13974,7 +14023,8 @@ def _preview_row_sources(answer, cfg, chat, owner, page, read, search):
     from app.dm_groups import group_line
     from app.quotes import Quote
 
-    for name, body, expected in (("whole", page + "，" + "看" * 220, [page]), ("partial", page + "x" * 220, [])):
+    for name, body, expected in (("whole", page + "，" + "看" * 220, [page]), ("partial", page + "x" * 220, []),
+                                 ("no_space", page + "看" * 220, [page]), ("path_before_text", page + "x" * 220 + "看", [])):
         line = group_line({"text": body, "kind": "text", "user_id": owner}, "Lin: ")
         sources = tools.PageSources(kit.BOT_ID)
         sources.member(line.author, line.words)
@@ -14299,6 +14349,8 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
     guards (the INFO line `Reply link added` only when the page goes out); "typing" shown and stopped. With
     DEBUG_TEXT off the text values are lengths. (Synthetic IDs, text and address.)"""
     print("\n--- Section 930: the reply logs its context, its repeat scores, its link and its typing ---")
+    from unittest.mock import patch
+
     from app import notes
     from app.reply_parse import stream_text
     from tests.doubles import replykit as kit
@@ -14386,9 +14438,10 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
 
     # A bubble that repeats her line of 10 s before carries the link. Only the page moves to the kept bubble.
     her = kit.Row(999, "Nami", _S920_SAID, message_id=9301, ago=10)
-    got, _states = _s920_with(0.9, lambda: _s37_join(
-        f"{_S920_AGAIN} [[link:a1]]|||那家店的抹茶蛋糕下次还去", jev_api_key="k", earlier=[her], hobby_enabled=True,
-        setup=setup, debug_text=True))
+    with patch("time.time", return_value=int(time.time()) + 0.999):
+        got, _states = _s920_with(0.9, lambda: _s37_join(
+            f"{_S920_AGAIN} [[link:a1]]|||那家店的抹茶蛋糕下次还去", jev_api_key="k", earlier=[her], hobby_enabled=True,
+            setup=setup, debug_text=True))
     candidate = [line for line in got.lines if "repeat candidate" in line]
     check("s930_repeat_candidate_has_score_row_and_age",
           len(candidate) == 1 and "index=0 " in candidate[0] and "score=0.9 " in candidate[0] and "matched=9301 " in candidate[0]
@@ -17069,6 +17122,7 @@ def main() -> int:
     test_s36_the_prompt_stage()
     test_s37_the_prompt_builder_order()
     test_s38b_rendered_history_fits_after_a_pause()
+    test_s38b_history_authors()
     test_s38b_the_prompt_budgets()
     test_s38c_the_vibe_hint_and_the_quote_label()
     test_s37_the_prompt_builder_missing_blocks()
