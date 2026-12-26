@@ -68,9 +68,12 @@ _VISION_SECONDS = 45.0
 _VISION_PROBE_SECONDS = 30.0
 # Characters of the description in her note.
 _DESCRIPTION_CHARS = 150
-# Short: vision failed and nothing remains. Long: a partial note or a video failure.
+# Short: vision failed and nothing remains. Long: the video or frame extraction failed.
 _RETRY_SHORT_SECONDS = 600
 _RETRY_LONG_SECONDS = 6 * 3600
+# A repeat link downloads the video again. Keep a partial note for one hour
+# so a temporary model outage does not rule out a picture for six hours.
+_RETRY_PARTIAL_VISION_SECONDS = 3600
 # `read_page` on a video link: how long it waits for a watch that runs, and for the page facts.
 _PAGE_WAIT_SECONDS = 6.0
 _PAGE_FACTS_SECONDS = 20.0
@@ -462,10 +465,12 @@ async def _watch_run(
             if failed:
                 log.warning("Link watch unavailable step=%s error=%s", *failed.split(" ", 1))
         note = _note(info, seconds, seen, heard)
+        vision_failed = seen_err.startswith("vision")
         if not seen and not heard and not video_facts(info):
-            return None, _RETRY_SHORT_SECONDS if seen_err.startswith("vision") else _RETRY_LONG_SECONDS
-        # A retry downloads the clip again. Keep usable facts or sound for the long interval.
-        retry_at = 0.0 if seen else time.time() + _RETRY_LONG_SECONDS
+            return None, _RETRY_SHORT_SECONDS if vision_failed else _RETRY_LONG_SECONDS
+        retry_at = 0.0
+        if not seen:
+            retry_at = time.time() + (_RETRY_PARTIAL_VISION_SECONDS if vision_failed else _RETRY_LONG_SECONDS)
         result = Watched(seconds=seconds, total=max(total, seconds), note=note, retry_at=retry_at)
         done = time.monotonic()
         log_event(

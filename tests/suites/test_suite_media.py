@@ -1827,7 +1827,7 @@ def test_s18b_a_failed_part_keeps_the_rest() -> None:
 
     url, settings, base_info, Clock, doubles, run, Vision, speaker = _s18b_kit()
 
-    # 5. A vision error leaves a usable note. Keep it for the long retry interval.
+    # 5. A vision error leaves a usable note. Keep it for one hour.
     now = 1800000000
     with patch("time.time", return_value=now):
         result, retry = asyncio.run(run(doubles(), Vision(error=LLMError("down")), speaker()))
@@ -1839,9 +1839,9 @@ def test_s18b_a_failed_part_keeps_the_rest() -> None:
         with patch("time.time", return_value=now + 600):
             cached = watch_mod.cached_watch(st, url, "en")
             check("s18b_partial_survives_ten_minutes", cached == result, repr(cached))
-        with patch("time.time", return_value=now + 6 * 3600 - 1):
+        with patch("time.time", return_value=now + 3599):
             check("s18b_partial_survives_until_retry", watch_mod.cached_watch(st, url, "en") == result)
-        with patch("time.time", return_value=now + 6 * 3600):
+        with patch("time.time", return_value=now + 3600):
             check("s18b_partial_is_made_again_later", watch_mod.cached_watch(st, url, "en") is False)
 
     # 5b. The wait for the vision call is not shorter than the image limit of the model client:
@@ -1890,8 +1890,10 @@ def test_s18b_a_failed_part_keeps_the_rest() -> None:
           and "heard" not in result.note and result.retry_at == 0, repr(result)[:200])
 
     # 7. Both fail, facts exist: the facts. Nothing at all: a failure with the long retry.
-    result, _ = asyncio.run(run(doubles(sheet_error=subprocess.CalledProcessError(1, "ffmpeg"), sound_error=OSError("x")), Vision(), speaker()))
-    check("s18b_both_fail_facts_remain", result is not None and "Title: 测试视频" in result.note
+    with patch("time.time", return_value=now):
+        failed = doubles(sheet_error=subprocess.CalledProcessError(1, "ffmpeg"), sound_error=OSError("x"))
+        result, _ = asyncio.run(run(failed, Vision(), speaker()))
+    check("s18b_both_fail_facts_remain", result is not None and result.retry_at == now + 6 * 3600 and "Title: 测试视频" in result.note
           and "Length: 61 minutes; you watched the first 60 seconds" in result.note, repr(result)[:200])
     result, retry = asyncio.run(run(doubles(resolve_error=OSError("blocked")), Vision(), speaker()))
     check("s18b_nothing_is_a_failure_with_the_long_retry", result is None and retry == 6 * 3600, f"{result} {retry}")
@@ -2541,7 +2543,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
     finally:
         store.close()
 
-    # A failed vision probe leaves the facts. The watch keeps them for six hours.
+    # A failed vision probe leaves the facts. The watch keeps them for one hour.
     info = {"title": "Funny cats", "duration": 60, "url": "x"}
 
     def fetch(_info, out):
@@ -2558,7 +2560,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
     check("s22_watch_blind_says_not_seen", result is not None and "You could not see the picture this time." in result.note
           and "What you saw" not in result.note and "Funny cats video" not in result.note, getattr(result, "note", result))
     retry_in = (result.retry_at - 1800000000) if result is not None else -1
-    check("s22_watch_blind_retries_in_six_hours", retry_in == 6 * 3600 and "describe" not in requests, (retry_in, requests))
+    check("s22_watch_blind_retries_in_one_hour", retry_in == 3600 and "describe" not in requests, (retry_in, requests))
 
 
 def test_s23_sticker_pick_parse_and_refusal_line() -> None:
