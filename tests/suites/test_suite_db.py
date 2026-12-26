@@ -2327,8 +2327,7 @@ def _s924_keep(store, settings, chat_id: int, text: str, **kw) -> int:
 
 
 def test_s924_one_topic_is_one_note() -> None:
-    """After she says a note, the other open notes of the same member in the chat on its topic close, and a
-    new copy is refused for 24 hours after she says it. Jev decides on paraphrases.
+    """An exact candidate stays out for 24 hours after she says it. Jev decides on paraphrases.
     A reminder, a watch note and a note with no member are left out. (Synthetic IDs and text.)"""
     import logging
     from types import SimpleNamespace
@@ -2408,8 +2407,7 @@ def test_s924_one_topic_is_one_note() -> None:
             end = store._conn.execute("SELECT expires_at FROM thoughts WHERE id = ?", (first,)).fetchone()[0]
         check("s924_said_note_ends_at_the_said_time", end == int(said_at), end)
 
-        # The creation window ended, but she said this note less than a day ago.
-        text, at = "不知道后来那三局打完没", base + 86400
+        text, at = "不知道后来那三局打完没", base + 86400  # A day since creation, less since she said it.
         refusals = [run(notes.topic_said(store, None, room, text, uid, now=when, due_at=due))
                     for room, uid, when, due in ((chat, ann, at, 0), (chat, bob, at, 0), (other_chat, ann, at, 0),
                                                  (chat, ann, at, int(at + 60)), (chat, ann, said_at + 86400, 0))]
