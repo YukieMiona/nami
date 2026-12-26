@@ -16969,6 +16969,7 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
 
 
 def _check_focused_replies() -> None:
+    test_s36_muted_history_in_a_reply()
     test_preview_address_authors()
     test_preview_sources_at_delivery()
     test_focused_first_streamed_text_binding()
@@ -17381,7 +17382,6 @@ def main() -> int:
     test_s36_the_stages_pass_on_what_they_read()
     test_s36_the_parse_resolves_each_quote_id()
     test_s36_the_recall_hides_a_muted_name()
-    test_s36_muted_history_in_a_reply()
     test_s36_the_guards_on_a_join()
     test_s37_guards_keep_the_answer()
     test_s37_guards_pass()

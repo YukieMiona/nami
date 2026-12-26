@@ -452,9 +452,12 @@ class OwnMessages:
             shown[:] = state.activity_ids
         self_state = state.now
         memories: list[str] = []
+        muted = settings.muted_names
         try:
             boundary = self.store.messages.context_reset_boundary(chat_id)
-            for row in self.store.summaries.latest(chat_id, 1, since_ts=boundary.ts, after_message_id=boundary.max_id):
+            for row in self.store.summaries.latest(
+                chat_id, 1, since_ts=boundary.ts, after_message_id=boundary.max_id, muted=muted,
+            ):
                 text = str(row.get("text") or "").strip()
                 if text:
                     memories.append(text)
@@ -464,7 +467,6 @@ class OwnMessages:
         # not from a /forgetme member, and no muted name (store.memories.newest). The store
         # resolves user placeholders to names, so muted names are checked again here, as in
         # handlers/compose.py; 9 rows are read so that 3 can be left after this check.
-        muted = settings.muted_names
         kept = 0
         try:
             for m_txt in self.store.memories.newest(chat_id, 9, exclude=muted):
@@ -1339,11 +1341,11 @@ class ProactiveWorker(OwnMessages):
         loc = normalize_locale(locale) if locale else current_locale()
         silence = now - self._last_human_ts(chat_id)
         lines = self._recent_lines(chat_id, sources=sources)
-        recent_bot = self._recent_bot_topics(chat_id)
+        muted = self.settings.muted_names
+        recent_bot = [mask_muted(line, muted) for line in self._recent_bot_topics(chat_id)]
         recent = self._member_lines_recent(chat_id, now)
 
         did = "\n\n".join(f"({part})" for part in (did, where) if part)  # the one wrapper of each part
-        muted = self.settings.muted_names
         if is_private_chat(chat_id):
             return dm_task(lines, recent_bot, silence, loc, thoughts, f"\n\n{did}" if did else "", muted, recent)
         return group_task(lines, recent_bot, silence, loc, thoughts, did, muted, recent)

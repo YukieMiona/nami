@@ -898,7 +898,7 @@ async def _recall(
         ids = tuple(int(row.get("id") or 0) for row in shown[:len(recalled)])
         slang_hits = store.plans.match_slangs(chat_id, incoming + " " + quote_text(quote), limit=5)
         for sh in reversed(slang_hits):
-            recalled.insert(0, i18n_t("prompt_slang_hit", slang=sh))
+            recalled.insert(0, i18n_t("prompt_slang_hit", slang=mask_muted(sh, muted)))
     return recalled, ids, mode
 
 
@@ -1210,7 +1210,7 @@ async def read_context(
         await _context_link_notes(ctx, chat_id, trimmed, now=time.time())
         lap("links", since)
         summaries = store.summaries.latest(
-            chat_id, settings.summary_keep, since_ts=boundary.ts, after_message_id=boundary.max_id
+            chat_id, settings.summary_keep, since_ts=boundary.ts, after_message_id=boundary.max_id, muted=muted,
         )
         since = time.monotonic()
         rules, around, group_lines = await _other_chats(ctx, message)
