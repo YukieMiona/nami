@@ -4,7 +4,7 @@
   replies (as `room_look`). It loads the world file and does not save it: `look_text` makes trees
   grow in the copy in memory only. It gives where she stopped at her last visit and what is there
   now, the hour and the weather there, her goal, her wishes and her last notes from there.
-- The world has no chat text and no member data: the land, her body, her bag, and her own words
+- The world has no chat text and no member data (her room, shown inside her home, has the words of this chat): the land, her body, her bag, and her own words
   from her visits (place names, signs, her goal, her wishes). Her notes (`activities` rows of kind
   `world`) come from the record of a visit only. The line to tell the owner (`tell`) is not in
   the world file and not in this text. A line with a muted name is left out.

@@ -613,7 +613,8 @@ TOOLS: tuple[Tool, ...] = (
     # Only in a turn about her room: their specs and note are about 1,800 characters.
     Tool(ROOM_LOOK, _setting("room_enabled"), _run_room_look, note=ROOM_NOTE, topic=mentions_room),
     Tool(ROOM_CHANGE, _setting("room_enabled"), _run_room_change, action=True, told=True, topic=mentions_room),
-    # Read-only, in each chat as room_look: the world has no chat text (app/world_chat.py).
+    # Read-only, in each chat as room_look: the text has no words of a chat, except her room words of this chat
+    # when she is inside her home (app/world_chat.py).
     Tool(WORLD_LOOK, _setting("world_enabled"), _run_world_look, note=WORLD_NOTE),
     # Not an action: it sends nothing. The answer carries the sound to the send step (app/voice.py).
     Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE,
