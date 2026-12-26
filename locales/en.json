@@ -980,7 +980,7 @@
     "choice_REPLY_MODEL_ORDER_second": "Main model first",
     "set_REPLY_MODEL_STYLE": "Style of the reply model",
     "setshort_REPLY_MODEL_STYLE": "Style",
-    "set_REPLY_MODEL_STYLE_about": "Chat examples: a few short sample exchanges in her group voice go after the prompt of each reply of the reply model, for shorter replies with fewer questions back. It needs REPLY_PROVIDER.",
+    "set_REPLY_MODEL_STYLE_about": "Chat examples: a few short sample exchanges in her group voice go before the prompt of each reply of a Claude model, for shorter replies with fewer questions back. The other models do not get them.",
     "choice_REPLY_MODEL_STYLE_off": "Off",
     "choice_REPLY_MODEL_STYLE_examples": "Chat examples",
     "set_REPLY_EFFORT": "Effort of the reply model",

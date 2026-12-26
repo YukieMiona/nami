@@ -1145,9 +1145,10 @@ def plans_for(
     models: dict[Any, Any] = {}
     timeout = float(getattr(settings, "llm_timeout", 60.0))
     effort = str(getattr(settings, "reply_effort", "") or "low").strip().lower()
-    old_setting = (effort, timeout, str(getattr(settings, "reply_model_style", "")), str(getattr(settings, "anthropic_workspace_id", "")))
+    old_setting = (effort, timeout, str(getattr(settings, "anthropic_workspace_id", "")))
+    reply_style = str(getattr(settings, "reply_model_style", "") or "").strip().lower()
 
-    def model_of(entry: Entry, old: bool = False) -> Any:
+    def model_of(entry: Entry, use: str, old: bool = False) -> Any:
         """The model of an entry. `old`: the reply model of the old settings, built by
         `build_reply_model` as before 2026-11-29; an entry of a MODEL_USE_* order is built from its provider."""
         provider = providers.get(entry.provider)
@@ -1155,7 +1156,9 @@ def plans_for(
             log.error("Model not used provider=%s reason=not_configured", entry.provider[:40])
             return None
         name = entry.model or provider.model
-        key = (provider, name, entry.effort, old, *old_setting)
+        # The style is for her replies only: the same model can describe images or write summaries.
+        style = reply_style if use == "reply" or old else ""
+        key = (provider, name, entry.effort, old, style, *old_setting)
         if key not in models:
             if key in cache:
                 models[key] = cache[key]
@@ -1166,7 +1169,7 @@ def plans_for(
                 models[key] = build_model(
                     provider, name, timeout=timeout, effort=entry.effort or effort, http_effort=entry.effort,
                     sdk=sdk, transport_error=transport_error,
-                    workspace_id=old_setting[3] if mine else "", style=old_setting[2] if mine else "",
+                    workspace_id=old_setting[2] if mine else "", style=style,
                 )
         return models[key]
 
@@ -1178,14 +1181,14 @@ def plans_for(
             model = None
             if use in old_orders:
                 # With no key, `build_reply_model` writes its ERROR line and the primary answers.
-                model = model_of(Entry(ANTHROPIC), old=True) if ANTHROPIC in providers else build_reply_model(settings, sdk=sdk)
+                model = model_of(Entry(ANTHROPIC), use, old=True) if ANTHROPIC in providers else build_reply_model(settings, sdk=sdk)
             if model is not None:
                 plans[use] = UsePlan(first=(model,)) if old_orders[use] == "first" else UsePlan(second=(model,))
             continue
         names = [entry.provider for entry in entries]
         at = names.index(PRIMARY) if PRIMARY in names else len(entries)
-        first = tuple(m for m in (model_of(e) for e in entries[:at]) if m is not None)
-        second = tuple(m for m in (model_of(e) for e in entries[at + 1:] if e.provider != FALLBACK) if m is not None)
+        first = tuple(m for m in (model_of(e, use) for e in entries[:at]) if m is not None)
+        second = tuple(m for m in (model_of(e, use) for e in entries[at + 1:] if e.provider != FALLBACK) if m is not None)
         if at == len(entries) and not first:
             log.error("Model order not used use=%s reason=no_model_can_be_built; the primary answers", use)
             continue

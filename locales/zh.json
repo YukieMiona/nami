@@ -980,7 +980,7 @@
     "choice_REPLY_MODEL_ORDER_second": "主模型先写",
     "set_REPLY_MODEL_STYLE": "回复模型的风格",
     "setshort_REPLY_MODEL_STYLE": "风格",
-    "set_REPLY_MODEL_STYLE_about": "加对话示例：回复模型写每条回复时，在提示词后面加几段群聊口吻的简短对话示例，让回复更短、少反问。需要设置 REPLY_PROVIDER。",
+    "set_REPLY_MODEL_STYLE_about": "加对话示例：Claude 模型写每条回复时，在提示词前面加几段群聊口吻的简短对话示例，让回复更短、少反问。对其他模型没有作用。",
     "choice_REPLY_MODEL_STYLE_off": "关",
     "choice_REPLY_MODEL_STYLE_examples": "加对话示例",
     "set_REPLY_EFFORT": "回复模型的思考强度",
