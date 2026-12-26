@@ -363,7 +363,8 @@ def verify_snapshot_match(
         con_s.close()
         con_c.close()
     except Exception as exc:
-        details.append(f"深层诊断异常: {type(exc).__name__}: {exc}")
+        # The message of a database error can quote a value of a row.
+        details.append(f"深层诊断异常: {type(exc).__name__}")
 
     return False, "; ".join(details)
 

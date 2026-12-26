@@ -21,9 +21,9 @@ furnishes it herself.
   instruction is refused, because her prompts show these words later.
 - A file that cannot be read is never written again by this code: her room is
   not replaced by an empty one.
-- A thing records the one member she answered when she wrote its name and its
-  note (0 when there is none, or more than one). `room_look` shows a thing of
-  a member who used /forgetme with its kind only, without her words (rule 1).
+- A thing placed in a reply records its source chat and the one member she answered
+  (0 when there is none, or more than one). A move changes neither. Other chats
+  see only the kind in place of her words. The same applies after /forgetme (rule 1).
 - No member can call the tools, and nothing here is a shell or a file tool:
   the code writes only this one file (rule 8 of AGENTS.md).
 - The room is also the inside of her home in her world of blocks (app/world_room.py). A thing that she put in during a visit records
@@ -315,22 +315,6 @@ def _where(thing: dict, things: list[dict]) -> str:
     return f"on #{on} ({under['name']})" if under else "on the floor"
 
 
-def without_words(things: list[dict], hidden: Callable[[int], bool]) -> list[dict]:
-    """The things, with the kind as the name and no note where `hidden(by)` is true."""
-    return [
-        {**t, "name": t["kind"], "note": ""} if t.get("by", 0) and hidden(t["by"]) else t
-        for t in things
-    ]
-
-
-def world_words_only(things: list[dict]) -> list[dict]:
-    """The things for a visit to her world: her words only for a thing that she put in during a visit.
-
-    A name or a note that she wrote in a reply can hold words of a chat, and a visit reads no chat text.
-    """
-    return [t if t.get("from") == FROM_WORLD else {**t, "name": t["kind"], "note": ""} for t in things]
-
-
 def _muted(settings: Any, thing: dict) -> bool:
     muted = [str(name).casefold() for name in getattr(settings, "muted_names", ()) or () if name]
     words = f"{thing['name']} {thing['note']}".casefold()
@@ -338,17 +322,36 @@ def _muted(settings: Any, thing: dict) -> bool:
 
 
 def shown(
-    things: list[dict], settings: Any, *, hidden: Callable[[int], bool] | None = None, visit: bool = False
+    things: list[dict], settings: Any, *, hidden: Callable[[int], bool] | None = None,
+    chat_id: int = 0, owner_view: bool = False,
 ) -> list[dict]:
-    """The one rule for her words about her things in each text that a prompt gets (a look, and the result or
-    the refusal of a change): the things with the kind as the name and no note where her words must not go.
+    """Filter the whole room before a look or a change result: a support can have a private name too.
 
-    - `visit`: a visit to her world reads no chat text, so only a thing from a visit keeps her words.
-    - `hidden(user_id)`: true for a member who used /forgetme (rule 1); None hides each member's words.
-    - A name or a note with a muted name (MUTED_NAMES) is not shown.
+    With no chat, only visit words are visible. Only the control app can show words of unknown origin.
+    The member and muted name filters apply to the owner view too.
     """
-    things = world_words_only(things) if visit else without_words(things, hidden or (lambda _user: True))
-    return [{**t, "name": t["kind"], "note": ""} if _muted(settings, t) else t for t in things]
+    moves = dict(getattr(settings, "moved_groups", ()))
+
+    def visible(t: dict) -> bool:
+        by = t.get("by", 0)
+        if not owner_view:
+            if t.get("from") == FROM_WORLD:
+                if "chat_id" in t or by:
+                    return False
+            else:
+                source = t.get("chat_id")
+                # A boolean or float can equal an integer ID. Never infer a source from the member.
+                if type(source) is not int or not source or type(chat_id) is not int or moves.get(source, source) != chat_id:
+                    return False
+        return (not by or (hidden is not None and not hidden(by))) and not _muted(settings, t)
+
+    result = []
+    for thing in things:
+        view = {key: value for key, value in thing.items() if key not in ("chat_id", "by")}
+        if not visible(thing):
+            view.update(name=thing["kind"], note="")
+        result.append(view)
+    return result
 
 
 def describe(things: list[dict], window: str = "") -> str:
@@ -432,7 +435,8 @@ def _words_refused(settings: Any, *words: str) -> str:
 
 
 def change(
-    settings: Any, args: Any, *, user_id: int = 0, now: float | None = None, hidden: Callable[[int], bool] | None = None
+    settings: Any, args: Any, *, chat_id: int = 0, user_id: int = 0, now: float | None = None,
+    hidden: Callable[[int], bool] | None = None,
 ) -> str | Refusal:
     """Place, move or remove one thing in a reply. Returns a short result for the model, or a `Refusal`. Never raises.
 
@@ -440,8 +444,9 @@ def change(
     /forgetme check for the words in the result (see `shown`). A thing from her bag in her world (`item`)
     is not removed here: she takes it out herself in a visit, and it goes back into her bag.
     """
+    # Only placement consumes extra. Never take the source from the model or update it on a move.
     return change_thing(settings, args, writer=WRITER_REPLY, user_id=user_id, now=now,
-                        view=lambda t: shown(t, settings, hidden=hidden))[0]
+                        extra={"chat_id": chat_id}, view=lambda t: shown(t, settings, hidden=hidden, chat_id=chat_id))[0]
 
 
 def change_thing(
@@ -578,7 +583,7 @@ def _move_or_remove(
 UNAVAILABLE = "Your room cannot be opened right now."
 
 
-def look(settings: Any, hidden: Callable[[int], bool] | None = None, window: str = "") -> str:
+def look(settings: Any, hidden: Callable[[int], bool] | None = None, window: str = "", *, chat_id: int = 0) -> str:
     """Her room in words. Never raises.
 
     `hidden(user_id)` is true for a member whose words must not reach a prompt (/forgetme). With no
@@ -587,7 +592,7 @@ def look(settings: Any, hidden: Callable[[int], bool] | None = None, window: str
     try:
         with _LOCK:
             things = load(settings)
-        return describe(shown(things, settings, hidden=hidden), window)
+        return describe(shown(things, settings, hidden=hidden, chat_id=chat_id), window)
     except (RoomUnreadable, OSError) as exc:
         log.warning("Room unavailable: %s", type(exc).__name__)
         return UNAVAILABLE
