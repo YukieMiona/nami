@@ -14307,7 +14307,7 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
     check("n77_a_line_in_a_full_hour_breaks_the_row", got.sent == [], str(got))
 
 
-from hypothesis import given, seed, settings as prop_settings
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import CJK, PROPS, property_result
@@ -14539,6 +14539,7 @@ def test_generated_delivery_hour(events):
 
 @seed(8902)
 @prop_settings(PROPS, max_examples=64)
+@example(events=[("reply", 0, 3), ("join", 60, 2)])
 @given(st.lists(st.tuples(_RATE_EVENT, _RATE_GAP, st.integers(1, 3)), min_size=2, max_size=10))
 def test_generated_group_windows(events):
     """Each delivered bubble occupies both live windows. A direct request still gets one place at capacity (#89)."""

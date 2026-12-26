@@ -1741,7 +1741,8 @@ from tests.suites._properties import CJK, PROPS, cjk_text, property_result
 # Each word has its own bigram. The repeat filter has no reason to drop any of them.
 _SPLIT_WORDS = st.sampled_from(("荷塘", "纸船", "山茶", "石桥", "夜空", "白鹭", "松林", "溪水"))
 _SPLIT_PAIR = st.lists(_SPLIT_WORDS, min_size=2, max_size=2, unique=True)
-_SPLIT_BREAK = st.sampled_from(("|||", "||||", "\n", "\n  ", "\n\n", "||"))
+_BREAKS = ("|||", "||||", "\n", "\n  ", "\n\n", "||")
+_SPLIT_BREAK = st.sampled_from(_BREAKS)
 
 
 @seed(4101)
@@ -1779,26 +1780,39 @@ def test_generated_thought_stream(words, sep, opening, hidden):
 
 
 @seed(9201)
-@prop_settings(PROPS, max_examples=100)
-@given(_SPLIT_PAIR, _SPLIT_BREAK, st.integers(1, 999), st.sampled_from(("before", "after", "both", "alone")))
-def test_generated_quote_and_page(words, sep, target, layout):
+@prop_settings(PROPS, max_examples=24)
+@given(st.lists(st.sampled_from(tuple("甲乙丙丁")), min_size=2, max_size=2, unique=True), st.integers(1, 999))
+def test_generated_quote_and_page(words, target):
     """A quote starts the second bubble. A page on its own line points back, a leading page points ahead (#92)."""
     from app.reply_parse import parse_reply_bubbles
 
     left, right = words
-    quote, page = f"[[reply:#{target}]]", "[[link:a1]]"
-    if layout == "alone":
-        raw = left + "\n" + page + "\n" + quote + right
-    elif layout == "both":
-        raw = left + sep + page + quote + right
-    elif layout == "before":
-        raw = left + page + sep + quote + right
-    else:
-        raw = left + sep + quote + right + page
-    before = layout in ("before", "alone")
-    bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
-    got = [(b.text, b.quote_id, b.linked) for b in bubbles]
-    assert got == [(left, 0, before), (right, target, not before)], (raw, got)
+    quote, page = f"[[reply:{target}]]", "[[link:a1]]"
+    cases = [(left + "\n" + page + "\n" + quote + right, True)]
+    for sep in _BREAKS:
+        cases.extend(((left + page + sep + quote + right, True),
+                      (left + sep + quote + right + page, False),
+                      (left + sep + page + quote + right, False),
+                      (left + sep + quote + page + right, False)))
+    for raw, before in cases:
+        bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
+        got = [(b.text, b.quote_id, b.linked) for b in bubbles]
+        assert got == [(left, 0, before), (right, target, not before)], (raw, got)
+
+
+@seed(9207)
+@prop_settings(PROPS, max_examples=48)
+@given(_SPLIT_PAIR, st.integers(1, 999), st.sampled_from(("a", "flag", "enabled")), st.booleans())
+def test_generated_literal_bars(words, target, token, padded):
+    """A literal operator in code does not move the quote to the next bubble (#92)."""
+    from app.reply_parse import parse_reply_bubbles
+
+    gap = " " if padded else ""
+    code = f"{token}{gap}||{gap}[[reply:#{target}]]b"
+    raw = f"{words[0]} {code}\n{words[1]}"
+    bubbles, _ = parse_reply_bubbles(raw)
+    got = [(b.text.replace(" ", ""), b.quote_id) for b in bubbles]
+    assert got == [(words[0] + token + "||b", target), (words[1], 0)], (raw, got)
 
 
 @seed(9202)
@@ -2509,6 +2523,7 @@ def main() -> int:
     test_generated_bracket_details()
     test_generated_thought_stream()
     test_generated_quote_and_page()
+    test_generated_literal_bars()
     test_generated_note_page()
     test_generated_table_borders()
     test_generated_argument_order()
