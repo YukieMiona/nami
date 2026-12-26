@@ -4666,13 +4666,14 @@ def test_s921_her_first_message_links_the_page() -> None:
     store.close()
     previews = [getattr(c.kwargs.get("link_preview_options"), "url", None) for c in worker.bot.send_message.await_args_list]
     check("preview_own_prompt", other_page in prompt and previews == [other_page], (sent, previews), raise_on_fail=False)
-    sent, prompt, _, worker, store, _ = run("周末一起去动物园看看小熊猫吧 " + other_page, her_line="Earlier " + other_page)
+    from unittest.mock import patch
+    with patch("app.proactive.is_novel_proactive", return_value=True), patch("app.proactive.ProactiveWorker._her_message_repeated", return_value=None):
+        sent, prompt, _, worker, store, _ = run("周末一起去动物园看看小熊猫吧 " + other_page, her_line="Earlier " + other_page)
     store.close()
     options = [c.kwargs.get("link_preview_options") for c in worker.bot.send_message.await_args_list]
     check("preview_own_previous_line_off", other_page in prompt and len(options) == 1 and options[0].is_disabled is True,
           (other_page in prompt, sent, options), raise_on_fail=False)
 
-    from unittest.mock import patch
     with patch("app.proactive.log_event") as events:
         sent, _, _, _, store, _ = run("看这里 " + page + " [[link:{first}]]")
     store.close()

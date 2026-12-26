@@ -13774,10 +13774,10 @@ def test_preview_address_authors() -> None:
     web = ToolCall(id="w1", name="web_search", arguments={"query": "match"})
 
     def answer(store, *, line="爬山去吗", quote=None, answer="See " + page, script=(), settings=cfg,
-               model=kit.FakeLLM, direct=True, chat_id=chat, mid=101, **fields):
+               model=kit.FakeLLM, direct=True, chat_id=chat, mid=101, body="Page body", digest="", **fields):
         turn = kit.turn(line, member, "Mio", message_id=mid, direct=direct, quote=quote, **fields)
-        with patch.object(tools, "fetched_text", AsyncMock(return_value="Page body")) as fetch, \
-                patch.object(batching, "digest_urls_cached", AsyncMock(return_value=[])):
+        with patch.object(tools, "fetched_text", AsyncMock(return_value=body)) as fetch, \
+                patch.object(batching, "digest_urls_cached", AsyncMock(return_value=digest)):
             llm = model(answer, script=list(script))
             out = kit.reply_once(settings, kit.chat(chat_id, "Hall"), [turn], llm=llm, store=store)
         options = [s.kwargs.get("link_preview_options") for s in out.bot.sends]
@@ -13807,23 +13807,55 @@ def test_preview_address_authors() -> None:
                     args.update(script=[], settings=dataclasses.replace(cfg, tools_enabled=name != "no_tools"),
                                 direct=name != "join", model=ReplyRoute if name == "reply_route" else kit.FakeLLM)
             opened, previews, seen, out = answer(store, **args)
-            check(f"preview_author_{name}", seen and opened == [] and previews == [None], (seen, opened, previews, out.bubbles))
+            visible = page in str(out.llm.prompts[1]) and page not in out.first_prompt if name == "search" else page in out.first_prompt
+            check(f"preview_author_{name}", visible and opened == [] and previews == [None], (visible, opened, previews, out.bubbles))
 
-    for name in ("made", "web", "activity", "member", "not_sent"):
+    for name in ("member_quote", "member_search", "link_note"):
+        with contextlib.closing(Store(":memory:")) as store:
+            args = dict(script=[("", [read])], answer="See " + page + "♪")
+            if name == "member_quote":
+                args.update(quote=Quote("Lin", page), reply_to_message=kit.fake_message(page, kit.chat(chat), 222, "Lin"))
+            elif name == "member_search":
+                store.messages._add(chat, 222, "Lin", "archive " + page, message_id=11, ts=time.time() - 700)
+                store.messages._add(chat, member, "Mio", "something else", message_id=12)
+                args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), ("", [read])])
+            else:
+                args.update(line="Read https://given.example/post", digest="More: " + page)
+            opened, previews, _, out = answer(store, **args)
+            check(f"preview_source_{name}", (opened, previews) == ([page], [page]), (opened, previews, out.bubbles))
+
+    for name in ("made", "web", "activity", "page", "member", "not_sent", "other_chat"):
         with contextlib.closing(Store(":memory:")) as store, patch.object(core, "AppContext", partial(core.AppContext, states={})), \
                 patch.object(tools, "web_search", AsyncMock(return_value="Result: " + page)):
             if name == "activity":
                 store.activities.add("cs_news", "Team Alpha won the cup", source_url=page, now=time.time() - 7200)
-            first = answer(store, mid=100, line="Find news" if name != "member" else "Read " + page,
-                           script=[("", [web])] if name in ("web", "not_sent") else [],
-                           answer="News [[link:a1]]" if name == "activity" else "Other news" if name == "not_sent" else "News " + page)
+            source = "https://given.example/post"
+            request = ToolCall(id="p2", name="read_page", arguments={"url": source})
+            first = answer(store, mid=100, line="Read " + source if name == "page" else "Read " + page if name == "member" else "Find news",
+                           script=[("", [request])] if name == "page" else [("", [web])] if name in ("web", "not_sent", "other_chat") else [],
+                           body="Related: " + page, answer="News [[link:a1]]" if name == "activity" else "Other news" if name == "not_sent" else "News " + page)
             # Remove history from the next prompt except in the turn that tests her own line.
             if name != "made":
                 store.messages._add(chat, member, "Mio", "Next question", message_id=103)
-            opened, previews, seen, out = answer(store, script=[("", [read])], settings=dataclasses.replace(cfg, history_window=1))
-            expected = ([page], [page]) if name in ("web", "activity") else ([], [None])
+            opened, previews, seen, out = answer(store, script=[("", [read])], settings=dataclasses.replace(cfg, history_window=1),
+                                                  chat_id=other if name == "other_chat" else chat)
+            expected = ([page], [page]) if name in ("web", "activity", "page") else ([], [None])
             check(f"preview_next_turn_{name}", bool(first[3].bubbles) and (opened, previews) == expected
                   and (name != "made" or page in out.first_prompt), (first[3].bubbles, opened, previews))
+
+    with contextlib.closing(Store(":memory:")) as store, patch.object(core, "AppContext", partial(core.AppContext, states={})):
+        pages = [f"https://x.example/{i}" for i in range(51)]
+        bubbles = [" ".join(pages[i:i+9]) for i in range(0, len(pages), 9)]
+        settings = dataclasses.replace(cfg, history_window=1, reply_segments_max=6, reply_segments_hard_max=6)
+        clock = SimpleNamespace(time=time.time, monotonic=lambda: 100.)
+        with patch.object(tools, "time", clock), patch.object(tools, "web_search", AsyncMock(return_value=" ".join(pages))):
+            sent = answer(store, mid=100, answer="|||".join(bubbles), script=[("", [web])], settings=settings)[3].bubbles
+            store.messages._add(chat, member, "Mio", "Next question", message_id=103)
+            calls = [ToolCall(id=f"r{i}", name="read_page", arguments={"url": pages[i]}) for i in (0, 1)]
+            opened = answer(store, answer="All done", script=[("", calls)], settings=settings)[0]
+            clock.monotonic = lambda: 100. + 86400
+            expired = answer(store, mid=104, answer="I see", script=[("", calls)], settings=settings)[0]
+            check("preview_public_page_bounds", sent == bubbles and opened == [pages[1]] and not expired, (len(sent), opened, expired))
 
     rng = random.Random(381)
     failures = []
@@ -16860,9 +16892,9 @@ def main() -> int:
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
-        print("FAILURES:", ", ".join(f.split(":", 1)[0] for f in FAILURES), file=sys.stderr)
         for f in FAILURES:
             print(f"  [FAIL] {f}", file=sys.stderr)
+        print("FAILURES:", ", ".join(f.split(":", 1)[0] for f in FAILURES), file=sys.stderr)
         return 1
     return 0
 
