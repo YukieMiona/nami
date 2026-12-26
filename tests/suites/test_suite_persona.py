@@ -1996,6 +1996,14 @@ and her laugh （草草 at an open bracket."""
         raw = body + "（" + "草" * n
         assert "".join(parse_reply(raw)[0]).endswith("（" + "草" * n), (raw, parse_reply(raw))
 
+    from app.reply_parse import stream_text
+
+    for name, words in (("function", "f(x) 是函数"), ("laugh", "笑死（草草这也行")):
+        raw = f"Nami：{words}（低下头）|||好"
+        sent = parse_reply(raw, names=("Nami",))[0]
+        shown = stream_text(raw, names=("Nami",))
+        check(f"p16_{name}_without_name_or_action", (sent, shown) == ([words, "好"], words), (sent, shown), raise_on_fail=False)
+
     check("p16_tilde_and_face_kept_392", *property_result(prop_tilde_face))
     check("p16_framed_asides_kept_328", *property_result(prop_framed))
     check("p16_open_laugh_kept_669", *property_result(prop_laugh))
@@ -2010,6 +2018,12 @@ def test_p17_no_bubble_edge_debris() -> None:
     from app.reply_parse import _TABLE_PREFIX_RE, parse_reply, parse_quote_ref, parse_reply_bubbles
 
     print("--- P17: no bubble starts with a pipe or ends with a colon or a dash ---")
+    from app.reply_parse import stream_text
+
+    rows = ["| a | b |", "| b | a |"]
+    raw = "|||".join(rows)
+    got = parse_reply(raw)[0], stream_text(raw)
+    check("p17_adjacent_table_rows_keep_their_edges", got == (rows, rows[0]), got, raise_on_fail=False)
 
     @PROPS
     @given(body=cjk_text, lead=st.sampled_from(["|", " | ", "||", "|| ", "[[reply:3]]|", "[[reply:3]] |", "[[reply:3]]||"]),

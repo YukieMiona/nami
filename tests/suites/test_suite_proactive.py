@@ -4611,7 +4611,7 @@ def test_s921_her_first_message_links_the_page() -> None:
     page = "https://www.example.org/news/921"
     other_page = "https://news.example.net/b/7"
 
-    def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False):
+    def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False, partial: bool = False):
         """(sent texts, the prompt of the model, the link IDs of the activities, the worker, the store)."""
         store = Store(":memory:")
         now = time.time()
@@ -4619,7 +4619,8 @@ def test_s921_her_first_message_links_the_page() -> None:
             store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
             proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20, muted_names=muted,
         )
-        worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=9210 + i) for i in range(4)])
+        replies = [SimpleNamespace(message_id=9210 + i) for i in range(4)]
+        worker.bot.send_message = AsyncMock(side_effect=[replies[0], TimeoutError()] if partial else replies)
         worker.bot.send_chat_action = AsyncMock(return_value=True)
         first = store.activities.add("cs_news", "Team Alpha beat Team Beta 2-1 in the Autumn Cup final.", felt="Close one.",
                                      source_url="http://127.0.0.1:8080/x" if local else page, now=now - 2 * 3600)
@@ -4647,6 +4648,15 @@ def test_s921_her_first_message_links_the_page() -> None:
         check("s921_linked_activity_is_told", "Team Alpha beat" not in later, later[-400:])
     finally:
         store.close()
+
+    for index, answer in enumerate(("周末有空吗|||刚读到这个 [[link:{first}]]", "周末有空吗|||Team Alpha beat Team Beta 2-1 in the Autumn Cup final.")):
+        attempts, _, ids, worker, store, _ = run(answer, partial=True)
+        try:
+            told = worker._told_ids(chat)
+            check(f"s921_unsent_activity_is_not_told_{index}", len(attempts) == 2 and (page in attempts[1]) == (index == 0)
+                  and int(ids["first"][1:]) not in told, (attempts, told), raise_on_fail=False)
+        finally:
+            store.close()
 
     sent, _, _, _, store, _ = run("刚刷到Team Alpha二比一赢了决赛 [[link:a999999]]|||你们看了吗")
     store.close()
