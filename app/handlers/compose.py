@@ -188,6 +188,7 @@ def _resolve_quote(
     by_index: dict[int, dict],
     batch_mids: dict[int, int] | None = None,
     bot_id: int = 0,
+    *, chat_id: int = 0,
 ) -> tuple[str, int, str] | None:
     """Parse model [[reply:...]] tag into an actionable quote anchor.
 
@@ -212,9 +213,12 @@ def _resolve_quote(
             return ("line", batch_mids[index], "")
         row = by_mid.get(index) or by_index.get(index)
         if not row or _is_own_row(row, bot_id):
+            rule = "quote_missing" if not row else "quote_self"
+            note_decision(Decision("anchor", "change", rule, "Quote ignored"), chat_id=chat_id)
             return None
         mid = int(row.get("message_id") or 0)
         if mid <= 0:
+            note_decision(Decision("anchor", "change", "quote_no_id", "Quote ignored"), chat_id=chat_id)
             return None
         return ("history", mid, _quote_from_row(row))
     # Bare numbers resolved sequentially: batch message ID, historical ID, then index.
@@ -223,11 +227,13 @@ def _resolve_quote(
     row = by_mid.get(index)
     if row is not None:
         if _is_own_row(row, bot_id):
+            note_decision(Decision("anchor", "change", "quote_self", "Quote ignored"), chat_id=chat_id)
             return None
         mid = int(row.get("message_id") or 0)
         if mid > 0:
             return ("history", mid, _quote_from_row(row))
     if line_count and index > line_count:
+        note_decision(Decision("anchor", "change", "quote_outside_batch", "Quote ignored"), chat_id=chat_id)
         return None
     return ("line", index, "")
 
@@ -520,6 +526,9 @@ def resolve_segment_anchors(
                     anchors.append(matched_mid)
                     active_uid = mid_to_uid.get(matched_mid, active_uid)
                     continue
+                note_decision(Decision("anchor", "change", "prefix_unmatched", "Quote prefix ignored", {
+                    "index": idx, "candidates": len(cand_msgs),
+                }), chat_id=chat_id)
 
         if idx in handover_targets:
             h_mid = handover_targets[idx]
@@ -893,7 +902,16 @@ async def _recall(
         )
         shown = [row for row in hits if not mentions_muted(str(row.get("content") or ""), muted)]
         tz = local_zone(settings)
-        recalled = trim_lines([dated_memory(row, tz) for row in shown], settings.memory_chars)
+        dated = [dated_memory(row, tz) for row in shown]
+        recalled = trim_lines(dated, settings.memory_chars)
+        if len(shown) != len(hits):
+            note_decision(Decision("context", "change", "memory_muted", "Memory filtered", {
+                "removed": len(hits) - len(shown),
+            }), chat_id=chat_id)
+        if recalled != dated:
+            note_decision(Decision("context", "change", "memory_limit", "Memory trimmed", {
+                "before": len(dated), "kept": len(recalled), "limit": settings.memory_chars,
+            }), chat_id=chat_id)
         # `trim_lines` keeps the first lines: the IDs of the lines that it kept.
         ids = tuple(int(row.get("id") or 0) for row in shown[:len(recalled)])
         slang_hits = store.plans.match_slangs(chat_id, incoming + " " + quote_text(quote), limit=5)
@@ -1753,8 +1771,10 @@ def _parse_answer(
         elif line_count and 1 <= qid <= line_count:
             resolved_seg_qids.append(-qid)
         else:
+            note_decision(Decision("anchor", "change", "bubble_quote_missing", "Bubble quote ignored"), chat_id=chat_id)
             resolved_seg_qids.append(0)
-    quote_ref = _resolve_quote(raw, line_count, by_mid, by_index, batch_mids, bot_id=int(getattr(ctx, "bot_id", 0) or 0))
+    quote_ref = _resolve_quote(raw, line_count, by_mid, by_index, batch_mids,
+                               bot_id=int(getattr(ctx, "bot_id", 0) or 0), chat_id=chat_id)
     return Parsed(
         tuple(segments),
         emotion,
@@ -1913,6 +1933,8 @@ async def compose_reply(
     elif link_id:
         trace("reply", "link lost", chat=chat_id, link=link_id, reason="empty_after_parse", bubbles=0)
     quote_ref = _kept_quote(parsed, quote_ids, prompt, batch_mids or {}, int(getattr(ctx, "bot_id", 0) or 0))
+    if quote_ref != parsed.quote_ref:
+        note_decision(Decision("anchor", "change", "quote_after_filter", "Quote changed after bubble filter"), chat_id=chat_id)
     quoted = [quote_ref[1]] if quote_ref is not None and quote_ref[0] == "history" else []
     quoted += [mid for mid in quote_ids if mid > 0 and not (batch_mids and mid in batch_mids)]
     answered = frozenset(

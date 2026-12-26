@@ -25,6 +25,8 @@ from ..names import mask_muted
 from ..settings_table import share_settings
 from ..tg_errors import TELEGRAM_ERRORS
 from .core import AppContext, router
+from .reply_trace import Decision
+from .reply_trace import note as note_decision
 
 log = logging.getLogger("tgbot")
 ARRIVAL_WAIT = 2.0  # Seconds to let the migration message identify the old group.
@@ -62,6 +64,7 @@ async def _finish_arrival(ctx: AppContext, bot: Bot, event: ChatMemberUpdated) -
         with ctx.store.transaction():
             row = ctx.store.plans.get(OWNER_GROUP, str(chat))
             if not row or row["status"] != "arrival" or owner not in ctx.settings.owner_ids:
+                note_decision(Decision("admit", "drop", "arrival_stale", "Group arrival ignored"), chat_id=chat)
                 return
             ctx.store.plans.put(OWNER_GROUP, str(chat), status="in", source=str(owner), now=row["updated_at"])
         _refresh(ctx)
@@ -86,6 +89,7 @@ async def on_her_place(event: ChatMemberUpdated, event_update: Update, ctx: AppC
     with store.transaction():
         row = store.plans.get(OWNER_GROUP, str(chat))
         if row and (stamp, number) <= (row["updated_at"], int(row["payload"])):
+            note_decision(Decision("admit", "drop", "membership_stale", "Membership update ignored"), chat_id=chat)
             return
         active = bool(row and row["status"] == "in")
         status, source, marker = "off", "0", "0"
@@ -102,11 +106,14 @@ async def on_her_place(event: ChatMemberUpdated, event_update: Update, ctx: AppC
                 log.info("Group addition ignored chat=%s reason=anonymous", chat)
             owner = user.id in ctx.settings.owner_ids and not anonymous and not ctx.settings.allow_any_chat
             if row and matches_move(row, "move", stamp):
+                note_decision(Decision("admit", "go", "move_kept", "Existing membership kept"), chat_id=chat)
                 status, source = row["status"], row["source"]
             elif row is None and event.chat.type == "supergroup":
                 status, marker, pending = "arrival", f"arrival:{stamp}", owner
             elif owner:
                 status, source, notify = "in", str(user.id), not active
+            if not owner and not anonymous and status != "in" and not ctx.settings.allow_any_chat:
+                note_decision(Decision("admit", "drop", "no_owner_grant", "No new group permission"), chat_id=chat)
         store.plans.put(OWNER_GROUP, str(chat), status=status, source=source, payload=str(number),
                         content_hash=marker, now=stamp)
     if active and status != "in":

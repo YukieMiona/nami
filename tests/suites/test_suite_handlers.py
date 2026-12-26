@@ -17140,7 +17140,87 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
         store.close()
 
 
+def test_one_reply_for_restarted_timers() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from app import activity, trace
+    from app.handlers import core, gates
+    from tests.doubles import replykit as kit
+
+    async def burst(ctx, bot, chat):
+        state = ctx.state(chat.id)
+        tasks = []
+        for mid in range(1, 6):
+            msg = kit.fake_message(f"Line {mid}.", chat, chat.id, message_id=mid)
+            state.pending.append(core.PendingTurn(msg, mid, True, None, "", msg.text, msg.text))
+            core._schedule_flush(ctx, bot, chat.id, delay=60 if mid < 5 else None)
+            tasks.append(state.flush_task)
+            await asyncio.sleep(0)  # Let each timer enter its wait before the next line cancels it.
+        await asyncio.gather(*tasks)
+
+    chat = kit.chat(61192)
+    cfg = kit.settings(owner_ids=frozenset({chat.id}), aggregate_delay=0, stream_enabled=False, tools_enabled=False)
+    with contextlib.closing(kit.Store(":memory:")) as store:
+        bot = kit.FakeBot()
+        ctx = core.AppContext(settings=cfg, store=store, llm=kit.FakeLLM("One answer."), memory=AsyncMock(), bot_id=bot.id)
+        before = {t["id"] for t in activity.turns(chat.id)}
+        asyncio.run(burst(ctx, bot, chat))
+        outcomes = [t["outcome"] for t in activity.turns(chat.id) if t["id"] not in before]
+        check("timer_burst_sent_once", len(bot.sends) == 1, bot.sends)
+        check("timer_burst_one_activity", outcomes == ["sent"], outcomes, raise_on_fail=False)
+        ctx.settings = dataclasses.replace(cfg, jev_api_key="synthetic")
+        for score, verdict in ((0.2, "drop"), (0.7, "go")):
+            state = core.ChatState(join_odds=0.25)
+            with trace.turn("reply", -100319) as key, patch.object(gates.random, "random", return_value=0.1), \
+                    patch.object(gates, "join_score", AsyncMock(return_value=score)):
+                joined = asyncio.run(gates.she_joins(ctx, -100319, state, 1000))
+            steps = (activity.find(key) or {}).get("steps", [])
+            check("join_score_" + verdict, joined == (verdict == "go") and
+                  [(s["stage"], s["verdict"], s["rule"]) for s in steps] == [("admit", verdict, "join_score")],
+                  steps, raise_on_fail=False)
+
+
+def test_silent_decisions() -> None:
+    """Admission can end before the first flush. A rejected input needs its own rule even with debug off."""
+    from unittest.mock import patch
+
+    from app import activity, trace
+    from app.handlers import core, gates, quoting
+    from tests.doubles import replykit as kit
+
+    chat = -100319
+    with contextlib.closing(kit.Store(":memory:")) as store:
+        state = core.ChatState()
+        ctx = SimpleNamespace(store=store, settings=kit.settings(interject_probability=0.0, reply_necessity_enabled=False))
+        for text, elsewhere, silence, rule in (
+            ("synthetic line", True, 0, "other_addressee"), ("!", False, 0, "punctuation"),
+            ("synthetic line", False, 200, "silence"), ("A complete line.", False, 0, "pace_zero"),
+        ):
+            state.silence_until = silence
+            line = gates.GroupLine(text, None, True, False, elsewhere, False, False, 100)
+            with trace.turn("reply", chat) as key:
+                joined = gates.evaluate_interjection_gates(ctx, chat, state, line)
+            result = activity.find(key) or {}
+            check("silent_admit_" + rule, not joined and result.get("rule") == rule and result.get("outcome") == "dropped",
+                  result, raise_on_fail=False)
+        with trace.turn("reply", chat) as key, patch.object(gates.random, "random", return_value=0.8) as roll:
+            state.join_odds = 0.2
+            joined = gates._join_gates_open(ctx, chat, state, 100)
+        check("silent_join_draw", not joined and roll.call_count == 1 and (activity.find(key) or {}).get("rule") == "join_draw",
+              raise_on_fail=False)
+        store.messages.record(chat, 111, "Oak", "synthetic line", message_id=42)
+        with trace.turn("reply", chat) as key:
+            target = quoting.reply_target(store, chat, 42)
+        result = activity.find(key) or {}
+        check("silent_newest_quote", not target.shown and target.stored == 42 and result.get("rule") == "newest_unquoted",
+              result, raise_on_fail=False)
+    kit.reply_once(kit.settings(stream_enabled=False), kit.chat(chat), [kit.turn("A complete line.", direct=False)],
+                   llm=kit.FakeLLM("[[pass]]"))
+
+
 def _check_focused_replies() -> None:
+    test_one_reply_for_restarted_timers()
+    test_silent_decisions()
     test_outbound_requests()
     test_s36_muted_history_in_a_reply()
     test_preview_address_authors()
