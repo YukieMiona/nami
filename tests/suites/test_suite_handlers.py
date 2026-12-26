@@ -13773,8 +13773,13 @@ def test_preview_address_authors() -> None:
     search = ToolCall(id="q1", name="search_chat", arguments={"query": "archive"})
     web = ToolCall(id="w1", name="web_search", arguments={"query": "match"})
 
+    class Snapshot(kit.FakeLLM):
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            # The tool loop appends to its list after each call. Keep what each round received.
+            return await super().chat_with_tools(list(messages), tools, **kwargs)
+
     def answer(store, *, line="爬山去吗", quote=None, answer="See " + page, script=(), settings=cfg,
-               model=kit.FakeLLM, direct=True, chat_id=chat, mid=101, body="Page body", digest="", **fields):
+               model=Snapshot, direct=True, chat_id=chat, mid=101, body="Page body", digest="", **fields):
         turn = kit.turn(line, member, "Mio", message_id=mid, direct=direct, quote=quote, **fields)
         with patch.object(tools, "fetched_text", AsyncMock(return_value=body)) as fetch, \
                 patch.object(batching, "digest_urls_cached", AsyncMock(return_value=digest)):
@@ -13807,8 +13812,17 @@ def test_preview_address_authors() -> None:
                     args.update(script=[], settings=dataclasses.replace(cfg, tools_enabled=name != "no_tools"),
                                 direct=name != "join", model=ReplyRoute if name == "reply_route" else kit.FakeLLM)
             opened, previews, seen, out = answer(store, **args)
-            visible = page in str(out.llm.prompts[1]) and page not in out.first_prompt if name == "search" else page in out.first_prompt
+            visible = page in out.first_prompt
+            if name == "search":
+                visible = not visible and any(m.get("role") == "tool" and page in str(m.get("content")) for m in out.llm.prompts[1])
             check(f"preview_author_{name}", visible and opened == [] and previews == [None], (visible, opened, previews, out.bubbles))
+
+    from app import watch
+    video = "https://www.bilibili.com/video/BV1xx411c7mD"
+    first_video = ToolCall(id="v1", name="read_page", arguments={"url": video})
+    with contextlib.closing(Store(":memory:")) as store, patch.object(watch, "cached_watch", return_value=watch.Watched(1, 1, page)):
+        opened, previews, seen, out = answer(store, line="Video " + video, script=[("", [first_video]), ("", [read])])
+        check("preview_watch_note_not_a_source", seen and not opened and previews == [None], (seen, opened, previews))
 
     for name in ("member_quote", "member_search", "link_note"):
         with contextlib.closing(Store(":memory:")) as store:
@@ -13911,9 +13925,9 @@ def test_preview_sources_at_delivery() -> None:
         if got != [(text, want)]:
             bad.append((name, got))
     check("preview_only_a_given_page", not bad, bad)
-    for suffix in ("～", "😀", "哦", "♪", "——"):
-        got = [option(reply(url + suffix).bot.sends[-1].kwargs) for url in (known, other)]
-        check(f"preview_suffix_{suffix}", got == [on, off], got)
+    suffixes = ("～", "😀", "哦", "♪", "——")
+    got = [[option(reply(url + suffix).bot.sends[-1].kwargs) for url in (known, other)] for suffix in suffixes]
+    check("preview_suffixes", got == [[on, off]] * len(suffixes), got)
     for name, error in (("quote", "reply not found"), ("plain", "can't parse entities"), ("network", "")):
         script = [_s44_error("network")] if not error else [TelegramBadRequest, TelegramBadRequest]
         bot = kit.FakeBot(script=script, error=error)
@@ -13964,6 +13978,16 @@ def test_preview_sources_at_delivery() -> None:
     with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)):
         reply("", llm=model, stream=True, lookup=True, line="Find news", bot=bot)
     check("preview_stream_tool_in_place", [option(s.kwargs) for s in bot.sends] == [on] and not bot.options, bot.sends)
+    class Grow(kit.FakeLLM):
+        async def stream(self, messages, on_text=None, **kw):
+            await on_text(_S44_PART + "|||")
+            await on_text(self.answer + "|||")
+            return self.answer
+
+    bot = Edits(retry=True)
+    with patch.object(stream_mod, "time", SimpleNamespace(time=time.time, monotonic=iter((10., 12.)).__next__)):
+        reply("", llm=Grow(_S44_PART + " " + known), stream=True, bot=bot)
+    check("preview_stream_edit_source", bot.options == [on, on] and [option(s.kwargs) for s in bot.sends] == [off], bot.options)
     bot = Edits()
     with contextlib.closing(Store(":memory:")) as store:
         draft = stream_mod.Streamer(bot, kit.fake_message("hi", kit.chat(111), 111, "Mio", message_id=41),
@@ -15261,7 +15285,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
             return in_direct_reply()
 
     def tick(*, answer: str = "", args: dict | None = None, audio: bytes | None = b"OggS-2", fresh: bool = True, on: bool = True, refused: bool = False, translation: str = "",
-             no_tools: bool = False, client: LLMClient | None = None, **changes):
+             no_tools: bool = False, client: LLMClient | None = None, memo: str = "", **changes):
         if fresh:
             voice._SENT.clear()
             voice._ENGINE_REST.update(until=0.0, failed=0)
@@ -15287,6 +15311,8 @@ def test_voice_she_starts_with_a_voice_message() -> None:
             client.set_recorder(lambda event: store.llm.record_call(**event))
         try:
             her_notes.add(store, den, "ask the group about the weekend", motivation=4, now=now - 3600)
+            if memo:
+                store.memories.add(den, memo, weight=3)
             store.activities.add("cs_news", "Team Alpha won the cup", source_url=page, now=now - 7200)
             store.messages._add(den, 111, "Mio", "synthetic member line", message_id=8001, ts=int(now - 3600))
             worker = proactive.ProactiveWorker(store=store, llm=llm, settings=settings, bot=bot, log=logging.getLogger("voice-own"),
@@ -15344,9 +15370,11 @@ def test_voice_she_starts_with_a_voice_message() -> None:
     out = tick(answer="晚点再聊", args={}, audio=None)
     check("own_voice_no_sound_sends_all_her_words", out.texts == [words, "晚点再聊"], vars(out))
     for refused in (False, True):
-        out = tick(answer="[[link:a1]]", args={}, refused=refused, **news)
-        check(f"preview_first_voice_{refused}", ([s.kwargs["link_preview_options"].url for s in out.bot.sends],
-              ["link_preview_options" in s.kwargs for s in out.bot.voices]) == (([page], []) if refused else ([], [False])), vars(out))
+        memo = "https://notes.example/history"
+        out = tick(answer="[[link:a1]]|||More " + memo, args={}, refused=refused, memo=memo, **news)
+        got = ([s.kwargs["link_preview_options"].url for s in out.bot.sends], ["link_preview_options" in s.kwargs for s in out.bot.voices])
+        check(f"preview_first_voice_{refused}", memo in str(out.llm.chat_with_tools.await_args.args[0])
+              and got == (([page, None], []) if refused else ([None], [False])), (got, out.texts, out.voices))
     for name, caption, answer in (("alone_next_to_the_call", words, "[[link:a1]]"), ("in_the_caption", f"{words} [[link:a1]]", "晚点再聊")):
         out = tick(answer=answer, args={"caption": caption}, **news)
         check(f"own_voice_with_a_link_{name}", out.voices == [f"{words}\n{page}"] and out.texts == [answer] * ("[[" not in answer), vars(out))
