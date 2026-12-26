@@ -1298,9 +1298,10 @@ def test_section_22_dialect_prompt_and_probe_report() -> None:
         t("probe_report_title", locale="en")
         == "📡 <b>LLM Endpoint Health &amp; Latency Probe Report</b>",
     )
-    check(
-        "probe_primary_label_en", t("probe_primary_label", locale="en") == "<b>Primary Endpoint</b>"
-    )
+    for loc, use in (("en", "reply"), ("zh", "回复"), ("zh-tw", "回覆"), ("ja", "返信")):
+        for key in ("probe_primary_label", "panel_probe_ok", "panel_probe_failed", "toast_probe_ok", "toast_probe_err"):
+            text = t(key, locale=loc, rtt=1.0, err="HTTP 401")
+            check(f"probe_reply_{key}_{loc}", use in text.lower(), text, raise_on_fail=False)
     check(
         "probe_fallback_label_en",
         t("probe_fallback_label", locale="en") == "<b>Fallback Endpoint</b>",
