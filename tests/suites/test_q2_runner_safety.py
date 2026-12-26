@@ -729,6 +729,9 @@ def test_case_16_expanded_fail_scanner_matrix() -> None:
         # Real failures (must evaluate as FAIL)
         ("named check", "  [FAIL] synthetic: detail", True),
         ("failed list", "\tFAILED: ['synthetic']", True),
+        ("empty list", "FAILED: []", False),
+        ("restore list", "FAIL ITEMS: ['x']", True),
+        ("empty restore list", "FAIL ITEMS: []", False),
         ("passing example", "[PASS] marker [FAIL] test", False),
         ("counts and prose", "fail=0\nFAIL=0\nThe word fail describes a result.", False),
         ("FAIL0 FAILED1", "FAIL0 FAILED1", True),
@@ -794,6 +797,11 @@ def test_case_17_failure_report() -> None:
         "many": "for i in range(43): print(f'[FAIL] case_{i}: detail')",
         "listed": "print(\"  FAILED: ['only_list: wrong', 'second_item']\")",
         "clean": "print('[PASS] ordinary output mentions [FAIL]')\nprint('fail=0 FAIL=0')",
+        "killed": "import os\nprint('[OK] Error handling')\nprint('last progress')\nos.kill(os.getpid(), 9)",
+        "exit": "print('[OK] Error handling')\nsys.exit('missing input')",
+        "child": "print('[FAIL] worker: \\n\\nTraceback (most recent call last):\\n  File child.py\\nPermissionError: child')",
+        "names": "for n in 'abc': print('[FAIL] concurrent restores: ' + n + ': wrong')\n"
+                 "print(\"FAIL ITEMS: ['concurrent restores: a']\")\nprint('[FAIL] ' + 'z' * 100007)",
     }
     suites, output = [], io.StringIO()
     with tempfile.TemporaryDirectory() as folder:
@@ -808,12 +816,18 @@ def test_case_17_failure_report() -> None:
     report = text.partition("FAILED SUITES DIRECT REPORT:")[2]
     cases = {
         "checks_after_noise": all(t in report for t in ("alpha: " + "x" * 200, "beta: mismatch", "gamma")),
-        "bounded_once": text.count("alpha: ") == 1 and "x" * 201 not in text and "log line" not in text,
+        "bounded_once": report.count("alpha: ") == 1 and "x" * 201 not in report and "log line" not in report,
+        "killed_tail": "last progress" in text.partition("SUMMARY")[0],
+        "exit_tail": "missing input" in text.partition("SUMMARY")[0],
+        "child_tail": "PermissionError: child" in text.partition("SUMMARY")[0],
+        "empty_detail": "worker: Traceback" in report,
+        "colon_names": report.count("concurrent restores:") == 3 and all(f"restores: {n}: wrong" in report for n in "abc"),
+        "long_name": "z" * 300 in report and "z" * 301 not in text,
         "traceback": "Traceback (most recent call last):" in report and "crash.py" in report and "AssertionError: delta: stopped" in report,
         "timeout": "timeout > 2s" in report and "before_timeout: pending" in report,
-        "first_40": "43 failed checks" in report and "case_39:" in report and "case_40:" not in text,
+        "first_40": "43 failed checks" in report and "case_39:" in report and "case_40:" not in report,
         "list_only": "[FAIL] only_list: wrong" in report and "[FAIL] second_item" in report,
-        "strict_status": rc == 1 and "SUMMARY pass=1 fail=5 skip=0" in text and "ordinary output" not in text,
+        "strict_status": rc == 1 and "SUMMARY pass=1 fail=9 skip=0" in text and "ordinary output" not in text,
     }
     _assert(all(cases.values()), f"failure report: {[name for name, ok in cases.items() if not ok]}")
 
