@@ -3643,7 +3643,7 @@ def _s18_photo_in_its_own_batch() -> None:
     from app import media
     from app.handlers import core
 
-    comparisons = ("pair", "cached", "previous", "two", "unseen")
+    comparisons = ("pair", "cached", "previous", "two", "unseen", "asked_twice", "newer_other")
     for index, case in enumerate(("recent", "quoted", "older", "uncached", "caption", "other", "stranger", *comparisons)):
         k, chat_id = _s18_kit(), -1009710 - index
         try:
@@ -3657,34 +3657,39 @@ def _s18_photo_in_its_own_batch() -> None:
             photo = image(22)
             caption = "Saturday" if case == "caption" else ""
             photo.caption = caption
-            question = kit.fake_message("这张图是什么", chat, 213 if case == "other" else 212, message_id=23,
+            question = kit.fake_message("这张图是什么", chat, 213 if case == "other" else 212, message_id=24,
                                         reply_to_message=photo if case == "quoted" else None)
             now = photo.date.timestamp()
             if case in comparisons or case == "stranger":
                 question.text = "上一张照片是什么" if case == "previous" else "这两张图哪张好看"
             if case in comparisons or case in ("older", "stranger"):
-                earlier = image(20)
-                if case == "stranger":
+                # `newer_other`: another member posts a photo after the batch photo, and it stays out of the batch.
+                earlier = image(23 if case == "newer_other" else 20)
+                if case in ("stranger", "newer_other"):
                     earlier.from_user.id = 214
                 if case == "cached":
                     k.store.media.put_caption("picture20", "Starfish")
                 state.recent_photos.append((earlier, "photo", now - 60))
-            state.recent_photos.append((photo, "photo", now))
+            state.recent_photos.insert(0 if case == "newer_other" else len(state.recent_photos), (photo, "photo", now))
             row = k.store.messages._add(chat_id, 212, "Mio", caption or "[Photo]", kind="photo", message_id=22)
             turns = [core.PendingTurn(photo, row, False, None, "photo", caption, caption or "[Photo]"),
                      core.PendingTurn(question, row + 1, True, None, "", question.text, question.text)]
             if case == "two":
                 state.recent_photos.insert(1, (image(21), "photo", now - 5))
                 turns.insert(0, core.PendingTurn(image(21), 0, False, None, "photo", "", "[Photo]"))
+            if case == "asked_twice":
+                again = kit.fake_message("你选哪张图", chat, 212, message_id=25)
+                turns.append(core.PendingTurn(again, row + 2, True, None, "", again.text, again.text))
             def describe(bot, llm, msg, *args, case=case, **kwargs):
-                return {20: "Starfish", 21: "Crab", 22: "" if case == "unseen" else "Bluefish"}[msg.message_id], ""
+                return {20: "Starfish", 23: "Starfish", 21: "Crab", 22: "" if case == "unseen" else "Bluefish"}[msg.message_id], ""
             with patch.object(media, "describe_photo", AsyncMock(side_effect=describe)) as vision:
                 lines = asyncio.run(batching.build_batch_lines(k.ctx, k.mock_bot, chat_id, state, turns, direct=True,
                                                                watch_links_on=False, link_watch={}, link_partial={}))
             prompt = "\n".join(lines)
             calls = [c.args[2].message_id for c in vision.await_args_list]
             if case in comparisons:
-                expected = ([21] if case == "two" else []) + [22] + ([] if case == "cached" else [20])
+                expected = ([21] if case == "two" else []) + [22]
+                expected += [] if case == "cached" else [23] if case == "newer_other" else [20]
                 check(f"batch_photo_{case}", calls == expected and prompt.count("Starfish") == 1
                       and prompt.count("Crab") == (case == "two") and prompt.count("Bluefish") == (case != "unseen"), (calls, lines))
                 continue
