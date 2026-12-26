@@ -1573,6 +1573,7 @@ def test_s14_the_model_routes() -> None:
             moved = ask("POST", "/api/models/use/world", {"order": rows[::-1]})
             kept = [(entry.provider, entry.effort) for entry in parse_order(ctx.settings.model_use_world, "world")]
             check("s14m_a_moved_entry_keeps_its_effort", moved[0] == 200 and kept == [("primary", ""), ("open", "low")], (rows, kept))
+            ask("POST", "/api/models/use/world", {"reset": True})
             before = path.read_text(encoding="utf-8")
             refused = [
                 ask("POST", "/api/models/use/reply", {"order": [{"provider": "primary"}, {"provider": "nobody"}]}),
