@@ -530,6 +530,16 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     real = backup()
     check("job_real_backup_folder_migrates", real.returncode == 0 and dest.stat().st_uid == uid
           and any(p.stat().st_uid == uid for p in dest.glob("bot-*.db")), real.stderr)
+    _host_layouts(home, uid, gid, cli, backup, probe, env)
+
+
+def _host_layouts(home, uid, gid, cli, backup, probe, env):
+    import subprocess
+
+    tmp, ops, data, dest = home.parent, home / "ops", home / "data", home / "backups"
+    trash, output = home / "000 temp/trashbin", home / "output"
+    lock, src = home / "run/backup.lock", data / "bot.db"
+
     def owner():
         return max(dest.glob("bot-*.db")).stat()
 
