@@ -649,8 +649,10 @@ async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Ref
         # Last, so a note that is refused anyway never leaves (as `_save_thoughts`). A /forgetme during the
         # check above: the note can be about that member.
         if ctx.store.forgetme.changes != changes:
+            trace("tools", "Reminder refused", chat=ctx.chat_id, reason="privacy_changed")
             return Refusal(f"{NOT_SAVED}: the note could not be saved right now.")
         if await is_sensitive_note(note, ctx.settings, ctx.chat_id, store=ctx.store):
+            trace("tools", "Reminder refused", chat=ctx.chat_id, reason="sensitive")
             return SENSITIVE_REFUSAL
         return await on_store(save_reminder, ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due)
     except (sqlite3.Error, OSError, RuntimeError) as exc:

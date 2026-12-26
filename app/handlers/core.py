@@ -723,6 +723,7 @@ async def _flush_later(ctx: AppContext, bot: Bot, chat_id: int, delay: float) ->
         try:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
+            trace("reply", "Flush timer cancelled", chat=chat_id)
             return
     try:
         await _flush_and_assess(ctx, bot, chat_id)
@@ -1384,7 +1385,7 @@ async def _prepare(run: ReplyRun) -> bool:
         notice = mask_muted(run.title_notice, settings.muted_names)
         run.user_line = f"{run.user_line}\n{notice}".strip()
     run.note_owner = _note_owner(turns)
-    run.read = run.early.result()
+    run.read = run.early.result(ctx)
     run.took = {}
     answering = run.answering
     if answering is not None:
@@ -1423,7 +1424,7 @@ async def _ask_model(run: ReplyRun) -> Answer | None:
             direct=direct,
             quote=primary.quote,
             incoming=batching.incoming_for(primary, ""),
-            exclude_ids=tuple(t.row_id for t in turns),
+            turns=tuple(turns),
             user_line=run.user_line,
             line_count=len(turns) if numbered else 0,
             batch_mids=run.batch_mids,
@@ -1692,6 +1693,8 @@ async def _welcome_newcomers(ctx: AppContext, bot: Bot, message: Message, chat_i
     第一个；一次加进来多人则合并成一句。
     """
     if not ctx.settings.welcome_enabled:
+        if getattr(message, "new_chat_members", None):
+            note_decision(Decision("admit", "drop", "welcome_off", "Welcome skipped"), chat_id=chat_id)
         return
     members = [
         member
@@ -1699,12 +1702,17 @@ async def _welcome_newcomers(ctx: AppContext, bot: Bot, message: Message, chat_i
         if not getattr(member, "is_bot", False)
     ]
     if not members:
+        if getattr(message, "new_chat_members", None):
+            note_decision(Decision("admit", "drop", "welcome_bots", "Welcome skipped"), chat_id=chat_id)
         return
     state = ctx.state(chat_id)
     now = time.time()
     window = ctx.settings.welcome_cooldown
     if window > 0 and now - state.last_welcome < window:
+        note_decision(Decision("admit", "drop", "welcome_cooldown", "Welcome skipped", {"seconds": window}), chat_id=chat_id)
         return
+    if len(members) > 3:
+        note_decision(Decision("admit", "change", "welcome_limit", "Welcome names limited", {"members": len(members)}), chat_id=chat_id)
     names = "、".join(filter(None, (user_name(m) for m in members[:3])))
     fallback_name = i18n_t("quote_someone") or ("新朋友" if current_locale() == "zh" else "friend")
     text = random.choice(_WELCOMES).format(names=names or fallback_name)
@@ -1870,6 +1878,7 @@ async def _check_instant_interceptors(
         user=user,
         now=now,
     ):
+        note_decision(Decision("admit", "change", "instant_game", "Game handled line"), chat_id=chat_id)
         return True
 
     # 3. Zero-token human repetition detection and fun echo.
@@ -1955,6 +1964,8 @@ async def _transcribe_voice_attachment(
 
     has_stt_endpoint = bool(effective_primary_url or effective_fallback_url)
     if not (is_bounded and has_stt_endpoint):
+        rule = "sound_limit" if not is_bounded else "speech_blocked" if budget_blocked else "speech_unavailable"
+        note_decision(Decision("intake", "change", rule, "Transcription skipped"), chat_id=chat_id)
         return None
 
     try:
@@ -1964,6 +1975,7 @@ async def _transcribe_voice_attachment(
         await bot.download(voice_obj, destination=buf)
         voice_bytes = buf.getvalue()
         if not voice_bytes:
+            note_decision(Decision("intake", "change", "empty_download", "Transcription skipped"), chat_id=chat_id)
             return None
 
         t0 = time.monotonic()
@@ -2007,6 +2019,8 @@ async def _transcribe_voice_attachment(
         )
     except Exception as exc:
         log.warning("STT usage not recorded chat=%s error=%s: %s", chat_id, type(exc).__name__, exc)
+    if not voice_transcription:
+        note_decision(Decision("intake", "change", "empty_transcript", "No transcript returned"), chat_id=chat_id)
     return voice_transcription
 
 
@@ -2087,6 +2101,7 @@ async def _handle_direct_turn(
         store.profiles.bump_affinity(chat_id, user_id, 1)
     state.pending.append(turn)
     if waited:
+        note_decision(Decision("batch", "wait", "catch_up", "Catch-up line queued"), chat_id=chat_id)
         _schedule_flush(ctx, bot, chat_id)
         return
     if hold:
@@ -2096,6 +2111,7 @@ async def _handle_direct_turn(
         if settings.aggregate_max_wait > 0:
             oldest = min(t.at or now for t in state.pending)
             wait = min(wait, settings.aggregate_max_wait - (now - oldest))
+        note_decision(Decision("batch", "wait", "short_line", "Short line held", {"delay": wait}), chat_id=chat_id)
         _schedule_flush(ctx, bot, chat_id, delay=wait)
         return
     await _flush_and_assess(ctx, bot, chat_id)
@@ -2523,6 +2539,7 @@ async def _decide_reply(
     if settings.aggregate_max and len(state.pending) >= settings.aggregate_max:
         await _flush_and_assess(ctx, bot, chat_id)
     else:
+        note_decision(Decision("admit", "wait", "join_scheduled", "Join queued"), chat_id=chat_id)
         _schedule_flush(ctx, bot, chat_id)
 
 
@@ -2560,11 +2577,13 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
 
     is_anon = is_anonymous_sender(message)
     if not is_anon and (user is None or getattr(user, "is_bot", False)):
+        note_decision(Decision("intake", "drop", "no_member", "Line ignored", {"bot": user is not None}), chat_id=chat.id)
         return
     if getattr(message, "edit_date", None) is not None:
         # Edits are handled by `on_edited`, which only rewrites the stored text.
         # This guard is the belt to that suspenders: re-running the whole pipeline
         # would inflate the window and answer the same message a second time.
+        note_decision(Decision("intake", "drop", "edited_line", "Edit starts no reply"), chat_id=chat.id)
         return
 
     chat_id = chat.id
@@ -2608,6 +2627,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         message, read = shown, LineRead("", i18n_t("tag_forward_hidden"), "media", "", None)
         log_event(log, "Forward stored without its content chat=%s message=%s reason=writer_used_forgetme", chat_id, message_id)
     if read is None:
+        note_decision(Decision("intake", "drop", "no_content", "Line ignored", {"mid": message_id}), chat_id=chat_id)
         return
     # After the transcript of a voice message: a member can use /forgetme in that wait, and the stored line that this
     # message answers then changes (`Stickers.take_out_of_lines`).

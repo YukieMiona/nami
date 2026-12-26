@@ -356,6 +356,7 @@ class VoiceBox:
     async def speak(self, args: dict[str, Any]) -> str | Refusal:
         """Make the sound of `args` (the parameters of SEND_VOICE), which the model wrote. Never raises."""
         if self._busy or self.note is not None:
+            trace("tools", "Voice refused", chat=self.chat_id, reason="already_spoken")
             return Refusal(f"{NOT_SPOKEN}: this answer already has one.")
         raw_text, raw_caption = args.get("text"), args.get("caption")
         text = one_line(_NOT_SPOKEN_RE.sub(" ", raw_text), 1000) if isinstance(raw_text, str) else ""
@@ -365,6 +366,7 @@ class VoiceBox:
         caption = one_line(_BARS_RE.sub(" ", caption), 1000)
         if self._has_a_muted_name(line, caption):
             # The caption is not kept: `own_message` sends a kept one as text.
+            trace("tools", "Voice refused", chat=self.chat_id, reason="muted_caption")
             return Refusal(f"{NOT_SPOKEN}: it has a name that you do not say.")
         # Kept before each refusal below: a message that she starts has no second round, and goes out with these words.
         self.caption = caption
@@ -372,19 +374,25 @@ class VoiceBox:
         self._said = _words(f"{self.caption} {text}")
         bubbles, _ = parse_reply(self.caption, sticker_enabled=False)
         if len(bubbles) != 1:
+            trace("tools", "Voice refused", chat=self.chat_id, reason="caption_bubbles")
             return Refusal(f"{NOT_SPOKEN}: `caption` must be one short line in the language of the chat.")
         # There are 2 rounds of calls at most, so she must know what to change: a name was refused with no reason.
         if part := chinese_part(text):
+            trace("tools", "Voice refused", chat=self.chat_id, reason="mixed_language")
             return Refusal(f"{NOT_SPOKEN}: your voice reads only Japanese, and `{part[:30]}` in `text` is not. Say it in "
                            "Japanese. Write a name in kana.")
         if not is_japanese(text):
+            trace("tools", "Voice refused", chat=self.chat_id, reason="not_japanese")
             return Refusal(f"{NOT_SPOKEN}: `text` must be Japanese, with kana. Your voice reads no other language.")
         if len(text) > SPOKEN_CHARS:
+            trace("tools", "Voice refused", chat=self.chat_id, reason="speech_limit")
             return Refusal(f"{NOT_SPOKEN}: `text` is longer than {SPOKEN_CHARS} characters. Say less, or write.")
         if self._has_a_muted_name(text):
+            trace("tools", "Voice refused", chat=self.chat_id, reason="muted_speech")
             return Refusal(f"{NOT_SPOKEN}: it has a name that you do not say.")
         style = args.get("style")
         if style not in JA_STYLES:
+            trace("tools", "Voice style replaced", chat=self.chat_id, reason="default_style")
             style = self.settings.tts_ja_voice
         self._busy = True
         started = time.monotonic()
@@ -512,10 +520,13 @@ def voice_box(
     """
     texts = [_without_voice_label(text) for text in texts if isinstance(text, str)]
     if not getattr(settings, "voice_reply_enabled", False) or not getattr(settings, "tts_ja_base_url", ""):
+        trace("tools", "Voice unavailable", chat=chat_id, reason="configuration")
         return None
-    waits = time.monotonic() < _ENGINE_REST["until"] or _voice_run_full(chat_id)
+    resting = time.monotonic() < _ENGINE_REST["until"]
+    waits = resting or _voice_run_full(chat_id)
     asked = any(_VOICE_WORDS_RE.search(text) for text in texts)
     if waits and not asked:
+        trace("tools", "Voice unavailable", chat=chat_id, reason="engine_rest" if resting else "voice_run")
         return None
     return VoiceBox(
         settings, chat_id, llm=llm, locale="ja" if any(map(is_japanese, texts)) else locale, bot_name=bot_name, asked=asked,

@@ -712,6 +712,7 @@ async def describe_recent_photo(
     recent_photos: list[tuple[Message, str, float]],
     *,
     current_mid: int = 0,
+    in_batch: frozenset[int] = frozenset(),
     max_age_seconds: float = 600.0,
     now: float | None = None,
     locale: str | None = None,
@@ -727,6 +728,9 @@ async def describe_recent_photo(
             continue
         if cur_ts - ts > max_age_seconds:
             continue
+        # Select first. Skipping a batch photo in the search substitutes an older, unrelated image.
+        if mid in in_batch:
+            return ""
         return await describe_cached(bot, llm, store, origin, kind=kind, locale=locale)
     return ""
 
