@@ -13838,7 +13838,7 @@ def test_preview_address_authors() -> None:
             opened, previews, _, out = answer(store, **args)
             check(f"preview_source_{name}", (opened, previews) == ([page], [page]), (opened, previews, out.bubbles))
 
-    # A stored photo line has two authors. A literal separator in a text or Telegram quote has just one.
+    # A stored photo line has two authors. A plain message or a direct Telegram quote has one.
     from app.handlers import compose
     caption = "https://caption.example/item"
     read_caption = ToolCall(id="cap", name="read_page", arguments={"url": caption})

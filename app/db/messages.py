@@ -24,7 +24,6 @@ from .plans import Plans
 from .profiles import Profiles
 from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
 
-
 VISION_NOTE_MARK = " ｜ "
 
 
