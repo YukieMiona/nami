@@ -25,6 +25,9 @@ text. What it does not see:
 
 Keep the name of a kind in the call, or in a constant of the owner module.
 
+Only `app.names` folds the muted names setting. The check sees direct loops and comprehensions,
+including `getattr` reads. It does not track aliases or calls through another function.
+
     python ops/row_owners.py          # the problems; exit code 1 if there is one
 
 Standard library only. `tests/suites/test_suite_ops.py` (S43) runs `check()` on the code root.
@@ -108,10 +111,25 @@ def _source(module: str, is_package: bool, node: ast.ImportFrom) -> str:
     return ".".join(base + ([node.module] if node.module else []))
 
 
-def uses(root: Path, owners: dict[str, str] = OWNERS) -> list[tuple[str, str, str, int]]:
+def _muted_folds(tree: ast.Module) -> list[int]:
+    """Catch local folds in loops over the setting, including getattr and multiline comprehensions."""
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.For, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        sources = [node.iter] if isinstance(node, ast.For) else [g.iter for g in node.generators]
+        reads_muted = any(
+            getattr(part, "attr", None) == "muted_names" or _text(part) == "muted_names"
+            or (isinstance(part, ast.Name) and part.id == "muted_names")
+            for source in sources for part in ast.walk(source)
+        )
+        if reads_muted and any(isinstance(call, ast.Call) and _call_name(call) == "casefold" for call in ast.walk(node)):
+            lines.append(node.lineno)
+    return lines
+
+
+def _uses(modules: dict[str, Path], trees: dict[str, ast.Module], owners: dict[str, str]) -> list[tuple[str, str, str, int]]:
     """Each call with the name of a kind as an argument: (module, kind, call name, line)."""
-    modules = _modules(root)
-    trees = {module: ast.parse(path.read_text(encoding="utf-8"), filename=str(path)) for module, path in modules.items()}
     constants = {module: _constants(tree, owners) for module, tree in trees.items()}
     found = []
     for module, tree in trees.items():
@@ -147,9 +165,12 @@ def check(
     root: Path, owners: dict[str, str] = OWNERS, readers: dict[tuple[str, str], str] = READERS,
 ) -> list[str]:
     """The problems below `root`: one line each. An empty list is a pass."""
-    problems: list[str] = []
+    modules = _modules(root)
+    trees = {module: ast.parse(path.read_text(encoding="utf-8"), filename=str(path)) for module, path in modules.items()}
+    problems = [f"{module}:{line} folds muted names outside app.names"
+                for module, tree in trees.items() if module != "app.names" for line in _muted_folds(tree)]
     used: set[tuple[str, str]] = set()
-    for module, kind, name, line in uses(root, owners):
+    for module, kind, name, line in _uses(modules, trees, owners):
         owner = owners[kind]
         if module == owner:
             continue
