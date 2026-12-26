@@ -3172,6 +3172,9 @@ def test_order_messages(steps):
     with contextlib.closing(Store(":memory:")) as store:
         store.clock.set(lambda: now)
         messages = store.messages
+        other = [(mid, f"other marker {mid}") for mid in range(1, 5)]
+        for mid, line in other:
+            messages.record(CHAT - 1, 222, "Elm", line, message_id=mid, once=True)
         for i, (op, mid) in enumerate(steps):
             user = 100 + mid
             text = f"marker {op} {i}"
@@ -3208,6 +3211,9 @@ def test_order_messages(steps):
             assert [r["message_id"] for r in visible if not boundary.hides(r)] == [m for m in expected if m not in old], ("reset", i)
             hits = messages.search(CHAT, "marker", since_ts=0, after_id=boundary.max_id)
             assert [r["message_id"] for r in hits] == [m for m in reversed(expected) if m not in old], ("search", i, hits)
+            untouched = messages.visible(CHAT - 1, 20, read="test")
+            assert [(r["message_id"], r["text"]) for r in untouched] == other, ("other_chat", i)
+            assert not any(messages.context_reset_boundary(CHAT - 1).hides(r) for r in untouched), ("other_reset", i)
 
 
 @contextlib.contextmanager
@@ -3640,7 +3646,7 @@ def main() -> None:
     test_p20_a_caught_inner_error_rolls_back_only_its_frame()
     test_p21_leaderboard_counts_outlive_the_message_window()
     test_p22_a_reset_hides_exactly_the_older_messages()
-    test_order_messages()
+    check("order_messages", *property_result(test_order_messages), raise_on_fail=False)
     test_p23_retired_memories_leave_no_gram_rows()
     test_sqlite_pragmas_and_connection()
     test_plan_dedupe_clusters_pure_data()

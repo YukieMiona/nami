@@ -4965,7 +4965,9 @@ TITLE = st.text(alphabet=CJK + "0123456789 ", min_size=1, max_size=11)
 @example(steps=["fail", "withdraw", "send"])
 @example(steps=["almost", "second", "send"])
 @example(steps=["pass"] * 4 + ["send"])
-@given(steps=st.lists(st.sampled_from(["pass", "fail", "partial", "send", "withdraw", "almost", "second"]),
+@example(steps=["fail", "first", "send"])
+@example(steps=["pass", "plain", "send"])
+@given(steps=st.lists(st.sampled_from(["pass", "fail", "partial", "first", "plain", "send", "withdraw", "almost", "second"]),
                       min_size=1, max_size=10))
 def test_order_note_delivery(steps):
     """Only the delivered part can close a note (#92), with a last check after composition."""
@@ -5003,24 +5005,30 @@ def test_order_note_delivery(steps):
                         notes.drop_chat(store, chat)
                     if action == "pass":
                         return "[[pass]]"
+                    if action == "plain":
+                        return topic
+                    if action == "first":
+                        return f"{topic} [[thought:{key}]]|||{prefix}"
                     return (prefix + "|||" if action == "partial" else "") + f"{topic} [[thought:{key}]]"
 
                 async def deliver(group, text, *, action=op, **kwargs):
-                    if action == "fail" or (action == "partial" and topic in text):
+                    if action == "fail" or (action == "partial" and topic in text) or (action == "first" and topic not in text):
                         raise TimeoutError
                     received.append(text)
                     return SimpleNamespace(message_id=900 + len(received))
 
                 worker._compose = AsyncMock(side_effect=compose)
-                worker.bot.send_message = deliver
+                worker.bot.send_message = AsyncMock(side_effect=deliver)
                 sent = await worker._tick_chat(chat, store.clock.time())
-                assert sent == (opened and op in ("send", "partial")), ("outcome", i, op, sent)
+                assert sent == (opened and op in ("send", "partial", "first", "plain")), ("outcome", i, op, sent)
                 if opened:
+                    if op in ("first", "partial"):
+                        assert worker.bot.send_message.await_count == 2, ("both_attempted", i, op)
                     if op == "pass":
                         passes += 1
-                    if op == "send":
+                    if op in ("send", "first", "plain"):
                         told = True
-                    opened = op not in ("withdraw", "send") and passes < store.thoughts.MAX_PASSES
+                    opened = not told and op != "withdraw" and passes < store.thoughts.MAX_PASSES
                 if op == "partial" and opened:
                     assert lead in received, ("partial", i, received)
             assert sum(topic in line for line in received) == int(told), ("delivered", i, received)
@@ -5072,7 +5080,7 @@ def test_p14_a_list_of_titles_has_no_sentences() -> None:
 
 def main() -> int:
     test_p14_a_list_of_titles_has_no_sentences()
-    test_order_note_delivery()
+    check("order_note_delivery", *property_result(test_order_note_delivery), raise_on_fail=False)
     print("=== Domain Test Suite: Proactive Care (test_suite_proactive.py) ===")
     test_s0_behavioral_invariants()
     test_s1_proactive_novelty()

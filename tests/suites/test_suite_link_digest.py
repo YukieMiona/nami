@@ -3191,6 +3191,32 @@ def test_order_sources(steps):
             assert preview.url == expected and (preview.is_disabled is True) == (expected is None), ("preview", i, preview)
 
 
+@seed(6105)
+@prop_settings(PROPS, max_examples=6)
+@example(kind="photo")
+@example(kind="text")
+@given(kind=st.sampled_from(["own_forward", "sticker", "video", "member_forward:text"]))
+def test_order_reply_sources(kind):
+    """A stored row reaches the reply context, then the real sender chooses the preview (#99)."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.handlers import compose
+    from tests.doubles import replykit as kit
+
+    url = "https://known.example/story/61"
+    allowed = kind in ("text", "member_forward:text")
+    text = "a picture ｜ " + url if kind in ("photo", "video") else url
+    cfg = kit.settings(owner_ids=frozenset({111}), allowed_chat_ids=frozenset({111}), sticker_enabled=False,
+                       stream_enabled=False, tools_enabled=False, reply_delay_enabled=False)
+    with contextlib.closing(Store(":memory:")) as store, patch.object(compose, "digest_without_request", AsyncMock(return_value=("", ""))):
+        store.messages.record(111, 111, "Oak", text, kind=kind, message_id=41)
+        result = kit.reply_once(cfg, kit.chat(111), [kit.turn("Which page?", 111, message_id=42)],
+                                llm=kit.FakeLLM(url), store=store)
+        assert result.bubbles == [url], (kind, result.bubbles)
+        preview = result.bot.sends[0].kwargs["link_preview_options"]
+        assert preview.url == (url if allowed else None) and (preview.is_disabled is True) != allowed, (kind, preview)
+
+
 def test_p12_page_charset_is_a_text_encoding() -> None:
     """A page in GBK with no charset in its header was read as UTF-8. The charset comes from a web
     page, so any name in it must give a decode that does not raise."""
@@ -3331,7 +3357,8 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
 
 def main() -> int:
     test_p12_page_charset_is_a_text_encoding()
-    test_order_sources()
+    check("order_sources", *property_result(test_order_sources), raise_on_fail=False)
+    check("order_reply_sources", *property_result(test_order_reply_sources), raise_on_fail=False)
     print("=== Domain Test Suite: Link Digest (test_suite_link_digest.py) ===")
     test_s1_url_extraction_and_limits()
     test_s2_anti_ssrf_validation()
