@@ -2201,6 +2201,14 @@ and her laugh （草草 at an open bracket."""
         got = parse_reply(words)[0], stream_text(words + "|||")
         check(f"p16_keep_{sample}", got == ([words], words), got, raise_on_fail=False)
 
+    for sample, words in (("times", "(2 * 3) 等于 6"), ("precedence", "the answer (2+3*4)"), ("product", "(x+1)*(x-1)")):
+        got = parse_reply(words)[0], stream_text(words + "|||")
+        check(f"p16_keep_{sample}", got == ([words], words), got, raise_on_fail=False)
+    # A direction with a hyphen, a slash or a plus is no calculation, and a unit with no number is no quantity.
+    for direction in ("(half-asleep)", "(side-eye)", "(sigh/shrug)", "(smiles+waves)", "( sigh - yawn )", "(note-to-self)", "(m)", "（mm）"):
+        got = parse_reply("好的 " + direction)[0], stream_text("好的 " + direction + "|||")
+        check(f"p16_direction_{direction}", got == (["好的"], "好的"), got, raise_on_fail=False)
+
     for left, right in (("f(x) = 0", "f(y) = 0"), ("P(A) 是多少", "P(B) 是多少")):
         raw = left + "|||" + right
         got = parse_reply(raw)[0], stream_text(raw)

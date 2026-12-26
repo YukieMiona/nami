@@ -2819,6 +2819,10 @@ def _s16_waited_private_messages() -> None:
         ("布", [(BOT_ID, "不玩猜拳了")], False), ("石头", [(111, "猜拳"), (BOT_ID, "不玩")], False),
         ("剪刀", [(BOT_ID, "来猜拳吧"), (111, "算了")], False),
         ("布", [(BOT_ID, "猜拳是什么意思？")], False), ("布", [(BOT_ID, "来猜拳吧")], False),
+        *(("石头", [(111, line)], True) for line in ("要不要猜拳？", "玩不玩猜拳", "石头剪刀布？", "來玩石頭剪刀布", "无聊，来猜拳吧",
+                                                    "Why not play rock paper scissors?", "じゃんけんしない？")),
+        *(("布", [(111, line)], False) for line in ("我讨厌猜拳", "昨天我们一起猜拳决定谁洗碗", "别再猜拳了", "来猜拳吧，算了",
+                                                   "How do you play rock paper scissors?", "子供のころよくじゃんけんする")),
     )):
         with contextlib.closing(Store(":memory:")) as store:
             for mid, (uid, words) in enumerate(earlier, 1):

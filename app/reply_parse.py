@@ -461,8 +461,8 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
 # `>` is a mark only as a quote at the start of a line: a `>` in the text, as in `><`, `>_<`,
 # `a > b` or `->`, is her words (2026-11-11: `一上来就 >< 犯规` went out as `一上来就 < 犯规`).
 # For the same reason one `_` is removed only around a word (`_word_`), not in `>_<` or `a_b`.
-# A single star before a parenthesized expression can be multiplication, not Markdown.
-_MD_RE = re.compile(r"(?P<product>(?:(?<=[0-9)])|(?<=[0-9)] ))\*(?= *\())|[*#]+|_{2,}")
+# A single star between a number or `)` and a number or `(` is multiplication, not Markdown.
+_MD_RE = re.compile(r"(?P<product>(?:(?<=[0-9)])|(?<=[0-9)] ))\*(?= *[(0-9]))|[*#]+|_{2,}")
 # `code` loses its marks. One backtick alone stays: a face can have one, as (´･ω･`).
 _MD_CODE_RE = re.compile(r"`+([^`\n]+)`+")
 # `~~x~~` is struck text. One `~`, or `~~~` after a word, is her own mark and stays (2026-11-11).
@@ -968,15 +968,17 @@ _CLOCK = (
     r"(?:\d{1,2}[:：]\d{2}|\d{1,2} ?(?:[点點]半?|時半?)|\d{1,2}(?:[:.]\d{2})? ?[ap]\.?m\.?)(?: ?(?:前|后|後|左右|开始|開始|起|まで|から|頃|ごろ|くらい|ぐらい))?"
 )
 _DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
-# An ordinary word in parentheses can be a stage direction. Require code or a complete quantity.
+# An ordinary word in parentheses can be a stage direction, also with a hyphen or a slash: (half-asleep), (sigh/shrug).
+# So a calculation has only numbers and single letters, and a unit needs its number.
 _INDEX_RE = re.compile(r"(?<=[a-zA-Z_])\[\d{1,9}\]")
 _OPERAND = r"(?:[A-Za-z_][A-Za-z_0-9]{0,23}|\d{1,10}(?:\.\d{1,6})?)"
+_TERM = r"(?:[A-Za-z](?![A-Za-z])|\d{1,10}(?:\.\d{1,6})?)"
 _UNIT = r"(?:[mkcμ]?m[²³]?|[mk]?g|[mk]?L|[km]?m/[sh]|km/h|ms|s|min|h|Hz|kHz|MHz|GB|MB|°[CF]|米|千米|公里|厘米|毫米|公斤|千克|克|毫升|升|秒|小时|小時)"
 _ARGUMENT = (
     rf"(?<=[a-zA-Z])\([a-zA-Z]\)|{_INDEX_RE.pattern}|"
-    rf"(?<![a-zA-Z0-9_])(?:[A-Za-z]|len|print|sum|max|min|range|abs|sqrt|sin|cos|log)\({_OPERAND}\)|"
-    rf"\( *{_OPERAND}(?: *[+*/^×÷-] *{_OPERAND}){{1,5}} *\)|"
-    rf"(?<=[\w」”》]) ?[(（](?:(?:19|20)\d{{2}}年?|(?:\d{{1,9}}(?:\.\d{{1,6}})? ?)?{_UNIT})[)）]"
+    rf"(?<![a-zA-Z0-9_])(?:(?:len|max|min|range|abs|sqrt|sin|cos)\({_OPERAND}|[A-Za-z]\({_TERM})\)|"
+    rf"\( *{_TERM}(?: *[+*/^×÷-] *{_TERM}){{1,5}} *\)|"
+    rf"(?<=[\w」”》]) ?[(（](?:(?:19|20)\d{{2}}年?|\d{{1,9}}(?:\.\d{{1,6}})? ?{_UNIT})[)）]"
 )
 _DETAIL_RE = re.compile(
     rf"{_ARGUMENT}|"
