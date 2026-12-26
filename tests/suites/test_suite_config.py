@@ -1504,6 +1504,7 @@ def test_s14_the_model_routes() -> None:
     from app import config
     from app.llm import LLMClient
     from app.llm_types import LLMError
+    from app.model_settings import parse_order
 
     b = _s14_base()
     nami_cli, control_api = b.nami_cli, b.control_api
@@ -1566,6 +1567,13 @@ def test_s14_the_model_routes() -> None:
                   and route.fallback is False and after["background"]["own"] is True
                   and after["background"]["order"] == [{"provider": "open", "model": "m-one"}, {"provider": "primary", "model": "pm-small"}]
                   and after["reply"]["own"] is False, (changed, after.get("background")))
+            # The page moves an entry: it posts the rows of the answer in another order.
+            ask("POST", "/api/models/use/world", {"order": [{"provider": "open", "model": "m-one", "effort": "low"}, {"provider": "primary"}]})
+            rows = {use["use"]: use for use in ask("GET", "/api/models")[1]["uses"]}["world"]["order"]
+            moved = ask("POST", "/api/models/use/world", {"order": rows[::-1]})
+            kept = [(entry.provider, entry.effort) for entry in parse_order(ctx.settings.model_use_world, "world")]
+            check("s14m_a_moved_entry_keeps_its_effort", moved[0] == 200 and kept == [("primary", ""), ("open", "low")], (rows, kept))
+            ask("POST", "/api/models/use/world", {"reset": True})
             before = path.read_text(encoding="utf-8")
             refused = [
                 ask("POST", "/api/models/use/reply", {"order": [{"provider": "primary"}, {"provider": "nobody"}]}),
