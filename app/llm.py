@@ -515,6 +515,7 @@ USE_GROUPS: dict[str, str] = {
     "planner": "background",
     "hobby": "background",
     "diary": "background",
+    "phone": "background",
     # Her world.
     "world": "world",
 }
@@ -1154,12 +1155,17 @@ class LLMClient:
         return self._plans.get(use, _NO_PLAN)
 
     async def ping_provider(self, *, use_fallback: bool = False) -> tuple[bool, float, str]:
-        """Probe provider endpoint connectivity, returning (success, duration_ms, error)."""
+        """Test the reply key once. A retry with the default key can hide a refusal."""
         target = self._get_fallback() if use_fallback else self._primary
         payload = target.payload(
             [{"role": "user", "content": "ping"}], None, 5, False, False, reasoning=self._reasoning(target, thinking=False),
         )
-        return await self._ping(target, payload)
+        group = self._own_key_group(target, "chat")
+        result = await self._ping(target, payload, headers=self._auth_headers(target, group))
+        if not result[0]:
+            log.warning("Model probe failed group=reply target=%s error=%s",
+                        "fallback" if use_fallback else "primary", result[2])
+        return result
 
     async def ping_reply(
         self, *, stream: bool = True, thinking: bool = True, tools: list[dict[str, Any]] | None = None,
@@ -1180,14 +1186,19 @@ class LLMClient:
         ok, _ms, error = await self._ping(self._primary, payload)
         return "" if ok else error or "no answer"
 
-    async def _ping(self, target: providers.OpenAIChatModel, payload: dict[str, Any]) -> tuple[bool, float, str]:
+    async def _ping(
+        self, target: providers.OpenAIChatModel, payload: dict[str, Any], *, headers: dict[str, str] | None = None,
+    ) -> tuple[bool, float, str]:
         """Send one request one time. Gives (success, duration_ms, error)."""
         started = time.monotonic()
         try:
-            resp = await target.client.post("/chat/completions", json=payload)
+            resp = await target.client.post("/chat/completions", json=payload, headers=headers)
             duration_ms = (time.monotonic() - started) * 1000.0
             if resp.status_code != 200:
-                return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
+                # The body can repeat the credential. Only known error codes are safe to show.
+                code = _error_code(resp.text)
+                detail = "" if code == "other" else f": {code}"
+                return False, duration_ms, f"HTTP {resp.status_code}{detail}"
             # A wrong address can answer 200 with a web page.
             with contextlib.suppress(ValueError):
                 answers = map(sse_payload, resp.text.splitlines()) if payload["stream"] else [resp.json()]
@@ -1196,7 +1207,7 @@ class LLMClient:
             return False, duration_ms, "HTTP 200, but not the answer of a model: examine the address"
         except Exception as exc:
             duration_ms = (time.monotonic() - started) * 1000.0
-            return False, duration_ms, str(exc)[:150]
+            return False, duration_ms, type(exc).__name__
 
     async def aclose(self) -> None:
         """Close the HTTP connection pools, and the client of the reply model."""
