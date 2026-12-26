@@ -84,6 +84,9 @@ Some features need a second service. Each folder has a guide.
 
 Without a service, only its feature is off.
 
+Members and owners can use `/say`. If the text contains a name in `MUTED_NAMES`, she sends a notice instead of a voice message.
+A refused request uses no speech service and does not count toward the daily limit.
+
 ## Set a limit for the cost
 
 She counts the cost of each day in CNY. The limit is 5 CNY. With the defaults, she continues at the limit and only tells you. To stop at the limit, set:
