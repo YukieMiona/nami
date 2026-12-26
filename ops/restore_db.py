@@ -28,6 +28,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+try:
+    if __package__:
+        from . import backup_user
+    else:
+        import backup_user
+except ImportError:
+    backup_user = None
+
 # Module-level constants
 DEFAULT_BACKUP_DIR = "/opt/nami/backups"
 DEFAULT_SOURCE_DB = "/opt/nami/data/bot.db"
@@ -651,7 +659,20 @@ def run(argv: list[str] | None = None) -> int:
         sys.stderr.write("用法错误: 缺少必填参数 --target\n")
         return 1
 
-    # 确定备份源文件
+    if backup_user is None:
+        print("Missing backup_user.py; copy the full ops/ folder.", file=sys.stderr)
+        return 2
+    try:
+        return backup_user.run(lambda: {"code": _restore(args)}, write=not args.dry_run)["code"]
+    except backup_user.JobError as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "reason": str(exc)}))
+        else:
+            print(f"Restore stopped: {exc}", file=sys.stderr)
+        return 2
+
+
+def _restore(args: argparse.Namespace) -> int:
     if args.backup:
         backup_file: Path | None = Path(args.backup)
     else:
@@ -663,6 +684,14 @@ def run(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": False, "reason": err_msg}, ensure_ascii=False, sort_keys=True))
         else:
             sys.stderr.write(f"错误: {err_msg}\n")
+        return 2
+
+    if backup_file.is_file() and not os.access(backup_file, os.R_OK):
+        reason = "The backup is unreadable. Check the selected copy and give the data owner read access."
+        if args.json:
+            print(json.dumps({"ok": False, "reason": reason}))
+        else:
+            print(reason, file=sys.stderr)
         return 2
 
     if args.dry_run:

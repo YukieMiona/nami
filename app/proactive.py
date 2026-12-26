@@ -43,6 +43,7 @@ from .llm_types import LLMError
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
+from .pacing import window_since
 from .planner import asleep_for_own_time
 from .prompt_builder import OwnParts, build_own
 from .quotes import NO_NAME
@@ -631,7 +632,7 @@ class OwnMessages:
         if not windows:
             return None
         try:
-            used = [len(self.store.messages.bot_message_times(chat_id, bot_id, int(now - seconds)))
+            used = [len(self.store.messages.bot_message_times(chat_id, bot_id, window_since(now, seconds)))
                     for seconds, _cap in windows]
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive window count unavailable chat=%s: %s; over the window is assumed", chat_id, exc)

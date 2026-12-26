@@ -102,6 +102,8 @@ from ..persona import (
 )
 from ..price_hook import match_hardware_benchmarks
 from ..quotes import NO_NAME, Quote, build_quote, describe_attachment, poll_line, user_name
+from ..refusal import Refusal
+from ..say_across import TARGET_BUSY, SaySender
 from ..speech import ja_style, synthesize_ja, synthesize_speech, transcribe_voice
 from ..sticker_note import StickerNow, talking_about
 from ..textutil import emoji_of, first_pause
@@ -466,10 +468,20 @@ class AppContext:
         return tuple(dict.fromkeys(n for n in names if n))
 
 
-def _say_elsewhere(ctx: AppContext, bot: Bot) -> Callable[[int, str], Awaitable[bool]]:
+def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
     """The sender for `say_in_chat` (app/say_across.py): her line goes to another chat and into its history."""
 
-    async def say(chat_id: int, text: str) -> bool:
+    async def say(chat_id: int, text: str) -> bool | Refusal:
+        # The caller already holds the source lock. Never wait for a busy destination.
+        state = ctx.state(chat_id)
+        if state.busy.locked():
+            log.info("Line for another chat skipped chat=%s reason=busy", chat_id)
+            return TARGET_BUSY
+        # The owner invited this line. It can go out even when the window is full.
+        async with state.busy:
+            return await send(chat_id, text)
+
+    async def send(chat_id: int, text: str) -> bool:
         try:
             sent = await bot.send_message(chat_id, text)
         except TELEGRAM_ERRORS as exc:

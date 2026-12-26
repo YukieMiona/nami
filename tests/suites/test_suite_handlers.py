@@ -16166,7 +16166,262 @@ def _check_lines_during_a_reply() -> None:
     test_s46_a_failed_first_bubble_is_not_started()
 
 
+def test_rate_at_delivery_and_at_the_window_edge() -> None:
+    """The time of delivery decides the hour. Only live rows take bubble places."""
+    from unittest.mock import patch
+
+    from app.handlers import core, record, topic
+    from tests.doubles import replykit as kit, vclock
+
+    async def run():
+        chat, start = -100124, 1_800_000_000
+        settings = kit.settings(direct_cooldown=0, interject_cooldown=10, interject_decay_step=20,
+                                direct_hourly_cap=1, interject_hourly_cap=1, cost_budget_daily=0,
+                                reply_window_short=60, reply_window_short_cap=2, reply_window_long=600,
+                                reply_window_long_cap=3, interject_segments_max=2)
+        bot = kit.FakeBot()
+        with contextlib.closing(Store(":memory:")) as store, patch.object(time, "time", return_value=start) as now:
+            ctx = core.AppContext(settings, store, None, None, bot_id=bot.id)
+            state = ctx.state(chat)
+
+            async def admit(direct=False):
+                return await gates.gate_batch(ctx, bot, chat, state, [], direct=direct, requeue=lambda *_: None)
+
+            async with state.busy:
+                now.return_value += 3599
+                check("rate_direct_before_roll", (await admit(True)).allowed)
+                now.return_value += 1
+                record.record_reply(state, chat, record.ReplyExit.SENT, direct=True, planned=2, kept=2, delivered=1)
+            topic.reset_topic(ctx, chat)
+            async with state.busy:
+                check("rate_direct_charged_to_delivery_hour", (await admit(True)).rule == "hourly_limit")
+                now.return_value += 10
+                check("rate_join_counts_direct_in_delivery_hour", (await admit()).rule == "hourly_limit")
+                now.return_value += 3590
+                check("rate_direct_opens_after_one_hour", (await admit(True)).allowed)
+                ctx.settings = dataclasses.replace(settings, interject_hourly_cap=0)
+                state.pacing.note_reply(direct=False)
+                now.return_value += 10
+                check("rate_queued_join_rechecks_streak", (await admit()).rule == "cooldown")
+                now.return_value += 20
+                check("rate_join_opens_after_streak", (await admit()).allowed)
+                store.messages.add_her(chat, bot.id, "N", "one", message_id=71)
+                check("rate_join_last_short_place", (await admit()).reply_cap == 1)
+                now.return_value += 60
+                check("rate_short_expires_on_time", gates.window_counts(ctx, chat, ctx.settings, time.time()) == (0, 1))
+                store.messages.add_her(chat, bot.id, "N", "two", kind="sticker", message_id=72)
+                now.return_value += 61
+                check("rate_join_last_long_place", (await admit()).reply_cap == 1)
+                now.return_value += 479
+                check("rate_long_expires_on_time", gates.window_counts(ctx, chat, ctx.settings, time.time()) == (0, 1))
+                ctx.settings = dataclasses.replace(ctx.settings, reply_window_long=0, reply_window_short_cap=0)
+                check("rate_disabled_windows_do_not_cut", (await admit()).reply_cap == 2)
+
+    vclock.run(run())
+
+
+def test_rate_join_odds_after_a_reply_rolls_the_hour() -> None:
+    """Moving the same delivery across the hour must not lower the odds for the next two lines."""
+    from unittest.mock import patch
+
+    from app.decide import pass_probability, reply_necessity
+
+    def odds(delay):
+        with patch.object(time, "time", return_value=1_800_000_000) as clock:
+            pace = Pacing()
+            clock.return_value += 3599
+            for _ in range(3):
+                pace.note_member_line()
+            clock.return_value += delay
+            pace.note_reply(direct=True)
+            result = []
+            for _ in range(2):
+                pace.note_member_line()
+                score = reply_necessity(text="The park opens at nine", focus_active=True, self_ratio=pace.self_ratio())
+                result.append(pass_probability(score, threshold=20, soft_hi=80, base=0.15))
+            return result
+
+    before, after = odds(0), odds(1)
+    check("rate_join_odds_across_hour", after == before and min(before) > 0.15, (before, after))
+
+    with patch.object(time, "time", return_value=1_800_000_000) as clock:
+        pace = Pacing()
+        for _ in range(200):
+            pace.note_member_line()
+        pace.note_reply(direct=True)
+        for _ in range(3):
+            pace.note_member_line()
+        clock.return_value += 3600
+        pace.note_reply(direct=True)
+        check("rate_old_hour_does_not_hide_her_share", pace.self_ratio() == 1 / 4, pace.self_ratio())
+
+
+def test_rate_across_chats() -> None:
+    """An invited line counts in the target group. Only delivery changes the time of the last send."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import say_across, tools
+    from app.handlers import core
+    from tests.doubles import replykit as kit, vclock
+
+    async def run():
+        owner, bot_id, _, tea, hall, yard, _, settings, call = _s27_setup()
+        settings = dataclasses.replace(settings, reply_window_short_cap=1, reply_window_long_cap=0)
+        bot, entered, resume = kit.FakeBot(bot_id=bot_id), asyncio.Event(), asyncio.Event()
+        clock = SimpleNamespace(monotonic=lambda: stamp)
+
+        async def slow(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                await resume.wait()
+            return False
+
+        with contextlib.closing(_s27_store(tea, hall, yard)) as store, patch.object(say_across, "_LAST", {}), \
+                patch.object(say_across, "time", clock), patch.object(say_across, "is_sensitive_note", slow):
+            ctx = core.AppContext(settings, store, None, None, bot_id=bot_id)
+            send = core._say_elsewhere(ctx, bot)
+            stamp = 10.0
+
+            async def ask(sender=send):
+                return await tools.run_tool(settings, owner, "say_in_chat", call.arguments,
+                                            store=store, user_id=owner, say=sender)
+
+            with patch.object(say_across, "is_sensitive_note", AsyncMock(return_value=False)):
+                async with ctx.state(tea).busy:
+                    busy = await ask()
+                failed = await ask(AsyncMock(return_value=False))
+            check("rate_across_busy_target", busy.refused and not bot.sends and tea not in say_across._LAST)
+            check("rate_across_busy_reason", failed.refused and busy.text != failed.text and busy.text ==
+                  "Not sent: a reply is in progress in that chat. Your line did not go out. Try again later.", busy.text)
+            store.messages.add_her(hall, bot_id, "N", "other", message_id=41)
+            sent = await send(hall, "full")
+            count = gates.window_counts(ctx, hall, settings, time.time())[0]
+            ctx.settings = dataclasses.replace(settings, reply_window_short_cap=2)
+            state = ctx.state(hall)
+            async with state.busy:
+                join = await gates.gate_batch(ctx, bot, hall, state, [], direct=False, requeue=lambda *_: None)
+            check("rate_across_full_target", sent is True and [s.text for s in bot.sends] == ["full"]
+                  and count == 2 and not join.allowed and join.rule == "rate_window", (count, join.allowed, join.rule))
+            ctx.settings = dataclasses.replace(settings, reply_window_short_cap=0)
+            tool = SimpleNamespace(settings=ctx.settings, chat_id=owner, user_id=owner, store=store, say=send)
+            first = asyncio.create_task(say_across.say_in_chat(tool, call.arguments))
+            await asyncio.wait_for(entered.wait(), 5)
+            stamp += say_across.SAY_GAP_SECONDS
+            second = await say_across.say_in_chat(tool, call.arguments)
+            resume.set()
+            check("rate_across_slow_first_send", isinstance(await first, str) and not isinstance(second, str))
+            stamp += say_across.SAY_GAP_SECONDS - 1
+            check("rate_across_gap_after_delivery", not isinstance(await say_across.say_in_chat(tool, call.arguments), str))
+            stamp += 1
+            check("rate_across_gap_opens_on_time", isinstance(await say_across.say_in_chat(tool, call.arguments), str))
+            delivered = stamp
+            stamp += say_across.SAY_GAP_SECONDS
+            for reason, private in (("private", True), ("failed", False)):
+                with patch.dict(say_across._LAST), patch.object(say_across, "is_sensitive_note", AsyncMock(return_value=private)):
+                    sender = AsyncMock(return_value=False)
+                    refused = await ask(sender)
+                    check(f"rate_across_{reason}_keeps_delivery", refused.refused and sender.await_count == int(not private)
+                          and say_across._LAST.get(tea) == delivered, say_across._LAST.get(tea))
+            check("rate_across_retry_without_extra_gap", (await ask()).text.startswith("Sent."))
+
+    vclock.run(run())
+
+
+def test_rate_sound_already_offered() -> None:
+    """The late sound takes the last place while a new answer already has an offer of voice."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import voice
+    from app.handlers import core
+    from tests.doubles import replykit as kit, vclock
+
+    async def run(asked, finished):
+        chat, bot = -100125, kit.FakeBot()
+        settings = kit.settings(voice_reply_enabled=True, tts_ja_base_url="https://voice.invalid")
+        upload, release = asyncio.Event(), asyncio.Event()
+        real_send = bot.send_voice
+
+        async def slow(*args, **kwargs):
+            if not upload.is_set():
+                upload.set()
+                await release.wait()
+            return await real_send(*args, **kwargs)
+
+        with contextlib.closing(Store(":memory:")) as store, patch.dict(voice._SENT, {}, clear=True), \
+                patch.dict(voice._SENDING, {}, clear=True), patch.dict(voice._ENGINE_REST, until=0., failed=0), \
+                patch.object(voice, "synthesize_ja", AsyncMock(return_value=b"new")):
+            await voice.send_voice_note(bot, chat, voice.VoiceNote(b"first", "cute"), "first")
+            box = voice.voice_box(settings, chat, ["voice" if asked else "hello"])
+            await box.speak({"text": "おはよう", "caption": "hello", "style": "cute"})
+            waking = voice.Waking("またね", 1, time.monotonic(), True, text_id=72, sent_before=voice._SENT[chat])
+            note = voice.VoiceNote(b"late", "cute", waking=waking)
+            bot.send_voice = slow
+            task = asyncio.create_task(voice.late_voice(bot, store, settings, core.ChatState(), chat, note,
+                                                       allowed=lambda: True, quiet_until=0))
+            await asyncio.wait_for(upload.wait(), 5)
+            if finished:
+                release.set()
+                await task
+            await voice.send_voice_note(bot, chat, box.note, "hello")
+            release.set()
+            await task
+            check(f"rate_voice_asked_{asked}_finished_{finished}", len(bot.voices) == 2 + int(asked)
+                  and [s.text for s in bot.sends] == ([] if asked else ["hello"]), (bot.voices, bot.sends))
+
+    for asked in (False, True):
+        for finished in (False, True):
+            vclock.run(run(asked, finished))
+
+
+def test_rate_report_during_a_store_read() -> None:
+    """A report completes in another chat while this chat reads the names for a report."""
+    from unittest.mock import patch
+
+    from app import report_bug as rb, tools
+    from tests.doubles import replykit as kit, vclock
+
+    async def race(*, saving):
+        bot = kit.FakeBot()
+        settings = kit.settings(report_bug_enabled=True, owner_ids=frozenset({111}))
+        entered, resume = asyncio.Event(), asyncio.Event()
+        with contextlib.closing(Store(":memory:")) as store, patch.object(rb, "_SENDER", rb.bot_sender(bot)), \
+                patch.object(rb, "_PENDING", []), patch.object(time, "time", return_value=1_800_000_000):
+            run = store.run
+
+            async def pause(fn, *args, **kwargs):
+                result = await run(fn, *args, **kwargs)
+                if fn == (rb._save if saving else store.forgetme.names) and not entered.is_set():
+                    entered.set()
+                    await resume.wait()
+                return result
+
+            async def report(chat_id, what):
+                return await tools.run_tool(settings, chat_id, "report_bug", {
+                    "place": "world", "what": what, "expected": "A lamp lights up.",
+                }, store=store, user_id=333)
+
+            await report(-100126, "The switch is gone.")
+            if not saving:
+                await report(-100126, "The lamp is dark.")
+            with patch.object(store, "run", pause):
+                first = asyncio.create_task(report(-100126, "The lamp is red."))
+                await asyncio.wait_for(entered.wait(), 5)
+                other = await report(-100127, "The lamp is blue.")
+                resume.set()
+                result = await first
+            name = "rate_report_counted_twice" if saving else "rate_report_stale_read"
+            check(name, result.refused == (not saving) and not other.refused and len(bot.sends) == 3, len(bot.sends))
+
+    vclock.run(race(saving=False))
+    vclock.run(race(saving=True))
+
+
 def _check_echo_voice_inline_and_forwards() -> None:
+    test_rate_report_during_a_store_read()
+    test_rate_at_delivery_and_at_the_window_edge()
+    test_rate_join_odds_after_a_reply_rolls_the_hour()
+    test_rate_across_chats()
+    test_rate_sound_already_offered()
     test_n62_an_echo_obeys_the_rate_window()
     test_n62_an_echo_rechecks_after_the_pause()
     test_n62_echo_reset_and_storage_errors()

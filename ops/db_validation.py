@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import time
@@ -63,8 +64,30 @@ def quarantine_root(owner_file: str | Path) -> Path:
     container = container.resolve()
     return container / "trashbin"
 
+
+def _copy_legacy(source: Path, destination: Path, info: os.stat_result) -> Path:
+    """A new file starts the trash clock when the worker cannot set the original's mtime."""
+    created = False
+    try:
+        with source.open("rb") as src, destination.open("xb") as dst:
+            created = True
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        current = source.lstat()
+        if (not os.path.samestat(info, current) or current.st_size != info.st_size
+                or destination.stat().st_size != info.st_size):
+            raise OSError("Legacy copy size or source changed")
+        source.unlink()
+    except OSError as exc:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise QuarantineError("Legacy copy retained. Check read access and free space in the trash directory.") from exc
+    return destination
+
+
 def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | Path = __file__) -> Path | None:
-    """Move one owned regular artifact once; never retry, overwrite or delete."""
+    """Retire a regular file without overwriting existing evidence."""
     source = Path(p)
     try:
         info = source.lstat()
@@ -83,6 +106,11 @@ def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | 
         destination = root / (source.name + "." + prefix + "-" + uuid.uuid4().hex)
         if destination.exists() or destination.is_symlink():
             raise QuarantineError("quarantine destination already exists")
+        if os.name == "posix" and info.st_uid != os.geteuid():
+            try:
+                os.utime(source, None, follow_symlinks=False)
+            except PermissionError:
+                return _copy_legacy(source, destination, info)
         os.rename(source, destination)
     except OSError as exc:
         raise QuarantineError("atomic quarantine failed; source retained: " + str(source)) from exc

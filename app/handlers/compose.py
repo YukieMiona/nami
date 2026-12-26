@@ -79,6 +79,7 @@ from ..reply_parse import (
     parse_reply_bubbles,
     stream_reader,
 )
+from ..say_across import SaySender
 from ..textutil import (
     dated_memory,
     trim_lines,
@@ -1286,7 +1287,7 @@ def _finish_context(
 
 
 def _offered_tools(
-    settings: Any, chat_id: int, known: ReplyContext, *, say: Callable[[int, str], Awaitable[bool]] | None,
+    settings: Any, chat_id: int, known: ReplyContext, *, say: SaySender | None,
     voice: VoiceBox | None,
     members: Sequence[str], quote: Quote | None,
 ) -> tuple[dict[str, Any], ...]:
@@ -1318,7 +1319,7 @@ def _build_prompt(
     incoming: str,
     user_line: str,
     self_title: str,
-    say: Callable[[int, str], Awaitable[bool]] | None,
+    say: SaySender | None,
     voice: VoiceBox | None = None,
     members: Sequence[str] = (),
 ) -> Built:
@@ -1392,7 +1393,7 @@ async def _ask_model(
     chat_id: int,
     on_text: OnText | None,
     note_owner: int,
-    say: Callable[[int, str], Awaitable[bool]] | None,
+    say: SaySender | None,
     voice: VoiceBox | None = None,
     direct: bool = False,
 ) -> ModelAnswer:
@@ -1785,7 +1786,7 @@ async def compose_reply(
     on_text: Callable[[str], Awaitable[None]] | None = None,
     note_owner: int = 0,
     one_member: bool = False,
-    say: Callable[[int, str], Awaitable[bool]] | None = None,
+    say: SaySender | None = None,
     said: Callable[[], Sequence[str]] | None = None,
     streamed: Callable[[], bool] | None = None,
     read: ReplyContext | None = None,
