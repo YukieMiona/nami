@@ -14603,7 +14603,7 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
     check("n77_a_line_in_a_full_hour_breaks_the_row", got.sent == [], str(got))
 
 
-from hypothesis import given
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import CJK, PROPS, property_result
@@ -14790,7 +14790,104 @@ def test_p37_history_keeps_a_complete_suffix() -> None:
         i18n.set_context_locale(old)
 
 
+_RATE_EVENT = st.sampled_from(("reply", "join", "own"))
+_RATE_GAP = st.sampled_from((0, 1, 59, 60, 599, 600, 3599, 3600))
+
+
+@seed(8901)
+@prop_settings(PROPS, max_examples=96)
+@given(st.lists(st.tuples(_RATE_EVENT, _RATE_GAP, st.sampled_from((0, 1, 3600))), min_size=1, max_size=12))
+def test_generated_delivery_hour(events):
+    """Book each accepted reply in the hour of delivery, including a slow send. Own lines use no place (#89)."""
+    from unittest.mock import patch
+
+    from app.handlers import core, record
+
+    # Keep the delivery history as the oracle. The fixed hour rolls on the first check or booking after expiry.
+    now = 1_782_863_999  # One second before midnight UTC.
+    start = now
+    history = []
+    with patch.object(time, "time", lambda: now):
+        state = core.ChatState()
+        for kind, gap, latency in events:
+            now += gap
+            if kind == "own":
+                state.pacing.note_own_line()
+                continue
+            if now >= start + 3600:
+                start = now
+            direct = kind == "reply"
+            count = sum(at >= start and (not direct or was_direct) for at, was_direct in history)
+            limit = 1 if direct else 3
+            allowed = state.pacing.allow_hourly(limit, direct=direct)
+            assert allowed == (count < limit), (kind, now, history)
+            if not allowed:
+                continue
+            now += latency
+            if now >= start + 3600:
+                start = now
+            record.record_reply(state, -100321, record.ReplyExit.SENT, direct=direct, delivered=1)
+            history.append((now, direct))
+            recent = [was_direct for at, was_direct in history if at >= start]
+            assert state.pacing.allow_hourly(1, direct=True) == (not any(recent)), (now, history)
+            assert state.pacing.allow_hourly(3) == (len(recent) < 3), (now, history)
+
+
+@seed(8902)
+@prop_settings(PROPS, max_examples=64)
+@example(events=[("reply", 0, 3), ("join", 60, 2)])
+@given(st.lists(st.tuples(_RATE_EVENT, _RATE_GAP, st.integers(1, 3)), min_size=2, max_size=10))
+def test_generated_group_windows(events):
+    """Each delivered bubble occupies both live windows. A direct request still gets one place at capacity (#89)."""
+    from unittest.mock import patch
+
+    from app.handlers import core
+    from app.proactive import ProactiveWorker
+    from tests.doubles import replykit as kit, vclock
+
+    async def replay():
+        chat, now = -100322, 1_782_863_999
+        settings = kit.settings(tz_offset=0, direct_cooldown=0, interject_cooldown=0, interject_decay_step=0,
+                                direct_hourly_cap=0, interject_hourly_cap=0, cost_budget_daily=0,
+                                reply_window_short=60, reply_window_short_cap=2, reply_window_long=600,
+                                reply_window_long_cap=4, interject_segments_max=2, reply_segments_hard_max=3)
+        history = []
+        with contextlib.closing(Store(":memory:")) as store, patch.object(time, "time", lambda: now):
+            bot = kit.FakeBot()
+            ctx = core.AppContext(settings, store, None, None, bot_id=bot.id)
+            worker = ProactiveWorker(store=store, llm=None, settings=settings, ctx=ctx, bot=bot)
+            state = ctx.state(chat)
+            for kind, gap, requested in events:
+                now += gap
+                used = tuple(sum(now - at < seconds for at in history) for seconds in (60, 600))
+                room = min(2 - used[0], 4 - used[1])
+                async with state.busy:
+                    assert gates.window_counts(ctx, chat, settings, now) == used, (now, history)
+                    assert worker._window_room(chat, now) == room, (now, history)
+                    if kind == "own":
+                        if requested > min(room, 2):
+                            continue
+                        state.pacing.note_own_line()
+                    else:
+                        direct = kind == "reply"
+                        gate = await gates.gate_batch(ctx, bot, chat, state, [], direct=direct, requeue=lambda *_: None)
+                        assert gate.allowed == (direct or room > 0), (kind, room, gate)
+                        if not gate.allowed:
+                            continue
+                        expected = (1 if room <= 0 else 3) if direct else min(room, 2)
+                        assert gate.reply_cap == expected, (kind, room, gate)
+                        requested = min(requested, gate.reply_cap)
+                        state.pacing.note_reply(direct=direct)
+                    for _ in range(requested):
+                        history.append(now)
+                        store.messages.add_her(chat, bot.id, "N", "a bubble", message_id=len(history))
+
+    vclock.run(replay())
+
+
 def _check_reply_properties() -> None:
+    test_generated_delivery_hour()
+    test_generated_group_windows()
     test_p37_history_keeps_a_complete_suffix()
     test_p33_message_actor_and_pin_origin()
     test_p34_model_prefixes_and_unit_suffixes()
