@@ -3623,6 +3623,59 @@ def test_avoid_before_retirement() -> None:
         check("avoid_before_retirement", not failures, failures, raise_on_fail=False)
 
 
+def test_permanent_memory_outlasts_a_repeat() -> None:
+    from unittest.mock import patch
+
+    from app.db import memories
+
+    text = "Finch works the night shift at the city library every single week"
+    now, failures = 1_800_000_000, []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        for who in (222, 333):
+            chat = -100000 - who
+            store.clock.set(now)
+            m.add(chat, text, source_user_id=222, bot_id=900)
+            for i in range(8):
+                line = text + " now" + "!" * i
+                m.add(chat, line, source_user_id=900, bot_id=900, expires_in=3)
+                m.add(chat, line, source_user_id=who, bot_id=900)
+                m.add(chat, line + "!", source_user_id=900, bot_id=900, expires_in=3)
+                m.dedupe(apply=True, bot_id=900, chat_id=chat)
+                assert m.page(chat)[0] <= 4
+            store.clock.set(now + 5 * 86400)
+            if m.newest(chat, 10) != [text]:
+                failures.append(f"claim_{who}")
+
+        plan = memories.plan_dedupe_clusters
+        for chat, case in enumerate(("stored", "cross", "shortened", "extended", "batch"), 701):
+            with patch("app.db.memories.near_duplicate", return_value=False):
+                for i in range(3):
+                    days = 3 if (i == 2 and case != "shortened") or case == "extended" else 0
+                    if case == "batch":
+                        m.add(chat, text + ("", " now", " now!")[i], source_user_id=900 if i == 2 else 222, expires_in=3 if i else 0)
+                    else:
+                        m.add(chat, text + "!" * i, source_user_id=900 if case == "cross" and i < 2 else 222, expires_in=days)
+            ids = [r["id"] for r in m.list_admin(chat)]
+
+            def change(*args, mode=case, keys=ids, target=chat, **kwargs):
+                result = plan(*args, **kwargs)
+                if mode == "shortened":
+                    m.invalidate(target, keys[0], now + 86400)
+                if mode == "extended":
+                    store._conn.execute("UPDATE memories SET invalid_at=0 WHERE id=?", (keys[-1],))
+                return result
+
+            with patch.object(memories, "plan_dedupe_clusters", change):
+                m.dedupe(apply=True, chat_id=chat, bot_id=900)
+            permanent = [r["id"] for r in m.list_admin(chat) if not r["invalid_at"]]
+            if permanent != (ids[1:] if case == "shortened" else [ids[-1] if case in ("extended", "batch") else ids[1]]):
+                failures.append(case)
+        if failures:
+            print("permanent_memory", failures, file=sys.stderr)
+        check("permanent_memory", not failures, failures, raise_on_fail=False)
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4474,16 +4527,18 @@ from tests.suites._properties import PROPS, property_result
 @example(steps=[0, 1, 2, 5])
 @example(steps=[2, 0, 6])
 @example(steps=[0, 1, 7, 5])
-@given(steps=st.lists(st.integers(0, 8), min_size=1, max_size=15))
+@example(steps=[0, 9, 10, 5])
+@given(steps=st.lists(st.integers(0, 10), min_size=1, max_size=15))
 def test_member_memory_has_a_near_successor(steps):
     from app.db.search import near_duplicate
 
     a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
     c = a.replace("小林", "小陈")
     b = c.replace("早上", "晚上")
-    inputs = [(a, 101), (b, 102), (c, 900), (a, 900), (b, 0), None, (c, 0), (c, 900), (a, 101)]
+    inputs = [(a, 101), (b, 102), (c, 900), (a, 900), (b, 0), None, (c, 0), (c, 900), (a, 101), (c, 900), (c, 101)]
     with contextlib.closing(Store(":memory:")) as store:
-        live = set()
+        store.clock.set(1_800_000_000)
+        live = {}
         for step in steps:
             if inputs[step] is None:
                 private = [r["content"] for r in store.memories.list_admin(-100631) if r["privacy"] == "avoid"]
@@ -4492,10 +4547,12 @@ def test_member_memory_has_a_near_successor(steps):
                     assert not any(near_duplicate(public, t) for t in private), (public, private)
             else:
                 text, author = inputs[step]
-                store.memories.add(-100631, text, source_user_id=author, bot_id=900, privacy="avoid" if step >= 7 else "public")
-            after = {r[0] for r in store._conn.execute("SELECT content FROM memories WHERE superseded=0 AND source_user_id!=900")}
-            for lost in live - after:
-                assert any(near_duplicate(lost, kept) for kept in after), (lost, after)
+                store.memories.add(-100631, text, source_user_id=author, bot_id=900, expires_in=3 if step == 9 else 0,
+                                   privacy="avoid" if step in (7, 8) else "public")
+            after = {t: end or float("inf") for t, end in store._conn.execute(
+                "SELECT content, invalid_at FROM memories WHERE superseded=0 AND source_user_id!=900")}
+            for old, until in live.items():
+                assert any(end >= until and near_duplicate(old, t) for t, end in after.items()), (old, until, after)
             live = after
 
 
@@ -4647,6 +4704,7 @@ def main() -> None:
     test_member_repeats_the_latest_bot_wording()
     test_memory_bridge_and_claim_weight()
     test_avoid_before_retirement()
+    test_permanent_memory_outlasts_a_repeat()
     test_member_memory_has_a_near_successor()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
