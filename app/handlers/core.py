@@ -2810,7 +2810,8 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
     style = ""
     if ja_url:
         style, content = ja_style(content, getattr(ctx.settings, "tts_ja_voice", ""))
-    if mentions_muted(content.casefold(), (name.casefold() for name in ctx.settings.muted_names)):
+    muted = tuple(name.casefold() for name in ctx.settings.muted_names)
+    if mentions_muted(content.casefold(), muted):
         log.info("/say refused chat=%s reason=muted_name", message.chat.id)
         # A reply preview can show the name again in the group.
         await message.answer(i18n_t("say_muted"))
@@ -2859,6 +2860,9 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
                 synthesize_ja(content, base_url=ja_url, voice=getattr(ctx.settings, f"tts_ja_{style}")),
                 caption_of(ctx.llm, content, get_chat_locale(ctx.store, chat_id)),
             )
+            if mentions_muted(caption.casefold(), muted):
+                log.info("/say caption left out chat=%s reason=muted_name", chat_id)
+                caption = ""
         else:
             audio_bytes = await synthesize_speech(
                 content,

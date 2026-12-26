@@ -413,7 +413,7 @@
     "prompt_batch_numbered": "({count} messages arrived at once; the #number at the start of each line is that message's id. Pick the one thing you find most interesting or the newest and reply to that alone; never blend several topics into one answer. To reply to a specific line, end your answer with [[reply:#id]], copying the number from the start of that line. Only join the currently active conversation and focus on the latest messages. No tag is needed when replying to the newest one.)",
     "prompt_batch_single": "(The #number at the start of each line above is that message's id. Pick the one thing you find most interesting or the newest and reply to that alone; don't blend several topics into one answer. If this message actually continues one of the lines above, end your answer with [[reply:#id]], copying the number from the start of that line. Only join the currently active conversation; no tag is needed when replying to the latest message.)",
     "prompt_batch_images": "(This batch contains {count} images or screenshots shared in a row; you may respond to them together.)",
-    "say_usage": "Usage: <code>/say &lt;text&gt;</code>\nExample: <code>/say Hi there, lovely weather today</code>\nLeave out muted names.",
+    "say_usage": "Usage: <code>/say &lt;text&gt;</code>\nExample: <code>/say Hi there, lovely weather today</code>",
     "say_muted": "/say: No voice message sent. The text contains a muted name.",
     "say_usage_ja": "For Japanese text you can select her voice: <code>/say calm こんばんは</code> (cute or calm).",
     "say_too_long": "Text to read aloud can be at most {limit} characters.",
