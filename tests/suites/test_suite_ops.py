@@ -49,6 +49,7 @@ if ROOT not in sys.path:
 from app import recall
 from app.cost import cost_of, format_money, parse_prices
 from app.db import Store
+from app.llm_types import UsePlan
 from app.health import (
     HealthWatch,
     health_alert_plan,
@@ -2392,7 +2393,7 @@ def test_s23_time_for_the_next_model() -> None:
 
         client = make(primary)
         writer = Writer(fail_once=True)
-        client.set_reply_model(writer, orders={"reply": "first"})
+        client.set_plans({"reply": UsePlan(first=(writer,))})
         try:
             with direct_reply():
                 child = await asyncio.create_task(client.chat(messages))
@@ -3691,7 +3692,10 @@ def test_s25_log_lines_hide_the_model_keys() -> None:
         "LLM_API_KEY": "plugkey-default-0001", "reply": "plugkey-reply-0001", "vision": "plugkey-vision-0001",
         "background": "plugkey-background-0001", "world": "plugkey-world-0001", "fallback": "plugkey-fallback-01",
     }
-    conf = SimpleNamespace(
+    from dataclasses import replace
+    from app.config import Settings
+
+    conf = replace(Settings.load(),
         llm_api_key=plain["LLM_API_KEY"], llm_fallback_api_key=plain["fallback"], llm_api_key_reply=plain["reply"],
         llm_api_key_vision=plain["vision"], llm_api_key_background=plain["background"],
         llm_api_key_world=plain["world"],
@@ -4772,9 +4776,10 @@ def _s29_kit():
         client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
         if with_reply:
-            client.set_reply_model(AnthropicReply(
+            writer = AnthropicReply(
                 sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
-            ), orders={"reply": "first"})
+            )
+            client.set_plans({"reply": UsePlan(first=(writer,))})
         rows: list[dict] = []
         client.set_recorder(rows.append)
         return client, primary, sdk_client, rows
@@ -4967,7 +4972,12 @@ def test_s29_the_cache_breakpoint_and_the_settings() -> None:
     from app.config import Settings
     from app.main import model_key_values
     from app.persona import build_system_prompt
-    from app.reply_model import AnthropicReply, ReplyModelFailed, build_reply_model, to_messages_api
+    from app.providers import plans_for
+    from app.reply_model import AnthropicReply, ReplyModelFailed, to_messages_api
+
+    def writer(settings, sdk=None):
+        plans, _ = plans_for(settings, sdk=sdk, transport_error=fake.HTTPError)
+        return plans["reply"].models[0] if "reply" in plans else None
 
     convo, make, ask, run = _s29_kit()
 
@@ -4989,11 +4999,11 @@ def test_s29_the_cache_breakpoint_and_the_settings() -> None:
 
     # 8. The settings: off by default; the key is a secret; no key or no SDK: no reply model.
     base = Settings.load()
-    check("s29_default_is_off", base.reply_provider == "" and build_reply_model(base) is None, base.reply_provider)
+    check("s29_default_is_off", base.reply_provider == "" and writer(base) is None, base.reply_provider)
     on = dataclasses.replace(base, reply_provider="anthropic", anthropic_api_key="sk-ant-secret-value", reply_model="")
     sdk = fake.FakeSDK()
     with patch("logging.Logger.info"):
-        built = build_reply_model(on, sdk=sdk, transport_error=fake.HTTPError)
+        built = writer(on, sdk)
     check("s29_built_with_the_default_model", isinstance(built, AnthropicReply) and built.model == "claude-haiku-5-5"
           and built.effort == "low", getattr(built, "model", None))
     check("s29_sdk_has_no_retries_and_the_timeout", bool(sdk.built) and sdk.built[0].get("max_retries") == 0
@@ -5001,12 +5011,11 @@ def test_s29_the_cache_breakpoint_and_the_settings() -> None:
     check("s29_no_workspace_no_header", sdk.built[0].get("default_headers") is None, sdk.built[0].get("default_headers"))
     sdk_ws = fake.FakeSDK()
     with patch("logging.Logger.info"):
-        build_reply_model(dataclasses.replace(on, anthropic_workspace_id="wrkspc_test01"), sdk=sdk_ws,
-                          transport_error=fake.HTTPError)
+        writer(dataclasses.replace(on, anthropic_workspace_id="wrkspc_test01"), sdk_ws)
     check("s29_workspace_header", bool(sdk_ws.built)
           and sdk_ws.built[0].get("default_headers") == {"anthropic-workspace-id": "wrkspc_test01"}, sdk_ws.built)
     with patch("logging.Logger.error") as errored:
-        none = build_reply_model(dataclasses.replace(on, anthropic_api_key=""), sdk=sdk)
+        none = writer(dataclasses.replace(on, anthropic_api_key=""), sdk)
     check("s29_no_key_no_reply_model", none is None and errored.call_count == 1, errored.call_count)
     check("s29_key_is_redacted", "sk-ant-secret-value" in model_key_values(on))
     try:
@@ -5066,7 +5075,7 @@ def test_s30_the_world_model() -> None:
         model = AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
         )
-        client.set_reply_model(model, orders={use: "first" for use, on in (("reply", replies), ("world", world)) if on})
+        client.set_plans({use: UsePlan(first=(model,)) for use, on in (("reply", replies), ("world", world)) if on})
         client.world_totals = model.world_totals
         rows: list[dict] = []
         client.set_recorder(rows.append)
@@ -5249,7 +5258,7 @@ def test_s30b_the_world_model_as_the_second_model() -> None:
         client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(answer("fallback")))
         sdk_client = fake.FakeClient(responses)
         model = AnthropicReply(sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError)
-        client.set_reply_model(model, orders={"world": "second"})
+        client.set_plans({"world": UsePlan(second=(model,))})
         client.world_totals = model.world_totals
         client.set_recorder(lambda row: None)
         return client, seen, sdk_client
@@ -5287,44 +5296,26 @@ def test_s30b_the_world_model_as_the_second_model() -> None:
 
 
 def test_s30c_one_table_of_model_orders() -> None:
-    """`reply_model.model_orders` gives the client one order for each use that has a provider, and the
-    client refuses a use or an order that it does not know."""
-    print("\n--- Section 30c: one table of model orders ---")
+    """Settings reject an unknown order. The client rejects an unknown use."""
     import dataclasses
 
     from app.config import Settings
     from app.llm import LLMClient
-    from app.reply_model import model_orders
 
-    base = Settings.load()
-    cases = (
-        # reply provider, world provider, reply order, world order, the orders that the client gets
-        ("", "", "first", "first", {}),
-        ("", "", "second", "second", {}),
-        ("anthropic", "", "second", "first", {"reply": "second"}),
-        ("", "anthropic", "second", "first", {"world": "first"}),
-        ("anthropic", "anthropic", "first", "second", {"reply": "first", "world": "second"}),
-        ("anthropic", "anthropic", "second", "second", {"reply": "second", "world": "second"}),
-    )
-    for reply, world, reply_order, world_order, want in cases:
-        got = model_orders(dataclasses.replace(base, reply_provider=reply, world_model_provider=world,
-                                               reply_model_order=reply_order, world_model_order=world_order))
-        check(f"s30c_orders_{reply or 'none'}_{world or 'none'}_{reply_order}_{world_order}", got == want, got)
-    check("s30c_the_defaults_give_no_order", model_orders(base) == {}, model_orders(base))
-
+    invalid = dataclasses.replace(Settings.load(), world_model_order="third")
+    check("s30c_unknown_order_refused_world", "WORLD_MODEL_ORDER must be first or second" in invalid.validate())
     client = LLMClient(api_key="k", base_url="https://p.mock", model="pm")
-    for bad in ({"replies": "first"}, {"world": "third"}):
-        try:
-            client.set_reply_model(object(), orders=bad)
-            refused = False
-        except ValueError:
-            refused = True
-        check(f"s30c_unknown_order_refused_{sorted(bad)[0]}", refused, bad)
-    client.set_reply_model(object(), orders={"world": "first"})
+    try:
+        client.set_plans({"replies": UsePlan()})
+        refused = False
+    except ValueError:
+        refused = True
+    check("s30c_unknown_order_refused_replies", refused)
+    client.set_plans({"world": UsePlan(first=(object(),))})
     status = client.provider_status()
     check("s30c_world_only_is_not_the_reply_model", client.reply_model is None and not client.reply_model_active()
           and status["reply_model"] == "" and status["second_model"] == "" and client.world_model_active(), status)
-    client.set_reply_model(None, orders={"reply": "first", "world": "first"})
+    client.set_plans({})
     check("s30c_no_model_no_use", not client.world_model_active() and client.reply_model is None, "")
     asyncio.run(client.aclose())
 
@@ -5458,7 +5449,7 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
                            fallback_cooldown=cooldown, primary_wait=3.0, **more)
         client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(primary))
         if second:
-            client.set_reply_model(model, orders={use: "second"})
+            client.set_plans({use: UsePlan(second=(model,))})
         return client, state, model
 
     async def ask(client, kind: str = "chat", **more) -> tuple[str, list[str]]:
@@ -5483,9 +5474,9 @@ def test_a_cooldown_needs_only_one_other_model() -> None:
         check("cooldown_second_status_names_it", in_cooldown(client) == (True, "second-model"), in_cooldown(client))
         # The second model leaves the settings during the cooldown: a reply asks the primary again, and
         # the status shows no cooldown.
-        client.set_reply_model(None)
+        client.set_plans({})
         check("cooldown_no_status_after_the_second_left", in_cooldown(client) == (False, "primary-model"), in_cooldown(client))
-        client.set_reply_model(model, orders={"reply": "second"})
+        client.set_plans({"reply": UsePlan(second=(model,))})
         # A call that the second model cannot take still asks the primary, and the cooldown stays.
         state["primary"] = None
         got = await ask(client, json_mode=True)
@@ -6035,9 +6026,10 @@ def test_s33_the_reply_model_for_a_kind_of_her_own_message() -> None:
 
         client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(handler))
         sdk_client = fake.FakeClient(responses)
-        client.set_reply_model(AnthropicReply(
+        writer = AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
-        ), orders={"reply": "first"})
+        )
+        client.set_plans({"reply": UsePlan(first=(writer,))})
         rows: list[dict] = []
         client.set_recorder(rows.append)
         return client, primary, sdk_client, rows
@@ -6140,9 +6132,10 @@ def test_s34_the_reply_model_as_the_second_model() -> None:
         if fallback:
             client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(backup))
         sdk_client = fake.FakeClient(responses)
-        client.set_reply_model(AnthropicReply(
+        writer = AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
-        ), orders={"reply": "second" if second else "first"})
+        )
+        client.set_plans({"reply": UsePlan(second=(writer,)) if second else UsePlan(first=(writer,))})
         rows: list[dict] = []
         client.set_recorder(rows.append)
         return client, calls, sdk_client, rows
@@ -6313,7 +6306,8 @@ def test_s36_the_reply_style_prompt() -> None:
     from tests.doubles import fake_anthropic as fake
     from app.config import REPLY_MODEL_STYLES, Settings
     from app.llm import LLMClient, direct_reply
-    from app.reply_model import build_reply_model, style_prompt
+    from app.providers import apply
+    from app.reply_model import style_prompt
 
     name = next(style for style in REPLY_MODEL_STYLES if style != "off")
     convo = [{"role": "system", "content": "persona"}, {"role": "user", "content": "synthetic question"}]
@@ -6333,11 +6327,10 @@ def test_s36_the_reply_style_prompt() -> None:
         settings = dataclasses.replace(Settings.load(), reply_provider="anthropic", world_model_provider="anthropic",
                                        anthropic_api_key="sk-ant-test", reply_model_style=style)
         with patch("logging.Logger.info"):
-            reply = build_reply_model(settings, sdk=sdk, transport_error=fake.HTTPError)
+            apply(client, settings, sdk=sdk, transport_error=fake.HTTPError)
         sdk_client = fake.FakeClient([fake.message("claude answer"), fake.message("claude answer"),
                                       fake.message('{"note": "x"}'), fake.message("world answer")])
-        reply._client = sdk_client
-        client.set_reply_model(reply, orders={"reply": "first", "world": "first"})
+        client.reply_model._client = sdk_client
         return client, sdk_client
 
     async def calls(client) -> None:
@@ -6437,9 +6430,10 @@ def test_s38_the_deadline_of_a_reply_call() -> None:
             client._get_fallback()._client = httpx.AsyncClient(base_url="https://f", transport=httpx.MockTransport(recorder("backup")))
         sdk_client = fake.FakeClient([fake.message("second model answer")])
         if second:
-            client.set_reply_model(AnthropicReply(
+            writer = AnthropicReply(
                 sdk=fake.FakeSDK(), api_key="sk-ant-test", client=sdk_client, transport_error=fake.HTTPError,
-            ), orders={"reply": "second"})
+            )
+            client.set_plans({"reply": UsePlan(second=(writer,))})
         return client, seen, sdk_client
 
     async def on_text(text: str) -> None:
@@ -6801,7 +6795,8 @@ def test_s39_the_route_of_each_call() -> None:
             c._get_fallback()._client = httpx.AsyncClient(base_url="https://f.mock",
                                                    transport=httpx.MockTransport(Ep("fb", cfg["fallback"])))
         if "model" in cfg:
-            c.set_reply_model(ModelDouble(cfg["model"]), orders={use: cfg[use] for use in ("reply", "world") if use in cfg})
+            model = ModelDouble(cfg["model"])
+            c.set_plans({use: UsePlan(**{cfg[use]: (model,)}) for use in ("reply", "world") if use in cfg})
         rows: list[dict] = []
         c.set_recorder(rows.append)
         return c, rows
@@ -7516,7 +7511,7 @@ def test_s44_missing_usage_is_not_reported_zero() -> None:
             model = cls(base_url="https://model.invalid", api_key="sample", model="synthetic", client=http)
         client = LLMClient(base_url="https://unused.invalid", api_key="sample", model="unused")
         await client._primary._client.aclose()
-        client.set_reply_model(model, orders={"reply": "first"})
+        client.set_plans({"reply": UsePlan(first=(model,))})
         try:
             with contextlib.closing(Store(":memory:")) as store, direct_reply():
                 client.set_recorder(lambda record: store.llm.record_call(**record))
@@ -8349,7 +8344,10 @@ def test_s44e_the_headers_of_a_provider() -> None:
         own_key_env = True
     except ms.NotValid:
         own_key_env = False
-    settings = SimpleNamespace(
+    from dataclasses import replace
+    from app.config import Settings
+
+    settings = replace(Settings.load(),
         llm_base_url="https://p.mock", llm_api_key="synthetic-primary", llm_model="pm", llm_fallback_base_url="", llm_fallback_api_key="",
         llm_fallback_model="", anthropic_api_key="", reply_model="", provider_keys={"oc": "synthetic-oc-key"},
         model_providers='[{"name":"open","format":"openai-responses","base_url":"https://o.mock/v1","key_env":"OPEN_API_KEY"}]',
@@ -8359,7 +8357,7 @@ def test_s44e_the_headers_of_a_provider() -> None:
     check("s44e_the_providers_of_the_app", found["oc"].key == "synthetic-oc-key" and found["oc"].headers == (("x-opencode-session", "{session}"),)
           and found["open"].format == prov.OPENAI_RESPONSES and found["open"].key == "synthetic-open"
           and ms.problems(settings, env={}) == [], found)
-    settings.provider_keys = {}
+    settings = replace(settings, provider_keys={})
     check("s44e_an_app_provider_with_no_key", prov.providers_of(settings, env={"LLM_API_KEY": "x"})["oc"].key == ""
           and any("oc, which has no key" in p for p in ms.problems(settings, env={})), ms.problems(settings, env={}))
 
@@ -8654,7 +8652,7 @@ def test_s45_the_model_settings() -> None:
     check("s45_validate_fallback_not_configured", any("no fallback is configured" in p for p in [
         *dataclasses.replace(base, llm_fallback_model="", model_use_reply='[{"provider":"primary"},{"provider":"fallback"}]').validate()]), "")
 
-    # The old settings: the same plan as `set_reply_model(build_reply_model(...), orders=model_orders(...))`.
+    # The default orders share one Messages provider for the two uses.
     sdk = fake.FakeSDK()
     for reply, world, reply_order, world_order in (("", "", "first", "first"), ("anthropic", "", "second", "first"),
                                                    ("", "anthropic", "second", "first"), ("anthropic", "anthropic", "first", "second")):
@@ -8665,8 +8663,8 @@ def test_s45_the_model_settings() -> None:
         want = {use: UsePlan(first=(model,)) if order == "first" else UsePlan(second=(model,))
                 for use, on, order in (("reply", reply, reply_order), ("world", world, world_order)) if on}
         check(f"s45_old_settings_{reply or 'none'}_{world or 'none'}_{reply_order}_{world_order}", plans == want and len(models) == (1 if want else 0)
-              and (model is None or type(model).__name__ == "AnthropicReply"), plans)
-    shown = {use: [e.provider for e in ms.default_order(dataclasses.replace(base, reply_provider="anthropic", reply_model_order="second"), use)]
+              and (model is None or isinstance(model, prov.AnthropicMessagesModel)), plans)
+    shown = {use: [e.provider for e in prov.order_of(dataclasses.replace(base, reply_provider="anthropic", reply_model_order="second"), use)[0]]
              for use in ms.USES}
     check("s45_the_order_that_the_old_settings_show", shown == {"reply": ["primary", "anthropic", "fallback"], "background": ["primary", "fallback"],
                                                                 "world": ["primary", "fallback"], "vision": ["primary"]}, shown)
@@ -8724,6 +8722,99 @@ def test_s45_the_model_settings() -> None:
     lines = [c.args[0] % c.args[1:] for c in errored.call_args_list]
     check("s45_no_key_in_the_environment_leaves_the_model_out", no_key["reply"].first == () and "background" not in no_key
           and any("reason=no_key" in line for line in lines) and any("the primary answers" in line for line in lines), lines)
+
+
+def test_s45_default_orders_and_messages() -> None:
+    """Compare the settings, installed orders, requests and log lines against the same table for both builders."""
+    import dataclasses
+    from itertools import product
+
+    from app import providers as prov
+    from app.config import Settings
+    from app.i18n import current_locale
+    from app.llm import LLMClient, reply_model_for_all
+    from app.reply_model import style_prompt
+    from tests.doubles import fake_anthropic as fake
+
+    base = dataclasses.replace(Settings.load(), reply_model="writer", reply_effort="medium", anthropic_workspace_id="sample",
+                               model_use_background="", model_use_vision="", model_providers="", model_providers_app="")
+    modes = ("off_first", "off_second", "first", "second", "explicit")
+    order = '[{"provider":"primary"}]'
+    template = {"off_first": "primary", "off_second": "primary", "first": "writer>primary>fallback",
+                "second": "primary>writer>fallback", "explicit": "primary"}
+    messages = [{"role": "user", "content": "Hello"}]
+
+    async def compare():
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="primary")
+        count = 0
+        for reply, world, key, fallback, scope, style in product(
+            modes, modes, (False, True), (False, True), ("direct", "all"), ("off", "examples"),
+        ):
+            settings = dataclasses.replace(
+                base, reply_provider="" if reply.startswith("off") else "anthropic",
+                world_model_provider="" if world.startswith("off") else "anthropic",
+                reply_model_order="second" if reply.endswith("second") else "first",
+                world_model_order="second" if world.endswith("second") else "first",
+                model_use_reply=order if reply == "explicit" else "", model_use_world=order if world == "explicit" else "",
+                reply_model_for=scope, reply_model_style=style, anthropic_api_key="test" if key else "",
+                llm_fallback_base_url="https://f.mock", llm_fallback_api_key="fk" if fallback else "", llm_fallback_model="fb",
+            )
+            sdk = fake.FakeSDK()
+            case = reply, world, key, fallback, scope, style
+            client.model_cache = {}
+            with patch("logging.Logger.info") as info, patch("logging.Logger.error") as error, patch("logging.Logger.warning") as warn:
+                prov.apply(client, settings, sdk=sdk, transport_error=fake.HTTPError, env={})
+            got = {use: prov.plan_text(client, use) for use in prov.USES}
+            want = dict.fromkeys(prov.USES, "primary")
+            active = 0
+            replaced = []
+            for use, mode in (("reply", reply), ("world", world)):
+                entries, own = prov.order_of(settings, use)
+                names = ["primary"]
+                if mode in ("first", "second"):
+                    active += 1
+                    names.insert(int(mode == "second"), "anthropic")
+                if mode == "explicit":
+                    replaced.append(f"MODEL_USE_{use.upper()}")
+                elif fallback:
+                    names.append("fallback")
+                assert ([entry.provider for entry in entries], own) == (names, mode == "explicit"), case
+                if key:
+                    want[use] = template[mode]
+                if key and mode in ("first", "second"):
+                    model = client.plans[use].models[0]
+                    await model.answer_with_tools(messages, None, limit=6.0, world=use == "world")
+                    request = {"model": "writer", "max_tokens": 2000, "timeout": 6.0, "output_config": {"effort": "medium"},
+                               "messages": [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}]}
+                    if use == "reply" and style == "examples":
+                        request["system"] = [{"type": "text", "text": style_prompt(style, current_locale())}]
+                    assert model._client.requests[-1] == request, case
+            assert got == want and reply_model_for_all(settings) == (scope == "all"), case
+            assert len(sdk.built) == int(key and active > 0), case
+            if sdk.built:
+                assert sdk.built[0]["default_headers"] == {"anthropic-workspace-id": "sample"}, case
+            lines = [c.args[0] % c.args[1:] for c in info.call_args_list]
+            expected = [f"Reply model on provider=anthropic model=writer effort=medium style={style}"] if sdk.built else []
+            expected.append("Model plans set " + " ".join(f"{use}={name}" for use, name in want.items()))
+            assert lines == expected, (case, lines)
+            assert [c.args[0] % c.args[1:] for c in error.call_args_list] == (
+                ["Reply model not used provider=anthropic reason=no_ANTHROPIC_API_KEY"] * (0 if key else active)), case
+            assert [c.args[-1] for c in warn.call_args_list] == replaced, case
+            count += 1
+        await client.aclose()
+        return count
+
+    count = asyncio.run(compare())
+    check("s45_default_plan_request_and_log", count == 400, count)
+    sdk = fake.FakeSDK()
+    settings = dataclasses.replace(base, reply_provider="anthropic", anthropic_api_key="test", model_use_reply="")
+    model = prov.plans_for(settings, sdk=sdk, transport_error=fake.HTTPError)[0]["reply"].first[0]
+    model._client.model_ids = ["writer", "alternate"]
+    try:
+        names = asyncio.run(model.model_names())
+    except AttributeError:
+        names = []
+    check("s45_default_provider_lists_its_models", names == ["writer", "alternate"], names)
 
 
 def test_s45b_a_model_setting_changes_live() -> None:
@@ -9024,10 +9115,11 @@ def test_s930_the_model_line_names_the_chat_and_the_caller() -> None:
         client = LLMClient(api_key="k", base_url="https://p", model="primary-model", timeout=2.0, total_timeout=6.0)
         client._primary._client = httpx.AsyncClient(base_url="https://p", transport=httpx.MockTransport(
             lambda req: httpx.Response(500, json={"error": "synthetic"})))
-        client.set_reply_model(AnthropicReply(
+        writer = AnthropicReply(
             sdk=fake.FakeSDK(), api_key="sk-ant-test", client=fake.FakeClient([fake.message("synthetic s930 answer")]),
             transport_error=fake.HTTPError,
-        ), orders={"reply": "first"})
+        )
+        client.set_plans({"reply": UsePlan(first=(writer,))})
 
         async def ask():
             with trace.turn(turn_kind), chat_scope(-100930), direct_reply(kinds=(call_kind,)):
@@ -10906,6 +10998,7 @@ def main() -> int:
     test_s905_the_messages_format_follows_no_redirect()
     test_s44b_a_plan_gives_the_models_of_a_use()
     test_s45_the_model_settings()
+    test_s45_default_orders_and_messages()
     test_s45b_a_model_setting_changes_live()
     test_s46_no_attribution_to_a_person()
     test_s47_deploy_stops_at_exit_code_2()
