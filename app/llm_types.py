@@ -222,6 +222,9 @@ class ThoughtsInText:
 class LLMError(Exception):
     """Raised when the provider refuses or fails a request."""
 
+    # Earliest retry on the monotonic clock after HTTP 429. Zero means no wait.
+    retry_at: float = 0.0
+
 
 class NoMoney(LLMError):
     """The provider refused the request because the account of `model` has no money: only a top-up helps."""
