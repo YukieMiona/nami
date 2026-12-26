@@ -166,7 +166,7 @@ def background_vacuum(store, path: str, hold: float):
                 self.execute("BEGIN IMMEDIATE")
                 ready.set()
                 if not proceed.wait(5):
-                    raise AssertionError("A read of the store waited for the vacuum")
+                    raise AssertionError("No `proceed` in 5 s: a read of the store, or the second defragment, waited for the vacuum")
                 time.sleep(hold)
                 self.commit()
             return super().executescript(sql)
