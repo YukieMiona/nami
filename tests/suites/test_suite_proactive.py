@@ -2522,15 +2522,17 @@ def _s22_the_first_follow_up(j) -> None:
     owner, bot_id, group, now, store, settings, state, ctx, bot, llm, outcomes, worker, first, exchange, run, w, mids = (
         j.owner, j.bot_id, j.group, j.now, j.store, j.settings, j.state, j.ctx, j.bot, j.llm, j.outcomes, j.worker, j.first, j.exchange, j.run, j.w, j.mids)
 
+    page = "https://follow.example/news"
+    store.messages._add(owner, owner, "Owner", page, message_id=next(mids), ts=int(now - 30))
     exchange(now)
-    sent, calls, sends = run(w, now)
+    sent, calls, sends = run(w, now, answer="睡前可以看看这个 " + page + "♪")
     prompt = llm.complete.await_args.args[1] if llm.complete.await_args else ""
     check("s22_sent", sent == 1 and calls == 1 and sends == 1 and outcomes[-1:] == ["follow_up_sent"], f"{sent} {calls} {sends}")
     check("s22_prompt", "they have not written since" in prompt and "[[pass]]" in prompt and "Output language:" in prompt
           and "那早点休息嘛" in prompt, prompt[-300:])
     check("s22_own_kind", llm.complete.await_args.kwargs.get("kind") == fu.FOLLOW_UP_KIND)
     preview = bot.send_message.await_args.kwargs.get("link_preview_options")
-    check("preview_follow_up_off", getattr(preview, "is_disabled", None) is True, repr(preview), raise_on_fail=False)
+    check("preview_follow_up_on", page in prompt and getattr(preview, "url", None) == page, repr(preview), raise_on_fail=False)
     # 2026-11-11: "typing…" shows before a line that she starts herself.
     check("s22_typing_before_the_line", bot.send_chat_action.await_count == 1
           and bot.send_chat_action.await_args.args == (owner, "typing"), bot.send_chat_action.await_args)
@@ -4615,7 +4617,7 @@ def test_s921_her_first_message_links_the_page() -> None:
     other_page = "https://news.example.net/b/7"
 
     def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False, partial: bool = False,
-            member_line: str = "synthetic member line, an hour ago"):
+            member_line: str = "synthetic member line, an hour ago", her_line: str = ""):
         """(sent texts, the prompt of the model, the link IDs of the activities, the worker, the store)."""
         store = Store(":memory:")
         now = time.time()
@@ -4634,6 +4636,8 @@ def test_s921_her_first_message_links_the_page() -> None:
             ids["second"] = f"a{store.activities.add('tech_news', 'A new router has three antennas.', source_url=other_page, now=now - 3 * 3600)}"
         topic = "你的驾照考试考得怎么样了" if "驾照" in answer else "问问周末有没有人一起看比赛"
         ids["note"] = notes.add(store, chat, topic, motivation=4, now=now - 3600)
+        if her_line:
+            store.messages._add(chat, worker.ctx.bot_id, "N", her_line, message_id=9199, ts=int(now - 7200))
         store.messages._add(chat, member, "Lin", member_line, message_id=9200, ts=int(now - 3600))
         worker.llm.complete = AsyncMock(return_value=answer.format(**ids))
         asyncio.run(worker._tick_chat(chat, now))
@@ -4662,6 +4666,11 @@ def test_s921_her_first_message_links_the_page() -> None:
     store.close()
     previews = [getattr(c.kwargs.get("link_preview_options"), "url", None) for c in worker.bot.send_message.await_args_list]
     check("preview_own_prompt", other_page in prompt and previews == [other_page], (sent, previews), raise_on_fail=False)
+    sent, prompt, _, worker, store, _ = run("周末一起去动物园看看小熊猫吧 " + other_page, her_line="Earlier " + other_page)
+    store.close()
+    options = [c.kwargs.get("link_preview_options") for c in worker.bot.send_message.await_args_list]
+    check("preview_own_previous_line_off", other_page in prompt and len(options) == 1 and options[0].is_disabled is True,
+          (other_page in prompt, sent, options), raise_on_fail=False)
 
     from unittest.mock import patch
     with patch("app.proactive.log_event") as events:

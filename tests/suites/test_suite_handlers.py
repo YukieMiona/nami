@@ -2201,6 +2201,14 @@ def test_s14_core_exception_narrowing_and_boundary_resilience() -> None:
     )
     asyncio.run(gates.cost_alert(mock_ctx, mock_bot, -1001, mock_state, spent=10.0, budget=5.0, blocked=True))
     check("s14_cost_alert_handles_client_error", True)
+    mock_ctx.settings.cost_gate = "on"
+    mock_ctx.settings.cost_alert_group_text = "See https://owner.example/status"
+    mock_bot.send_message.side_effect = None
+    mock_state.cost_alert_at = 0.0
+    asyncio.run(gates.cost_alert(mock_ctx, mock_bot, -1001, mock_state, spent=10.0, budget=5.0, blocked=True))
+    sent = mock_bot.send_message.await_args
+    check("preview_owner_group_alert", sent.args == (-1001, mock_ctx.settings.cost_alert_group_text)
+          and getattr(sent.kwargs.get("link_preview_options"), "url", None) == "https://owner.example/status", sent)
 
     # 6. Unexpected error in _cost_alert escapes narrowed catch
     mock_state.cost_alert_at = 0.0
@@ -12031,9 +12039,9 @@ def test_s47_a_poll_is_not_echoed_and_its_options_do_not_call_her() -> None:
                  patch("app.handlers.game_transport.handle_instant_game_move", new=AsyncMock(return_value=False)):
                 for i, uid in enumerate((201, 202, 203)):
                     asyncio.run(core._handle(ctx, bot, make(chat, uid, 4700 + chat.id % 10 * 10 + i)))
-            if bot.sends:
-                check("preview_echo_off", all(getattr(s.kwargs.get("link_preview_options"), "is_disabled", None) is True
-                                              for s in bot.sends), bot.sends)
+            if chat.id == -100131:
+                check("preview_echo_off", len(bot.sends) == 1 and getattr(bot.sends[0].kwargs.get("link_preview_options"),
+                                                                       "is_disabled", None) is True, bot.sends)
             return [s.text for s in bot.sends if s.chat_id == chat.id]
 
         # Control: the same short text from 3 members is echoed.
@@ -13744,6 +13752,93 @@ def test_s913_the_activity_of_a_reply() -> None:
     check("s913_a_direct_reply_is_sent", (got.get("kind"), got.get("outcome"), got.get("bubbles")) == ("reply", "sent", 2), got)
 
 
+def test_preview_address_authors() -> None:
+    """Only the author and an accepted public source authorize a page, even across turns."""
+    import random
+    from functools import partial
+    from unittest.mock import AsyncMock, patch
+    from app import tools
+    from app.handlers import core
+    from app.llm_types import ToolCall
+    from app.quotes import Quote
+    from tests.doubles import replykit as kit
+
+    chat, other, member = -100456, -100457, 111
+    page = "https://known.example/story"
+    cfg = kit.settings(owner_ids=frozenset({member}), allowed_chat_ids=frozenset({chat, other}), allow_any_chat=False,
+                       sticker_enabled=False, stream_enabled=False, tools_enabled=True, searxng_base_url="https://search.invalid",
+                       reply_delay_enabled=False, direct_cooldown=0, self_across_chats=True, hobby_enabled=True)
+    read = ToolCall(id="p1", name="read_page", arguments={"url": page})
+    search = ToolCall(id="q1", name="search_chat", arguments={"query": "archive"})
+    web = ToolCall(id="w1", name="web_search", arguments={"query": "match"})
+
+    def answer(store, *, line="爬山去吗", quote=None, answer="See " + page, script=(), settings=cfg,
+               model=kit.FakeLLM, direct=True, chat_id=chat, mid=101, **fields):
+        turn = kit.turn(line, member, "Mio", message_id=mid, direct=direct, quote=quote, **fields)
+        with patch.object(tools, "fetched_text", AsyncMock(return_value="Page body")) as fetch, \
+                patch.object(batching, "digest_urls_cached", AsyncMock(return_value=[])):
+            llm = model(answer, script=list(script))
+            out = kit.reply_once(settings, kit.chat(chat_id, "Hall"), [turn], llm=llm, store=store)
+        options = [s.kwargs.get("link_preview_options") for s in out.bot.sends]
+        return ([c.args[0] for c in fetch.await_args_list], [o.url if o and o.is_disabled is not True else None for o in options],
+                page in str(llm.prompts), out)
+
+    class ReplyRoute(kit.FakeLLM):
+        def reply_model_active(self):
+            return True
+
+    for name in ("her_row", "quote", "search", "other_chat", "summary", "memory", "no_tools", "no_call", "reply_route", "join"):
+        with contextlib.closing(Store(":memory:")) as store:
+            args = dict(script=[("", [read])])
+            row = "archive 爬山 " + page
+            if name == "quote":
+                args.update(quote=Quote("Nami", row, is_bot=True), reply_to_message=kit.fake_message(row, kit.chat(chat), kit.BOT_ID, "Nami"))
+            elif name == "summary":
+                store.summaries.add(chat, 1, 30, "2026-11-11", row, 5, 200)
+            elif name == "memory":
+                store.memories.add(chat, row, weight=3)
+            else:
+                store.messages.add_her(other if name == "other_chat" else chat, kit.BOT_ID, "Nami", row, message_id=11)
+                if name == "search":
+                    store.messages._add(chat, member, "Mio", "something else", message_id=12)
+                    args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), ("", [read])])
+                elif name in ("no_tools", "no_call", "reply_route", "join"):
+                    args.update(script=[], settings=dataclasses.replace(cfg, tools_enabled=name != "no_tools"),
+                                direct=name != "join", model=ReplyRoute if name == "reply_route" else kit.FakeLLM)
+            opened, previews, seen, out = answer(store, **args)
+            check(f"preview_author_{name}", seen and opened == [] and previews == [None], (seen, opened, previews, out.bubbles))
+
+    for name in ("made", "web", "activity", "member", "not_sent"):
+        with contextlib.closing(Store(":memory:")) as store, patch.object(core, "AppContext", partial(core.AppContext, states={})), \
+                patch.object(tools, "web_search", AsyncMock(return_value="Result: " + page)):
+            if name == "activity":
+                store.activities.add("cs_news", "Team Alpha won the cup", source_url=page, now=time.time() - 7200)
+            first = answer(store, mid=100, line="Find news" if name != "member" else "Read " + page,
+                           script=[("", [web])] if name in ("web", "not_sent") else [],
+                           answer="News [[link:a1]]" if name == "activity" else "Other news" if name == "not_sent" else "News " + page)
+            # Remove history from the next prompt except in the turn that tests her own line.
+            if name != "made":
+                store.messages._add(chat, member, "Mio", "Next question", message_id=103)
+            opened, previews, seen, out = answer(store, script=[("", [read])], settings=dataclasses.replace(cfg, history_window=1))
+            expected = ([page], [page]) if name in ("web", "activity") else ([], [None])
+            check(f"preview_next_turn_{name}", bool(first[3].bubbles) and (opened, previews) == expected
+                  and (name != "made" or page in out.first_prompt), (first[3].bubbles, opened, previews))
+
+    rng = random.Random(381)
+    failures = []
+    for n in range(12):
+        with contextlib.closing(Store(":memory:")) as store:
+            authors = [rng.choice([kit.BOT_ID, 222, 333]) for _ in range(6)]
+            authors[n % len(authors)] = kit.BOT_ID
+            for i, uid in enumerate(authors):
+                body = page if i == n % len(authors) else f"https://other.example/{n}/{i}"
+                store.messages._add(chat, uid, "Same name", body, message_id=401 + i, ts=time.time() - 700)
+            opened, previews, seen, _ = answer(store, script=[("", [read])])
+            if not seen or opened or previews != [None]:
+                failures.append((n, seen, opened, previews))
+    check("preview_generated_authors", not failures, failures)
+
+
 def test_preview_sources_at_delivery() -> None:
     """Inspect the actual options on the text requests of a turn, including retries and edits."""
     from unittest.mock import AsyncMock, patch
@@ -13783,8 +13878,15 @@ def test_preview_sources_at_delivery() -> None:
         if got != [(text, want)]:
             bad.append((name, got))
     check("preview_only_a_given_page", not bad, bad)
-    out = reply(known, line="What is new?")
-    check("preview_does_not_carry_over", [option(s.kwargs) for s in out.bot.sends] == [off], out.bot.sends)
+    for suffix in ("～", "😀", "哦", "♪", "——"):
+        got = [option(reply(url + suffix).bot.sends[-1].kwargs) for url in (known, other)]
+        check(f"preview_suffix_{suffix}", got == [on, off], got)
+    for name, error in (("quote", "reply not found"), ("plain", "can't parse entities"), ("network", "")):
+        script = [_s44_error("network")] if not error else [TelegramBadRequest, TelegramBadRequest]
+        bot = kit.FakeBot(script=script, error=error)
+        reply(known + "♪", bot=bot)
+        got = [option(s.kwargs) for s in bot.tried]
+        check(f"preview_retry_{name}", got == [on] * (len(script) + 1) and len(bot.sends) == 1, got)
     out = reply(other + " [[link:a1]]", line="What is new?", page=True)
     check("preview_selected_activity", [(s.text, option(s.kwargs)) for s in out.bot.sends] == [(other + "\n" + known, on)], out.bot.sends)
     call = ToolCall(id="s1", name="web_search", arguments={"query": "news"})
@@ -13822,7 +13924,13 @@ def test_preview_sources_at_delivery() -> None:
     check("preview_stream_retry", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off], [on, on]), bot.options)
     bot = Edits()
     reply("", llm=_s37_streams(_S44_PART + " " + known, _S44_PART + " " + known), stream=True, bot=bot)
-    check("preview_no_extra_edit", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off], []), (bot.sends, bot.options))
+    check("preview_no_extra_edit", ([option(s.kwargs) for s in bot.sends], bot.options) == ([on], []), (bot.sends, bot.options))
+    bot = Edits()
+    model = _s37_streams(_S44_PART + " " + known, _S44_PART + " " + known)
+    model.chat_with_tools = AsyncMock(side_effect=[("", [call]), ("", [call])])
+    with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)):
+        reply("", llm=model, stream=True, lookup=True, line="Find news", bot=bot)
+    check("preview_stream_tool_in_place", [option(s.kwargs) for s in bot.sends] == [on] and not bot.options, bot.sends)
     bot = Edits()
     with contextlib.closing(Store(":memory:")) as store:
         draft = stream_mod.Streamer(bot, kit.fake_message("hi", kit.chat(111), 111, "Mio", message_id=41),
@@ -15156,7 +15264,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
             told, thought = not store.thoughts.open(den, limit=9), worker._thought_today(den, now)
         finally:
             store.close()
-        return SimpleNamespace(spoke=spoke, told=told, thought=thought, voices=[v.text for v in bot.voices], texts=[s.text for s in bot.sends], rows=rows, llm=llm)
+        return SimpleNamespace(spoke=spoke, told=told, thought=thought, voices=[v.text for v in bot.voices], texts=[s.text for s in bot.sends], rows=rows, llm=llm, bot=bot)
 
     out = tick(args={})
     check("own_voice_goes_out_with_her_words", out.spoke and out.voices == [words] and not out.texts and out.rows == [(words, "voice")], vars(out))
@@ -15202,6 +15310,10 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         check(f"own_voice_{name}_a_link_keeps_the_words", out.spoke and out.texts == [f"{words}\n{page}"], vars(out))
     out = tick(answer="晚点再聊", args={}, audio=None)
     check("own_voice_no_sound_sends_all_her_words", out.texts == [words, "晚点再聊"], vars(out))
+    for refused in (False, True):
+        out = tick(answer="[[link:a1]]", args={}, refused=refused, **news)
+        check(f"preview_first_voice_{refused}", ([s.kwargs["link_preview_options"].url for s in out.bot.sends],
+              ["link_preview_options" in s.kwargs for s in out.bot.voices]) == (([page], []) if refused else ([], [False])), vars(out))
     for name, caption, answer in (("alone_next_to_the_call", words, "[[link:a1]]"), ("in_the_caption", f"{words} [[link:a1]]", "晚点再聊")):
         out = tick(answer=answer, args={"caption": caption}, **news)
         check(f"own_voice_with_a_link_{name}", out.voices == [f"{words}\n{page}"] and out.texts == [answer] * ("[[" not in answer), vars(out))
@@ -16238,6 +16350,7 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
 
 
 def _check_focused_replies() -> None:
+    test_preview_address_authors()
     test_preview_sources_at_delivery()
     test_focused_first_streamed_text_binding()
     test_focused_partial_reply_persisted_on_cancel()
@@ -16746,7 +16859,7 @@ def main() -> int:
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
-        print("FAILURES:", file=sys.stderr)
+        print("FAILURES:", ", ".join(f.split(":", 1)[0] for f in FAILURES), file=sys.stderr)
         for f in FAILURES:
             print(f"  [FAIL] {f}", file=sys.stderr)
         return 1
