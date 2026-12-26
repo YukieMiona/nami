@@ -247,7 +247,7 @@ def main() -> None:
     open_group(number)
     t.until("Are you Ann")
     t.type("")
-    for text in ("sk-wrong", KEY):
+    for text in ("sk-wrong", KEY + " "):  # A paste can end with a space.
         t.until("Paste the key")
         t.type(text)
     t.until("Time:")

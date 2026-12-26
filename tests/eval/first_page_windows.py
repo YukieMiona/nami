@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import first_page as page
@@ -63,6 +64,8 @@ def setup_console():
     """The temporary sitecustomize calls this before Python starts app.setup."""
     import httpx
 
+    from app.i18n import t
+
     def offline(event, args):
         if event == "socket.connect" and args[1][0] not in ("127.0.0.1", "::1"):
             raise RuntimeError("unexpected network connection")
@@ -101,14 +104,17 @@ def setup_console():
     if mode == "again":
         answers = [""] * 5
     elif mode != "stop":
-        answers.extend(["", page.KEY, "UTC", ""])
+        clock = time.strftime("%H:%M", time.gmtime(time.time() + 8 * 3600))  # As the page says: what the clock shows.
+        answers.extend(["", page.KEY, clock, ""])
     enter(answers)
 
     @atexit.register
     def result():
         text = screen()
         # Record signals only, never the console contents or the synthetic credentials.
-        signals = ["你好" in text, "停下了。你的回答" in text, "都好了" in text, len(page.asked)]
+        # The start of each text is enough: the console wraps a long line.
+        signals = [t(name, locale="zh").strip()[:8] in text for name in ("setup_welcome", "setup_stopped", "setup_done")]
+        signals.append(len(page.asked))
         target.with_suffix(".screen").write_text(json.dumps(signals))
 
 

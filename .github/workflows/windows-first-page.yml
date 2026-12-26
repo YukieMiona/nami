@@ -2,14 +2,17 @@ name: Windows first page
 
 # Real Windows PowerShell 5.1, console, setup and Compose file validation.
 # A docker.cmd records the requests. This cannot test Docker Desktop, WSL,
-# image pulls, bind mount permissions or a container start on Windows.
+# image pulls, bind mount permissions or a container start on Windows. The setup runs as a Windows program here;
+# a person gets it in the Linux container.
 on:
   push:
     branches: [ main, 'test/**' ]
     paths: &inputs
       - README.md
       - docs/README_CN.md
-      - app/setup.py
+      - app/**
+      - locales/**
+      - requirements/**
       - '*compose*.yml'
       - '*compose*.yaml'
       - tests/eval/first_page*.py
@@ -21,6 +24,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: windows-first-page-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   GIT_DEFAULT_HASH: sha256
