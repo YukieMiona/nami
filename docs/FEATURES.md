@@ -87,7 +87,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 ## area/summary — summaries
 
 - **Starts at:** `app/summaries.py` `maybe_summarize()`, `build_group_digest()`.
-- **A user causes it:** a long talk in a group (the summary keeps the prompt short); the digest for an owner in a private chat.
+- **A user causes it:** a long talk in a group (the summary keeps the prompt short); the digest, when a member opens it from the menu of that group. It does not open in a private chat or in another group.
 - **Operate:** `nami_cli.py say` in a group with many lines.
 - **Suites:** `memory`, `handlers`.
 - **Pitfalls:** the text of a summary is chat text: it goes into `DEBUG` lines only through `trace.text()`.
