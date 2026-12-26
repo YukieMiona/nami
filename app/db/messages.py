@@ -164,6 +164,14 @@ class Messages(TableGroup):
                 "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? LIMIT 1", (int(chat_id), int(message_id)),
             ).fetchone() is not None
 
+    def is_own_forward(self, chat_id: int, message_id: int) -> bool:
+        """A reply can lose the forward origin that the original message supplied."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? AND kind = 'own_forward' LIMIT 1",
+                (chat_id, message_id),
+            ).fetchone() is not None
+
     def add_her(
         self,
         chat_id: int,

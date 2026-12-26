@@ -35,7 +35,7 @@ from .events import log_event
 from .her_state import has_page, is_front_page
 from .i18n import stored_locale
 from .jev import is_sensitive_note
-from .link_digest import is_safe_public_url
+from .link_digest import GIVEN_ADDRESS_RE, is_safe_public_url
 from .llm import tool_messages
 from .llm_types import LLMError
 from .model_json import whole_text
@@ -226,13 +226,6 @@ async def web_search(base_url: str, query: str, muted_names: Any = (), *, backup
     return (_UNTRUSTED + "\n" + "\n".join(lines))[:RESULT_CHARS] if lines else "No results."
 
 
-# An address in a text: one with a scheme, or the name of a site with or without a path. It ends at a space, a quote or a
-# Chinese mark, because the words of the next member can come after them.
-_GIVEN_ADDRESS_RE = re.compile(
-    r"https?://(?:[^\s<>\"'`|\\，。！？；：、（）《》〈〉「」『』【】“”‘’…]|'(?=[a-z0-9]))+"
-    r"|(?<![a-z0-9_.@/-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![a-z0-9_-])(?::\d+)?(?:[/?][^\s<>\"'`|\\，。！？；：、（）《》〈〉「」『』【】“”‘’…]*)?",
-    re.IGNORECASE,
-)
 _ADDRESS_END = ".,!?;:)]}*_~"
 # The front page of a site: a name of 2 parts (`example.org`). A longer name can hold words, and its owner reads them.
 _FRONT_PAGE_RE = re.compile(r"https?://(?:www\.)?[a-z0-9-]{1,63}\.[a-z]{2,24}/?", re.IGNORECASE | re.ASCII)
@@ -252,7 +245,7 @@ def _addresses(texts: Iterable[str]) -> dict[str, str]:
     address with it and the address without it both count."""
     given: dict[str, str] = {}
     for text in texts:
-        for found in _GIVEN_ADDRESS_RE.findall(text):
+        for found in GIVEN_ADDRESS_RE.findall(text):
             for whole in (found, re.split(r"[^\x21-\x7e]|'", found, maxsplit=1)[0]):
                 bare = whole.rstrip(_ADDRESS_END)
                 for end in (*range(len(whole), max(len(bare), len(whole) - 4), -1), len(bare)):
