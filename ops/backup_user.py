@@ -164,8 +164,9 @@ def run(
             sys.stderr.flush()
             code = 0
         except Exception as exc:
-            # SQLite and decoding errors can quote private row values. An error of the file system has only a path.
-            detail = f": {exc}" if isinstance(exc, OSError) else ""
+            # SQLite and decoding errors can quote private row values. An error of the file system or of
+            # these jobs (RuntimeError: a stopped move to the trash) has only paths.
+            detail = f": {exc}" if isinstance(exc, (OSError, RuntimeError)) else ""
             print(f"Database worker stopped at {HOME}: {type(exc).__name__}{detail}", file=sys.stderr, flush=True)
         finally:
             os._exit(code)

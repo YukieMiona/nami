@@ -5822,6 +5822,8 @@ def _error_job_sources(job, worker, home, calls, reports):
         output.seek(0)
         check("s35_shared_worker_path", "no-such-file" in output.read(), raise_on_fail=False)
         code, lines = job.run_once(data, state, job.gh, "x/y")
+    with patch.object(worker, "run", return_value={"failure": ["PrivateMarker"]}):
+        refused("bad_failure_type", "invalid data worker response")
     check("s35_log_folder_reason", code == 1 and "IsADirectoryError" in lines[0], str(lines), raise_on_fail=False)
     with (patch.object(os, "getuid", return_value=1), patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
           contextlib.redirect_stdout(io.StringIO()) as warning):

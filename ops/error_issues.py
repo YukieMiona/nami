@@ -314,8 +314,8 @@ def save(path: Path, state: dict) -> None:
 
 # The names that a report must not have come from these sources. No report goes out while one of them is broken.
 BROKEN_FILTERS = {
-    "env_override.json": "each data folder needs a JSON object here, with a text in MUTED_NAMES or without that key",
-    OPTOUT_KIND: "a row of the table plans has no JSON list of names; restore the row, or ask that member to use /forgetme again",
+    "env_override.json": "the owner of data must be able to read it, and it must be a JSON object in UTF-8 with no BOM; MUTED_NAMES is a text or not there",
+    OPTOUT_KIND: "a row of the table plans has no JSON list of names; restore the row, or that member sends /rememberme and then /forgetme",
 }
 
 
@@ -349,7 +349,7 @@ def _read(action, notice) -> dict:
         raise ReadError("invalid data worker response")
     if "failure" in data:
         reason = data["failure"]
-        if reason in BROKEN_FILTERS:
+        if isinstance(reason, str) and reason in BROKEN_FILTERS:
             raise ReadError(f"{reason}: {BROKEN_FILTERS[reason]}")
         kind = getattr(builtins, reason, None) or vars(sqlite3).get(reason) if isinstance(reason, str) else None
         if isinstance(kind, type) and issubclass(kind, (OSError, sqlite3.Error)):
