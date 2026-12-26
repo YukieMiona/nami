@@ -2948,7 +2948,7 @@ def test_her_first_message_fits_the_rate_windows() -> None:
     import asyncio
     import time
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, patch
 
     from app.db import Store
     from app.proactive import SpeakOutcome
@@ -2977,11 +2977,11 @@ def test_her_first_message_fits_the_rate_windows() -> None:
             worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=500 + n) for n in range(5)])
             worker.bot.send_chat_action = AsyncMock(return_value=True)
             worker._recent_bot_topics = lambda _chat, **_kw: []
-            outcome = asyncio.run(worker._speak(group, "|||".join(words[:bubbles])))
+            with patch("time.time", return_value=now):
+                outcome = asyncio.run(worker._speak(group, "|||".join(words[:bubbles])))
             sent = [call.args[1] for call in worker.bot.send_message.await_args_list]
-            later = time.time()
-            in_short = len(store.messages.bot_message_times(group, 7, int(later - 60)))
-            in_long = len(store.messages.bot_message_times(group, 7, int(later - 600)))
+            in_short = len(store.messages.bot_message_times(group, 7, int(now - 60)))
+            in_long = len(store.messages.bot_message_times(group, 7, int(now - 600)))
         finally:
             store.close()
         caps = [cap for cap in (short_cap, long_cap) if cap]
