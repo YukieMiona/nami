@@ -50,8 +50,8 @@ and `/ui.json` have no data of the bot, so they need no `initData`; no other pat
     GET  /api/models            the model providers (name, format, the NAME of the key variable, if
                                 the key is set and where it comes from, at most its last 4 characters;
                                 never a key) and the models of each use in their order
-    POST /api/models/use/<USE>  {"order": [{"provider": ..., "model": ...}]} changes the order of a
-                                use at once; {"reset": true} gives the order of the old settings
+    POST /api/models/use/<USE>  {"order": [{"provider": ..., "model": ..., "effort": ...}]} changes the
+                                order of a use at once (an effort is optional); {"reset": true} gives the order of the old settings
     GET  /api/models/presets    the presets of a new provider: id, name, format, base URL, headers,
                                 the page that makes a key, the API documentation (static links), and
                                 `endpoints` (each format of the preset and its base URL)
@@ -540,7 +540,9 @@ def models_view(ctx: Any, locale: str) -> dict[str, Any]:
         uses.append({
             "use": use, "title": _plain_text(i18n_t(f"app_models_use_{use}", locale=locale)),
             "about": _plain_text(i18n_t(f"app_models_use_{use}_about", locale=locale)), "own": own,
-            "order": [{"provider": entry.provider, "model": entry.model} for entry in entries],
+            # The page posts the entries back in their new order, so an effort must be in them.
+            "order": [{"provider": entry.provider, "model": entry.model, **({"effort": entry.effort} if entry.effort else {})}
+                      for entry in entries],
         })
     return {
         "uses": uses, "providers": providers, "formats": list(model_settings.FORMATS),
