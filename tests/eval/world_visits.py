@@ -201,7 +201,7 @@ def _client(settings: Settings) -> Any:
 
     _count_answers()
 
-    from app.reply_model import build_reply_model, model_orders
+    from app.providers import plans_for
 
     llm = LLMClient(
         api_key=settings.llm_api_key, base_url=settings.llm_base_url, model=settings.llm_model,
@@ -211,10 +211,11 @@ def _client(settings: Settings) -> Any:
         fallback_model=settings.llm_fallback_model, fallback_api_key=settings.llm_fallback_api_key,
         fallback_cooldown=settings.llm_fallback_cooldown,
     )
-    # As app/main.py, for the visits only: WORLD_MODEL_PROVIDER and WORLD_MODEL_ORDER.
-    orders = model_orders(settings)
-    orders.pop("reply", None)
-    llm.set_reply_model(build_reply_model(settings), orders=orders)
+    # This tool selects the default world order only. An app order must not send its input to a new provider.
+    world = dataclasses.replace(settings, reply_provider="", model_use_reply="", model_use_world="",
+                                model_use_background="", model_use_vision="")
+    plans, _ = plans_for(world)
+    llm.set_plans(plans)
     return llm
 
 

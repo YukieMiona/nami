@@ -11,6 +11,7 @@ import re
 import sys
 from dataclasses import dataclass
 from datetime import timedelta, timezone
+from functools import cached_property
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -976,6 +977,11 @@ class Settings:
             ("proactive", bool(self.proactive_enabled)),
         )
         return [n for n, on in states if on], [n for n, on in states if not on]
+
+    @cached_property
+    def model_defaults(self) -> model_settings.ModelDefaults:
+        """A live change replaces this frozen object, so its new key or order gets fresh defaults."""
+        return model_settings.defaults(self)
 
     @classmethod
     def load(cls, *, stored_keys: dict[str, str] | None = None, stored_hosts: dict[str, str] | None = None) -> Settings:
