@@ -639,22 +639,23 @@ async def build_batch_lines(
                 (own := _own_photos_just_before(state.recent_photos, message, turns)) or is_photo_inquiry(turn.text)
             ):
                 # Keep an earlier photo for comparisons. Omit it only for a clear question about this picture.
-                with_photo = any(p < mid for p in batch_photos)
-                if with_photo and re.fullmatch(
+                photos = own or state.recent_photos
+                if any(p < mid for p in batch_photos) and re.fullmatch(
                     r"(?:这张|這張)(?:图|圖|照片|相片)?(?:是什么|是什麼|好看吗|好看嗎|怎么样|怎麼樣)[?？。]*", turn.text.strip(),
                 ):
-                    own = []
+                    photos = []
                 recent_note = await describe_recent_photo(
                     bot,
                     ctx.llm,
                     ctx.store,
-                    own if with_photo else own or state.recent_photos,
+                    photos,
                     current_mid=mid,
                     in_batch=batch_photos,
                     locale=chat_settings.effective_locale(ctx.store, chat_id),
                 )
-                if recent_note:
-                    lines.append(f"(Recent image in chat: {recent_note})")
+                recent_line = f"(Recent image in chat: {recent_note})"
+                if recent_note and recent_line not in lines:
+                    lines.append(recent_line)
         if turn.text and "http" in turn.text.lower() and author != getattr(ctx, "bot_id", None):
             url_note = await digest_urls_cached(
                 ctx.store, turn.text, bilibili_titles=watch_links_on, tweet_text=settings.tweet_text_enabled,
