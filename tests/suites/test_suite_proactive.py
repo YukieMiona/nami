@@ -2429,6 +2429,32 @@ def test_s22_when_a_follow_up_is_due() -> None:
     )
 
 
+def test_idle_follow_up_keeps_the_recorder() -> None:
+    import asyncio
+
+    from app import trace
+    from app.db import Store
+    from app.follow_up import FOLLOW_UP_POLL_SECONDS
+
+    async def poll(story):
+        for i in range(360):
+            with trace.turn("proactive"):
+                assert await story.w.tick(story.now + i * FOLLOW_UP_POLL_SECONDS) == 0
+
+    with contextlib.closing(Store(":memory:")) as store:
+        story = _s22_story(store)
+        trace.set_recorder(True)
+        trace.recorder_reset()
+        try:
+            trace.trace("reply", "Earlier decision")
+            asyncio.run(poll(story))
+            rows = trace.recorded()
+            check("idle_follow_up_keeps_earlier_line", [r[3] for r in rows] == ["Earlier decision"],
+                  (len(rows), rows[-1][3] if rows else "empty"), raise_on_fail=False)
+        finally:
+            trace.recorder_reset()
+
+
 def test_s22_private_follow_up() -> None:
     """The follow-up worker in one private chat: each scenario adds an exchange on the same store."""
     from app import follow_up as fu
@@ -5099,6 +5125,7 @@ def main() -> int:
     test_s8_outer_loop_catches_unlisted_per_chat_error()
     test_s9_proactive_logging_in_english()
     test_s22_when_a_follow_up_is_due()
+    test_idle_follow_up_keeps_the_recorder()
     test_s22_private_follow_up()
     test_s23_private_scene_in_her_own_messages()
     test_s24_rate_windows_only_in_a_group()
