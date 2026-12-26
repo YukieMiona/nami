@@ -39,7 +39,7 @@ from aiohttp.http import SERVER_SOFTWARE
 
 from . import control_api, notes, provider_keys, report_bug, settings_table, trace
 from .access import AccessGuard
-from .config import Settings, load_env_file
+from .config import Settings, load_env_file, local_zone
 from .db import Store
 from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
@@ -940,7 +940,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
             llm=llm,
             extract_every=settings.memory_extract_every,
             profile_every=settings.profile_refresh_every,
-            tz=settings.tz_offset,
+            tz=local_zone(settings),
             quiet_seconds=settings.memory_quiet_seconds,
             max_batch=settings.memory_max_batch,
             embedding_base_url=settings.embedding_base_url if settings.memory_vector_enabled else "",
@@ -956,7 +956,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         planner = PlannerWorker(
             store=store,
             llm=llm,
-            tz=settings.tz_offset,
+            tz=local_zone(settings),
             enabled=settings.planner_enabled,
             hour=settings.planner_hour,
             max_tokens=settings.planner_max_tokens,

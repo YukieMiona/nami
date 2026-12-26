@@ -49,7 +49,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app import world as engine
-from app.config import Settings
+from app.config import Settings, local_zone
 from app.db import Store
 from app.world.state import FILE_NAME
 from app.world_time import Visit, WorldWorker
@@ -67,17 +67,16 @@ DAY_PAGES = (
 DAY_MOOD = [0.0] * 16 + [0.3] * 24 + [0.1] * 8
 
 
-def _start(text: str, tz_offset: float) -> float:
+def _start(text: str, tz: timezone) -> float:
     """`YYYY-MM-DD HH:MM` on her clock, or 10:00 today on her clock."""
-    tz = timezone(timedelta(hours=tz_offset))
     if text:
         return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=tz).timestamp()
     return datetime.now(tz).replace(hour=10, minute=0, second=0, microsecond=0).timestamp()
 
 
-def report(visit: Visit, number: int, tz_offset: float) -> str:
+def report(visit: Visit, number: int, tz: timezone) -> str:
     """The text of one visit: each action with its result, her goal, her note and her wish."""
-    when = datetime.fromtimestamp(visit.started, timezone(timedelta(hours=tz_offset)))
+    when = datetime.fromtimestamp(visit.started, tz)
     lines = [f"=== Visit {number} at {when:%Y-%m-%d %H:%M} (end={visit.end}, {visit.seconds:.0f} s) ==="]
     for index, step in enumerate(visit.steps, 1):
         # The whole result: the lead reads what she saw.
@@ -94,12 +93,12 @@ def report(visit: Visit, number: int, tz_offset: float) -> str:
     return "\n".join(lines)
 
 
-def seed_day(store: Store, start: float, tz_offset: float) -> None:
+def seed_day(store: Store, start: float, tz: timezone) -> None:
     """The synthetic day of `--day`: DAY_PAGES as hobby rows before `start`, and DAY_MOOD for that day and the
     day before (her day starts at PLANNER_HOUR, so a visit before 04:00 reads the day before)."""
     for kind, observed, felt, url, hours, _words in DAY_PAGES:
         store.activities.add(kind, observed, felt=felt, source_url=url, hours=36, now=start - hours * 3600)
-    day = datetime.fromtimestamp(start, timezone(timedelta(hours=tz_offset)))
+    day = datetime.fromtimestamp(start, tz)
     for key in (day, day - timedelta(days=1)):
         store.moods.put(f"{key:%Y-%m-%d}", status="ok", curve=json.dumps(DAY_MOOD))
 
@@ -110,9 +109,10 @@ async def run_visits(
 ) -> list[Visit]:
     """Run the visits on a simulated clock and write the two pictures. Returns the visits."""
     clock = [start]
+    tz = local_zone(settings)
     store = Store(":memory:")
     if day:
-        seed_day(store, start, settings.tz_offset)
+        seed_day(store, start, tz)
     try:
         worker = WorldWorker(store, llm, settings, clock=lambda: clock[0])
         done = []
@@ -120,14 +120,14 @@ async def run_visits(
             _NEW_VISIT[0] = True
             visit = await worker.visit(clock[0])
             done.append(visit)
-            show(report(visit, number, settings.tz_offset))
+            show(report(visit, number, tz))
             clock[0] += gap_minutes * 60
         world = engine.load(settings)
         if world is not None:
             os.makedirs(out, exist_ok=True)
             now = clock[0] - gap_minutes * 60
-            Path(out, "map.png").write_bytes(engine.map_png(world, now, settings.tz_offset))
-            Path(out, "view.png").write_bytes(engine.view_png(world, now, settings.tz_offset))
+            Path(out, "map.png").write_bytes(engine.map_png(world, now, tz))
+            Path(out, "view.png").write_bytes(engine.view_png(world, now, tz))
             show(f"Wishes in her world: {world.wishes or '(none)'}")
             show(f"Pictures: {Path(out, 'map.png')} {Path(out, 'view.png')}")
         return done
@@ -235,7 +235,7 @@ async def _main(args: argparse.Namespace) -> int:
                 os.makedirs(settings.world_dir, exist_ok=True)
                 shutil.copyfile(args.world, os.path.join(settings.world_dir, FILE_NAME))
             done = await run_visits(llm, settings, visits=args.visits, gap_minutes=args.gap_minutes, out=args.out,
-                             start=_start_after(args, settings.tz_offset), day=args.day)
+                             start=_start_after(args, local_zone(settings)), day=args.day)
             print(summary(done))
             print(f"Answers: {dict(ANSWERS)}")
             print(f"First answers: {Counter(kind for kind, _ in FIRST)} with_repeat_line={sum(1 for _, r in FIRST if r)}")
@@ -270,11 +270,11 @@ def _newest_time(path: str) -> float:
     return newest
 
 
-def _start_after(args: argparse.Namespace, tz_offset: float) -> float:
+def _start_after(args: argparse.Namespace, tz: timezone) -> float:
     """The first visit. With `--world` and no `--start`: one gap after the newest time in the copied file,
     so that her prompt never sees a time before her last visit (a clock before the file gave
     negative ages, and she left at once)."""
-    start = _start(args.start, tz_offset)
+    start = _start(args.start, tz)
     if args.world and not args.start:
         newest = _newest_time(args.world)
         if newest >= start:

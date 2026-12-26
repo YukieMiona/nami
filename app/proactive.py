@@ -40,6 +40,7 @@ from .i18n import (
 from .jev import looks_like_a_plan
 from .llm import LLMClient, answer_route, chat_scope, direct_reply, error_text, reply_model_for_all
 from .llm_types import LLMError
+from .local_time import Zone
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
@@ -134,7 +135,7 @@ def is_novel_proactive(candidate: str, recent_topics: list[str], threshold: floa
     return True
 
 
-def daily_outcome_counters(store: Any, chat_id: int, now: float, tz_offset: float) -> dict[str, int]:
+def daily_outcome_counters(store: Any, chat_id: int, now: float, tz_offset: Zone) -> dict[str, int]:
     """Return today's proactive outcome counts (sent, passed, dropped, failed)."""
     ts = day_start(now, tz_offset)
     return {
@@ -309,7 +310,7 @@ class OwnMessages:
         return kept
 
     def _outcome_counter(self, outcome: str, now: float) -> str:
-        return f"proactive_{outcome}_{day_start(now, self.settings.tz_offset)}"
+        return f"proactive_{outcome}_{day_start(now, local_zone(self.settings))}"
 
     def _note(self, chat_id: int, outcome: str, now: float) -> None:
         """Count one attempt: sent, passed, dropped or failed."""
@@ -390,7 +391,7 @@ class OwnMessages:
             return False
         try:
             spent = self.store.llm.spend_since(
-                day_start(now, settings.tz_offset), overrides=settings.cost_prices
+                day_start(now, local_zone(settings)), overrides=settings.cost_prices
             )
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive cost read unavailable: %s; over budget is assumed", exc)
@@ -1265,7 +1266,7 @@ class ProactiveWorker(OwnMessages):
         settings = self.settings
         try:
             rows = self.store.llm.usage_by_kind_since(
-                day_start(now, settings.tz_offset), chat_id
+                day_start(now, local_zone(settings)), chat_id
             )
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive think count read unavailable chat=%s: %s; the cap is assumed", chat_id, exc)

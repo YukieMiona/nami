@@ -100,12 +100,14 @@ import signal
 import sqlite3
 import time
 from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
 from . import activity, chat_settings, model_settings, provider_keys, room
 from . import settings_table as table
+from .config import local_zone
 from .cost import KIND_LABEL, day_start, format_money
 from .events import log_event, raised_at
 from .i18n import LOCALE_LABELS, SUPPORTED_LOCALES, current_locale, resolve_locale, stored_locale
@@ -587,9 +589,9 @@ def _by_label(rows: list[dict[str, Any]], locale: str) -> list[dict[str, Any]]:
     return sorted(out.values(), key=lambda item: (-item["attempts"], item["label"]))
 
 
-def _clock(ts: int, tz: float) -> str:
+def _clock(ts: int, tz: timezone) -> str:
     """HH:MM of a time in the time zone of the bot (TZ_OFFSET), as "today" is."""
-    return time.strftime("%H:%M", time.gmtime(ts + tz * 3600))
+    return datetime.fromtimestamp(ts, tz).strftime("%H:%M")
 
 
 def room_view(ctx: Any, *, now: float) -> dict[str, Any]:
@@ -599,7 +601,7 @@ def room_view(ctx: Any, *, now: float) -> dict[str, Any]:
     things = room.shown(room.load(settings), settings, hidden=room.opted_out_check(ctx.store))
     return {
         "x": room.ROOM_X, "y": room.ROOM_Y,
-        "hour": time.gmtime(now + float(getattr(settings, "tz_offset", 0.0) or 0.0) * 3600).tm_hour,
+        "hour": datetime.fromtimestamp(now, local_zone(settings, default=0)).hour,
         "things": [{**{key: thing[key] for key in ("id", "kind", "name", "note", "colour", "x", "y", "turn", "on")},
                     "item": thing.get("item", "")} for thing in things],
     }
@@ -612,7 +614,7 @@ def discover_view(ctx: Any, locale: str, user_id: int, *, now: float | None = No
     the caller."""
     settings, store = ctx.settings, ctx.store
     now = time.time() if now is None else now
-    tz = float(getattr(settings, "tz_offset", 0.0) or 0.0)
+    tz = local_zone(settings, default=0)
     since = day_start(now, tz)
     total = store.llm.usage_since(since)
     spent = store.llm.spend_since(since, overrides=getattr(settings, "cost_prices", None))
@@ -1057,7 +1059,7 @@ class Api:
                 return 404, {"error": "not_a_chat"}
             now = self.clock()
             felt = chat_settings.feelings(store, chat_id, now=now)
-            counts = store.chat_totals(chat_id, day_start(now, float(getattr(settings, "tz_offset", 0.0) or 0.0)))
+            counts = store.chat_totals(chat_id, day_start(now, local_zone(settings, default=0)))
             # The number of the memory page: without the memories that lapsed.
             counts["memories_live"] = store.memories.page(chat_id, limit=1)[0]
         except sqlite3.Error as exc:
@@ -1072,7 +1074,7 @@ class Api:
         asked = dict(parse_qsl(query, keep_blank_values=True))
         limit = asked.get("limit", "")
         count = int(limit) if re.fullmatch(r"[0-9]{1,4}", limit) else MEMORIES_STEP
-        store, offset = self.ctx.store, float(getattr(self.ctx.settings, "tz_offset", 0.0) or 0.0) * 3600
+        store, tz = self.ctx.store, local_zone(self.ctx.settings, default=0)
         try:
             if chat_id not in chat_settings.chat_ids(self.ctx.settings, store, user_id):
                 return 404, {"error": "not_a_chat"}
@@ -1083,7 +1085,7 @@ class Api:
             return 503, {"error": "not_read"}
         return 200, {"total": total, "max": MEMORIES_MAX, "memories": [
             {"id": int(row["id"]), "text": str(row["content"] or ""),
-             "day": time.strftime("%Y-%m-%d", time.gmtime(int(row["observed"] or 0) + offset))} for row in rows]}
+             "day": datetime.fromtimestamp(int(row["observed"] or 0), tz).date().isoformat()} for row in rows]}
 
     def _forget_memory(self, chat_id: int, number: int, user_id: int) -> tuple[int, dict[str, Any]]:
         """Retire one memory of a chat of the list. The log has its number and never its text."""

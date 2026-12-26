@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote_plus, urlparse, urlunparse
 
+from .config import local_zone
 from .her_record import (
     COCOA_KIND,
     DIARY_KIND,
@@ -399,7 +400,7 @@ def render_now(store: Any, settings: Any, *, now: datetime, bot_name: str, chat_
     return render_state(
         store,
         now=now,
-        tz=settings.tz_offset,
+        tz=local_zone(settings),
         bot_name=bot_name,
         hour=settings.planner_hour,
         schedule_enabled=settings.planner_schedule,
@@ -444,7 +445,7 @@ async def build(
             asleep = sleep_state(
                 store,
                 now=now or datetime.now(UTC),
-                tz=settings.tz_offset,
+                tz=local_zone(settings),
                 hour=settings.planner_hour,
                 schedule=settings.planner_schedule,
                 chat_id=chat_id,

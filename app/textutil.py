@@ -7,7 +7,8 @@ from datetime import datetime
 
 from aiogram.types import ReactionTypeCustomEmoji, ReactionTypePaid
 
-from .config import Settings, zone_of
+from .config import Settings
+from .local_time import Zone, zone_of
 
 
 def human_size(num: int) -> str:
@@ -173,7 +174,7 @@ def render_summaries(rows: list[dict], max_chars: int) -> str:
     return _SUMMARY_HEADING + "\n".join(reversed(kept)) if kept else ""
 
 
-def dated_memory(row: dict, tz: float) -> str:
+def dated_memory(row: dict, tz: Zone) -> str:
     """Stamp a memory with the day it was recorded.
 
     A memory that says 「明天过生日」 is only true on the day it was written.

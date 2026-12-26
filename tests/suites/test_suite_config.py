@@ -3885,7 +3885,8 @@ def test_s20_zone_of_and_local_zone() -> None:
     from datetime import UTC, timedelta, timezone
     from types import SimpleNamespace
 
-    from app.config import local_zone, zone_of
+    from app.config import local_zone
+    from app.local_time import zone_of
 
     for hours in (8, 8.0, -3.5, 5.5, 0, -14, 14):
         check(f"s20_zone_of_{hours}", zone_of(hours) == timezone(timedelta(hours=hours)), str(zone_of(hours)))

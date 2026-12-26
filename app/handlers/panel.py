@@ -28,6 +28,7 @@ from ..config import (
     LLM_MAX_TOKENS_MAX,
     LLM_MAX_TOKENS_MIN,
     MEMORY_RECENT_FILL_MAX,
+    local_zone,
 )
 from ..cost import day_start, format_money
 from ..db import Store
@@ -283,7 +284,7 @@ def _build_status_page(
     raw_status = render_status(
         ctx.store,
         now=datetime.now(UTC),
-        tz=settings.tz_offset,
+        tz=local_zone(settings),
         bot_name=ctx.bot_name or i18n_t("bot_name_fallback"),
         hour=settings.planner_hour,
         schedule_enabled=settings.planner_schedule,
@@ -308,7 +309,7 @@ def _build_status_page(
     proactive_state = chat_settings.panel_state(settings, store, chat_id)
     text_lines.append(i18n_t(f"panel_proactive_{proactive_state}"))
     if counts:
-        today = daily_outcome_counters(store, chat_id, time.time(), settings.tz_offset)
+        today = daily_outcome_counters(store, chat_id, time.time(), local_zone(settings))
         open_thoughts = len(store.thoughts.open(chat_id))
         text_lines.append(
             i18n_t(
@@ -429,7 +430,7 @@ def _build_ops_page(
 
     if show_stats:
         since = int(time.time()) - 86400
-        today = day_start(time.time(), settings.tz_offset)
+        today = day_start(time.time(), local_zone(settings))
         own = store.chat_totals(chat_id, since)
         usage = store.llm.usage_since(since, chat_id=chat_id)
         spent = store.llm.spend_since(
@@ -777,7 +778,6 @@ def build_panel_content(
         store,
         chat_id,
         default_tone=getattr(settings, "persona_tone", "normal"),
-        tz_offset=getattr(settings, "tz_offset", 8.0),
     )
 
     # Read chat pacing configuration.
@@ -931,7 +931,7 @@ async def _apply_setting_action(
     if action == "tone" and len(parts) >= 4:
         new_tone = parts[3]
         try:
-            chat_settings.set_tone(ctx.store, chat_id, new_tone, tz_offset=ctx.settings.tz_offset)
+            chat_settings.set_tone(ctx.store, chat_id, new_tone, tz_offset=local_zone(ctx.settings))
             toast_msg = i18n_t("toast_tone_switched", tone=new_tone)
         except ValueError:
             log.warning("Panel tone not stored chat=%s reason=not_a_tone", chat_id)

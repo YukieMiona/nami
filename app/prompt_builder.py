@@ -42,6 +42,7 @@ from datetime import datetime
 from typing import Any
 
 from .access import is_private_chat
+from .config import local_zone
 from .her_snapshot import HerState
 from .i18n import current_locale
 from .i18n import t as i18n_t
@@ -269,7 +270,7 @@ def _system_prompt(settings: Any, parts: ReplyParts | OwnParts, **own: Any) -> S
         private=is_private_chat(parts.chat_id),
         memories=list(parts.memories),
         tone=parts.tone,
-        tz=settings.tz_offset,
+        tz=local_zone(settings),
         muted_names=settings.muted_names,
         self_look=settings.self_look,
         taboos=parts.taboos,

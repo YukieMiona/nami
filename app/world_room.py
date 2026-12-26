@@ -30,6 +30,7 @@ from typing import Any
 
 from . import room
 from . import world as engine
+from .config import local_zone
 from .refusal import Refusal
 from .world.common import refuse
 from .world.gen import MAX_SEED
@@ -181,7 +182,7 @@ def window_line(settings: Any, now: float) -> str:
     if kept[1] is None:
         return ""
     seed, created = kept[1]
-    return engine.window_of(seed, created, now, float(getattr(settings, "tz_offset", 8.0)))
+    return engine.window_of(seed, created, now, local_zone(settings))
 
 
 def room_for_reply(settings: Any, hidden: Callable[[int], bool], now: float | None = None,

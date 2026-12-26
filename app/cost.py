@@ -7,10 +7,11 @@ structured as (cached_input, uncached_input, output). Off-peak hours are priced 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .i18n import t as i18n_t
+from .local_time import Zone, zone_of
 
 # The kind of a model request (`llm_calls.kind`) -> the catalog key of its label. /stats and the
 # control app use it; a kind with no entry is shown with its own name.
@@ -68,11 +69,11 @@ class DaySpend:
         return self.reply + min(self.background, background_limit(budget, reserve))
 
 
-def day_start(ts: float, tz_offset: float) -> int:
+def day_start(ts: float, tz_offset: Zone) -> int:
     """The unix time of the local midnight of the day of `ts`: the start of the day for the budgets and the stats."""
-    shifted = datetime.fromtimestamp(ts, UTC) + timedelta(hours=tz_offset)
-    midnight = shifted.replace(hour=0, minute=0, second=0, microsecond=0)
-    return int((midnight - timedelta(hours=tz_offset)).timestamp())
+    local = datetime.fromtimestamp(ts, zone_of(tz_offset))
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(midnight.timestamp())
 
 
 def day_spend(store: Any, since: int, overrides: dict[str, tuple[float, float, float]] | None = None) -> DaySpend:

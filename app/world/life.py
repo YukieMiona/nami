@@ -1,7 +1,7 @@
 """Time, light, weather, plants and animals: each one is a function of `now` and the seed.
 
 Nothing here reads a clock. `now` is seconds since 1970 (UTC); `tz_offset` is
-her clock in hours from UTC, as the caller gives it. The animals keep no
+her time zone or its offset in hours from UTC. The animals keep no
 position in the file: where an animal is comes from the seed and the time.
 """
 
@@ -12,6 +12,7 @@ import functools
 import math
 from typing import NamedTuple
 
+from ..local_time import Zone
 from .blocks import BLOCKS, FLOWERS, ID, SEA, SIZE_X, SIZE_Z
 from .gen import inside, tree_shape
 from .noise import mix
@@ -34,9 +35,10 @@ class Clock(NamedTuple):
     minute: int
 
 
-def clock(now: float, tz_offset: float = 0.0) -> Clock:
+def clock(now: float, tz_offset: Zone = 0.0) -> Clock:
     """The day number (days since 1970 on her clock), the hour and the date of the world."""
-    seconds = math.floor(now + tz_offset * HOUR)
+    offset = tz_offset.utcoffset(None).total_seconds() if isinstance(tz_offset, datetime.timezone) else tz_offset * HOUR
+    seconds = math.floor(now + offset)
     day, of_day = divmod(seconds, 86400)
     return Clock(day, of_day / HOUR, _EPOCH + datetime.timedelta(days=day), of_day // 60)
 
@@ -130,7 +132,7 @@ def day_weather(seed: int, day: int) -> tuple[tuple[float, float, str], ...]:
     return tuple(parts)
 
 
-def weather_part(seed: int, now: float, tz_offset: float = 0.0) -> tuple[float, float, str]:
+def weather_part(seed: int, now: float, tz_offset: Zone = 0.0) -> tuple[float, float, str]:
     """The part of the weather at `now`: (its start, its end, as seconds since 1970, and its kind)."""
     when = clock(now, tz_offset)
     midnight = now - when.hour * HOUR
@@ -141,13 +143,13 @@ def weather_part(seed: int, now: float, tz_offset: float = 0.0) -> tuple[float, 
     return midnight + start * HOUR, midnight + end * HOUR, kind
 
 
-def weather(seed: int, now: float, tz_offset: float = 0.0) -> str:
+def weather(seed: int, now: float, tz_offset: Zone = 0.0) -> str:
     """The weather at `now`: clear, cloudy, rain, fog or snow (snow only in winter, fog only in the morning of
     spring and autumn). It changes inside a day (day_weather)."""
     return weather_part(seed, now, tz_offset)[2]
 
 
-def turned_at(seed: int, now: float, tz_offset: float = 0.0) -> float:
+def turned_at(seed: int, now: float, tz_offset: Zone = 0.0) -> float:
     """When the weather of `now` began (the start of its kind, also over the end of a span), at most 2 days back."""
     start, _end, kind = weather_part(seed, now, tz_offset)
     for _ in range(40):
@@ -158,7 +160,7 @@ def turned_at(seed: int, now: float, tz_offset: float = 0.0) -> float:
     return start
 
 
-def rain_ended(seed: int, now: float, tz_offset: float = 0.0) -> float | None:
+def rain_ended(seed: int, now: float, tz_offset: Zone = 0.0) -> float | None:
     """Seconds since the last rain or snow stopped, when that is at most WET_AFTER_HOURS ago and it is dry now;
     else None."""
     start, _end, kind = weather_part(seed, now, tz_offset)
@@ -203,7 +205,7 @@ def under_tree(world: World, x: int, y: int, z: int) -> bool:
     return bool(above) and all(b == _LEAVES for b in above)
 
 
-def sight(world: World, now: float, tz_offset: float) -> tuple[int, str]:
+def sight(world: World, now: float, tz_offset: Zone) -> tuple[int, str]:
     """How far she sees (blocks) and why it is less than a full day's sight ("" when it is not)."""
     x, y, z = world.pos
     lit = light_at(world, x, y, z) > 0
@@ -364,7 +366,7 @@ def _fish(world: World, now: float, hour: float) -> list[Animal]:
     return found
 
 
-def animals(world: World, now: float, tz_offset: float = 0.0) -> list[Animal]:
+def animals(world: World, now: float, tz_offset: Zone = 0.0) -> list[Animal]:
     """The animals that are out now (a rabbit in its burrow or a bird at night is not)."""
     hour = clock(now, tz_offset).hour
     sky = weather(world.seed, now, tz_offset)

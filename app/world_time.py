@@ -61,11 +61,13 @@ from typing import Any
 
 from . import notes
 from . import world as engine
+from .config import local_zone
 from .events import log_event
 from .her_record import WORLD_KIND, clear_summary, take
 from .i18n import normalize_locale
 from .llm import tool_messages
 from .llm_types import LLMError
+from .local_time import Zone
 from .model_json import parse_object
 from .own_view import OwnState, own_view
 from .trace import text as trace_text
@@ -260,7 +262,7 @@ class WorldWorker:
         """
         settings = self.settings
         started = self.monotonic()
-        tz = float(getattr(settings, "tz_offset", 8.0))
+        tz = local_zone(settings)
         visit = Visit(started=now)
         try:
             world = await asyncio.to_thread(engine.open_world, settings, now=now)
@@ -330,7 +332,7 @@ class WorldWorker:
         self._log(visit)
         return visit
 
-    async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: float, muted: Any,
+    async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: Zone, muted: Any,
                        started: float, record: list[str], system: str, door: Any = None) -> None:
         convo: list[dict[str, Any]] = [
             {"role": "system", "content": system},
@@ -390,7 +392,7 @@ class WorldWorker:
             convo += tool_messages(calls, results, content if isinstance(content, str) else "")
         visit.end = "steps"
 
-    async def _one(self, world: engine.World, visit: Visit, call: Any, *, limit: int, tz: float,
+    async def _one(self, world: engine.World, visit: Visit, call: Any, *, limit: int, tz: Zone,
              check: Callable[[str], str], record: list[str], door: Any = None) -> str:
         """One tool call: a refusal, or one action of the engine. Never raises on model output."""
         if len(visit.steps) >= limit:

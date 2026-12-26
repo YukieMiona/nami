@@ -22,14 +22,16 @@ import os
 import re
 import sqlite3
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from . import dm_groups
 from .access import her_groups, is_group_chat, is_private_chat
+from .config import local_zone
 from .events import log_event
 from .i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, current_locale, resolve_locale, stored_locale
 from .i18n import t as i18n_t
+from .local_time import Zone, zone_of
 from .persona_text import TONES
 
 if TYPE_CHECKING:
@@ -54,13 +56,13 @@ _PAUSE_KIND = "chat_proactive"
 _seen: dict[str, Any] = {"at": None, "ids": frozenset()}
 
 
-def next_4am(tz_offset: float, *, now: float | None = None) -> int:
+def next_4am(tz_offset: Zone, *, now: float | None = None) -> int:
     """The time of the next 04:00 in the time zone of the bot, in seconds: a tone lasts until then."""
-    local = datetime.fromtimestamp(time.time() if now is None else now, UTC) + timedelta(hours=tz_offset)
+    local = datetime.fromtimestamp(time.time() if now is None else now, zone_of(tz_offset))
     target = local.replace(hour=4, minute=0, second=0, microsecond=0)
     if local >= target:
         target += timedelta(days=1)
-    return int((target - timedelta(hours=tz_offset)).timestamp())
+    return int(target.timestamp())
 
 
 def _payload(store: Any, kind: str, chat_id: int) -> str:
@@ -87,9 +89,8 @@ def get_chat_effective_tone(
     store: Any,
     chat_id: int | str,
     default_tone: str = "normal",
-    tz_offset: float = 8.0,
 ) -> str:
-    """Resolve active tone for chat, respecting 4am pin expiration with lazy eviction."""
+    """Use the stored expiry instant. Only a change of tone needs the local clock."""
     saved_tone = store.plans.get("chat_tone", str(chat_id))
     if not saved_tone or not saved_tone.get("payload") or saved_tone["payload"] == "default":
         return default_tone
@@ -109,14 +110,14 @@ def get_chat_effective_tone(
     return str(saved_tone["payload"])
 
 
-def set_tone(store: Any, chat_id: int, tone: str, *, tz_offset: float = 8.0, now: float | None = None) -> None:
+def set_tone(store: Any, chat_id: int, tone: str, *, tz_offset: Zone = 8.0, now: float | None = None) -> None:
     """Store the tone of a chat: a name of `TONES`, which lasts until the next 04:00 of the bot,
     or `DEFAULT`. Raises ValueError for another value. The tone and its time are one change: both
     rows are stored, or none."""
     if tone == DEFAULT:
         rows = (DEFAULT, "0")
     elif isinstance(tone, str) and tone in TONES:
-        rows = (tone, str(next_4am(float(tz_offset), now=now)))
+        rows = (tone, str(next_4am(tz_offset, now=now)))
     else:
         raise ValueError("not a tone")
     with _one_write(store):
@@ -342,7 +343,7 @@ def _set_one(settings: Any, store: Any, chat_id: int, key: str, value: Any, now:
     """The tone, the pacing or the language of a change of `apply()`, and the value for its log
     line. Raises ValueError for a value that is not one of the setting."""
     if key == "tone":
-        set_tone(store, chat_id, value, tz_offset=float(settings.tz_offset), now=now)
+        set_tone(store, chat_id, value, tz_offset=local_zone(settings), now=now)
         return str(value)
     if key == "pacing":
         return set_pacing(store, chat_id, value)

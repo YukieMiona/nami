@@ -61,7 +61,7 @@ _GOOD_NIGHT_KIND = "good_night"
 
 def _night(settings: Settings, now: float) -> str:
     """The night of `now`, from noon to noon on her clock: a good night at 23:50 and one at 02:00 are in one night."""
-    return str(day_start(now - 12 * 3600, settings.tz_offset))
+    return str(day_start(now - 12 * 3600, local_zone(settings)))
 
 
 def good_night_free(ctx: AppContext, chat_id: int, now: float) -> bool:
@@ -503,7 +503,7 @@ async def gate_batch(
     # Cost gate accounting; logs warning without blocking in shadow mode. The background spend counts only
     # up to the budget less COST_REPLY_RESERVE, so background jobs cannot use the part of replies.
     if settings.cost_budget_daily > 0:
-        day = day_spend(ctx.store, day_start(time.time(), settings.tz_offset), overrides=settings.cost_prices)
+        day = day_spend(ctx.store, day_start(time.time(), local_zone(settings)), overrides=settings.cost_prices)
         spent = day.for_replies(settings.cost_budget_daily, settings.cost_reply_reserve)
         if spent >= settings.cost_budget_daily:
             if settings.cost_gate == "on":

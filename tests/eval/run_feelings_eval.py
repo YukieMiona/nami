@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.config import Settings
+from app.config import Settings, local_zone
 from app.llm import LLMClient
 from app.persona import build_system_prompt
 from app.reply_parse import parse_felt, parse_reply
@@ -69,7 +69,7 @@ async def run_evaluation() -> int:
         roster=[],
         memories=[],
         tone=settings.persona_tone,
-        tz=settings.tz_offset,
+        tz=local_zone(settings),
         muted_names=settings.muted_names,
         locale="zh",
     )
