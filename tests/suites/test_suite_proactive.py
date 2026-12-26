@@ -2081,7 +2081,6 @@ def _s19_her_day_and_the_record(j) -> None:
     check("s19_store_cuts_to_600", len(row["observed"]) + len(row["felt"]) == 600, len(row["observed"]) + len(row["felt"]))
     check("s19_seen", store.activities.seen("https://www.hltv.org/news/t/final", since=0) and not store.activities.seen("https://www.hltv.org/news/t/nope", since=0)
           and not store.activities.seen("https://www.hltv.org/news/t/final", since=clock[0]))
-    # An old row keeps the original tracking key. A new result has a different one.
     page_url = "https://news.example/story?id=1&v=2&p=3#part"
     since = clock[0] - hobby.SEEN_DAYS * 86400
     store.activities.add("tech_news", "old page", source_url=page_url.replace("?", "?utm_source=feed&"), now=since)

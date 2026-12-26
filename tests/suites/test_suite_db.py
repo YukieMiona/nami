@@ -2328,8 +2328,7 @@ def _s924_keep(store, settings, chat_id: int, text: str, **kw) -> int:
 
 def test_s924_one_topic_is_one_note() -> None:
     """After she says a note, the other open notes of the same member in the chat on its topic close, and a
-    new note of that member on a topic said in the last 24 hours is refused. A shared topic word finds a
-    candidate (names and time words do not count); Jev decides. Without Jev nothing closes and nothing is refused.
+    new copy is refused for 24 hours after she says it. Jev decides on paraphrases.
     A reminder, a watch note and a note with no member are left out. (Synthetic IDs and text.)"""
     import logging
     from types import SimpleNamespace
@@ -2416,7 +2415,6 @@ def test_s924_one_topic_is_one_note() -> None:
                                                  (chat, ann, at, int(at + 60)), (chat, ann, said_at + 86400, 0))]
         check("s924_exact_note_since_said", refusals == [True, False, False, False, False], refusals)
 
-        # Without Jev a paraphrase stays open.
         chat = -100130
         a = notes.add(store, chat, "不知道小明的面试后来怎么样了", motivation=3, source_user_id=ann, now=base)
         b = notes.add(store, chat, "想问问小明面试结果出来没", motivation=3, source_user_id=ann, now=base)
