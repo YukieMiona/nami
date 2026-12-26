@@ -1945,12 +1945,31 @@ def _seed_muted(store, s, now):
 
 
 def _muted_replies(ctx, seen):
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app.handlers import core
     from tests.doubles import replykit as kit
+
+    refresh = core._refresh_admin_title
+    async def change(bot, chat, state):
+        if chat == _GROUP:
+            state.self_title, state.self_title_at = "old " + _MARK, 1
+            bot.get_chat_member = AsyncMock(return_value=S(custom_title="new " + _MARK))
+        await refresh(bot, chat, state)
+        if chat == _GROUP:
+            check("title_raw_state", state.self_title == "new " + _MARK)
+
     for chat, label in ((_GROUP, "group"), (_OWNER, "private")):
         line = "bluebird live " + _MARK
-        out = kit.reply_once(ctx.settings, kit.chat(chat, "group " + _MARK if chat < 0 else None),
-                             [kit.turn(line, 222 if chat < 0 else chat, "Mio", message_id=918)],
-                             bot_id=_BOT, store=ctx.store, llm=kit.FakeLLM("fine"))
+        with patch.object(core, "_refresh_admin_title", change):
+            out = kit.reply_once(ctx.settings, kit.chat(chat, "group " + _MARK if chat < 0 else None),
+                                 [kit.turn(line, 222 if chat < 0 else chat, "Mio", message_id=918)],
+                                 bot_id=_BOT, store=ctx.store, llm=kit.FakeLLM("fine"))
+        if chat == _GROUP:
+            system, *turns = out.llm.prompts[0]
+            sample = "◯◯ ◯◯ ◯◯" if ctx.settings.muted_names else _MARK
+            check("title_identity", "new " + sample in system["content"], raise_on_fail=False)
+            check("title_changed", all(k + sample in str(turns) for k in ("old ", "new ")), raise_on_fail=False)
         for request in out.llm.prompts:
             seen.kinds.add("chat")
             seen.system(label, request[0]["content"])
@@ -2060,6 +2079,54 @@ async def _owner_cards(ctx):
             shared.edit_text.assert_awaited_once()
 
 
+async def _muted_review(ctx, now):
+    from datetime import UTC
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app import across_chats, world, world_time
+    from app.game import WordplayManager
+    from app.handlers import games, hub, panel
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    db = ctx.store
+    edge = "F" * 29 + "Qivra"
+    rows = [dict(name="Mio", user_id=222, ts=now, text="hello"), dict(name=edge, user_id=223, ts=now, text="hi")]
+    heads = across_chats._chats_shown([(_GROUP, [], rows), (_OWNER, [], rows)], {_GROUP: edge},
+                                      tz=UTC, muted=ctx.settings.muted_names, bot_id=_BOT)
+    for chat, label, *_ in heads:
+        check(f"title_before_cut_{chat}", "F" * 29 + "◯◯" in label, label, raise_on_fail=False)
+    check("both_chat_labels", len(heads) == 2)
+    db.messages._add(_GROUP, 224, _MARK, "test", ts=now)
+    weekly = panel._redraw_tap(ctx, _GROUP, "weekly", []).probe_info
+    check("weekly_mask", "◯◯ ◯◯ ◯◯" in weekly and _MARK not in weekly, weekly, raise_on_fail=False)
+    db.profiles.touch(_GROUP, 225, _MARK, "")
+    db.profiles.bump_affinity(_GROUP, 225, -1)
+    text, kb = panel.build_panel_content(ctx, _GROUP, page="feelings")
+    buttons = [b for row in kb.inline_keyboard for b in row if b.callback_data.startswith("pnl:felt_reset:")]
+    check("reset_same_mask", len(buttons) == 2 and all(f"◯◯ ◯◯ ◯◯ ({i})" in b.text and f"◯◯ ◯◯ ◯◯ ({i})" in text
+          and b.callback_data == f"pnl:felt_reset:{_GROUP}:{223+i}" for i, b in enumerate(buttons, 1)), raise_on_fail=False)
+    mgr = WordplayManager()
+    msg = kit.fake_message("/game", kit.chat(_GROUP, "group"), 222, reply=AsyncMock())
+    with patch.object(games, "get_wordplay_manager", return_value=mgr), patch.object(hub, "get_wordplay_manager", return_value=mgr):
+        await games.on_game_command(msg, ctx, S(args="月青枫星"))
+        check("idiom_start", mgr.get_session(_GROUP) is None and "青枫" not in str(msg.reply.await_args), raise_on_fail=False)
+        mgr.stop_game(_GROUP)
+        await games.on_game_command(msg, ctx, S(args="明月清风"))
+        game = mgr.get_session(_GROUP)
+        ok, answer = game.accept_move("风青枫星")
+        check("idiom_move", not ok and bool(answer) and "青枫" not in answer and game.streak == 1, raise_on_fail=False)
+        query = S(data=f"hub:idiom:{_GROUP}", from_user=msg.from_user, message=msg, answer=AsyncMock())
+        await hub.on_hub_callback(query, ctx)
+        check("idiom_alert", "明月清风" in str(query.answer.await_args), raise_on_fail=False)
+    land = world.load(ctx.settings)
+    worker = world_time.WorldWorker(db, ctx.llm, ctx.settings, clock=lambda: now)
+    call = ToolCall("far", "world", {"action": "look", "args": {"far": "east"}})
+    with patch("app.world.describe.sight", return_value=(20, "")), patch("app.world.describe.under_roof", return_value=False):
+        view = await worker._one(land, world_time.Visit(started=now), call, limit=2, tz=UTC, check=lambda _: "", record=[])
+    check("far_keeps_view", "From height" in view and "Quiet Bay" in view and _MARK not in view, view, raise_on_fail=False)
+
+
 async def _muted_world(ctx, seen, now):
     from app import world_time, world_chat
     s, db = ctx.settings, ctx.store
@@ -2131,6 +2198,7 @@ async def _muted_jobs(ctx, seen, now):
     slots = [{"s": i, "t": "Asleep" if i < 16 else "Awake"} for i in range(48)]
     seen.answer = json.dumps({"slots": slots})
     await plan._generate_day(day, date)
+    check("week_keep_sleep", '["00:00", "08:00", "Asleep"]' in seen.text["day"], raise_on_fail=False)
     db.plans.put("day", day, payload=json.dumps({"slots": [{"t": _MARK}]}))
     seen.plan, seen.answer = "mood", '{"events":[]}'
     await plan._generate_mood(day, date)
@@ -2215,6 +2283,8 @@ def test_muted_everywhere() -> None:
                     seen.text.update(cards[-1] if muted else cards[0])
                 asyncio.run(_muted_jev(ctx, seen))
                 asyncio.run(_muted_jobs(ctx, seen, now))
+                if muted:
+                    asyncio.run(_muted_review(ctx, now))
             finally:
                 her_record.clear_summary()
             check("muted_model_calls", kinds == seen.kinds, kinds ^ seen.kinds, raise_on_fail=False)
