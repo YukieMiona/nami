@@ -1827,22 +1827,22 @@ def test_s18b_a_failed_part_keeps_the_rest() -> None:
 
     url, settings, base_info, Clock, doubles, run, Vision, speaker = _s18b_kit()
 
-    # 5. Vision fails with LLMError: the facts and the sound stay; a short retry.
-    result, retry = asyncio.run(run(doubles(), Vision(error=LLMError("down")), speaker()))
-    now = time.time()
+    # 5. A vision error leaves a usable note. Keep it for the long retry interval.
+    now = 1800000000
+    with patch("time.time", return_value=now):
+        result, retry = asyncio.run(run(doubles(), Vision(error=LLMError("down")), speaker()))
     check("s18b_vision_error_keeps_facts_and_sound",
           result is not None and "Title: 测试视频" in result.note and "Uploader: 某某" in result.note
           and "What you heard: 大家好" in result.note and "could not see the picture" in result.note, repr(result)[:300])
-    check("s18b_vision_error_retries_soon", result is not None and 500 < result.retry_at - now < 700, repr(result and result.retry_at - now))
-    st = Store(":memory:")
-    try:
+    with contextlib.closing(Store(":memory:")) as st:
         st.media.put_caption("watch:en:" + url, watch_mod._cache_payload(result))
-        check("s18b_partial_is_cached_for_now", isinstance(watch_mod.cached_watch(st, url, "en"), watch_mod.Watched))
-        old = dataclasses.replace(result, retry_at=time.time() - 1)
-        st.media.put_caption("watch:en:" + url, watch_mod._cache_payload(old))
-        check("s18b_partial_is_made_again_later", watch_mod.cached_watch(st, url, "en") is False)
-    finally:
-        st.close()
+        with patch("time.time", return_value=now + 600):
+            cached = watch_mod.cached_watch(st, url, "en")
+            check("s18b_partial_survives_ten_minutes", cached == result, repr(cached))
+        with patch("time.time", return_value=now + 6 * 3600 - 1):
+            check("s18b_partial_survives_until_retry", watch_mod.cached_watch(st, url, "en") == result)
+        with patch("time.time", return_value=now + 6 * 3600):
+            check("s18b_partial_is_made_again_later", watch_mod.cached_watch(st, url, "en") is False)
 
     # 5b. The wait for the vision call is not shorter than the image limit of the model client:
     # a description that comes 55 s after the start, with a limit of 60 s, is kept; one that comes
@@ -2141,6 +2141,13 @@ def test_s18c_contact_sheet_keyframes_only() -> None:
           and "-skip_frame" not in cmds[1] and url.startswith("data:image/png"), str(cmds))
     cmds, url = run_with(300.0, empty_first=True)
     check("s18c_empty_keyframe_file_is_followed_by_the_full_run", len(cmds) == 2 and "-skip_frame" not in cmds[1], str(cmds))
+
+    with tempfile.TemporaryDirectory() as work, patch.object(
+        watch_mod.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 60),
+    ) as decode:
+        seen, error = asyncio.run(watch_mod._look(os.path.join(work, "v.mp4"), 300, "Bay", llm=None, locale="en"))
+    check("s18c_keyframe_timeout_stops_decode", decode.call_count == 1 and "-skip_frame" in decode.call_args.args[0]
+          and (seen, error) == ("", "frames TimeoutExpired"), (decode.call_count, seen, error))
 
 
 def test_s19_vision_prompt_reads_numbers_with_labels() -> None:
@@ -2478,7 +2485,6 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
     `describe_image` keeps no description and no tombstone, and the prompt says that she could not see it.
     The client is the real LLMClient with a model double that answers `none` to the colour probe."""
     print("\n--- Section 22: a blind image input keeps nothing false ---")
-    import time as _t
 
     import app.watch as watch_mod
     from app.llm import LLMClient
@@ -2535,7 +2541,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
     finally:
         store.close()
 
-    # The link watch: no false "what you saw", the note says that she could not see, and it is made again in 600 s.
+    # A failed vision probe leaves the facts. The watch keeps them for six hours.
     info = {"title": "Funny cats", "duration": 60, "url": "x"}
 
     def fetch(_info, out):
@@ -2546,12 +2552,13 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
     with patch.object(watch_mod, "resolve_streams", lambda _u: dict(info)), patch.object(watch_mod, "_fetch", fetch), \
             patch.object(watch_mod, "_contact_sheet", lambda _p, _s: "data:image/png;base64,AAAA"), \
             patch("app.watch.clip_seconds", lambda _p: 60.0), patch.object(watch_mod, "one_at_a_time", asyncio.Semaphore(1)):
-        result, wait = asyncio.run(watch_mod._watch_run(
-            "https://www.bilibili.com/video/BV1blind", llm=blind_client(), settings=SimpleNamespace(stt_base_url=""), locale="en"))
+        with patch("time.time", return_value=1800000000):
+            result, wait = asyncio.run(watch_mod._watch_run(
+                "https://www.bilibili.com/video/BV1blind", llm=blind_client(), settings=SimpleNamespace(stt_base_url=""), locale="en"))
     check("s22_watch_blind_says_not_seen", result is not None and "You could not see the picture this time." in result.note
           and "What you saw" not in result.note and "Funny cats video" not in result.note, getattr(result, "note", result))
-    retry_in = (result.retry_at - _t.time()) if result is not None else -1
-    check("s22_watch_blind_retries_in_600_seconds", 590 < retry_in <= 600 and "describe" not in requests, (retry_in, requests))
+    retry_in = (result.retry_at - 1800000000) if result is not None else -1
+    check("s22_watch_blind_retries_in_six_hours", retry_in == 6 * 3600 and "describe" not in requests, (retry_in, requests))
 
 
 def test_s23_sticker_pick_parse_and_refusal_line() -> None:

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import dataclasses
 import json
 import logging
 import math
@@ -69,8 +68,7 @@ _VISION_SECONDS = 45.0
 _VISION_PROBE_SECONDS = 30.0
 # Characters of the description in her note.
 _DESCRIPTION_CHARS = 150
-# How long a failure is remembered. Short: the model or the speech service could not be
-# reached, and the next message can try again. Long: Bilibili or ffmpeg refused the video.
+# Short: vision failed and nothing remains. Long: a partial note or a video failure.
 _RETRY_SHORT_SECONDS = 600
 _RETRY_LONG_SECONDS = 6 * 3600
 # `read_page` on a video link: how long it waits for a watch that runs, and for the page facts.
@@ -203,8 +201,8 @@ def _contact_sheet(path: str, seconds: float) -> str:
             subprocess.run(keyframes, capture_output=True, timeout=60, check=True)
             if os.path.exists(out) and os.path.getsize(out) > 0:
                 return _png_data_url(out)
-        except subprocess.SubprocessError:
-            pass
+        except subprocess.CalledProcessError:
+            pass  # Only a command error permits another run. A timeout propagates to _look.
         log.warning("Link frames from keyframes only unavailable; the full decode runs")
     subprocess.run(cmd, capture_output=True, timeout=60, check=True)
     return _png_data_url(out)
@@ -466,11 +464,9 @@ async def _watch_run(
         note = _note(info, seconds, seen, heard)
         if not seen and not heard and not video_facts(info):
             return None, _RETRY_SHORT_SECONDS if seen_err.startswith("vision") else _RETRY_LONG_SECONDS
-        result = Watched(seconds=seconds, total=max(total, seconds), note=note)
-        if not seen:
-            # Retry soon when the model could not be reached; later when the frames failed.
-            wait = _RETRY_SHORT_SECONDS if seen_err.startswith("vision") else _RETRY_LONG_SECONDS
-            result = dataclasses.replace(result, retry_at=time.time() + wait)
+        # A retry downloads the clip again. Keep usable facts or sound for the long interval.
+        retry_at = 0.0 if seen else time.time() + _RETRY_LONG_SECONDS
+        result = Watched(seconds=seconds, total=max(total, seconds), note=note, retry_at=retry_at)
         done = time.monotonic()
         log_event(
             log,
