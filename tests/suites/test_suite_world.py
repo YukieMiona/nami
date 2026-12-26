@@ -160,7 +160,7 @@ def test_s1_land_from_seed() -> None:
         check(f"s1_land_has_{name}", counts[name] > 0, counts[name])
     colours = sum(counts[f] > 0 for f in B.FLOWERS)
     check("s1_flowers_of_several_colours", colours >= 3, colours)
-    check("s1_bedrock_floor", all(first.blocks[c * 32] == B.BEDROCK for c in range(96 * 96)))
+    check("s1_bedrock_floor", all(first.blocks[c * 32] == B.ID["bedrock"] for c in range(96 * 96)))
     check("s1_forest_and_trees", len(first.trees) >= 20, len(first.trees))
     check("s1_a_lake", len(first.lake_cols) >= 40, len(first.lake_cols))
     check("s1_one_or_two_caves", 1 <= len(first.caves) <= 2, first.caves)
@@ -630,7 +630,15 @@ def test_s9_plants_grow() -> None:
 
 
 def test_s10_time_and_weather() -> None:
+    from app.config import local_zone
+
     print("\n--- Section 10: the hour and the weather come from now ---")
+    zone = local_zone(SimpleNamespace(tz_offset=TZ))
+    try:
+        view = act(fresh(), "look", {}, now=DAY, tz_offset=zone)
+    except (TypeError, ValueError) as exc:
+        view = str(exc)
+    check("s10_look_with_her_local_zone", view == do(fresh(), "look", {}), view[:120])
     when = life.clock(T0, TZ)
     check("s10_hour_from_now_and_offset", abs(when.hour - (5 + 20 / 60)) < 1e-9 and str(when.date) == "2026-11-07", when)
     check("s10_offset_moves_the_hour", abs(life.clock(T0, 0.0).hour - (21 + 20 / 60)) < 1e-9)

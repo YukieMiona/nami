@@ -8,9 +8,10 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
-from .config import zone_of
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
+from .local_time import Zone, zone_of
+from .names import name_to_show
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_TONE, core_persona
 from .reply_parse import QUIET_MINUTES_MAX, QUIET_MINUTES_MIN
 from .system_prompt import SystemPrompt, join_system_prompt
@@ -238,9 +239,9 @@ _COUNT_BUCKET_LIMITS = (0, 3, 10, 100, 300)
 _AFFINITY_TIER_LIMITS = (30, 55, 75, 90)
 
 
-def _count_bucket_localized(n: int, is_en: bool = False, locale: str | None = None) -> str:
+def _count_bucket_localized(n: int, locale: str | None = None) -> str:
     """Map a raw message count onto a stable band, so member impressions stop jittering."""
-    loc = "en" if is_en else normalize_locale(locale)
+    loc = normalize_locale(locale)
     try:
         count = int(n)
     except (TypeError, ValueError):
@@ -439,7 +440,7 @@ def build_system_prompt(
     memories: list[str],
     now: datetime | None = None,
     tone: str = DEFAULT_TONE,
-    tz: float = 8.0,
+    tz: Zone = 8.0,
     react_list: str = DEFAULT_REACT_LIST,
     muted_names: Iterable[str] = (),
     self_look: str = "",
@@ -565,7 +566,7 @@ TRANSCRIPT_NO_NAME = "某人"
 
 def _reply_prefix(row: dict) -> str:
     """`（回复 老王：…）` for a row that was itself a reply."""
-    name = (row.get("reply_to_name") or "").strip()
+    name = name_to_show(row.get("reply_to_name") or "")
     text = (row.get("reply_to_text") or "").strip()
     if not name and not text:
         return ""
@@ -626,7 +627,7 @@ def tail_ref_maps(
     return by_mid, by_index
 
 
-def _clock_tag(row: dict, tz: float) -> str:
+def _clock_tag(row: dict, tz: Zone) -> str:
     """生成行级固定日历时间戳（当天 `[HH:MM]`，跨天带完整日期），保证前缀缓存稳定。"""
     ts = int(row.get("ts") or 0)
     if ts <= 0:
@@ -643,7 +644,7 @@ def format_transcript(
     bot_name: str,
     self_names: Iterable[str] | None = None,
     index_tail: int = 0,
-    tz: float = 8.0,
+    tz: Zone = 8.0,
     now_ts: int = 0,
     private: bool = False,
 ) -> list[dict]:

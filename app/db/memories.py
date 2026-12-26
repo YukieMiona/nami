@@ -10,6 +10,7 @@ memories that have a name of such a member. The maintenance reads (`unembedded`,
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import math
 import os
@@ -504,7 +505,7 @@ class Memories(TableGroup):
                 )
             self._commit()
 
-    def invalidate(self, chat_id: int, memory_id: int, at: int = 0) -> bool:
+    def invalidate(self, chat_id: int, memory_id: int, at: int = 0, *, live: bool = False) -> bool:
         """Retire one memory: it stops being true from `at` onward.
 
         This is not the same axis as `superseded`. Superseded says a newer
@@ -514,7 +515,8 @@ class Memories(TableGroup):
 
         `at` defaults to now; a timestamp at or below zero means now. Returns
         whether a row was actually touched, so callers can tell a real
-        retirement from an unknown id.
+        retirement from an unknown id. With `live`, a row that she no longer uses is not
+        touched: a newer wording took its place, it lapsed, or its member used /forgetme.
         """
         try:
             when = int(at)
@@ -524,8 +526,8 @@ class Memories(TableGroup):
             when = self._clock.now()
         with self._lock:
             cursor = self._conn.execute(
-                "UPDATE memories SET invalid_at = ? WHERE chat_id = ? AND id = ?",
-                (when, chat_id, memory_id),
+                f"UPDATE memories SET invalid_at = ? WHERE chat_id = ? AND id = ?{f' AND {_live()}' if live else ''}",
+                (when, chat_id, memory_id, *((self._clock.now(),) if live else ())),
             )
             self._commit()
         return cursor.rowcount > 0
@@ -615,6 +617,23 @@ class Memories(TableGroup):
                 (chat_id, max(1, int(limit)), max(0, int(offset))),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def page(self, chat_id: int, *, limit: int = 50, query: str = "") -> tuple[int, list[dict]]:
+        """How many memories of a chat she can still use, and the newest of them (the memory page of the control app).
+
+        `query`: only the memories with this text; a letter from a to z matches in both cases. Unlike
+        `list_admin`, a memory that lapsed is not in the list: it is what a tap on "delete" gives.
+        """
+        text = re.sub(r"([\\%_])", r"\\\1", " ".join(query.split()))
+        where = f" FROM memories WHERE chat_id = ? AND {_live()} AND content LIKE ? ESCAPE '\\'"
+        params = (chat_id, self._clock.now(), f"%{text}%")
+        with self._lock:
+            total = self._conn.execute(f"SELECT COUNT(*) AS n{where}", params).fetchone()
+            rows = self._conn.execute(
+                f"SELECT id, content, COALESCE(NULLIF(valid_from, 0), ts) AS observed{where} ORDER BY observed DESC, id DESC LIMIT ?",
+                (*params, max(1, int(limit))),
+            ).fetchall()
+        return int(total["n"]), [dict(row) for row in rows]
 
     def _like_search(
         self,
@@ -940,29 +959,18 @@ class Memories(TableGroup):
         chat_id: int | None = None,
         model: str = "",
         limit: int = 100,
+        skip: Iterable[int] = (),
     ) -> list[dict]:
-        """Fetch active memory rows that lack embeddings or were computed with a different model."""
+        """Fetch active memory rows that lack embeddings or were computed with a different model. `skip`: IDs to leave out."""
         where_sql, params = self._unembedded_filter(chat_id, model)
+        where_sql += " AND id NOT IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(skip)))
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT id, chat_id, content, ts FROM memories WHERE {where_sql} ORDER BY id ASC LIMIT ?",
                 (*params, max(1, int(limit))),
             ).fetchall()
             return [dict(r) for r in rows]
-
-    def count_unembedded(
-        self,
-        chat_id: int | None = None,
-        model: str = "",
-    ) -> int:
-        """Count active memory rows that lack embeddings or need model migration."""
-        where_sql, params = self._unembedded_filter(chat_id, model)
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT COUNT(*) FROM memories WHERE {where_sql}",
-                tuple(params),
-            ).fetchone()
-            return int(row[0]) if row else 0
 
     def recall_dated(
         self,
@@ -1237,14 +1245,12 @@ class Memories(TableGroup):
         name: str,
         limit: int = 28,
         user_id: int | None = None,
-        *,
-        with_date: bool = False,
     ) -> list[str]:
         """Sample member long-term memories using MMR (Maximal Marginal Relevance) diversity ranking across periods.
 
         Retains significant life events, major changes, and health background without censorship,
         assigning milestone weights to key relationships and pivotal experiences.
-        When with_date=True, prefixes memories with [YYYY-MM] and sanitizes stale relative time phrases for memories older than 45 days.
+        Prefixes memories with [YYYY-MM] and sanitizes stale relative time phrases for memories older than 45 days.
         """
         raw_name = (name or "").strip()
         if (not raw_name and not user_id) or limit <= 0:
@@ -1284,13 +1290,12 @@ class Memories(TableGroup):
             if not txt:
                 continue
             txt = self._profiles.resolve_uid_mentions(chat_id, txt)
-            if with_date:
-                m_ts = int(r["m_ts"] or 0)
-                if m_ts > 0:
-                    ym = datetime.fromtimestamp(m_ts, tz=UTC).strftime("%Y-%m")
-                    if now_ts - m_ts > 45 * 86400:
-                        txt = self._STALE_RELATIVE_TIME_RE.sub("曾", txt)
-                    txt = f"[{ym}] {txt}"
+            m_ts = int(r["m_ts"] or 0)
+            if m_ts > 0:
+                ym = datetime.fromtimestamp(m_ts, tz=UTC).strftime("%Y-%m")
+                if now_ts - m_ts > 45 * 86400:
+                    txt = self._STALE_RELATIVE_TIME_RE.sub("曾", txt)
+                txt = f"[{ym}] {txt}"
             all_contents.append(txt)
         n = len(all_contents)
         if n <= limit:

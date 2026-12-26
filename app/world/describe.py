@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from ..local_time import Zone
 from ..world_facts import ago, place_words
 from .args import COMPASS
 from .blocks import (
@@ -121,11 +122,11 @@ def distance(x: int, y: int, ox: int, oy: int) -> int:
     return max(abs(x - ox), abs(y - oy))
 
 
-def time_text(world: World, now: float, tz_offset: float) -> str:
+def time_text(world: World, now: float, tz_offset: Zone) -> str:
     return clock_text(world.seed, world.created, now, tz_offset)
 
 
-def clock_text(seed: int, created: float, now: float, tz_offset: float) -> str:
+def clock_text(seed: int, created: float, now: float, tz_offset: Zone) -> str:
     """The hour, the weather and the season of her world: only the seed and the time it was made are needed."""
     when = clock(now, tz_offset)
     day = when.day - clock(created, tz_offset).day + 1
@@ -134,7 +135,7 @@ def clock_text(seed: int, created: float, now: float, tz_offset: float) -> str:
     return f"Day {max(day, 1)} in your world, {hour:02d}:{minute:02d} ({part_of_day(when.hour)}), {sky}, {season(when.date)}."
 
 
-def wet_text(world: World, now: float, tz_offset: float) -> str:
+def wet_text(world: World, now: float, tz_offset: Zone) -> str:
     """"The rain stopped 40 minutes ago; the grass is still wet." for WET_AFTER_HOURS after rain or snow; else ""."""
     ended = rain_ended(world.seed, now, tz_offset)
     if ended is None:
@@ -314,7 +315,7 @@ def _inside_ray(world: World, way: str, reach: int) -> str:
     return f"open for {reach} blocks (as far as you can see)"
 
 
-def animals_text(world: World, now: float, tz_offset: float, reach: int) -> str:
+def animals_text(world: World, now: float, tz_offset: Zone, reach: int) -> str:
     """The animals that she sees (a wall, a hill or a tree crown hides one), and one line for those that she hears."""
     x, y, _z = world.pos
     seen, heard = [], []
@@ -401,7 +402,7 @@ def where_text(world: World) -> str:
     return f"You are {at}at ({x}, {y}), height {z}, {body}, facing {world.facing}.{roof}"
 
 
-def look_text(world: World, now: float, tz_offset: float) -> str:
+def look_text(world: World, now: float, tz_offset: Zone) -> str:
     """Her look around: the time and weather, where she is, each direction, animals, places, her bag."""
     grow(world, now)
     reach, why = sight(world, now, tz_offset)
@@ -422,7 +423,7 @@ def look_text(world: World, now: float, tz_offset: float) -> str:
     return "\n".join(lines)
 
 
-def brief(world: World, now: float, tz_offset: float) -> str:
+def brief(world: World, now: float, tz_offset: Zone) -> str:
     """Two lines after an action: where she is and what is just ahead of her."""
     reach, why = sight(world, now, tz_offset)
     ahead = direction_text(world, world.facing, min(reach, 4))
@@ -430,7 +431,7 @@ def brief(world: World, now: float, tz_offset: float) -> str:
     return f"{where_text(world)}{dark}\nAhead: {ahead.split(': ', 1)[1]}"
 
 
-def look_place(world: World, name: str, x: int, y: int, note: str, now: float, tz_offset: float) -> str:
+def look_place(world: World, name: str, x: int, y: int, note: str, now: float, tz_offset: Zone) -> str:
     """Her look at a named place: where it is from her, her note, and what is around it."""
     px, py, _ = world.pos
     d = distance(px, py, x, y)
@@ -451,7 +452,7 @@ def look_place(world: World, name: str, x: int, y: int, note: str, now: float, t
     return f"{head} Around it: {around or 'open grass'}."
 
 
-def look_far(world: World, way: str, now: float, tz_offset: float) -> str:
+def look_far(world: World, way: str, now: float, tz_offset: Zone) -> str:
     """A long look in one direction: higher ground shows more (6 blocks more for each 2 blocks of height)."""
     x, y, z = world.pos
     reach, why = sight(world, now, tz_offset)
@@ -480,7 +481,7 @@ def look_far(world: World, way: str, now: float, tz_offset: float) -> str:
     return f"From height {z} you see {span} blocks {way}: {seen}.{names}"
 
 
-def what_changed(world: World, since: float, now: float, tz_offset: float = 0.0) -> str:
+def what_changed(world: World, since: float, now: float, tz_offset: Zone = 0.0) -> str:
     """A short text of what changed in her world from `since` to `now`, for the start of a visit."""
     grow(world, now)
     if not since < now:
@@ -506,7 +507,7 @@ def what_changed(world: World, since: float, now: float, tz_offset: float = 0.0)
     return "\n".join(lines)
 
 
-def _cat_line(world: World, now: float, tz_offset: float) -> list[str]:
+def _cat_line(world: World, now: float, tz_offset: Zone) -> list[str]:
     """Her cat at the start of a visit, only as far as she can know it from where she stands: where it is and
     what it does when she sees it (the rule of look: light, distance and line of sight); "you hear it" when it
     is within HEAR_BLOCKS and out of sight; nothing when it is farther."""

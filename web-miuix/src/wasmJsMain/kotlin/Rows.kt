@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
@@ -60,6 +61,7 @@ import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
@@ -67,6 +69,7 @@ import top.yukonga.miuix.kmp.glass.glassPopupAnchorValue
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import androidx.compose.foundation.layout.wrapContentSize
+import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -105,21 +108,67 @@ fun PageCard(content: @Composable ColumnScope.() -> Unit) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), content = content)
 }
 
-/** The small title over a card, with the (i) button of the note of the card beside it. */
+/** The small title over a card, with the (i) button of the note of the card beside it, and `action` after it
+ * (a control of the whole card). */
 @Composable
-fun NotedTitle(title: String, note: String) {
+fun NotedTitle(title: String, note: String, action: (@Composable () -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallTitle(title, insideMargin = PaddingValues(start = 28.dp, top = 8.dp, end = 0.dp, bottom = 8.dp))
         InfoButton(title, note)
+        action?.invoke()
+    }
+}
+
+/** A sign beside the title of a card, in the size of the (i) button. */
+@Composable
+fun TitleAction(icon: VariableSymbol, onClick: () -> Unit) {
+    IconButton(onClick = onClick, minWidth = 30.dp, minHeight = 28.dp) {
+        Icon(painter = rememberSymbolPainter(icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
 
 /** The value at the right of a row, in the color and the size that miuix gives the text beside an arrow. */
 @Composable
-fun Value(text: String) {
+fun Value(text: String, alert: Boolean = false) {
     Text(
-        text, color = MiuixTheme.colorScheme.onSurfaceVariantActions, fontSize = MiuixTheme.textStyles.body2.fontSize,
+        text, color = if (alert) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions, fontSize = MiuixTheme.textStyles.body2.fontSize,
         textAlign = TextAlign.End,
+    )
+}
+
+/** One row of a list of events: what it is at the left (a name, and one fact under it), and what came of it at the
+ * right (the result, and one fact under it). `alert`: the line at the right that tells of a failure, in the error
+ * color (1: the result, 2: the fact under it). With `onClick` the row has the arrow of ArrowRow. */
+@Composable
+fun FactRow(title: String, summary: String?, value: String, under: String? = null, alert: Int = 0, onClick: (() -> Unit)? = null) {
+    val result: @Composable RowScope.() -> Unit = {
+        Column(Modifier.align(Alignment.CenterVertically), horizontalAlignment = Alignment.End) {
+            Value(value, alert == 1)
+            if (!under.isNullOrEmpty()) Value(under, alert == 2)
+        }
+    }
+    if (onClick == null) HeadRow(title, state = summary, actions = result) else ArrowRow(title, state = summary, actions = result, onClick = onClick)
+}
+
+/** The colors of the signs of IconRow, for the light and the dark theme (those of KeiHome, `Os4BadgePalette`). */
+enum class Tint(val light: Long, val dark: Long) {
+    Blue(0xFF0D5BD9, 0xFF56A8FF), Pink(0xFFB81D52, 0xFFF3749E), Gold(0xFFA86200, 0xFFDFBE66),
+    Teal(0xFF0B6B65, 0xFF42D4CA), Purple(0xFF5B38C8, 0xFFA68BFF), Green(0xFF16743B, 0xFF5AD882),
+}
+
+/** A row that opens a page of the tab Settings: a sign in a square of its color, the name, and a value before the
+ * arrow. The shape is that of `Os4NavigationRow` of KeiHome (Os4BadgeRow.kt, Apache-2.0). */
+@Composable
+fun IconRow(icon: VariableSymbol, tint: Tint, title: String, value: String = "", onClick: () -> Unit) {
+    val dark = namiDark()
+    val color = Color(if (dark) tint.dark else tint.light)
+    ArrowRow(
+        title = title, actions = if (value.isEmpty()) null else ({ Value(value) }), onClick = onClick,
+        start = {
+            Box(Modifier.size(36.dp).squircleBackground(color.copy(alpha = if (dark) 0.18f else 0.11f), 11.dp), contentAlignment = Alignment.Center) {
+                Icon(painter = rememberSymbolPainter(icon), contentDescription = null, modifier = Modifier.size(19.dp), tint = color)
+            }
+        },
     )
 }
 
@@ -263,11 +312,13 @@ fun ArrowRow(
     note: String? = null,
     state: String? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
+    start: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     BasicComponent(
-        insideMargin = RowMargin,
+        insideMargin = if (start == null) RowMargin else PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         onClick = onClick,
+        startAction = start,
         endActions = {
             if (actions != null) Row(Modifier.padding(end = 8.dp).align(Alignment.CenterVertically).weight(1f, fill = false)) { actions() }
             // The arrow of ArrowPreference of miuix-preference 0.9.5-rc04: the symbol Next, Light, drawn larger than its box.
@@ -332,8 +383,21 @@ fun NumberRow(
             keyboardActions = KeyboardActions(onDone = { set() }),
             singleLine = true,
         )
-        DialogButtons(frame.texts["back"], frame.texts["set"], onBack = { show = false }, onDone = set)
+        DialogButtons(frame.texts["back"], frame.texts["save"], onBack = { show = false }, onDone = set)
     }
+}
+
+/** A page with no data yet: the sign that it waits, or what went wrong (`problem`, the status of the answer that failed). */
+@Composable
+fun Waiting(problem: Int?, retry: () -> Unit) {
+    if (problem == null) Loading() else PageColumn { Problem(problem, retry) }
+}
+
+/** What went wrong, and a button that asks again, in place of the card that the answer was for. */
+@Composable
+fun Problem(status: Int, retry: () -> Unit) = PageCard {
+    Text(failure(status), Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp))
+    TextButton(text = notice("retry").ifEmpty { "↻" }, onClick = retry, modifier = Modifier.padding(16.dp))
 }
 
 /** The sign of a page that waits for its data. */

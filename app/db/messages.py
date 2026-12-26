@@ -128,11 +128,7 @@ class Messages(TableGroup):
         `once`, a message_id that is already stored returns 0 and writes nothing.
         """
         with self._lock:
-            mid = int(msg_kwargs.get("message_id") or 0)
-            if once and mid > 0 and self._conn.execute(
-                "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? LIMIT 1",
-                (int(chat_id), mid),
-            ).fetchone():
+            if once and self.has(chat_id, int(msg_kwargs.get("message_id") or 0)):
                 return 0
             row_id = self._add(chat_id, user_id, name, text, kind=kind, **msg_kwargs)
             if profile:
@@ -140,6 +136,13 @@ class Messages(TableGroup):
             if self.needs_prune(chat_id):
                 self.prune(chat_id)
             return row_id
+
+    def has(self, chat_id: int, message_id: int) -> bool:
+        """True when the message of this ID is stored."""
+        with self._lock:
+            return message_id > 0 and self._conn.execute(
+                "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? LIMIT 1", (int(chat_id), int(message_id)),
+            ).fetchone() is not None
 
     def add_her(
         self,
@@ -372,6 +375,7 @@ class Messages(TableGroup):
         bot_id: int = 0,
         anchor_user: int = 0,
         anchor_rows: int = 0,
+        before_ts: float = 0,
     ) -> list[tuple[int, list[dict], list[dict]]]:
         """Her other chats, for the note about them (app/across_chats.py).
 
@@ -379,7 +383,7 @@ class Messages(TableGroup):
         chat first, at most `max_chats` of them (0: all): (chat ID, earlier rows, rows).
         `rows` are its last `per_chat` messages since then, oldest first. `earlier` is
         for `anchor_user`: when that member's newest message there is older than `rows`,
-        the last `anchor_rows` messages up to it.
+        the last `anchor_rows` messages up to it. With `before_ts`, `rows` has no message of that time or later.
 
         This read sends chat text to a prompt, so:
         - the lines that `visible` hides for /forgetme are hidden, with her own lines
@@ -404,10 +408,18 @@ class Messages(TableGroup):
                 if max_chats and len(found) >= int(max_chats):
                     break
                 boundary = self.context_reset_boundary(chat_id)
+                # The IDs do not always rise with the times: a message that Telegram gave late has its own time.
+                end = float(before_ts) or math.inf
+                upto = 0
+                if before_ts:
+                    mark = self._conn.execute(
+                        "SELECT MAX(id) AS last FROM messages WHERE chat_id = ? AND ts < ?", (chat_id, float(before_ts))
+                    ).fetchone()
+                    upto = int(mark["last"] or 0)
                 rows = [
                     r
-                    for r in self.visible(chat_id, want, read="other_chats", bot_id=bot_id)
-                    if float(r["ts"] or 0) >= float(since_ts) and not boundary.hides(r)
+                    for r in self.visible(chat_id, want, read="other_chats", upto_id=upto, bot_id=bot_id)
+                    if float(since_ts) <= float(r["ts"] or 0) < end and not boundary.hides(r)
                 ]
                 earlier: list[dict] = []
                 if anchor_user and anchor_rows > 0:
@@ -606,6 +618,15 @@ class Messages(TableGroup):
             )
             self._commit()
 
+    def mark_spoken(self, chat_id: int, message_id: int) -> None:
+        """She said the words of her text `message_id` aloud too: the voice message came after the text. The row then has the
+        kind of a voice message, and her prompt tells it. A second row would have the same words two times."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE messages SET kind = 'voice' WHERE chat_id = ? AND message_id = ?", (int(chat_id), int(message_id))
+            )
+            self._commit()
+
     def update_by_message_id(
         self, chat_id: int, message_id: int, text: str
     ) -> int:
@@ -710,14 +731,6 @@ class Messages(TableGroup):
                     (chat_id, after_id),
                 ).fetchone()
         return int(row["c"]) if row else 0
-
-    def chat_ids(self) -> list[int]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT chat_id, MAX(id) AS last FROM messages GROUP BY chat_id"
-                " ORDER BY last DESC"
-            ).fetchall()
-        return [int(r["chat_id"]) for r in rows]
 
     @property
     def retention(self) -> int:

@@ -6,7 +6,7 @@
 # -AllCores: all cores at normal priority; else cores 1 to 8 (mask 1FE), low priority.
 param([switch]$AllCores)
 $ErrorActionPreference = "Stop"
-$version = "9.9.3"
+$version = "9.9.4"
 $here = (Get-Location).Path
 $jobs = Split-Path $here -Parent
 $dist = Join-Path $jobs "gradle-dist"
@@ -73,5 +73,8 @@ $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/c $start" -WorkingDirecto
 $null = $p.Handle  # keep the handle, so that ExitCode is there after the end
 $p.WaitForExit()
 $code = $p.ExitCode
+# `start /wait` gives 0 also when Gradle fails, and the bundle of the last build is still there: the log decides.
+if ($code -eq 0 -and -not (Select-String -Path (Join-Path $here "build.log") -Pattern "^BUILD SUCCESSFUL" -Quiet)) { $code = 1 }
+if ($code -ne 0) { Select-String -Path (Join-Path $here "build.log") -Pattern "^e: |^FAILURE" | ForEach-Object { $_.Line } }
 "exit=$code"
 exit $code

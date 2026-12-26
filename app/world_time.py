@@ -9,7 +9,10 @@ there, and makes what she did there a part of her life.
   WORLD_GAP_MINUTES (and a random part of up to GAP_SPREAD of it) passed since
   the last one, and when fewer than WORLD_VISITS_PER_DAY started on her day (her
   day starts at PLANNER_HOUR). The start times are kept in the world file
-  (`world.note_visit`), so a restart keeps the count and the gap.
+  (`world.note_visit`), so a restart keeps the count and the gap. She does one
+  thing at a time (`her_record.take`): a visit also waits for the end of
+  another thing of her own, and until her last page or rest is PAUSE_SECONDS old.
+  A visit that waits does not count, and the next tick asks again.
 - A visit is one model conversation with one tool, `world`, and at most
   WORLD_STEPS_PER_VISIT actions, in at most VISIT_SECONDS. The prompt gives
   where she is and what changed, her goal, her wishes and her last notes. It does
@@ -58,11 +61,13 @@ from typing import Any
 
 from . import notes
 from . import world as engine
+from .config import local_zone
 from .events import log_event
-from .her_record import WORLD_KIND, clear_summary, visit_began, visit_ended
+from .her_record import WORLD_KIND, clear_summary, take
 from .i18n import normalize_locale
 from .llm import tool_messages
 from .llm_types import LLMError
+from .local_time import Zone
 from .model_json import parse_object
 from .own_view import OwnState, own_view
 from .trace import text as trace_text
@@ -214,12 +219,15 @@ class WorldWorker:
                                    logger=log)
         if closed:
             return closed
-        # Counted before the visit, in memory: an exception, a failed save or a model error cannot
-        # give a new visit before the gap, and each visit that started counts for the cap of her day.
-        self._visits = [*self._visits, now][-2 * MAX_VISITS_PER_DAY:]
-        self._spread = self.rng.random() * GAP_SPREAD
-        self._next_try = now + RETRY_SECONDS
-        visit = await self.visit(now)
+        with take(WORLD_KIND, now) as free:
+            if not free:
+                return "busy"
+            # Counted before the visit, in memory: an exception, a failed save or a model error cannot
+            # give a new visit before the gap, and each visit that started counts for the cap of her day.
+            self._visits = [*self._visits, now][-2 * MAX_VISITS_PER_DAY:]
+            self._spread = self.rng.random() * GAP_SPREAD
+            self._next_try = now + RETRY_SECONDS
+            visit = await self.visit(now)
         if not visit.saved:
             return "not_saved"
         if not (visit.end == "error" and not visit.steps):
@@ -249,19 +257,12 @@ class WorldWorker:
     async def visit(self, now: float) -> Visit:
         """One visit at `now`: the actions, the note, the line to tell, one save. Gates are in `tick`.
 
-        While it runs, `her_record.visit_running()` gives `now`, so world_look and her state in a reply know that
-        she is there.
+        `tick` runs it in `her_record.take`: so `visit_running()` gives `now`, world_look and her state in a reply
+        know that she is there, and her other jobs wait. A program that runs one visit alone needs no `take`.
         """
-        visit_began(now)
-        try:
-            return await self._visit(now)
-        finally:
-            visit_ended()
-
-    async def _visit(self, now: float) -> Visit:
         settings = self.settings
         started = self.monotonic()
-        tz = float(getattr(settings, "tz_offset", 8.0))
+        tz = local_zone(settings)
         visit = Visit(started=now)
         try:
             world = await asyncio.to_thread(engine.open_world, settings, now=now)
@@ -331,7 +332,7 @@ class WorldWorker:
         self._log(visit)
         return visit
 
-    async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: float, muted: Any,
+    async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: Zone, muted: Any,
                        started: float, record: list[str], system: str, door: Any = None) -> None:
         convo: list[dict[str, Any]] = [
             {"role": "system", "content": system},
@@ -391,7 +392,7 @@ class WorldWorker:
             convo += tool_messages(calls, results, content if isinstance(content, str) else "")
         visit.end = "steps"
 
-    async def _one(self, world: engine.World, visit: Visit, call: Any, *, limit: int, tz: float,
+    async def _one(self, world: engine.World, visit: Visit, call: Any, *, limit: int, tz: Zone,
              check: Callable[[str], str], record: list[str], door: Any = None) -> str:
         """One tool call: a refusal, or one action of the engine. Never raises on model output."""
         if len(visit.steps) >= limit:

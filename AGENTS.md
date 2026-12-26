@@ -1,10 +1,10 @@
 # Changes to this repo
 
-This file is for all persons and coding agents that change the code. `CLAUDE.md` refers to this file. Keep this file about the code. Do not put private deployment data (hosts, IDs, credentials) in the repository.
+This file is for all persons and coding agents that change the code. Keep this file about the code. Do not put private deployment data (hosts, IDs, credentials) in the repository.
 
 ## Before you start
 
-- If your task has an issue, read it. `CHANGELOG.md` lists the changes of each version that a user can see.
+- If your task has an issue, read it. `docs/CHANGELOG.md` lists the changes of each version that a user can see.
 - A fix needs no issue: the section `Why` of the PR tells the reason. Before a larger change, open an issue, so that you do not write code that does not fit. The labels, the `tracking` issues and the task board are for the maintainers.
 - Find open work with the labels of the issues. Each open task has one label from `status/now`, `status/next`, `status/later`, `status/blocked` or `needs-owner`. It also has one label from `priority/P1` to `priority/P3`, and `area/*` labels. A `tracking` issue is a list of small items of one area.
 - When you start the work on a task issue, change its label to `status/now`.
@@ -47,7 +47,7 @@ python tests/run_all.py -j 1             # 25 suites; expect SUMMARY pass=25 fai
 python tests/run_all.py -k <suite> -j 1  # one suite
 ```
 
-- Use the same dependency versions as `requirements.txt` and `requirements-dev.txt`. If the test environment has different versions (for example a different aiogram), the tests can pass and production can fail.
+- Use the same dependency versions as `requirements/requirements.txt` and `requirements/requirements-dev.txt`. If the test environment has different versions (for example a different aiogram), the tests can pass and production can fail.
 - ruff runs before the tests. If you see no `SUMMARY` line, it is possible that ruff failed.
 - A printed `FAIL` or `ERROR` marker fails the suite, also with exit code 0.
 - If a test gets a result that you know will occur, do not print "failed". Print "unavailable" or an equivalent word.
@@ -68,6 +68,7 @@ python tests/eval/nami_cli.py tap pnl:tb:111 pnl:tv:111:58818:true pnl:tb:111
 - `say` runs the reply path of production (`core._flush`) with a fake bot, a fake model and a store in memory. `--answer` is the answer of the fake model. `--note` puts an open note of hers in the chat before the message; the output has the status and the passes of each note after the reply. `say "" --sticker PATH=EMOJI=PACK --tags KEYWORDS` sends a static sticker (a WEBP file); with a text, the message answers that sticker. The output has the bubbles, each request to the model, the offered tools, the log lines, the `DEBUG` lines of all topics and the turn ID. Run it in the test image, because it needs aiogram.
 - `tap` gives each callback data of the inline panel to the handler of production (`panel.on_panel_callback`), in the given order. The output has the page, the buttons and the toast of each tap, and the override file after the last tap. The data folder is a temporary folder, and the restart button stops no process. Run it in the test image.
 - `api` sends requests to the JSON API of the control app (`app/control_api.py`), in the given order, with an `initData` that is signed for a synthetic bot token: `python tests/eval/nami_cli.py api "GET /api/settings" 'POST /api/settings/COCOA_ENABLED {"value": true}'`. The output has the status and the body of each answer, and the override file. The options `--not-owner`, `--age`, `--bad-signature` and `--no-header` make a request that the API must refuse. Run it in the test image.
+- Before a change of `web-miuix/`, read "Rules of a page" in `web-miuix/README.md`. After the change, run `python ops/check_app_ui.py` and look at pictures of the changed pages with the next tool.
 - `tests/eval/app_page.py serve` starts the control app with synthetic data and prints an address that has a signed `initData`. The app is the bundle in `app/web/miuix/` (`bash web-miuix/build.sh`, then copy `web-miuix/build/dist/wasmJs/productionExecutable/` there). Open the address in a browser. Look at the app with it after each change of `web-miuix/`. `node tests/eval/app_page_check.mjs` (CI: `.github/workflows/app-page.yml`) fails when the app does not start, when a script throws, and on the touch and form signals. For the app at the size of a phone, with scrolls, use `node tests/eval/app_shots.mjs "<address>" /tmp/tab 400 5000` (Node 22): it writes one picture after the load and one after each scroll, and prints the path.
 - `state` gives the 【你现在】 block of the reply prompt (`her_state.render_now`) and the text of `/status` at a time of her clock, with a synthetic day plan and mood in a temporary store: `python tests/eval/nami_cli.py state --at "2026-11-21 03:10" --sleep 01:00-09:00 --mood 0.3`. The output also has `rest`, her state in the slot of that time (`planner.Rest`: `awake`, `busy`, `asleep`, `dozing` or `unknown`), and `own_time`: `waits` or `runs` for a job that she starts herself. It needs no aiogram. Use it before a change of the planner or of her state.
 - `visit` runs one visit to her world (`WorldWorker.visit`) with a fake model that asks for the given actions in order, and prints the prompt of the visit and each result that she reads: `python tests/eval/nami_cli.py visit --world <a copy of world.json> look 'move:{"to": "coal ore"}'`. It calls no model. Use it to see a line of her world before a real-model run.
@@ -75,6 +76,7 @@ python tests/eval/nami_cli.py tap pnl:tb:111 pnl:tv:111:58818:true pnl:tb:111
 - `video` gives the note that she reads for one uploaded video (`media.describe_cached`), with a fake bot, a fake vision model and a fake speech service: `python tests/eval/nami_cli.py video --caption "看这个" --heard "三 二 一" --answer "彩条画面"`. The output has each request of the vision model (the prompt and the media parts), the number of speech requests, the note and the log lines. With no clip file, it makes a synthetic clip of 6 seconds with ffmpeg. `--real` uses the vision model of the environment, as `say --real` does. Run it in the test image. Use it before a change of the video description.
 - `own` runs her first message in one chat (`ProactiveWorker._tick_chat`) with a fake bot and a fake model that gives `--answer`. The chat has an open note of hers (`--note`, or a synthetic note), a member line of 1 hour before, and each `--activity TEXT=URL` (a page that she read 2 hours before; `say` also takes `--activity`, with `--set hobby_enabled=true`). The output has the sent texts, the prompt and the log lines: `python tests/eval/nami_cli.py own --activity "Team Alpha won.=https://www.example.org/n/1" --answer "Team Alpha won [[link:a1]]"`. It calls no model. Run it in the test image.
 - `logs` gives each line that ends with `turn=<id>`, and the flight recorder lines of that turn. It needs only the standard library.
+- `tests/eval/own_days.py` runs whole synthetic days of her own time: the loops of her visits, her pages, her evening diary and her first message to the owner, on a simulated clock with a fake model. The output has a timeline and the counts of all days (activities at the same time, model calls a day, the time of the last visit). Run it before and after a change of these jobs: `python tests/eval/own_days.py --seed 1 --json > before.json`, then `--compare before.json after.json`. `--real` uses the model of the environment and stops at `--max-requests`. Run it in the test image.
 - When a command cannot run, its output has a `next` field with the next step.
 - `--help` of each command lists the options. Use synthetic IDs, names and texts only.
 
@@ -170,7 +172,7 @@ Lines from before 2026-11-11 do not obey all of these rules (some are in Chinese
 - PR body: the sections `Why`, `What`, `Reproduction` (the command that shows the behavior, and its output before and after the change; or `Not applicable:` with the reason), `Verification` (the commands and their `SUMMARY` lines, with the failed run on the code before the change), and `Uncertainty`.
 - Each fact in a PR body or handover must refer to a line, a test or a command output. Do not write "all clean", and do not give a score to your work.
 - In `Verification`, list the suites that you ran with their `SUMMARY` lines, and the suites that you did not run. Do not write that a PR is ready. The maintainer decides the merge and the deploy.
-- Do not tag a release before a deployment from scratch that follows only the README passes on clean Linux and Windows. Until then, ship an experimental pre-release (`v0.1.0-rc1`). It gives no image `latest`: for the test of the installation, set `NAMI_IMAGE` to its version. After the first image of a repository, make its package on ghcr.io public (one time, in the settings of the package). Keep deploy logs out of `CHANGELOG.md`, and write that file at release.
+- Do not tag a release before a deployment from scratch that follows only the README passes on clean Linux and Windows. Until then, ship an experimental pre-release (`v0.1.0-rc1`). It gives no image `latest`: for the test of the installation, set `NAMI_IMAGE` to its version. After the first image of a repository, make its package on ghcr.io public (one time, in the settings of the package). Keep deploy logs out of `docs/CHANGELOG.md`, and write that file at release.
 
 ### Write for a public reader
 
@@ -212,14 +214,14 @@ Put a new file only in a folder that this section gives. If a new file has no fo
 |---|---|
 | `app/` | The bot. `app/db/` has the store and the schema. `app/handlers/` has the Telegram handlers. `app/data/` has the data files that the bot reads (the holiday calendars). `app/web/miuix/` gets the bundle of the control app at an image build (not committed). |
 | `locales/` | The text that users read: one catalog for each locale. |
-| `docs/` | `HOWTO.md` and `PRIVACY.md` for the owner of a bot, each with a `_CN.md`. `FEATURES.md`: the feature map, one entry for each area of the code. |
+| `docs/` | `HOWTO.md` and `PRIVACY.md` for the owner of a bot, each with a `_CN.md`. `README_CN.md`: the first page in Chinese. `CHANGELOG.md`: the changes of each version. `FEATURES.md`: the feature map, one entry for each area of the code. |
 | `web-miuix/` | The control app with the miuix library (Kotlin, Compose Multiplatform, `wasmJs`). The `miuix` stage of the `Dockerfile` builds it with `build.sh` into `app/web/miuix/`; the output is not committed. |
 | `prompts/` | The persona files and the prompt files. |
-| `ops/` | The watchdog, backup and restore programs, and the other programs for operation and maintenance. One folder for each optional service: `faster_whisper`, `qwen-embed`, `searxng`, `sensevoice`. |
-| `scripts/` | Programs that the maintainer runs by hand. |
+| `ops/` | The watchdog, backup and restore programs, `changelog.py`, and the other programs for operation and maintenance. One folder for each optional service: `faster_whisper`, `qwen-embed`, `searxng`, `sensevoice`. |
+| `requirements/` | The Python packages: `requirements.txt` (the bot), `requirements-dev.txt` (the tests) and `requirements-lock.txt` (each exact version). |
 | `tests/` | The test runner. `tests/suites/` has the suites. `tests/manifest.py` lists them. `tests/eval/` has the evaluation programs that call a real model, the prompt comparison (`prompt_compare.py`) and the tools for agents (`nami_cli.py`, and `app_page.py` for the page of the control app). |
-| `.github/`, `.githooks/` | The workflows (`ci.yml` runs ruff and all suites for each PR and for `main`; `checks.yml` examines the text of a PR), the issue and PR templates, and the git hook that looks for private data and keys before a commit. Run `git config core.hooksPath .githooks` one time to turn it on. |
-| Files at the top level | The build and deploy files (`Dockerfile`, `docker-compose.yml`, `deploy.sh`, the requirements files), the project settings, and the documents (`README.md`, `README_CN.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md`, `LICENSE`). |
+| `.github/`, `.githooks/` | The workflows (`ci.yml` runs ruff and all suites for each PR and for `main`; `checks.yml` examines the text of a PR), the issue and PR templates, and the git hooks that look for private data and keys: `pre-commit` reads the staged change, `pre-push` reads all that a push sends. To turn them on, run `git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"` one time, in a clone that stays on `main`. With a relative path, a branch from before the hook is pushed with no check. To use a deny list of private names and IDs on your computer, run `git config nami.denylist <file>` (the file format is in `ops/verify_open_source_clean.py`). A hook cannot stop `git push --no-verify`, so the CI runs the same scan on the commits of each PR. |
+| Files at the top level | The build and deploy files (`Dockerfile`, `docker-compose.yml`, `deploy.sh`), the project settings, and the documents (`README.md`, `AGENTS.md`, `LICENSE`). |
 
 - If a change needs a new file or folder at the top level, give the reason in the PR. The maintainer decides before the merge.
 - Do not commit databases, logs, `.env` files, backups (`*.bak*`) or temporary files.

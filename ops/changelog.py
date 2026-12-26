@@ -2,7 +2,7 @@
 """Add the merged PRs since the last release tag to the "Unreleased" section of CHANGELOG.md.
 
 Usage:
-  python scripts/changelog.py [--since REV] [--write]
+  python ops/changelog.py [--since REV] [--write]
 
 The lines are the first-parent commit subjects in <last tag>..HEAD, newest first.
 --since REV replaces the last tag (for example when the repository has no tag yet).
@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-CHANGELOG = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
+CHANGELOG = Path(__file__).resolve().parent.parent / "docs" / "CHANGELOG.md"
 GROUPS = ("Added", "Changed", "Fixed")
 SUBJECT = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]*)\))?(?P<bang>!)?: (?P<text>.+)$")
 PR = re.compile(r"\(#(\d+)\)")

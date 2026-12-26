@@ -2,7 +2,7 @@
 
 小鲸是住在你的 Telegram 群里的 AI 群友。她会看大家聊天，有话想说时就加入，也会记得每个人。她有自己的一天：有计划，有心情，也要睡觉。
 
-[English](README.md)
+[English](../README.md)
 
 ## 把她装起来
 
@@ -59,7 +59,7 @@ curl -fsSL https://get.docker.com | sh
 cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/yukiemiona/nami python -m app.setup; docker compose up -d
 ```
 
-Docker 会先下载约 260 MB。几分钟里屏幕上都是英文，等到它让你选语言为止。然后安装程序用你的语言提问，一次只问一件事：
+Docker 会先下载约 180 MB。几分钟里屏幕上都是英文，等到它让你选语言为止。然后安装程序用你的语言提问，一次只问一件事：
 
 | 它问什么 | 你做什么 |
 |---|---|
@@ -95,7 +95,7 @@ Docker 会先下载约 260 MB。几分钟里屏幕上都是英文，等到它让
 | 无法识别 `docker`，或者 command not found | Docker 还没有装好。做第 1 步，然后打开一个新终端。 |
 | Cannot connect to the Docker daemon，或者 error during connect | Docker 没有运行。Windows 和 Mac：启动 Docker Desktop，等它显示引擎正在运行。Linux：输入 `systemctl start docker`。 |
 | permission denied（Linux） | 输入 `sudo -i`，按回车。 |
-| 下载停住，或者安装程序连不上 Telegram | 你的网络挡住了它。参阅[使用代理](docs/HOWTO_CN.md#使用代理)。 |
+| 下载停住，或者安装程序连不上 Telegram | 你的网络挡住了它。参阅[使用代理](HOWTO_CN.md#使用代理)。 |
 | 她以前会回答，现在不回答了 | 电脑睡眠了，或者关过机。Windows 和 Mac：启动 Docker Desktop。 |
 | 安装程序最后显示了 ✓，但她不回答 | 看她的日志，方法在下面。 |
 
@@ -144,7 +144,7 @@ docker compose logs --tail 40 nami
 - 她每天有计划和心情，晚上会睡觉。好听的话和难听的话都会改变她的感受。
 - 她能看照片和贴纸，也会收藏群里的贴纸。
 - 她会说英文、简体中文、繁体中文和日文。
-- 她还能搜索网页、用语音回答、写日记，在一个方块小世界里盖房子。这些功能默认关闭。参阅[启用更多功能](docs/HOWTO_CN.md#启用更多功能)。
+- 她还能搜索网页、用语音回答、写日记，在一个方块小世界里盖房子。这些功能默认关闭。参阅[启用更多功能](HOWTO_CN.md#启用更多功能)。
 - 有人真诚地问她时，她会说自己是 AI。
 
 | 命令 | 谁能用 | 作用 |
@@ -158,18 +158,18 @@ docker compose logs --tail 40 nami
 
 ## 哪些内容会离开你的电脑
 
-她读到的消息会发给你选择的 AI 模型，因为回答是由模型写的。存放她记忆的数据库留在你的电脑上。完整的清单在[隐私](docs/PRIVACY_CN.md)里。把她加进群时，告诉群友她会读群消息。
+她读到的消息会发给你选择的 AI 模型，因为回答是由模型写的。存放她记忆的数据库留在你的电脑上。完整的清单在[隐私](PRIVACY_CN.md)里。把她加进群时，告诉群友她会读群消息。
 
 ## 更多
 
 | 页面 | 内容 |
 |---|---|
-| [操作指南](docs/HOWTO_CN.md) | 服务器、代理、更多功能、换性格、备份、自己构建镜像 |
-| [隐私](docs/PRIVACY_CN.md) | 哪些数据去了哪里 |
-| [`.env.example`](.env.example) | 每个设置和它的默认值 |
+| [操作指南](HOWTO_CN.md) | 服务器、代理、更多功能、换性格、备份、自己构建镜像 |
+| [隐私](PRIVACY_CN.md) | 哪些数据去了哪里 |
+| [`.env.example`](../.env.example) | 每个设置和它的默认值 |
 | [更新记录](CHANGELOG.md) | 每个版本改了什么 |
-| [AGENTS.md](AGENTS.md) 和[功能地图](docs/FEATURES.md) | 修改代码：规则，以及每个功能从哪里开始 |
+| [AGENTS.md](../AGENTS.md) 和[功能地图](FEATURES.md) | 修改代码：规则，以及每个功能从哪里开始 |
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](../LICENSE)

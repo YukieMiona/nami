@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -38,13 +38,13 @@ HEARTBEAT_STALE_SECONDS = 180.0
 RESTART_COOLDOWN_SECONDS = 600.0
 RESTART_MAX_PER_HOUR = 3
 ALERT_REPEAT_SECONDS = 3600.0
+NEW_OUTAGE_ALERT_SECONDS = 600.0
 LOG_MAX_BYTES = 1_000_000
 DOCKER_TIMEOUT_SECONDS = 30.0
 RESTART_TIMEOUT_SECONDS = 60.0
 DEFAULT_CONTAINER = "nami"
 DEFAULT_HEARTBEAT = "/opt/nami/data/heartbeat"
 DEFAULT_ENV_FILE = "/opt/nami/.env"
-DEFAULT_RUN_DIR = "/opt/nami/run"
 DEFAULT_STATE = "/opt/nami/run/watchdog_state.json"
 DEFAULT_LOG = "/var/log/nami_watchdog.log"
 DEFAULT_LOCK = "/opt/nami/run/watchdog.lock"
@@ -53,9 +53,6 @@ BACKUP_NAME_RE = re.compile(r"^bot-(\d{8})-(\d{4})\.db$")
 BACKUP_MAX_AGE_HOURS = 30.0
 BACKUP_ALERT_REPEAT_SECONDS = 3600.0
 ALERT_RETRY_INTERVAL_SECONDS = 60.0
-DEFAULT_BACKUP_MIN_BYTES = 512
-DEFAULT_BACKUP_MANIFEST = "backup_manifest.json"
-DEFAULT_FALLBACK_ALERT_LOG = "/var/log/nami_alert_fallback.log"
 
 
 @dataclass
@@ -69,6 +66,12 @@ class WatchState:
     last_backup_alert_at: float = 0.0
     last_alert_attempt_at: float = 0.0
     last_backup_alert_attempt_at: float = 0.0
+    # Keep the end of the outage fixed while the recovery notice awaits delivery.
+    recovered_at: float = 0.0
+    last_recovery_attempt_at: float = 0.0
+
+    def downtime(self, now: float) -> float | None:
+        return max(0.0, (self.recovered_at or now) - self.bad_since) if self.bad_since else None
 
 
 @dataclass
@@ -94,8 +97,6 @@ class BackupCheckDetails:
     latest_file: str | None = None
     age_seconds: float | None = None
     size_bytes: int = 0
-    manifest_present: bool = False
-    manifest_valid: bool = False
     integrity_ok: bool = False
     stage_timings: dict[str, float] = field(default_factory=dict)
 
@@ -111,6 +112,7 @@ class Decision:
     recovered: bool
     suppressed: bool
     reason: str
+    restart_reason: str = ""
 
 
 def parse_env_file(path: str | os.PathLike[str]) -> dict[str, str]:
@@ -196,6 +198,8 @@ def load_state(path: str | os.PathLike[str]) -> WatchState:
             last_backup_alert_at=last_backup_alert_at,
             last_alert_attempt_at=last_alert_attempt_at,
             last_backup_alert_attempt_at=last_backup_alert_attempt_at,
+            recovered_at=float(data.get("recovered_at", 0.0)),
+            last_recovery_attempt_at=float(data.get("last_recovery_attempt_at", 0.0)),
         )
     except Exception:
         return WatchState()
@@ -214,6 +218,8 @@ def save_state(path: str | os.PathLike[str], state: WatchState) -> bool:
             "restarts": [float(t) for t in state.restarts],
             "last_alert_at": float(state.last_alert_at),
             "last_ok": bool(state.last_ok),
+            "recovered_at": state.recovered_at,
+            "last_recovery_attempt_at": state.last_recovery_attempt_at,
             "bad_since": float(state.bad_since),
             "last_backup_alert_at": float(getattr(state, "last_backup_alert_at", 0.0)),
             "last_alert_attempt_at": float(getattr(state, "last_alert_attempt_at", 0.0)),
@@ -264,7 +270,12 @@ def decide(
     stale = not hb_fresh
 
     if healthy:
-        recovered = not state.last_ok
+        # A short outage that no alert was due for needs no recovery notice. An alert that could not be delivered does:
+        # the notice is then the only word of the outage. So does an outage before which the last notice did not arrive.
+        alerted = max(state.last_alert_at, state.last_alert_attempt_at) >= state.bad_since
+        recovered = not state.last_ok and (alerted or state.last_recovery_attempt_at > 0.0)
+        if state.recovered_at:
+            recovered = now - state.last_recovery_attempt_at >= alert_retry_interval
         return Decision(
             healthy=True,
             stale=False,
@@ -283,31 +294,30 @@ def decide(
     if state.last_alert_attempt_at > state.last_alert_at:
         should_alert = (now - state.last_alert_attempt_at) >= alert_retry_interval
     elif state.last_alert_at > 0.0:
-        should_alert = (now - state.last_alert_at) >= alert_repeat
+        # A new outage stays new until its first alert, even if it started in the quiet period.
+        new_outage = state.last_ok or state.bad_since > state.last_alert_at
+        interval = min(NEW_OUTAGE_ALERT_SECONDS, alert_repeat) if new_outage else alert_repeat
+        should_alert = (now - state.last_alert_at) >= interval
     else:
         should_alert = True
 
     hour_restarts = len([t for t in state.restarts if 0 <= now - t < 3600.0])
+    restart_reason = ""
     if hour_restarts >= max_per_hour:
-        suppressed = True
-        should_restart = False
-        reason += f", restart suppressed (restarted {hour_restarts} times in the last hour)"
+        restart_reason = f"no restart: hourly limit reached ({hour_restarts} in the last hour)"
     elif state.restarts and (now - state.restarts[-1]) < cooldown:
-        suppressed = True
-        should_restart = False
-        reason += ", restart suppressed (in cooldown window)"
-    else:
-        suppressed = False
-        should_restart = True
+        minutes = (now - state.restarts[-1]) / 60
+        restart_reason = f"no restart: cooldown (last restart scheduled {minutes:.1f} min ago)"
 
     return Decision(
         healthy=False,
         stale=stale,
         should_alert=should_alert,
-        should_restart=should_restart,
+        should_restart=not restart_reason,
         recovered=False,
-        suppressed=suppressed,
-        reason=reason,
+        suppressed=bool(restart_reason),
+        reason=f"{reason}, {restart_reason}" if restart_reason else reason,
+        restart_reason=restart_reason,
     )
 
 
@@ -338,6 +348,7 @@ def alert_text(
     will_restart: bool,
     no_restart: bool = False,
     fail_closed: bool = False,
+    restart_reason: str = "",
 ) -> str:
     """Generate degraded container alert text."""
     hb_desc = "heartbeat missing" if hb_age is None else f"{hb_age:.1f}s"
@@ -348,7 +359,7 @@ def alert_text(
     elif no_restart:
         action_desc = "restart skipped via --no-restart (manual intervention required)"
     else:
-        action_desc = "restart suppressed (rate limit active)"
+        action_desc = restart_reason
     return (
         f"[Watchdog Alert] Container degraded\n"
         f"Container: {container}\n"
@@ -405,8 +416,6 @@ def check_sqlite_integrity(path: str | os.PathLike[str]) -> bool:
 def read_and_validate_manifest(
     dest_dir: str | os.PathLike[str],
     now: float,
-    *,
-    manifest_name: str | None = None,
 ) -> ManifestValidationResult:
     """Read and validate backup manifest file."""
     dest_path = Path(dest_dir)
@@ -414,16 +423,11 @@ def read_and_validate_manifest(
         return ManifestValidationResult(present=False, valid=True, reason="Backup directory does not exist")
 
     target_manifest: Path | None = None
-    if manifest_name:
-        candidate = dest_path / manifest_name
+    for name in ("backup_manifest.json", "manifest.json"):
+        candidate = dest_path / name
         if candidate.is_file():
             target_manifest = candidate
-    else:
-        for name in ("backup_manifest.json", "manifest.json"):
-            candidate = dest_path / name
-            if candidate.is_file():
-                target_manifest = candidate
-                break
+            break
 
     if target_manifest is None:
         return ManifestValidationResult(present=False, valid=True, reason="Manifest file not provided")
@@ -521,9 +525,26 @@ def verify_backup_freshness(
     max_age_hours: float = BACKUP_MAX_AGE_HOURS,
     min_bytes: int = 0,
     check_integrity: bool = True,
-    manifest_name: str | None = None,
 ) -> BackupCheckDetails:
-    """Comprehensive validation of backup freshness and integrity."""
+    """Read the manifest and database without the watchdog's host privileges."""
+    try:
+        if __package__:
+            from . import backup_user
+        else:
+            import backup_user
+    except ImportError:
+        return BackupCheckDetails(valid=False, stale=True, reason="Missing backup_user.py; copy the full ops/ folder.")
+
+    def inspect():
+        return asdict(_inspect_backup(dest_dir, now, max_age_hours, min_bytes, check_integrity))
+
+    try:
+        return BackupCheckDetails(**backup_user.run(inspect))
+    except backup_user.JobError as exc:
+        return BackupCheckDetails(valid=False, stale=True, reason=str(exc))
+
+
+def _inspect_backup(dest_dir, now, max_age_hours, min_bytes, check_integrity) -> BackupCheckDetails:
     dest_path = Path(dest_dir)
     if not dest_path.is_dir():
         return BackupCheckDetails(
@@ -537,7 +558,7 @@ def verify_backup_freshness(
 
     # Phase 1: Read and validate manifest
     t0 = time.perf_counter()
-    manifest_res = read_and_validate_manifest(dest_dir, now, manifest_name=manifest_name)
+    manifest_res = read_and_validate_manifest(dest_dir, now)
     manifest_seconds = max(0.0, time.perf_counter() - t0)
     scan_seconds = 0.0
     integrity_seconds = 0.0
@@ -559,8 +580,6 @@ def verify_backup_freshness(
             latest_file=latest_file,
             age_seconds=age_seconds,
             size_bytes=size_bytes,
-            manifest_present=manifest_res.present,
-            manifest_valid=manifest_res.valid,
             integrity_ok=integrity_ok,
             stage_timings={
                 "manifest_seconds": manifest_seconds,
@@ -942,12 +961,6 @@ def run(argv: list[str] | None = None) -> int:
         hb_age = heartbeat_age(args.heartbeat, now)
         decision = decide(health=health, hb_age=hb_age, now=now, state=state)
 
-        def dry_down_seconds() -> float | None:
-            """本次异常已持续的秒数；未记录异常起点时返回 None。"""
-            if state.bad_since <= 0.0:
-                return None
-            return max(0.0, now - state.bad_since)
-
         print(f"[dry-run] Decision: {decision}")
         if not decision.healthy:
             restarts_1h = len([t for t in state.restarts if 0 <= now - t < 3600.0])
@@ -958,6 +971,7 @@ def run(argv: list[str] | None = None) -> int:
                 hb_age=hb_age,
                 restarts_last_hour=restarts_1h,
                 will_restart=will_restart,
+                restart_reason=decision.restart_reason,
                 no_restart=args.no_restart,
             )
             print(f"[dry-run] 告警文案:\n{txt}")
@@ -965,7 +979,7 @@ def run(argv: list[str] | None = None) -> int:
             restarts_1h = len([t for t in state.restarts if 0 <= now - t < 3600.0])
             txt = recovered_text(
                 container=args.container,
-                down_seconds=dry_down_seconds(),
+                down_seconds=state.downtime(now),
                 restarts_last_hour=restarts_1h,
             )
             print(f"[dry-run] 恢复文案:\n{txt}")
@@ -977,8 +991,7 @@ def run(argv: list[str] | None = None) -> int:
                 min_bytes=args.min_backup_bytes,
                 check_integrity=not args.no_backup_integrity,
             )
-            stale = backup_details.stale if os.path.isdir(str(args.backup_dir)) else None
-            if stale is True and should_alert_backup(state, now):
+            if backup_details.stale and should_alert_backup(state, now):
                 b_txt = backup_alert_text(
                     args.backup_dir,
                     backup_details.age_seconds,
@@ -1004,52 +1017,51 @@ def run(argv: list[str] | None = None) -> int:
         hb_age = heartbeat_age(args.heartbeat, now)
         decision = decide(health=health, hb_age=hb_age, now=now, state=state)
 
-        def down_seconds() -> float | None:
-            """本次异常已持续的秒数；未记录异常起点时返回 None。"""
-            if state.bad_since <= 0.0:
-                return None
-            return max(0.0, now - state.bad_since)
+        def persist() -> None:
+            if not save_state(args.state, state):
+                log_line(args.log, "State persistence failed, check disk space", now=now)
 
         env = parse_env_file(args.env_file)
-        state_changed = False
+        has_recipients = bool(env.get("TG_BOT_TOKEN", "").strip() and env.get("OWNER_IDS", "").strip())
         acted = False
         backup_alerted = False
         fail_closed = False
 
         if decision.healthy:
             if decision.recovered:
-                restarts_1h = len([t for t in state.restarts if 0 <= now - t < 3600.0])
                 rec_msg = recovered_text(
                     container=args.container,
-                    down_seconds=down_seconds(),
-                    restarts_last_hour=restarts_1h,
+                    down_seconds=state.downtime(now),
+                    restarts_last_hour=sum(0 <= now - t < 3600.0 for t in state.restarts),
                 )
-                send_owner_alerts(env, rec_msg, fallback_log=args.log)
-                log_line(args.log, f"Container recovered healthy: {rec_msg.replace(chr(10), ' ')}", now=now)
+                sent = send_owner_alerts(env, rec_msg, fallback_log=args.log)
+                state.last_ok = True
+                if sent or not has_recipients:
+                    state.bad_since = state.recovered_at = state.last_recovery_attempt_at = 0.0
+                else:
+                    state.recovered_at = state.recovered_at or now
+                    state.last_recovery_attempt_at = now
+                persist()
+                log_line(args.log, f"Container recovered sent={sent}: {rec_msg.replace(chr(10), ' ')}", now=now)
+            elif not state.last_ok:
                 state.last_ok = True
                 state.bad_since = 0.0
-                state_changed = True
-            else:
-                if not state.last_ok:
-                    state.last_ok = True
-                    state_changed = True
-                if state.bad_since > 0.0:
-                    state.bad_since = 0.0
-                    state_changed = True
+                persist()
         else:
+            # A new outage starts its own downtime. The time of a failed recovery notice stays: the next recovery sends one.
+            new_failure = state.last_ok or not state.bad_since
+            if new_failure:
+                state.last_ok = False
+                state.bad_since = now
+                state.recovered_at = 0.0
             restarts_1h = len([t for t in state.restarts if 0 <= now - t < 3600.0])
             will_restart = decision.should_restart and not args.no_restart
 
             # 状态写入/持久化 Fail-Closed 熔断保护：在执行重启前预先持久化预期状态
             if will_restart:
                 candidate_restarts = [t for t in state.restarts if now - t < 86400.0] + [now]
-                candidate_state = WatchState(
-                    restarts=candidate_restarts,
-                    last_alert_at=now if decision.should_alert else state.last_alert_at,
-                    last_ok=False,
-                    bad_since=state.bad_since if state.bad_since > 0.0 else now,
-                    last_backup_alert_at=state.last_backup_alert_at,
-                )
+                # Reserve the restart only. If delivery stops here, the next check must still see the pending alerts.
+                candidate_state = replace(state, restarts=candidate_restarts)
                 if not save_state(args.state, candidate_state):
                     fail_closed = True
                     will_restart = False
@@ -1068,24 +1080,22 @@ def run(argv: list[str] | None = None) -> int:
                     hb_age=hb_age,
                     restarts_last_hour=restarts_1h,
                     will_restart=will_restart,
+                    restart_reason=decision.restart_reason,
                     no_restart=args.no_restart,
                     fail_closed=fail_closed,
-                )
-                has_recipients = bool(
-                    env.get("TG_BOT_TOKEN", "").strip() and env.get("OWNER_IDS", "").strip()
                 )
                 sent = send_owner_alerts(env, msg, fallback_log=args.log)
                 now_attempt = now
                 state.last_alert_attempt_at = now_attempt
-                state_changed = True
                 acted = True
-                if sent > 0:
+                if sent > 0 or not has_recipients:
                     state.last_alert_at = now_attempt
+                persist()
+                if sent > 0:
                     log_line(
                         args.log, f"发送告警(成功={sent}): {msg.replace(chr(10), ' ')}", now=now
                     )
                 elif not has_recipients:
-                    state.last_alert_at = now_attempt
                     log_line(args.log, "No alert recipients configured, recorded alert and advanced state", now=now)
                 else:
                     log_line(
@@ -1093,6 +1103,8 @@ def run(argv: list[str] | None = None) -> int:
                         "告警发送失败(送达=0)，已写入本地兜底记录并保留静默窗口未推进",
                         now=now,
                     )
+            elif new_failure and not will_restart:
+                persist()
 
             if will_restart:
                 restarted = restart_container(args.container)
@@ -1105,14 +1117,6 @@ def run(argv: list[str] | None = None) -> int:
                     args.log, f"--no-restart active, skipped container {args.container} restart", now=now
                 )
 
-            if not will_restart and not fail_closed:
-                if state.last_ok:
-                    state.last_ok = False
-                    state_changed = True
-                if state.bad_since <= 0.0:
-                    state.bad_since = now
-                    state_changed = True
-
         if not args.no_backup_check:
             backup_details = verify_backup_freshness(
                 args.backup_dir,
@@ -1120,32 +1124,27 @@ def run(argv: list[str] | None = None) -> int:
                 min_bytes=args.min_backup_bytes,
                 check_integrity=not args.no_backup_integrity,
             )
-            stale = backup_details.stale if os.path.isdir(str(args.backup_dir)) else None
-            if os.path.isdir(str(args.backup_dir)):
-                log_line(
-                    args.log,
-                    f"备份巡检完成(stale={stale}, 耗时={backup_details.stage_timings}): {backup_details.reason}",
-                    now=now,
-                )
-            if stale is True and should_alert_backup(state, now):
+            log_line(
+                args.log,
+                f"Backup checked stale={backup_details.stale} timings={backup_details.stage_timings} reason={backup_details.reason}",
+                now=now,
+            )
+            if backup_details.stale and should_alert_backup(state, now):
                 b_msg = backup_alert_text(
                     args.backup_dir,
                     backup_details.age_seconds,
                     reason=backup_details.reason,
                 )
-                has_b_recipients = bool(
-                    env.get("TG_BOT_TOKEN", "").strip() and env.get("OWNER_IDS", "").strip()
-                )
                 sent = send_owner_alerts(env, b_msg, fallback_log=args.log)
                 now_b_attempt = now
                 state.last_backup_alert_attempt_at = now_b_attempt
-                state_changed = True
                 backup_alerted = True
+                if sent > 0 or not has_recipients:
+                    state.last_backup_alert_at = now_b_attempt
+                persist()
                 if sent > 0:
-                    state.last_backup_alert_at = now_b_attempt
                     log_line(args.log, f"发送备份告警(成功={sent}): {b_msg}", now=now)
-                elif not has_b_recipients:
-                    state.last_backup_alert_at = now_b_attempt
+                elif not has_recipients:
                     log_line(args.log, "No backup alert recipients configured, recorded alert and advanced state", now=now)
                 else:
                     log_line(
@@ -1153,9 +1152,6 @@ def run(argv: list[str] | None = None) -> int:
                         "备份告警发送失败(送达=0)，已写入本地兜底记录并保留静默窗口",
                         now=now,
                     )
-
-        if state_changed and not save_state(args.state, state):
-            log_line(args.log, "State persistence failed, check disk space", now=now)
 
         if decision.healthy:
             if backup_alerted:

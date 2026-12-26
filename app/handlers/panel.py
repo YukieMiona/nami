@@ -20,7 +20,6 @@ except ImportError:
 from typing import TYPE_CHECKING, Any
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import chat_settings, settings_table
@@ -29,6 +28,7 @@ from ..config import (
     LLM_MAX_TOKENS_MAX,
     LLM_MAX_TOKENS_MIN,
     MEMORY_RECENT_FILL_MAX,
+    local_zone,
 )
 from ..cost import day_start, format_money
 from ..db import Store
@@ -44,6 +44,7 @@ from ..messages import actor_id
 from ..planner import render_status
 from ..proactive import daily_outcome_counters
 from . import panel_table
+from .commands import Command
 from .topic import reset_topic
 
 if TYPE_CHECKING:
@@ -94,7 +95,7 @@ def _hit_rate(usage: dict) -> str:
     return f"{cached / total * 100:.1f}%"
 
 
-def _apply_panel_config(ctx: AppContext, chat_id: int, key: str, val_str: str) -> tuple[str, str]:
+def _apply_panel_config(ctx: AppContext, key: str, val_str: str) -> tuple[str, str]:
     """A button of the config page: the change goes through the settings table, the one store of
     a setting. The control app removes this page."""
     try:
@@ -135,7 +136,7 @@ def _config_stored(done: settings_table.Change) -> bool:
     return done.ok
 
 
-def _reset_panel_config(ctx: AppContext, chat_id: int) -> tuple[str, str]:
+def _reset_panel_config(ctx: AppContext) -> tuple[str, str]:
     """The reset button of the config page: the 4 values of the page get the values of the
     environment again (the settings table removes their overrides)."""
     for name in ("LLM_MAX_TOKENS", "MEMORY_RECENT_FILL", "COST_BUDGET_DAILY"):
@@ -248,7 +249,7 @@ def _build_status_page(
     chat_id: int,
     probe_info: str,
     show_roster: bool,
-    is_owner: bool,
+    counts: bool,
     current_pacing: float,
     loc: str,
     tone_desc: str,
@@ -283,7 +284,7 @@ def _build_status_page(
     raw_status = render_status(
         ctx.store,
         now=datetime.now(UTC),
-        tz=settings.tz_offset,
+        tz=local_zone(settings),
         bot_name=ctx.bot_name or i18n_t("bot_name_fallback"),
         hour=settings.planner_hour,
         schedule_enabled=settings.planner_schedule,
@@ -307,16 +308,16 @@ def _build_status_page(
     ]
     proactive_state = chat_settings.panel_state(settings, store, chat_id)
     text_lines.append(i18n_t(f"panel_proactive_{proactive_state}"))
-    if is_owner:
-        counts = daily_outcome_counters(store, chat_id, time.time(), settings.tz_offset)
+    if counts:
+        today = daily_outcome_counters(store, chat_id, time.time(), local_zone(settings))
         open_thoughts = len(store.thoughts.open(chat_id))
         text_lines.append(
             i18n_t(
                 "panel_proactive_metrics",
-                sent=counts["sent"],
-                passed=counts["passed"],
-                dropped=counts["dropped"],
-                failed=counts["failed"],
+                sent=today["sent"],
+                passed=today["passed"],
+                dropped=today["dropped"],
+                failed=today["failed"],
                 thoughts=open_thoughts,
                 locale=loc,
             )
@@ -429,7 +430,7 @@ def _build_ops_page(
 
     if show_stats:
         since = int(time.time()) - 86400
-        today = day_start(time.time(), settings.tz_offset)
+        today = day_start(time.time(), local_zone(settings))
         own = store.chat_totals(chat_id, since)
         usage = store.llm.usage_since(since, chat_id=chat_id)
         spent = store.llm.spend_since(
@@ -741,6 +742,11 @@ def _build_settings_page(
 
 
 
+def _in_private(message: Any) -> bool:
+    """Whether the panel of `message` is in a private chat (the ID of a group is negative)."""
+    return (getattr(getattr(message, "chat", None), "id", None) or 0) > 0
+
+
 def build_panel_content(
     ctx: AppContext,
     chat_id: int,
@@ -751,7 +757,7 @@ def build_panel_content(
     show_memories: bool = False,
     show_roster: bool = False,
     page: str = "settings",
-    is_owner: bool = False,
+    counts: bool = False,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Construct Telegram Inline control panel markup and paginated button grid.
 
@@ -760,6 +766,9 @@ def build_panel_content(
     - page="status" (status & schedule): biological rhythm, mood, daily schedule, active roster;
     - page="ops" (ops & data): endpoint latency probes, defragmentation, data overview, memories;
     - page="config" (config & parameters): configuration inspection and dynamic tuning.
+
+    `counts`: the page "status" tells how many times she spoke first today, and how many notes she has open. Only for an
+    owner in a private chat: each member of a group can read a panel that is open there.
     """
     store = ctx.store
     settings = ctx.settings
@@ -769,7 +778,6 @@ def build_panel_content(
         store,
         chat_id,
         default_tone=getattr(settings, "persona_tone", "normal"),
-        tz_offset=getattr(settings, "tz_offset", 8.0),
     )
 
     # Read chat pacing configuration.
@@ -806,7 +814,7 @@ def build_panel_content(
             chat_id=chat_id,
             probe_info=probe_info,
             show_roster=show_roster,
-            is_owner=is_owner,
+            counts=counts,
             current_pacing=current_pacing,
             loc=loc,
             tone_desc=tone_desc,
@@ -900,9 +908,7 @@ async def on_panel(message: Message, ctx: AppContext, bot: Bot | None = None) ->
     target_page = (
         "config" if (len(args) > 1 and args[1].lower() in ("config", "cfg", "conf")) else "settings"
     )
-    user_id = actor_id(message)
-    is_owner = user_id in ctx.settings.owner_ids
-    text, keyboard = build_panel_content(ctx, chat_id, chat_title, page=target_page, is_owner=is_owner)
+    text, keyboard = build_panel_content(ctx, chat_id, chat_title, page=target_page)
     sent_msg = await message.reply(text, reply_markup=keyboard, parse_mode="HTML")
 
     # 2. Register new panel and schedule auto-dismiss timer.
@@ -925,7 +931,7 @@ async def _apply_setting_action(
     if action == "tone" and len(parts) >= 4:
         new_tone = parts[3]
         try:
-            chat_settings.set_tone(ctx.store, chat_id, new_tone, tz_offset=ctx.settings.tz_offset)
+            chat_settings.set_tone(ctx.store, chat_id, new_tone, tz_offset=local_zone(ctx.settings))
             toast_msg = i18n_t("toast_tone_switched", tone=new_tone)
         except ValueError:
             log.warning("Panel tone not stored chat=%s reason=not_a_tone", chat_id)
@@ -1018,10 +1024,10 @@ def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) ->
     caller builds the page after this, so the page has the change.
     """
     if action == "cfg" and len(parts) >= 5:
-        toast, probe_info = _apply_panel_config(ctx, chat_id, parts[3], parts[4])
+        toast, probe_info = _apply_panel_config(ctx, parts[3], parts[4])
         return _Redraw("config", toast, probe_info)
     if action == "cfg_reset":
-        toast, probe_info = _reset_panel_config(ctx, chat_id)
+        toast, probe_info = _reset_panel_config(ctx)
         return _Redraw("config", toast, probe_info)
     if action == "page" and len(parts) >= 4:
         t_key = _PAGE_TITLE_KEYS.get(parts[3])
@@ -1088,10 +1094,6 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
     user_id = query.from_user.id if query.from_user else 0
     is_owner = user_id in ctx.settings.owner_ids
     action = parts[1]
-    # Allow any member to collapse panel cards while restricting settings to owner.
-    if action != "close" and not is_owner:
-        await query.answer(i18n_t("toast_admin_required"), show_alert=True)
-        return
     try:
         chat_id = int(parts[2])
     except ValueError:
@@ -1103,6 +1105,10 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         chat_title = getattr(target_msg.chat, "title", "") or ""
     user_lang = getattr(query.from_user, "language_code", None) if query.from_user else None
     set_context_locale(chat_settings.effective_locale(ctx.store, chat_id, user_lang))
+    # Allow any member to collapse panel cards while restricting settings to owner.
+    if action != "close" and not is_owner:
+        await query.answer(i18n_t("toast_admin_required"), show_alert=True)
+        return
 
     # Reset idle auto-dismiss timer for chat panel.
     if target_msg and hasattr(target_msg, "message_id"):
@@ -1142,7 +1148,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
             # The probe line stays for the main page after an error of the page below.
             probe_info = tap.probe_info
             new_text, new_kb = build_panel_content(
-                ctx, chat_id, chat_title, probe_info=probe_info, page=tap.page, is_owner=is_owner, **tap.show,
+                ctx, chat_id, chat_title, probe_info=probe_info, page=tap.page, counts=_in_private(target_msg), **tap.show,
             )
             await _show_page(query, target_msg, new_text, new_kb, tap.toast)
             return
@@ -1151,7 +1157,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         toast_msg = i18n_t("toast_op_exception")
 
     if target_msg and hasattr(target_msg, "edit_text"):
-        new_text, new_kb = build_panel_content(ctx, chat_id, chat_title, probe_info=probe_info, is_owner=is_owner)
+        new_text, new_kb = build_panel_content(ctx, chat_id, chat_title, probe_info=probe_info)
         with contextlib.suppress(Exception):
             await target_msg.edit_text(new_text, reply_markup=new_kb, parse_mode="HTML")
 

@@ -330,11 +330,8 @@ def test_h8_where_and_wants() -> None:
             check("h8_in_bed_without_a_summary", "in bed, in your home" in build(
                 store, settings(world_enabled=True), now=NOW, parts=WORLD_PARTS).where)
             her_record.remember(_summary())
-            her_record.visit_began(STAMP - 120)
-            try:
+            with her_record.take(her_record.WORLD_KIND, STAMP - 120):
                 busy = build(store, on, now=NOW, parts=WORLD_PARTS).where
-            finally:
-                her_record.visit_ended()
             check("h8_visit_beats_bed", "in your own world of blocks" in busy and "in bed" not in busy, busy)
         finally:
             her_state.sleep_state = real_sleep
@@ -347,11 +344,8 @@ def test_h8_where_and_wants() -> None:
         check("h8_no_summary_is_empty", none.where == "" and none.wants == "", none.render())
         # A visit that runs now: she is there, and the line does not say what she does.
         her_record.remember(_summary())
-        her_record.visit_began(STAMP - 120)
-        try:
+        with her_record.take(her_record.WORLD_KIND, STAMP - 120):
             there = build(store, on, now=NOW, parts=WORLD_PARTS)
-        finally:
-            her_record.visit_ended()
         check("h8_where_during_a_visit", "in your own world of blocks (you came 2 minutes ago)" in there.where
               and "Old oak" not in there.where and there.where.count("\n") == 0
               and len(there.where) <= her_record.WHERE_CHARS, there.where)
@@ -581,7 +575,7 @@ class WallLLM:
     async def complete(self, system, user, **kwargs):
         self._keep([{"content": system}, {"content": user}])
         if kwargs.get("kind") == "diary":
-            return json.dumps({"write": True, "text": "今天在自己的世界里看了看。"}, ensure_ascii=False)
+            return json.dumps({"what": "", "moved": 9, "text": "今天在自己的世界里看了看。"}, ensure_ascii=False)
         return json.dumps({"observed": "The page says that a patch came out today.", "felt": "nice"})
 
 
@@ -594,7 +588,7 @@ def test_h12_the_wall() -> None:
     from app.world_time import WorldWorker
 
     markers = ("WALL-CHAT-5521", "WALL-MEM-5522", "WALL-NOTE-5523", "WALL-THOUGHT-5524", "WallAnn", "WALL-OWNER-5525")
-    night = datetime(2026, 11, 10, 22, 30, tzinfo=TZ8).timestamp()
+    night = datetime(2026, 11, 10, 23, 30, tzinfo=TZ8).timestamp()
     page = "A patch came out today with many fixes. " * 20
     with tempfile.TemporaryDirectory() as folder:
         s = own_settings(world_enabled=True, world_dir=os.path.join(folder, "world"), data_dir=folder,
@@ -709,10 +703,10 @@ def test_h14_task_text_from_a_prompt_file() -> None:
     check("h14_hobby_task_has_the_subject", "to look at the patch notes of a game h14." in page, page)
     check("h14_hobby_braces_of_the_file", 'write {"observed": ""}.' in page, page)
     check("h14_hobby_ends_with_the_language", page.splitlines()[-2:][0] == "Output language:"
-          and page.splitlines()[-1].startswith("Write both values in "), page[-200:])
+          and page.splitlines()[-1].startswith('Write the values of "observed" and "felt" in '), page[-200:])
     diary = evening_prompt("zh", "Nami", own=own)
     check("h14_diary_head_then_task", (head + "\n\nThis is your own time in the evening.") in diary, diary[:600])
-    check("h14_diary_braces_of_the_file", '{"write": true, "text": "your entry"} or {"write": false}.' in diary, diary)
+    check("h14_diary_braces_of_the_file", '{"what": "the thing, in a few words, or empty", "moved": a number from 0 to 10,' in diary, diary)
     check("h14_diary_ends_with_the_language", diary.splitlines()[-2:][0] == "Output language:"
           and diary.splitlines()[-1].startswith("Write the text in "), diary[-200:])
     try:
@@ -766,15 +760,15 @@ def test_h16_her_own_time_loads_no_reply_and_no_feelings() -> None:
 
 
 def test_h17_a_linked_address() -> None:
-    """The second address check of `attach_link` refuses a page on its own, and the address that
+    """The second address check of `chosen_link` refuses a page on its own, and the address that
     she sends has no tracking keys and no fragment. (Synthetic addresses.)"""
     print("\n--- H17: the address of a linked page ---")
     for n, bad in enumerate(("javascript:alert(1)", "http://10.0.0.1/a", "http://localhost/a", "https://user:pw@example.org/a")):
-        out, chosen = her_state.attach_link(["看这个 h17"], "看这个[[link:a1]] h17", [("a1", bad)],
-                                            bubbles=lambda text: 1, topic="reply", chat_id=-100123)
-        check(f"h17_refused_{n}", out == ["看这个 h17"] and chosen == "", f"{out} {chosen}")
-    out, chosen = her_state.attach_link(["看这个 h17"], "看这个[[link:a1]] h17", [("a1", "https://example.org/a")],
-                                        bubbles=lambda text: 1, topic="reply", chat_id=-100123)
+        chosen = her_state.chosen_link("看这个[[link:a1]] h17", [("a1", bad)])
+        check(f"h17_refused_{n}", chosen == "", chosen)
+    url = "https://example.org/a"
+    chosen = her_state.chosen_link("看这个[[link:a1]] h17", [("a1", url)])
+    out = her_state.attach_link(["看这个 h17"], url, 0)
     check("h17_public_page_is_linked", out == ["看这个 h17\nhttps://example.org/a"] and chosen == "a1", f"{out} {chosen}")
     now = time.time()
     row = {"id": 7, "kind": "browse", "observed": "a page h17", "started_at": now - 60,
@@ -795,12 +789,9 @@ def test_h17_a_linked_address() -> None:
         check(f"h17_front_page_{page[19:] or 'bare'}", bool(links) == given, str(links))
     # She wrote the address with its tracking keys herself: the page is not added a second time.
     own = "看https://example.org/p?utm_source=x&x=1了 h17"
-    out, chosen = her_state.attach_link([own], f"{own}[[link:a7]]", [("a7", "https://example.org/p?x=1")],
-                                        bubbles=lambda text: 1, topic="reply", chat_id=-100123)
-    check("h17_her_own_address_is_not_added_again", out == [own] and chosen == "a7", f"{out} {chosen}")
-    out, _chosen = her_state.attach_link(["看https://example.org/page2 h17"], "看https://example.org/page2 h17[[link:a7]]",
-                                         [("a7", "https://example.org/p")], bubbles=lambda text: 1, topic="reply",
-                                         chat_id=-100123)
+    out = her_state.attach_link([own], "https://example.org/p?x=1", 0)
+    check("h17_her_own_address_is_not_added_again", out == [own], out)
+    out = her_state.attach_link(["看https://example.org/page2 h17"], "https://example.org/p", 0)
     check("h17_other_address_is_not_the_page", out == ["看https://example.org/page2 h17\nhttps://example.org/p"], str(out))
 
 

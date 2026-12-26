@@ -26,7 +26,7 @@ Then the history and the user turn. `Built.sizes` has the characters of each sec
 - The caller chooses the tools (`tools.tool_specs`). `build` puts their notes in the section `tools`.
 
 `build_own` gives the 2 messages of a message that she starts herself: the modes
-`first_message` and `follow_up` (`OWN_MODES`). Its system message has the sections of the system
+`first_message` and `follow_up` (`MODE_RULES`). Its system message has the sections of the system
 prompt and then the section `mode_rules` (the fixed rules of the mode, `MODE_RULES`). The user turn is the task of the
 mode; the caller makes it.
 """
@@ -42,9 +42,11 @@ from datetime import datetime
 from typing import Any
 
 from .access import is_private_chat
+from .config import local_zone
 from .her_snapshot import HerState
 from .i18n import current_locale
 from .i18n import t as i18n_t
+from .link_digest import digest_note_in
 from .persona import (
     build_system_prompt,
     format_transcript,
@@ -90,7 +92,6 @@ MODE_RULES: dict[str, tuple[str, ...]] = {
     "first_message": (NO_LOOKUP_NOTE,),
     "follow_up": (NO_LOOKUP_NOTE,),
 }
-OWN_MODES = tuple(MODE_RULES)
 # The section of the fixed rules of a mode. It is the last section of the system message of `build_own`.
 MODE_RULES_SECTION = "mode_rules"
 
@@ -141,8 +142,8 @@ class ReplyParts:
     into the system prompt. `rules` are the system notes about her other chats,
     `summaries` the rows of `store.summaries.latest`, `rows` the history after the trim.
     `around` is the text of her other chats; it goes in front of the user turn. `user_line` is
-    the user turn; when it is empty, `build` makes it from `speaker`, `incoming`, `direct`,
-    `quote` and `photo_note`. `tools` is the tool specs that the model is offered.
+    the user turn; when it is empty, `build` makes it from `speaker`, `incoming`, `direct`
+    and `quote`. `tools` is the tool specs that the model is offered.
     """
 
     chat_id: int
@@ -153,7 +154,6 @@ class ReplyParts:
     incoming: str = ""
     user_line: str = ""
     quote: Quote | None = None
-    photo_note: str = ""
     self_title: str = ""
     tone: str = ""
     taboos: Any = None
@@ -270,7 +270,7 @@ def _system_prompt(settings: Any, parts: ReplyParts | OwnParts, **own: Any) -> S
         private=is_private_chat(parts.chat_id),
         memories=list(parts.memories),
         tone=parts.tone,
-        tz=settings.tz_offset,
+        tz=local_zone(settings),
         muted_names=settings.muted_names,
         self_look=settings.self_look,
         taboos=parts.taboos,
@@ -319,10 +319,7 @@ def _build_once(state: ReplyState, parts: ReplyParts, *, settings: Any) -> Built
             chat_title=parts.chat_title,
             is_direct=parts.direct,
             reply=parts.quote,
-            has_photo=bool(parts.photo_note),
         )
-        if parts.photo_note:
-            user_line += "\n" + i18n_t("prompt_image_note", note=parts.photo_note)
 
     tools = list(parts.tools)
     # One system message: the tool notes, the rules about her other chats and the summaries are
@@ -389,7 +386,8 @@ def _trace_texts(what: str, chat_id: int, built: Built) -> None:
 
 
 def _fit_history(parts: ReplyParts, settings: Any) -> ReplyParts:
-    """Keep the longest suffix that fits with time gaps, then add whole link notes, newest first."""
+    """Keep the longest suffix that fits with time gaps, then add link notes, newest first. A note goes whole
+    or not at all, but the text of a long post in it is cut to the room (`link_digest.digest_note_in`)."""
     rows = [{**row, "link_note": ""} if row.get("link_note") else row for row in parts.rows]
 
     def space(start: int) -> int:
@@ -413,13 +411,13 @@ def _fit_history(parts: ReplyParts, settings: Any) -> ReplyParts:
     omitted = 0
     for i in range(len(rows) - 1, start - 1, -1):
         row = parts.rows[i]
-        note = row.get("link_note")
-        if not note:
+        if not row.get("link_note"):
             continue
+        note = row["link_note"] if len(row["link_note"]) <= room else digest_note_in(row.get("link_digest") or "", room)
         if row.get("name") in (parts.bot_name, *settings.self_names):
             rows[i] = row
-        elif len(note) <= room:
-            rows[i] = row
+        elif note:
+            rows[i] = {**row, "link_note": note}
             room -= len(note)
         else:
             omitted += 1
@@ -481,12 +479,12 @@ class OwnParts:
 def _build_own_once(mode: str, state_now: str, parts: OwnParts, *, settings: Any) -> Built:
     """The 2 messages of a message that she starts herself, with no budget: one system message and the task.
 
-    `mode` is one of `OWN_MODES`. `state_now` is `HerState.now`. The system message has the sections
+    `mode` is a key of `MODE_RULES`. `state_now` is `HerState.now`. The system message has the sections
     of the system prompt with no roster, then `mode_rules` (`MODE_RULES[mode]`), with one empty
     line in front of each rule, and then `tools` (`OwnParts.tool_note`). With tracing of the topic
     `prompt`, it writes the debug line `own prompt` with the size of each section.
     """
-    rules = MODE_RULES[mode]  # a mode that is not in `OWN_MODES` is a defect of the caller: KeyError
+    rules = MODE_RULES[mode]  # a mode that is not a key is a defect of the caller: KeyError
     system = _system_prompt(settings, parts, roster=[], now=parts.now, self_state=state_now, locale=parts.locale)
     named = list(system.parts)
     if rules:

@@ -16,19 +16,20 @@ import random
 import sqlite3
 import time
 import uuid
+from collections.abc import Awaitable, Iterable
 from datetime import datetime
 from typing import Any
 
 from . import notes
 from .access import her_groups, is_group_chat, is_private_chat
-from .chat_settings import chat_configured, is_paused
+from .chat_settings import chat_configured, is_paused, panel_state
 from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
 from .events import log_event
-from .her_record import activities_on
-from .her_state import attach_link, chosen_link, notes_for_prompt, recent_activities
+from .her_record import activities_on, take
+from .her_state import attach_link, chosen_link, has_page, notes_for_prompt, recent_activities
 from .her_state import build as build_state
 from .i18n import (
     current_locale,
@@ -39,9 +40,11 @@ from .i18n import (
 from .jev import looks_like_a_plan
 from .llm import LLMClient, answer_route, chat_scope, direct_reply, error_text, reply_model_for_all
 from .llm_types import LLMError
+from .local_time import Zone
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
+from .pacing import window_since
 from .planner import asleep_for_own_time
 from .prompt_builder import OwnParts, build_own
 from .quotes import NO_NAME
@@ -49,7 +52,9 @@ from .reply_parse import (
     drop_reasoning_lines,
     is_pass,
     is_reasoning_leak,
+    mend_directives,
     parse_reply,
+    parse_reply_bubbles,
     said_thought,
     wake_hours,
 )
@@ -61,6 +66,7 @@ from .voice import (
     VOICE_NOTE,
     VoiceBox,
     VoiceNote,
+    late_voice,
     own_message,
     send_voice_note,
     send_voice_spec,
@@ -131,7 +137,7 @@ def is_novel_proactive(candidate: str, recent_topics: list[str], threshold: floa
     return True
 
 
-def daily_outcome_counters(store: Any, chat_id: int, now: float, tz_offset: float) -> dict[str, int]:
+def daily_outcome_counters(store: Any, chat_id: int, now: float, tz_offset: Zone) -> dict[str, int]:
     """Return today's proactive outcome counts (sent, passed, dropped, failed)."""
     ts = day_start(now, tz_offset)
     return {
@@ -207,6 +213,15 @@ class SendPause:
     until: float = 0.0
 
 
+@dataclasses.dataclass
+class _Delivery:
+    """Only the words and page that Telegram accepted, also on a partial send."""
+
+    texts: list[str] = dataclasses.field(default_factory=list)
+    linked: str = ""
+    partial: bool = False
+
+
 class OwnMessages:
     """What her first messages and her follow-ups share.
 
@@ -263,6 +278,10 @@ class OwnMessages:
         """Whether this chat lets her speak unprompted (config, then the panel pause)."""
         return chat_configured(self.settings, chat_id) and not is_paused(self.store, chat_id)
 
+    def _owner_private(self, chat_id: int) -> bool:
+        """Whether `chat_id` is the private chat of an owner (OWNER_IDS)."""
+        return is_private_chat(chat_id) and int(chat_id) in self.settings.owner_ids
+
     def _thoughts(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
         """What is on her mind. Unreadable means nothing, so she stays quiet."""
         try:
@@ -291,6 +310,9 @@ class OwnMessages:
         A line that is only a plan is silence before this (`is_reasoning_leak`); a line with a note
         and words to the chat keeps the words.
         """
+        if (mended := mend_directives(raw)) != raw:
+            self._log.warning("Directive in another form mended chat=%s chars=%d", chat_id, len(raw))
+            raw = mended
         kept = drop_reasoning_lines(raw, self.ctx.bot_name)
         if kept != raw:
             self._log.warning(
@@ -299,7 +321,7 @@ class OwnMessages:
         return kept
 
     def _outcome_counter(self, outcome: str, now: float) -> str:
-        return f"proactive_{outcome}_{day_start(now, self.settings.tz_offset)}"
+        return f"proactive_{outcome}_{day_start(now, local_zone(self.settings))}"
 
     def _note(self, chat_id: int, outcome: str, now: float) -> None:
         """Count one attempt: sent, passed, dropped or failed."""
@@ -326,9 +348,15 @@ class OwnMessages:
         return [int(p) for p in parts if p.strip().isdigit()]
 
     def _told_activities(self, chat_id: int) -> list[int]:
-        """`_told_ids`, or none when they cannot be read: then the guard of `_speak` stops a repeat."""
+        """`_told_ids`, or none when they cannot be read: then the guard of `_speak` stops a repeat.
+
+        In an owner's private chat, also those of the groups that she opens talks in: the owner reads them there.
+        """
+        chats = [chat_id]
+        if self._owner_private(chat_id):
+            chats += [c for c in self.chat_ids() if is_group_chat(c)]
         try:
-            return self._told_ids(chat_id)
+            return [i for c in chats for i in self._told_ids(c)]
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Proactive told activities read unavailable chat=%s error=%s", chat_id, type(exc).__name__)
             return []
@@ -337,9 +365,13 @@ class OwnMessages:
         """The words of her message, as the bubbles have them (no tags)."""
         return " ".join(self._parse(chat_id, raw))
 
-    def _mark_activities_told(self, chat_id: int, text: str, now: float, linked: str = "") -> None:
+    def _mark_activities_told(
+        self, chat_id: int, text: str, now: float, linked: str = "", shown: Iterable[int] = ()
+    ) -> None:
         """Mark each recent activity that `text` tells (`near_text.repeats_topic`) as told in this chat,
-        and the activity of the link ID `linked` (`a<row ID>`) that her message linked.
+        and the activity of the link ID `linked` (`a<row ID>`) that her message linked. A row with no text (a rest,
+        an evening with her diary) cannot be compared: it counts as told when its ID is in `shown`, the rows of the
+        prompt of a sent message with words (a sticker alone tells nothing).
 
         Blocking: call it through `Store.run`.
         """
@@ -350,6 +382,7 @@ class OwnMessages:
             told = [
                 int(r["id"]) for r in rows
                 if f"a{int(r['id'])}" == linked
+                or (int(r["id"]) in shown and not (r.get("observed") or r.get("felt")))
                 or (text and repeats_topic(text, f"{r.get('observed') or ''} {r.get('felt') or ''}"))
             ]
             if not told:
@@ -369,7 +402,7 @@ class OwnMessages:
             return False
         try:
             spent = self.store.llm.spend_since(
-                day_start(now, settings.tz_offset), overrides=settings.cost_prices
+                day_start(now, local_zone(settings)), overrides=settings.cost_prices
             )
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive cost read unavailable: %s; over budget is assumed", exc)
@@ -385,28 +418,33 @@ class OwnMessages:
         prompt: str | None = None,
         kind: str | None = None,
         links: list[tuple[str, str]] | None = None,
+        shown: list[int] | None = None,
         voice: VoiceBox | None = None,
     ) -> str:
         """让模型写一句主动开口的话。失败返回空串，就当她没想好。
 
-        `links` gets the (link ID, address) of each activity in her prompt (`HerState.links`).
+        `links` gets the (link ID, address) of each activity in her prompt (`HerState.links`), and `shown` the row
+        ID of each activity in it.
         With `voice` she can choose a voice message; its caption is then the message.
         """
         settings = self.settings
         local_now = datetime.fromtimestamp(now, local_zone(settings))
         # `build` raises no error of its sources: a part that fails is empty and has its own log line.
-        # What she did goes only into her own prompt; a given `prompt` (the follow-up) has no activities.
-        # An activity that she told in this chat is not offered to her first message again.
+        # What she did and where she is go only into her own prompt; a given `prompt` (the follow-up) has neither.
+        # An activity that the reader of this chat heard from her first message (`_told_activities`) is not
+        # offered to her next one.
         told: frozenset[int] = frozenset()
         if not prompt and activities_on(settings):
             told = frozenset(await self.store.run(self._told_activities, chat_id))
         state = await build_state(
             self.store, settings, chat_id=chat_id, bot_name=self.ctx.bot_name, muted=settings.muted_names,
-            now=local_now, parts=frozenset({"now"} if prompt else {"now", "did"}), planner_gate=False,
+            now=local_now, parts=frozenset({"now"} if prompt else {"now", "did", "where"}), planner_gate=False,
             hide_activities=told,
         )
         if links is not None:
             links[:] = state.links
+        if shown is not None:
+            shown[:] = state.activity_ids
         self_state = state.now
         memories: list[str] = []
         try:
@@ -445,7 +483,8 @@ class OwnMessages:
             OwnParts(
                 chat_id=chat_id,
                 bot_name=self.ctx.bot_name,
-                task=prompt or self._idle_prompt(chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did),
+                task=prompt or self._idle_prompt(
+                    chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did, where=state.where),
                 tool_note="" if voice is None else VOICE_NOTE,
                 chat_title=self._private_title(chat_id) if private else "",
                 tone=settings.persona_tone,
@@ -594,7 +633,7 @@ class OwnMessages:
         if not windows:
             return None
         try:
-            used = [len(self.store.messages.bot_message_times(chat_id, bot_id, int(now - seconds)))
+            used = [len(self.store.messages.bot_message_times(chat_id, bot_id, window_since(now, seconds)))
                     for seconds, _cap in windows]
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive window count unavailable chat=%s: %s; over the window is assumed", chat_id, exc)
@@ -609,25 +648,27 @@ class OwnMessages:
         names = her_names(self.ctx.bot_name, self.settings) | self._shown_names.get(chat_id, set()) | set(self.settings.muted_names)
         return {"max_segments": self._max_bubbles(chat_id), "names": names}
 
-    def _parse(self, chat_id: int, raw: str, changes: list[str] | None = None) -> list[str]:
-        """The bubbles of a message that she starts."""
-        return parse_reply(raw, sticker_enabled=False, changes=changes, **self._parse_options(chat_id))[0]
+    def _parse(self, chat_id: int, raw: str) -> list[str]:
+        """The draft for the gates and the lock selection."""
+        return parse_reply(raw, sticker_enabled=False, **self._parse_options(chat_id))[0]
 
     def _segments(self, chat_id: int, raw: str) -> list[str]:
-        """把模型写好的一段话切成气泡。空列表：没有能发的话。
+        return self._bubbles(chat_id, raw, "")[0]
 
-        分段、截断、相似去重、盘古之白全走 ``reply_parse.parse_reply``：主动开口和
-        被回复走的是同一套出站规矩。贴纸不参与 —— 没有哪条消息可挂。
-        """
-        segments = self._parse(chat_id, raw, changes=(changes := []))
+    def _bubbles(self, chat_id: int, raw: str, link_id: str) -> tuple[list[str], int]:
+        """The words and the page position from the same parse as a reply."""
+        bubbles, _ = parse_reply_bubbles(raw, sticker_enabled=False, changes=(changes := []), link_id=link_id,
+                                         **self._parse_options(chat_id))
+        segments = [b.text for b in bubbles]
         if changes:
             log_event(self._log, "Proactive line changed by the parse chat=%s changes=%s", chat_id, ",".join(changes))
         if not segments:
             self._log.info("Proactive line discarded chat=%s reason=empty_after_parse chars=%d", chat_id, len(raw or ""))
             trace("proactive", "discarded", chat=chat_id, reason="empty after the parse", answer=trace_text(raw or ""))
-        return segments
+        return segments, next((i for i, b in enumerate(bubbles) if b.linked), -1)
 
-    async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None) -> tuple[SpeakOutcome, float]:
+    async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None,
+                    delivery: _Delivery | None = None) -> tuple[SpeakOutcome, float]:
         """The send step of her own messages: send the bubbles and record each one in the chat log.
         `voice` is the sound for the first bubble.
 
@@ -691,9 +732,13 @@ class OwnMessages:
                 kind="voice" if index == 0 and voice is not None and voice.sent else "text",
                 message_id=message_id,
             )
+            if delivery is not None:
+                delivery.texts.append(segment)
             sent += 1
         if not sent:
             return (SpeakOutcome.SEND_FAILED if send_failed else SpeakOutcome.DISCARDED), started
+        if delivery is not None:
+            delivery.partial = sent < len(segments)
         self.pause.outages = 0
         # Only "she just spoke": the hourly counts are for replies (`Pacing.note_own_line`).
         self.ctx.state(chat_id).pacing.note_own_line()
@@ -839,6 +884,15 @@ class ProactiveWorker(OwnMessages):
         mark = self._newest_row(chat_id)
         if mark is None:
             return _stopped(chat_id, "history_unreadable")
+        # She does one thing at a time. The note keeps its passes, and the next tick asks again.
+        with take("first message", now) as free:
+            if not free:
+                return _stopped(chat_id, "own_time")
+            return await self._first_message(chat_id, now, thoughts, mark)
+
+    async def _first_message(self, chat_id: int, now: float, thoughts: list[dict], mark: int) -> bool:
+        """The model call and the send of `_tick_chat`, for `thoughts`. `mark` is the newest row before it."""
+        state = self.ctx.state(chat_id)
         if not await self._gate_open(chat_id):
             # No model call. Not her choice, so the note keeps its passes.
             self._hold(state, now)
@@ -847,10 +901,11 @@ class ProactiveWorker(OwnMessages):
         from_groups = {"group_notes": [(t["id"], t["home"]) for t in thoughts if "home" in t]}
         _gate_opened(chat_id, notes=len(thoughts), **(from_groups if from_groups["group_notes"] else {}))
         links: list[tuple[str, str]] = []
+        shown: list[int] = []
         voice = voice_box(
             self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id), bot_name=self.ctx.bot_name,
         )
-        raw = await self._compose(chat_id, now, thoughts, links=links, voice=voice)
+        raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.
         passed = is_pass(raw) or (wake is not None and not self._parse(chat_id, raw))
@@ -870,7 +925,7 @@ class ProactiveWorker(OwnMessages):
         raw = self._without_persona_note(chat_id, raw)
         # The chat can have new lines from the time of the model call.
         # Check again under the lock, with fresh facts.
-        async with state.busy:
+        async with state.busy, contextlib.AsyncExitStack() as home_locks:
             later = time.time()
             snapshot = await self._snapshot(chat_id, later)
             # After the last await before the send: a member line stored during the snapshot is seen here.
@@ -890,13 +945,19 @@ class ProactiveWorker(OwnMessages):
                 chat_id=chat_id, now=later, busy=False, check="recheck", **fresh
             ):
                 return False
-            # A /forgetme or reset during the model call must stop a line built on that note.
-            # All open notes: a new stronger note must not look like a withdrawn one.
-            still_open = {
-                int(t["id"]) for t in self._open_notes(
-                    chat_id, later, limit=self.store.thoughts.OPEN_MAX, group_max=self.store.thoughts.OPEN_MAX
-                )
-            }
+            # A message that tells a note of a group takes the lock of that group too: a turn there can be telling the
+            # note. A held lock is not waited for, so two chat locks cannot deadlock.
+            told, how = self._told_by(chat_id, raw, thoughts)
+            homes = [self.ctx.state(home).busy for home in {t["home"] for t in thoughts if "home" in t and int(t["id"]) in told}]
+            if any(lock.locked() for lock in homes):
+                self._hold(state, now)
+                self._note(chat_id, "dropped", now)
+                return _stopped(chat_id, "home_busy")
+            for lock in homes:
+                await home_locks.enter_async_context(lock)
+            # A /forgetme, a reset or a pause of the group during the model call must stop a line built on
+            # that note. All open notes: a new stronger note must not look like a withdrawn one.
+            still_open = {int(t["id"]) for t in self._open_notes(chat_id, later, limit=self.store.thoughts.OPEN_MAX)}
             named = said_thought(raw)
             if (named and named not in still_open) or not {int(t["id"]) for t in thoughts} <= still_open:
                 self._hold(state, now)
@@ -904,15 +965,32 @@ class ProactiveWorker(OwnMessages):
                 if int(thoughts[0]["id"]) in still_open:
                     self._let_go(thoughts[0])
                 return _stopped(chat_id, "note_withdrawn")
-            outcome = await self._speak(chat_id, raw, links=links, voice=voice)
-            sent_at = time.time()
+            quiet_until = state.told_quiet_until
+            delivery = _Delivery()
+            outcome = await self._speak(chat_id, raw, links=links, voice=voice, delivery=delivery)
+            if outcome in (SpeakOutcome.SENT, True):
+                # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
+                # sends after it counts on the new day, so that day has no extra message.
+                self._note(chat_id, "sent", time.time())
+                # Under the locks: the next turn of a group sees its note as said.
+                if delivery.partial:
+                    # A draft tag can belong to a rejected bubble. Require a topic match inside the locked set.
+                    heard = self._notes_told(" ".join(delivery.texts), thoughts)
+                    told, how = [note for note in told if note in heard], "topic"
+                await self._notes_said(told, how=how)
         if outcome in (SpeakOutcome.SENT, True):
-            # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
-            # sends after it counts on the new day, so that day has no extra message.
-            self._note(chat_id, "sent", sent_at)
-            await self._mark_said(chat_id, raw, thoughts)
-            linked = chosen_link(raw, links)
-            await self.store.run(self._mark_activities_told, chat_id, self._said_text(chat_id, raw), now, linked)
+            if voice is not None and voice.note is not None and voice.note.waking is not None:
+                # The members of the notes that she told: she answers nobody here.
+                members = {int(t.get("source_user_id") or 0) for t in thoughts if int(t["id"]) in told}
+                self.ctx.keep_task(asyncio.create_task(late_voice(
+                    self.bot, self.store, self.settings, state, chat_id, voice.note, members=members, quiet_until=quiet_until,
+                    allowed=lambda: panel_state(self.settings, self.store, chat_id) == "on",
+                )))
+            # After the locks: it asks Jev, and no chat waits for that.
+            await self._close_same_topic(told)
+            if not told and not delivery.partial:
+                self._let_go(thoughts[0])
+            await self.store.run(self._mark_activities_told, chat_id, " ".join(delivery.texts), now, delivery.linked, shown)
             return True
         self._hold(state, now)
         self._note(chat_id, "dropped", now)
@@ -922,7 +1000,8 @@ class ProactiveWorker(OwnMessages):
             await self.store.run(self._mark_activities_told, chat_id, text, now)
             told = self._notes_told(text, thoughts)
             if told:
-                await self._close_notes(told, how="topic")
+                await self._notes_said(told, how="topic")
+                await self._close_same_topic(told)
             else:
                 self._let_go(thoughts[0])
         # A failed send, an unchecked line or a deferred round was not her choice, so the note keeps its passes.
@@ -933,19 +1012,17 @@ class ProactiveWorker(OwnMessages):
     def _ready_thoughts(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
         """The open notes that she can bring up now: a note that waits (`_note_waits`) is left out.
 
-        A note that waits counts no pass and stays open. A waiting note does not take the
-        place of another note, so all open notes are read.
+        A note that waits counts no pass and stays open. A waiting note does not take the place of another
+        note, so all open notes are read, and the limit of the group notes (GROUP_NOTES_MAX) comes after.
         """
-        rows = self._open_notes(chat_id, now, limit=self.store.thoughts.OPEN_MAX, group_max=GROUP_NOTES_MAX)
+        rows = self._open_notes(chat_id, now, limit=self.store.thoughts.OPEN_MAX)
         # A note of a group waits on the lines of its member in that group (`home`).
-        return [t for t in rows if not self._note_waits(int(t.get("home") or chat_id), t, now)][:limit]
+        ready = [t for t in rows if not self._note_waits(int(t.get("home") or chat_id), t, now)]
+        own = [t for t in ready if "home" not in t]
+        return (own + [t for t in ready if "home" in t][:GROUP_NOTES_MAX])[:limit]
 
-    def _owner_private(self, chat_id: int) -> bool:
-        """Whether `chat_id` is the private chat of an owner (OWNER_IDS)."""
-        return is_private_chat(chat_id) and int(chat_id) in self.settings.owner_ids
-
-    def _open_notes(self, chat_id: int, now: float, limit: int = 3, group_max: int = GROUP_NOTES_MAX) -> list[dict]:
-        """`_thoughts` of the chat. In an owner's private chat, then at most `group_max` open notes of her groups.
+    def _open_notes(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
+        """`_thoughts` of the chat (at most `limit`). In an owner's private chat, then the open notes of her groups.
 
         Decision (2026-12-04): the private chat of an owner has little talk, so it has few notes of its
         own; the owner already gets the names and the recent text of her groups there (`dm_groups`). A group
@@ -955,21 +1032,21 @@ class ProactiveWorker(OwnMessages):
         muted names (`_thoughts`). No other private chat gets a group note.
         """
         rows = self._thoughts(chat_id, now, limit=limit)
-        if not self._owner_private(chat_id) or len(rows) >= limit or group_max <= 0:
-            return rows
-        return rows + self._group_notes(now, min(limit - len(rows), group_max))
+        return rows + self._group_notes(now) if self._owner_private(chat_id) else rows
 
-    def _group_notes(self, now: float, limit: int) -> list[dict]:
-        """The open notes of her groups (`her_groups`), strongest first, each with its `home` chat and `group` title."""
+    def _group_notes(self, now: float) -> list[dict]:
+        """The open notes of her groups, strongest first, each with its `home` chat and `group` title.
+
+        Only of a group that lets her speak unprompted (`_chat_allowed`): a note keeps the gates of its group.
+        """
         found: list[dict] = []
-        for group in sorted(her_groups(self.settings)):
+        for group in sorted(filter(self._chat_allowed, her_groups(self.settings))):
             found += [{**t, "home": group} for t in self._thoughts(group, now, limit=self.store.thoughts.OPEN_MAX)]
         found.sort(key=lambda t: (-int(t.get("motivation") or 0), -int(t.get("id") or 0)))
-        kept = found[:limit]
-        titles = self.store.group_titles.known({t["home"] for t in kept})
-        for t in kept:
+        titles = self.store.group_titles.known({t["home"] for t in found})
+        for t in found:
             t["group"] = mask_muted(titles.get(t["home"], ""), self.settings.muted_names)
-        return kept
+        return found
 
     def _note_waits(self, chat_id: int, thought: dict, now: float) -> bool:
         """True when the member of the note wrote in the last NOTE_TOPIC_QUIET_SECONDS about another topic.
@@ -1024,16 +1101,13 @@ class ProactiveWorker(OwnMessages):
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Proactive thought pass not saved thought=%s: %s", thought.get("id"), exc)
 
-    async def _mark_said(self, chat_id: int, raw: str, thoughts: list[dict]) -> None:
-        """Close the thought she named. Without a valid tag, close the notes that her message tells
-        (`_notes_told`); with none of them, the strongest one counts a pass."""
+    def _told_by(self, chat_id: int, raw: str, thoughts: list[dict]) -> tuple[list[int], str]:
+        """The IDs of the notes that her message tells, and how: the note that she named (`tag`), else the notes that its
+        text tells (`topic`, `_notes_told`)."""
         named = said_thought(raw)
-        tagged = named in {int(t["id"]) for t in thoughts}
-        told = [named] if tagged else self._notes_told(self._said_text(chat_id, raw), thoughts)
-        if not told:
-            self._let_go(thoughts[0])
-            return
-        await self._close_notes(told, how="tag" if tagged else "topic")
+        if named in {int(t["id"]) for t in thoughts}:
+            return [named], "tag"
+        return self._notes_told(self._said_text(chat_id, raw), thoughts), "topic"
 
     @staticmethod
     def _notes_told(text: str, thoughts: list[dict]) -> list[int]:
@@ -1042,17 +1116,22 @@ class ProactiveWorker(OwnMessages):
             return []
         return [int(t["id"]) for t in thoughts if repeats_topic(text, str(t.get("text") or ""))]
 
-    async def _close_notes(self, note_ids: list[int], *, how: str) -> None:
-        """Close each note that she told, then the other notes of its member on its topic (Jev).
-
-        `how`: `tag` (she named it) or `topic` (her text tells it), for the debug line of `notes.said`."""
+    async def _notes_said(self, note_ids: list[int], *, how: str) -> None:
+        """Close each note that she told. `how` (`_told_by`) is for the debug line of `notes.said`."""
         for note_id in note_ids:
-            try:
-                await self.store.run(notes.said, self.store, note_id, how=how)
-                await notes.close_same_topic(self.store, self.settings, note_id)
-            except (sqlite3.Error, OSError, RuntimeError) as exc:
-                # RuntimeError: the store executor was shut down.
-                self._log.warning("Proactive thought close not saved thought=%s error=%s", note_id, type(exc).__name__)
+            await self._close(note_id, self.store.run(notes.said, self.store, note_id, how=how))
+
+    async def _close_same_topic(self, note_ids: list[int]) -> None:
+        """After `_notes_said`: close the other notes of the member of each note on its topic (Jev)."""
+        for note_id in note_ids:
+            await self._close(note_id, notes.close_same_topic(self.store, self.settings, note_id))
+
+    async def _close(self, note_id: int, job: Awaitable[Any]) -> None:
+        try:
+            await job
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            # RuntimeError: the store executor was shut down.
+            self._log.warning("Proactive thought close not saved thought=%s error=%s", note_id, type(exc).__name__)
 
     def _hold(self, state: Any, now: float) -> None:
         """Wait before she looks again. Ticks are short, so a pass must not repeat each tick."""
@@ -1208,7 +1287,7 @@ class ProactiveWorker(OwnMessages):
         settings = self.settings
         try:
             rows = self.store.llm.usage_by_kind_since(
-                day_start(now, settings.tz_offset), chat_id
+                day_start(now, local_zone(settings)), chat_id
             )
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive think count read unavailable chat=%s: %s; the cap is assumed", chat_id, exc)
@@ -1235,12 +1314,13 @@ class ProactiveWorker(OwnMessages):
 
     def _idle_prompt(
         self, chat_id: int, now: float, locale: str | None = None, thoughts: list[dict] | None = None,
-        did: str = "",
+        did: str = "", where: str = "",
     ) -> str:
         """给模型说清楚「现在是什么情况」：没人叫她，她可以说话，也可以不说。
 
         It reads the facts of the chat; `own_prompts.group_task` or `dm_task` writes the text.
-        `did` is what she did lately (`HerState.did`, read by `her_state.build` in `_compose`).
+        `did` is what she did lately and `where` is where she is, as a reply has them (`HerState`, read by
+        `her_state.build` in `_compose`).
         """
         loc = normalize_locale(locale) if locale else current_locale()
         silence = now - self._last_human_ts(chat_id)
@@ -1248,7 +1328,7 @@ class ProactiveWorker(OwnMessages):
         recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
-        did = f"({did})" if did else ""  # the one wrapper of what she did
+        did = "\n\n".join(f"({part})" for part in (did, where) if part)  # the one wrapper of each part
         muted = self.settings.muted_names
         if is_private_chat(chat_id):
             return dm_task(lines, recent_bot, silence, loc, thoughts, f"\n\n{did}" if did else "", muted, recent)
@@ -1300,12 +1380,8 @@ class ProactiveWorker(OwnMessages):
                 return (int(now - ts), earlier)
         return None
 
-    def _bubble_count(self, text: str, chat_id: int) -> int:
-        """The number of bubbles of `text` in the parse of her first message in the chat (`_segments`)."""
-        return len(self._parse(chat_id, text))
-
     async def _speak(self, chat_id: int, raw: str, *, links: list[tuple[str, str]] | None = None,
-                     voice: VoiceBox | None = None) -> SpeakOutcome:
+                     voice: VoiceBox | None = None, delivery: _Delivery | None = None) -> SpeakOutcome:
         """Send her first message: the parse, the topic check, then the send step.
 
         A sent first message in a private chat waits for an answer. The follow-up
@@ -1313,8 +1389,11 @@ class ProactiveWorker(OwnMessages):
         activities of her prompt), a [[link:ID]] of `raw` puts the page under its bubble
         (`her_state.attach_link`) after the topic checks, so the address does not count as words of the topic.
         """
-        segments = self._segments(chat_id, raw)
+        linked = chosen_link(raw, links, topic="proactive", chat_id=chat_id) if links else ""
+        segments, index = self._bubbles(chat_id, raw, linked)
         if not segments:
+            if linked:
+                trace("proactive", "link lost", chat=chat_id, link=linked, reason="empty_after_parse")
             return SpeakOutcome.DISCARDED
         recent_bot = self._recent_bot_topics(chat_id, with_hidden=True)
         if not is_novel_proactive(segments[0], recent_bot):
@@ -1338,14 +1417,10 @@ class ProactiveWorker(OwnMessages):
                   age_seconds=age, window_seconds=OWN_REPEAT_SECONDS, line=trace_text(text), her_message=trace_text(earlier))
             return SpeakOutcome.REPEATED
         note = voice.note_for(segments, **self._parse_options(chat_id)) if voice is not None else None
-        if links:
-            linked_segments, linked = attach_link(
-                segments, raw, links, bubbles=lambda text: self._bubble_count(text, chat_id), topic="proactive",
-                chat_id=chat_id,
-            )
-            if linked_segments != segments:
-                segments = linked_segments
-                log_event(self._log, "Proactive link added chat=%s link=%s", chat_id, linked)
+        words = segments
+        url = dict(links)[linked] if linked and links else ""
+        if url:
+            segments = attach_link(words, url, index)
         if not is_private_chat(chat_id):
             # The rate window holds for the whole message: the bubbles go out together
             # or not at all, so a message is never
@@ -1355,8 +1430,17 @@ class ProactiveWorker(OwnMessages):
                 self._log.info("Proactive round deferred chat=%s reason=rate_window bubbles=%d room=%d",
                                chat_id, len(segments), max(room, 0))
                 return SpeakOutcome.DEFERRED
-        outcome, started = await self._send(chat_id, segments, voice=note)
+        if delivery is None:
+            delivery = _Delivery()
+        outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
         if outcome is SpeakOutcome.SENT:
+            if url:
+                if any(has_page(text, url) for text in delivery.texts):
+                    delivery.linked = linked
+                    if segments != words:
+                        log_event(self._log, "Proactive link added chat=%s link=%s", chat_id, linked)
+                # The send stops at the first rejection. An added address is not part of the topic.
+                delivery.texts = words[:len(delivery.texts)]
             self._mark_dm_sent(chat_id, started)
         return outcome
 

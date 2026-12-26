@@ -1,13 +1,9 @@
 #!/bin/sh
 # Two checks of the staged change that must run before a commit leaves the computer: private data and keys, and CJK
-# text in comments. The CI runs both again, and ruff and all suites. Turn it on: git config core.hooksPath .githooks
+# text in comments. The CI runs both again, and ruff and all suites. Turn it on: see pre-push.
+# The programs are the ones next to this hook. With an absolute hooksPath, a worktree of an old branch gets them too.
 set -e
-root=$(git rev-parse --show-toplevel)
-for python in "${PYTHON:-}" python3 python; do
-    # Python 2 cannot run the checks. The python.exe of the Microsoft Store starts the store and prints nothing.
-    [ -n "$python" ] && [ "$("$python" -c 'import sys; print(sys.version_info[0])' 2>/dev/null)" = 3 ] && break
-    python=
-done
-[ -n "$python" ] || { echo "pre-commit: no Python 3 on PATH, so the checks did not run. Set PYTHON to its path." >&2; exit 1; }
-"$python" "$root/ops/verify_open_source_clean.py" --staged
-"$python" "$root/ops/check_cjk_comments.py" --staged
+hooks=$(dirname "$(readlink -f "$0")")
+. "$hooks/find-python.sh"
+"$python" "$hooks/../ops/verify_open_source_clean.py" --staged
+"$python" "$hooks/../ops/check_cjk_comments.py" --staged

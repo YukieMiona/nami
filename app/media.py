@@ -436,13 +436,6 @@ def video_note(
     return note(seen[: max(0, len(seen) - over)] if over > 0 else seen)
 
 
-async def describe_video(
-    bot: Bot, llm, message: Message, max_tokens: int = _CLIP_MAX_TOKENS, *, locale: str | None = None, settings=None
-) -> str:
-    """The note of `described_video`."""
-    return (await described_video(bot, llm, message, max_tokens, locale=locale, settings=settings))[0]
-
-
 async def described_video(
     bot: Bot, llm, message: Message, max_tokens: int = _CLIP_MAX_TOKENS, *, locale: str | None = None, settings=None
 ) -> tuple[str, bool]:
@@ -1152,7 +1145,7 @@ async def import_sticker_sets(
         log.info("Sticker tags skipped sets=%d reason=vision_disabled", len(names))
         return result
     pending = [
-        row for row in store.stickers.untagged(1_000_000, kind="sticker", sets=names)
+        row for row in store.stickers.untagged(names)
         if row["unique_id"] in objects
     ]
     batch = pending[:STICKER_IMPORT_MAX_TAGS]
@@ -1170,7 +1163,7 @@ async def import_sticker_sets(
         result["tagged" if tags else "failed"] += 1
         trace("sticker", "import tagged", id=row["id"], set_name=row.get("set_name"), ok=bool(tags), tags=trace_text(tags))
     try:
-        result["left"] = len(store.stickers.untagged(1_000_000, kind="sticker", sets=names))
+        result["left"] = len(store.stickers.untagged(names))
     except sqlite3.Error as exc:
         log.warning("Sticker tags left not counted error=%s", type(exc).__name__)
     log.info(
@@ -1451,7 +1444,7 @@ async def choose_sticker(
                     known.add(row_id)
     if not candidates:
         # Store.stickers.candidates already gives the least-used rows of this chat without an emoji filter,
-        # so Store.stickers.random with the same filter cannot find a row here.
+        # so a second read with the same filter cannot find a row here.
         return None
     if not use_llm:
         return _local_pick(candidates, emojis, words, animations)

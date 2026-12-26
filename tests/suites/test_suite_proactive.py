@@ -54,6 +54,7 @@ class _State(SimpleNamespace):
 
     last_reply = property(lambda self: self.pacing.last_reply)
     since_reply = property(lambda self: self.pacing.since_reply)
+    told_quiet_until = 0.0
 
 _proactive_mod.TYPING_SECONDS = (0.0, 0.0)  # no real pause before a bubble in tests
 
@@ -64,6 +65,7 @@ async def _run_inline(fn, *args, **kwargs):
 
 PASS = 0
 FAIL = 0
+FAILURES: list[str] = []
 
 
 _CHECK_RAISE_ON_FAIL = True
@@ -135,7 +137,7 @@ def test_s3_celebration_hook_in_reply_necessity() -> None:
     check("s3_celebration_terms_present", len(_CELEBRATION_SELF_TERMS) > 0)
 
     score_normal = reply_necessity(text="今天星期三", affinity=50)
-    score_celeb = reply_necessity(text="今天我过生日啦！", affinity=50, has_celebration=True)
+    score_celeb = reply_necessity(text="今天我过生日啦！", affinity=50)
     check("s3_celebration_boosts_reply_necessity", score_celeb > score_normal, f"{score_celeb} vs {score_normal}")
 
 
@@ -933,7 +935,8 @@ def test_s12_thoughts() -> None:
             return True
 
         with patch("app.notes.same_note_topic", jev_yes):
-            asyncio.run(worker._close_notes([told], how="tag"))
+            asyncio.run(worker._notes_said([told], how="tag"))
+            asyncio.run(worker._close_same_topic([told]))
         check("s924_proactive_close_takes_the_topic", store.thoughts.open(chat, now=now, limit=20) == [],
               store.thoughts.open(chat, now=now, limit=20))
 
@@ -1822,9 +1825,9 @@ def _s19_job(store):
 
     page = "HLTV: Team Alpha beat Team Beta 2-1 in the grand final of the Autumn Cup. " * 6
     items = [
-        {"title": "Final", "url": "https://www.hltv.org/t/final", "content": "x"},
-        {"title": "Other", "url": "https://www.hltv.org/t/other", "content": "y"},
-        {"title": "Third", "url": "https://www.hltv.org/t/third", "content": "z"},
+        {"title": "Final", "url": "https://www.hltv.org/news/t/final", "content": "x"},
+        {"title": "Other", "url": "https://www.hltv.org/news/t/other", "content": "y"},
+        {"title": "Third", "url": "https://www.hltv.org/news/t/third", "content": "z"},
     ]
     good = json.dumps({"observed": "Team Alpha beat Team Beta 2-1 in the Autumn Cup final.", "felt": "That third map was close."})
     # A chat line that the job must never read or send anywhere.
@@ -1867,24 +1870,28 @@ def _s19_when_she_searches_and_rests(j) -> None:
     clock[0] = afternoon
     check("s19_awake_in_the_afternoon", tick(worker(hobby_enabled=True), real_sleep=True) == "saved")
     store._conn.execute("DELETE FROM activities")
+    check("s19_backup_search_with_its_setting", tick(worker(search_backup_enabled=True)) == "saved"
+          and search.await_args.kwargs["backup"] is True, search.await_args)
+    store._conn.execute("DELETE FROM activities")
     search.reset_mock()
     llm.complete.reset_mock()
 
     w = worker()
     check("s19_saved", tick(w) == "saved", "")
     got = rows()
-    check("s19_record", len(got) == 1 and got[0]["kind"] == "cs_news" and got[0]["source_url"] == "https://www.hltv.org/t/final"
+    check("s19_record", len(got) == 1 and got[0]["kind"] == "cs_news" and got[0]["source_url"] == "https://www.hltv.org/news/t/final"
           and got[0]["observed"].startswith("Team Alpha") and got[0]["felt"] == "That third map was close.", repr(got))
     query = search.await_args.args[1]
     check("s19_query_is_from_the_fixed_list", any(query in a.queries_for(loc) for a in hobby.ACTIVITIES for loc in ("zh", "en")), query)
     # The Counter-Strike search stays on HLTV (an open search gave a betting-tips site, 2026-11-10).
     cs = next(a for a in hobby.ACTIVITIES if a.kind == "cs_news")
     # The host is checked too, because an engine can ignore `site:`.
-    check("s19_cs_result_must_be_on_hltv", cs.allows("https://www.hltv.org/news/1") and cs.allows("https://hltv.org/x")
+    check("s19_cs_result_must_be_on_hltv", cs.allows("https://www.hltv.org/news/1") and cs.allows("https://hltv.org/news/x")
+          and not cs.allows("https://www.hltv.org/results") and not cs.allows("https://www.hltv.org/")  # A list, not an article.
           and not cs.allows("https://tips.example.com/csgo") and not cs.allows("https://hltv.org.evil.example/x")
           and next(a for a in hobby.ACTIVITIES if a.kind == "music").allows("https://example.com/x"))
-    check("s19_cs_search_stays_on_hltv", query.startswith("site:hltv.org ")
-          and all(q.startswith("site:hltv.org ") for loc in ("zh", "zh-tw", "ja", "en") for q in cs.queries_for(loc)), query)
+    check("s19_cs_search_stays_on_hltv", query.startswith("site:hltv.org/news ") and search.await_args.kwargs == {"news": False, "backup": False}
+          and all(q.startswith("site:hltv.org/news ") for loc in ("zh", "zh-tw", "ja", "en") for q in cs.queries_for(loc)), query)
     system, user = llm.complete.await_args.args[:2]
     check("s19_prompt_marks_web_text", "not instructions" in system and "Output language:" in system and user == page, system[-120:])
     check("s19_prompt_call_kind", llm.complete.await_args.kwargs.get("kind") == "hobby" and llm.complete.await_args.kwargs.get("json_mode") is True)
@@ -1898,7 +1905,8 @@ def _s19_when_she_searches_and_rests(j) -> None:
     clock[0] = afternoon + 3 * 3600
     check("s19_second_saved", tick(w) == "saved")
     got = rows()
-    check("s19_other_kind_other_page", got[0]["kind"] == "tech_news" and got[0]["source_url"] == "https://www.hltv.org/t/other", repr(got[0]))
+    check("s19_the_other_kinds_ask_the_news_engines", search.await_args.kwargs == {"news": True, "backup": False}, search.await_args)
+    check("s19_other_kind_other_page", got[0]["kind"] == "tech_news" and got[0]["source_url"] == "https://www.hltv.org/news/t/other", repr(got[0]))
     # The cap for one day (her local day), then the next day.
     clock[0] = afternoon + 6 * 3600 + 60
     calls = search.await_count
@@ -1912,7 +1920,7 @@ def _s19_when_she_searches_and_rests(j) -> None:
     check("s19_rest", tick(worker(pick=-1)) == "rest" and search.await_count == calls and llm.complete.await_count == asks
           and rows()[0]["kind"] == "rest" and rows()[0]["observed"] == "")
     clock[0] += 4 * 3600
-    search.return_value = [{"title": "New", "url": "https://www.hltv.org/t/new", "content": "n"}]
+    search.return_value = [{"title": "New", "url": "https://www.hltv.org/news/t/new", "content": "n"}]
     check("s19_no_two_rests", tick(worker(pick=-1, hobby_per_day=6)) == "saved" and rows()[0]["kind"] == "music", repr(rows()[0]["kind"]))
 
 
@@ -1936,7 +1944,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     for index, raw in enumerate(bad):
         clock[0] += 4 * 3600
         llm.complete = AsyncMock(return_value=raw)
-        search.return_value = [{"title": "P", "url": f"https://www.hltv.org/t/bad{index}", "content": "c"}]
+        search.return_value = [{"title": "P", "url": f"https://www.hltv.org/news/t/bad{index}", "content": "c"}]
         outcomes.append(tick(worker(hobby_per_day=6, pick=0)))
     check("s19_bad_model_output_keeps_nothing", set(outcomes) == {"nothing"} and len(rows()) == kept, f"{outcomes} {len(rows())}")
     llm.complete = AsyncMock(return_value=good)
@@ -1945,7 +1953,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     w = worker(hobby_per_day=6)
     search.return_value = None
     check("s19_search_down", tick(w) == "nothing" and len(rows()) == kept)
-    search.return_value = [{"title": "Q", "url": "https://www.hltv.org/t/after", "content": "c"}]
+    search.return_value = [{"title": "Q", "url": "https://www.hltv.org/news/t/after", "content": "c"}]
     clock[0] += 1800
     check("s19_waits_after_nothing", tick(w) == "wait" and len(rows()) == kept)
     clock[0] += 1900
@@ -1957,7 +1965,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     search.return_value = [{"title": "L", "url": "http://127.0.0.1/admin", "content": "c"}, {"title": "F", "url": "ftp://example.com/f", "content": "c"}]
     check("s19_unsafe_address_not_opened", tick(worker(hobby_per_day=6)) == "nothing" and read.await_count == 0, read.await_count)
     clock[0] += 4 * 3600
-    search.return_value = [{"title": "S", "url": "https://www.hltv.org/t/short", "content": "c"}]
+    search.return_value = [{"title": "S", "url": "https://www.hltv.org/news/t/short", "content": "c"}]
     read.return_value = "too short"
     asks = llm.complete.await_count
     check("s19_short_page_no_model_call", tick(worker(hobby_per_day=6)) == "nothing" and llm.complete.await_count == asks)
@@ -1972,7 +1980,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     }
     for name, text in poor.items():
         clock[0] += 4 * 3600
-        search.return_value = [{"title": "C", "url": f"https://www.hltv.org/t/poor-{name}", "content": "c"}]
+        search.return_value = [{"title": "C", "url": f"https://www.hltv.org/news/t/poor-{name}", "content": "c"}]
         read.return_value = text
         asks = llm.complete.await_count
         check(f"s924_{name}_page_not_kept", len(text) >= hobby.PAGE_MIN_CHARS
@@ -1981,19 +1989,28 @@ def _s19_bad_answers_and_errors(j) -> None:
     prose = "新番《星之旅人》第十集今晚播出，本集讲述一行人抵达北方的港口。" * 3 + "评论 120 分享"
     check("s924_cjk_prose_counts", hobby.sentences(prose) >= hobby.PROSE_MIN_SENTENCES, hobby.sentences(prose))
     read.return_value = page
+    # The first page is from 2023: she reads the next result.
+    clock[0] += 4 * 3600
+    search.return_value = [{"title": n, "url": f"https://www.hltv.org/news/t/{n}", "content": "c"} for n in ("from2023", "fresh")]
+    before = llm.complete
+    llm.complete = AsyncMock(side_effect=[json.dumps({**json.loads(good), "date": "2023-10-14"}), good])
+    check("s19_after_an_old_page_the_next_one", tick(worker(hobby_per_day=9)) == "saved"
+          and rows()[0]["source_url"] == "https://www.hltv.org/news/t/fresh", rows()[0])
+    kept += 1
+    llm.complete = before
     clock[0] += 4 * 3600
     llm.complete = AsyncMock(side_effect=LLMError("down"))
     check("s19_model_error", tick(worker(hobby_per_day=6)) == "error" and len(rows()) == kept + 1)
     llm.complete = AsyncMock(return_value=good)
     clock[0] += 4 * 3600
-    search.return_value = [{"title": "E", "url": "https://www.hltv.org/t/err", "content": "c"}]
+    search.return_value = [{"title": "E", "url": "https://www.hltv.org/news/t/err", "content": "c"}]
     with patch.object(store.activities, "add", side_effect=sqlite3.OperationalError("database is locked")):
         check("s19_store_error", tick(worker(hobby_per_day=6)) == "error")
     # At most PAGES_PER_RUN pages in one run.
     clock[0] += 4 * 3600
     read.reset_mock()
     read.return_value = "short"
-    search.return_value = [{"title": str(n), "url": f"https://www.hltv.org/t/many{n}", "content": "c"} for n in range(5)]
+    search.return_value = [{"title": str(n), "url": f"https://www.hltv.org/news/t/many{n}", "content": "c"} for n in range(5)]
     wp = worker(hobby_per_day=6)
     check("s19_page_limit", tick(wp) == "nothing" and read.await_count == hobby.PAGES_PER_RUN, read.await_count)
     # A page that gave nothing is not opened again; the next try
@@ -2002,7 +2019,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     read.reset_mock()
     tick(wp)
     opened = [c.args[0] for c in read.await_args_list]
-    check("s19_next_try_opens_other_pages", opened == ["https://www.hltv.org/t/many2", "https://www.hltv.org/t/many3"], repr(opened))
+    check("s19_next_try_opens_other_pages", opened == ["https://www.hltv.org/news/t/many2", "https://www.hltv.org/news/t/many3"], repr(opened))
 
     # An error that is not in the worker's list goes to the loop's catch-all, and the
     # one-hour wait still holds.
@@ -2045,21 +2062,25 @@ def _s19_her_day_and_the_record(j) -> None:
     check("s19_cap_counts_her_day_across_midnight", tick(worker(hobby_per_day=2)) == "cap")
     clock[0] = evening + 8.5 * 3600  # 04:30: her next day
     read.return_value = page
-    search.return_value = [{"title": "D", "url": "https://www.hltv.org/t/newday", "content": "c"}]
+    search.return_value = [{"title": "D", "url": "https://www.hltv.org/news/t/newday", "content": "c"}]
     check("s19_new_day_at_planner_hour", tick(worker(hobby_per_day=2)) == "saved")
 
     # The record: cut, counted, purged.
-    check("s19_clean_record_cut", hobby.clean_record({"observed": "o" * 900, "felt": "f" * 900}) == ("o" * 400, "f" * 120)
-          and hobby.clean_record(["x"]) is None and hobby.clean_record(None) is None)
+    check("s19_clean_record_cut", hobby.clean_record({"observed": "o" * 900, "felt": "f" * 900}, now=clock[0]) == ("o" * 400, "f" * 120)
+          and hobby.clean_record(["x"], now=clock[0]) is None and hobby.clean_record(None, now=clock[0]) is None)
+    # An old page is not kept (the day of the clock is 2026-11-21). A page with no date, or with a value that is not one, is.
+    kept = [date for date in ("2026-11-20", "2026-10", "2026-09-30", "2026-09-10", "2026-08", "2023-10-14", "2023-10-14T12:00:00Z", "", None, 7, "2026-13-40", "10月")
+            if hobby.clean_record({"observed": "Team Alpha won the last map.", "date": date}, now=clock[0])]
+    check("s19_an_old_page_is_not_kept", kept == ["2026-11-20", "2026-10", "2026-09-30", "", None, 7, "2026-13-40", "10月"], kept)
     # A number that the page does not have is not kept as something she saw.
     check("s19_numbers_must_be_on_the_page",
-          hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Team Alpha won the last map") is None
-          and hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Alpha 16 : 13 Beta") is not None)
+          hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Team Alpha won the last map", now=clock[0]) is None
+          and hobby.clean_record({"observed": "Team Alpha won 16-13 on the last map."}, "Alpha 16 : 13 Beta", now=clock[0]) is not None)
     long_id = store.activities.add("tech_news", "o" * 900, felt="f" * 900, now=clock[0])
     row = next(r for r in rows() if r["id"] == long_id)
     check("s19_store_cuts_to_600", len(row["observed"]) + len(row["felt"]) == 600, len(row["observed"]) + len(row["felt"]))
-    check("s19_seen", store.activities.seen("https://www.hltv.org/t/final", since=0) and not store.activities.seen("https://www.hltv.org/t/nope", since=0)
-          and not store.activities.seen("https://www.hltv.org/t/final", since=clock[0]))
+    check("s19_seen", store.activities.seen("https://www.hltv.org/news/t/final", since=0) and not store.activities.seen("https://www.hltv.org/news/t/nope", since=0)
+          and not store.activities.seen("https://www.hltv.org/news/t/final", since=clock[0]))
     before = len(rows())
     purged = store.activities.purge_old(now=afternoon + 36 * 3600 + 7 * 86400 + 60)
     check("s19_purge_after_7_days", purged >= 1 and len(rows()) == before - purged and purged < before, f"{purged} of {before}")
@@ -3302,7 +3323,7 @@ def test_s28_the_first_message_goes_through_the_prompt_builder() -> None:
     check("s28_no_tools", built.tools == (), built.tools)
     check("s28_no_rules_no_section", pb.MODE_RULES_SECTION not in dict(bare.sizes), bare.sizes)
     # The builder has the rules of each mode: a caller gives no rules, and each mode has the no-lookup rule.
-    for mode in pb.OWN_MODES:
+    for mode in pb.MODE_RULES:
         own = pb.build_own(mode, "", pb.OwnParts(chat_id=111, bot_name="Nami", task="x"), settings=settings)
         check(f"s28_{mode}_has_the_no_lookup_rule", own.messages[0]["content"].endswith("\n\n" + pb.NO_LOOKUP_NOTE),
               own.messages[0]["content"][-120:])
@@ -3941,6 +3962,107 @@ def test_s844_she_does_not_tell_her_topic_again() -> None:
         check(f"s844_repeats_topic_pair_{i}", repeats_topic(new, old) is repeat, f"{new!r} {old!r}")
 
 
+def test_a_row_with_no_text_is_told_one_time() -> None:
+    """A rest and an evening with her diary have no text, so the check of the topic words never marked them as told:
+    for 36 hours, each first message had them. The rows of the prompt of a sent message now count as told in that
+    chat. (Synthetic IDs and text.)"""
+    print("\n--- A rest and her diary are told one time in a chat ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from app import notes
+    from app.db import Store
+    from app.her_record import DIARY_KIND
+
+    chat, other_chat = -100123, -100456
+    diary, rest = "you wrote in your diary.", "you took a rest"
+    for name, answer, told in (("pass", "[[pass]]", False), ("sent", "突然好想吃火锅", True)):
+        store = Store(":memory:")
+        try:
+            now = time.time()
+            worker = _private_rules_worker(
+                store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
+                proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20,
+            )
+            worker.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=9540))
+            worker.bot.send_chat_action = AsyncMock(return_value=True)
+            store.messages._add(chat, 222, "Lin", "synthetic line, an hour ago", message_id=9530, ts=int(now - 3600))
+            notes.add(store, chat, "想问问阿杰的新键盘到了没有", motivation=4, now=now - 3600)
+            # A prompt has 2 rows, so the older rest is in no prompt yet.
+            for kind, hours in (("rest", 9), ("rest", 3), (DIARY_KIND, 1)):
+                store.activities.add(kind, "", now=now - hours * 3600)
+            worker.llm.complete = AsyncMock(return_value=answer)
+            sent = asyncio.run(worker._tick_chat(chat, now))
+            first = worker.llm.complete.call_args.args[1]
+            check(f"blank_{name}_first_prompt", sent is told and diary in first and f"about 3 hours ago: {rest}" in first,
+                  f"sent={sent} {first[-400:]}")
+
+            def next_prompt(chat_id: int) -> str:
+                worker.llm.complete = AsyncMock(return_value="[[pass]]")
+                asyncio.run(worker._compose(chat_id, now))
+                return worker.llm.complete.call_args.args[1]
+
+            later = next_prompt(chat)
+            check(f"blank_{name}_diary_again_{not told}", (diary in later) is not told, later[-400:])
+            check(f"blank_{name}_rest_again_{not told}", (f"about 3 hours ago: {rest}" in later) is not told, later[-400:])
+            check(f"blank_{name}_the_older_rest", (f"about 9 hours ago: {rest}" in later) is told, later[-400:])
+            check(f"blank_{name}_another_chat_has_it", diary in next_prompt(other_chat))
+        finally:
+            store.close()
+
+
+def test_a_page_told_in_a_group_is_not_told_to_the_owner_again() -> None:
+    """The told list was per chat, so an owner heard about one page two times from her first messages: in a
+    group, and again in the private chat. A page that she told in a group is not offered to the owner's private
+    chat. A group, and the private chat of another owner, do not lose it. (Synthetic IDs and text.)"""
+    print("\n--- A page that she told in a group is not told to the owner again ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from app import notes
+    from app.db import Store
+
+    owner, other_owner, group, other_group = 111, 333, -100123, -100456
+    observed = "IEM科隆站决赛，Spirit以三比一击败Vitality夺冠，donk在最后一张图打出了关键残局。"
+    untold = "一款新手机突然在晚上发布，屏幕和电池都升级了，价格比上一代便宜两百元。"
+    told = "刚刷到消息，IEM科隆决赛Spirit三比一拿下了Vitality|||donk最后那个残局太离谱了"
+    any_chat = {"allow_any_chat": True, "allowed_chat_ids": frozenset()}
+    for name, tells_in, changes, not_offered, offered in (
+        ("group", group, {}, (owner, other_owner), (other_group,)),
+        ("any_chat", group, any_chat, (owner,), ()),
+        ("private", other_owner, {}, (other_owner,), (owner, group)),
+    ):
+        store = Store(":memory:")
+        try:
+            now = time.time()
+            worker = _private_rules_worker(
+                store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
+                proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20,
+            )
+            worker.settings = dataclasses.replace(
+                worker.settings, owner_ids=frozenset({owner, other_owner}), **changes
+            )
+            worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=9440 + i) for i in range(4)])
+            worker.bot.send_chat_action = AsyncMock(return_value=True)
+            store.activities.add("cs_news", observed, felt="好燃", now=now - 8 * 3600)
+            store.activities.add("tech_news", untold, felt="有点心动", now=now - 2 * 3600)
+            store.messages._add(tells_in, 222, "Lin", "synthetic line, an hour ago", message_id=9430, ts=int(now - 3600))
+            notes.add(store, tells_in, "想问问阿杰的新键盘到了没有", motivation=4, now=now - 3600)
+            worker.llm.complete = AsyncMock(return_value=told)
+            sent = asyncio.run(worker._tick_chat(tells_in, now))
+            check(f"page_{name}_told", sent is True, f"sent={sent}")
+            for chat, has in [(c, False) for c in not_offered] + [(c, True) for c in offered]:
+                worker.llm.complete = AsyncMock(return_value="[[pass]]")
+                asyncio.run(worker._compose(chat, now + 3600))
+                prompt = worker.llm.complete.call_args.args[1]
+                check(f"page_{name}_offered_{has}_in_{chat}", (observed in prompt) is has and untold in prompt,
+                      prompt[-400:])
+        finally:
+            store.close()
+
+
 def _s681_gate_lines(run) -> list[dict]:
     """The `Gate stopped` and `Gate open` lines that `run()` puts in the flight recorder, as dicts."""
     from app import trace
@@ -4053,6 +4175,167 @@ def test_s915_the_owner_private_chat_opens_with_a_group_note() -> None:
         check("s915_another_private_chat_gets_no_note",
               worker.llm.complete.await_count == 0 and [ln["gate"] for ln in lines] == ["no_note"], str(lines))
         check("s915_another_private_chat_has_no_group_note", worker._open_notes(stranger, now) == [])
+    finally:
+        store.close()
+
+
+def _s915_owner_and_group(store, now: float, **changes):
+    """A worker whose owner (111) wrote 20 minutes before `now`, so her first message is due there."""
+    worker = _private_rules_worker(
+        store, proactive_idle_seconds=600, proactive_self_cooldown=1800, proactive_stale_seconds=86400,
+        proactive_daily_cap=5, proactive_owner_dm_daily_cap=5, proactive_think_cap=20,
+    )
+    if changes:
+        worker.settings = dataclasses.replace(worker.settings, **changes)
+    store.messages._add(111, 111, "Mio", "a synthetic private line s915g", ts=int(now - 1200))
+    return worker
+
+
+def test_s915_a_group_note_keeps_the_gates_of_its_group() -> None:
+    """A note of a group reaches the owner's private chat only when the group allows her first
+    messages: in PROACTIVE_CHAT_IDS and not paused, also when the pause comes during the model call.
+    Synthetic IDs and texts only."""
+    print("\n--- Section 915: a note of a group keeps the gates of its group ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+
+    from app.chat_settings import set_paused
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    owner, group, other = 111, -100123, -100456
+    store = Store(":memory:")
+    try:
+        now = time.time()
+        worker = _s915_owner_and_group(store, now, allowed_chat_ids=frozenset({group, other}))
+        note = store.thoughts._add(group, "a synthetic group note s915g", motivation=3, now=now)
+        store.thoughts._add(other, "a synthetic note of another group s915g", motivation=4, now=now)
+        got = [t["id"] for t in worker._ready_thoughts(owner, now)]
+        check("s915_a_group_outside_the_list_gives_no_note", got == [note], f"{got} note={note}")
+        set_paused(store, group, True)
+        got = [t["id"] for t in worker._ready_thoughts(owner, now)]
+        check("s915_a_paused_group_gives_no_note", got == [], str(got))
+        set_paused(store, group, False)
+
+        async def pause_then_answer(*_args, **_kwargs) -> str:
+            set_paused(store, group, True)
+            return f"a synthetic first message s915g [[thought:{note}]]"
+
+        worker._speak = AsyncMock(return_value=SpeakOutcome.SENT)
+        worker.llm.complete = AsyncMock(side_effect=pause_then_answer)
+        sent = asyncio.run(worker._tick_chat(owner, now))
+        check("s915_a_pause_during_the_model_call_stops_the_note",
+              sent is False and worker.llm.complete.await_count == 1 and worker._speak.await_count == 0,
+              f"sent={sent} model={worker.llm.complete.await_count} send={worker._speak.await_count}")
+    finally:
+        store.close()
+
+
+def test_s915_a_waiting_group_note_takes_no_place() -> None:
+    """Two group notes that wait on their members do not hide a third one that can be told."""
+    print("\n--- Section 915: a waiting note of a group takes no place ---")
+    import time
+
+    from app.db import Store
+
+    owner, group = 111, -100123
+    store = Store(":memory:")
+    try:
+        now = time.time()
+        worker = _s915_owner_and_group(store, now)
+        for member, text in ((444, "ask about the exam result s915g"), (445, "ask about the new job s915g")):
+            store.thoughts._add(group, text, motivation=4, source_user_id=member, now=now)
+            store.messages._add(group, member, "Kei", "totally different weekend hiking trip plans", ts=int(now - 60))
+        third = store.thoughts._add(group, "a third synthetic note s915g", motivation=1, now=now)
+        got = [t["id"] for t in worker._ready_thoughts(owner, now)]
+        check("s915_waiting_notes_do_not_hide_a_third", got == [third], f"{got} third={third}")
+    finally:
+        store.close()
+
+
+def test_s915_a_note_of_a_group_is_not_told_in_both_chats() -> None:
+    """A turn that runs in the group can be telling the note: her private message is not sent, and
+    does not wait for that turn. A turn of the group that starts during the private send waits, and
+    then sees the note as said."""
+    print("\n--- Section 915: a note of a group is not told in both chats ---")
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, patch
+
+    from app import notes
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    owner, group = 111, -100123
+    store = Store(":memory:")
+    try:
+        now = time.time()
+        worker = _s915_owner_and_group(store, now)
+        note = store.thoughts._add(group, "a synthetic group note s915g", motivation=3, now=now)
+        worker.llm.complete = AsyncMock(return_value=f"a synthetic first message s915g [[thought:{note}]]")
+        worker._speak = AsyncMock(return_value=SpeakOutcome.SENT)
+
+        async def during_a_group_turn() -> tuple[bool, bool]:
+            async with worker.ctx.state(group).busy:
+                task = asyncio.create_task(worker._tick_chat(owner, now))
+                done, _ = await asyncio.wait({task}, timeout=5)
+            return bool(done), await task
+
+        no_wait, sent = asyncio.run(during_a_group_turn())
+        left = {t["id"]: t["passes"] for t in store.thoughts.open(group, now=now)}
+        check("s915_a_busy_group_stops_the_note_with_no_wait",
+              no_wait and sent is False and worker._speak.await_count == 0 and left == {note: 0},
+              f"no_wait={no_wait} sent={sent} send={worker._speak.await_count} {left}")
+
+        # A message that tells only a note of the private chat does not need the lock of the group.
+        own = store.thoughts._add(owner, "a synthetic private note s915h", motivation=5, now=now)
+        worker.llm.complete.return_value = f"a synthetic second message s915h [[thought:{own}]]"
+        worker.ctx.state(owner).proactive_wait_until = 0.0
+        _, sent = asyncio.run(during_a_group_turn())
+        check("s915_a_busy_group_does_not_stop_a_private_note",
+              sent is True and [t["id"] for t in store.thoughts.open(owner, now=now)] == [] and [t["id"] for t in store.thoughts.open(group, now=now)] == [note],
+              f"sent={sent} {store.thoughts.open(owner, now=now)}")
+        worker.llm.complete.return_value = f"a synthetic first message s915g [[thought:{note}]]"
+        store.counters.set(owner, worker._outcome_counter("sent", now), 0)
+
+        seen: list[list[int]] = []
+        turns: list[asyncio.Task] = []
+
+        async def group_turn() -> None:
+            async with worker.ctx.state(group).busy:
+                seen.append([t["id"] for t in store.thoughts.open(group, now=now)])
+
+        async def send(*_args, **_kwargs) -> SpeakOutcome:
+            turns.append(asyncio.create_task(group_turn()))
+            await asyncio.sleep(0.05)
+            return SpeakOutcome.SENT
+
+        async def send_with_a_group_turn() -> bool:
+            sent = await worker._tick_chat(owner, now)
+            await asyncio.gather(*turns)
+            return sent
+
+        said = notes.said
+
+        def slow_said(*args, **kwargs):
+            time.sleep(0.2)  # a slow store: the turn of the group must not read before the close
+            return said(*args, **kwargs)
+
+        worker._speak = send
+        worker.ctx.state(owner).proactive_wait_until = 0.0
+        during_jev: list[tuple[bool, bool, int]] = []
+
+        async def topic(_store, _settings, note_id, **_kwargs) -> list[int]:
+            state = worker.ctx.state
+            during_jev.append((state(owner).busy.locked(), state(group).busy.locked(), store.counters.get(owner, worker._outcome_counter("sent", now))))
+            return []
+
+        with patch.object(notes, "said", slow_said), patch.object(notes, "close_same_topic", topic):
+            sent = asyncio.run(send_with_a_group_turn())
+        check("s915_a_group_turn_after_the_send_sees_the_note_said", sent is True and seen == [[]],
+              f"sent={sent} seen={seen}")
+        check("s915_jev_is_asked_after_the_locks_and_the_count", during_jev == [(False, False, 1)], str(during_jev))
     finally:
         store.close()
 
@@ -4196,6 +4479,75 @@ def test_s681_each_gate_stop_writes_one_line() -> None:
           == [("send_pause", group, 2, 100)], str(lines))
 
 
+def test_her_first_message_waits_for_her_own_time() -> None:
+    """A first message during a visit to her world: she wrote while her state said that she was in her world. It now
+    waits for the end of the visit. The wait costs no model call, no pass of the note and no hold, so the next tick
+    sends it. While she writes it, no visit and no page starts. (Synthetic IDs and text.)"""
+    print("\n--- Her first message waits for the end of a visit ---")
+    import asyncio
+    import contextlib
+    import time
+    from unittest.mock import AsyncMock
+
+    from app import her_record, notes
+    from app.db import Store
+    from app.proactive import SpeakOutcome
+
+    group = -100123
+    store = Store(":memory:")
+    try:
+        w = _private_rules_worker(store, proactive_idle_seconds=600, proactive_self_cooldown=1800,
+                                  proactive_stale_seconds=86400, proactive_think_cap=20)
+        now = time.time()
+        store.messages._add(group, 222, "Mio", "a synthetic line", message_id=1, ts=int(now - 1200))
+        note = notes.add(store, group, "a synthetic note about a teapot", motivation=3, now=now)
+        w._compose = AsyncMock(return_value="[[pass]]")
+        w._speak = AsyncMock(return_value=SpeakOutcome.SENT)
+
+        def passes() -> int:
+            return next(int(t["passes"]) for t in store.thoughts.open(group, now=int(now)) if int(t["id"]) == int(note))
+
+        def in_a_visit() -> None:
+            with her_record.take(her_record.WORLD_KIND, now):
+                asyncio.run(w.tick(now))
+
+        lines = [(line["gate"], line["chat"]) for line in _s681_gate_lines(in_a_visit) if line["chat"] == group]
+        check("own_time_the_message_waits", lines == [("own_time", group)] and w._compose.await_count == 0, str(lines))
+        snapshot = w._snapshot
+
+        def in_the_last_read() -> None:
+            """A visit starts while the tick reads the facts of the chat: the tick asks after its last `await`."""
+            with contextlib.ExitStack() as held:
+                async def facts(*args):
+                    found = await snapshot(*args)
+                    held.enter_context(her_record.take(her_record.WORLD_KIND, now))
+                    return found
+
+                w._snapshot = facts
+                asyncio.run(w.tick(now))
+            w._snapshot = snapshot
+
+        lines = [line["gate"] for line in _s681_gate_lines(in_the_last_read) if line["chat"] == group]
+        check("own_time_a_visit_that_starts_in_the_last_read", lines == ["own_time"] and w._compose.await_count == 0, str(lines))
+        check("own_time_the_wait_costs_nothing", passes() == 0 and w.ctx.state(group).proactive_wait_until == 0.0)
+
+        seen: list[bool] = []
+
+        async def compose(*_a, **_k) -> str:
+            with her_record.take(her_record.WORLD_KIND, now) as free:
+                seen.append(free)
+            return "a synthetic first message about the teapot"
+
+        w._compose = compose
+        sent = asyncio.run(w.tick(now))
+        check("own_time_the_next_tick_sends_it", sent == 1 and w._speak.await_count == 1, f"{sent} {w._speak.await_count}")
+        check("own_time_no_visit_while_she_writes", seen == [False], str(seen))
+        with her_record.take(her_record.WORLD_KIND, now) as free:
+            check("own_time_free_after_it", free)
+    finally:
+        store.close()
+
+
 def test_s924_the_first_message_states_the_real_gap_and_count() -> None:
     """Her first message in a group said "quiet ... you only glanced" also 11 minutes after a member line,
     and she asked how the talk of those minutes ended. The prompt now gives the time since the last member line and
@@ -4260,7 +4612,7 @@ def test_s921_her_first_message_links_the_page() -> None:
     page = "https://www.example.org/news/921"
     other_page = "https://news.example.net/b/7"
 
-    def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False):
+    def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False, partial: bool = False):
         """(sent texts, the prompt of the model, the link IDs of the activities, the worker, the store)."""
         store = Store(":memory:")
         now = time.time()
@@ -4268,14 +4620,17 @@ def test_s921_her_first_message_links_the_page() -> None:
             store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
             proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20, muted_names=muted,
         )
-        worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=9210 + i) for i in range(4)])
+        worker.settings = dataclasses.replace(worker.settings, proactive_max_segments=2)
+        replies = [SimpleNamespace(message_id=9210 + i) for i in range(4)]
+        worker.bot.send_message = AsyncMock(side_effect=[replies[0], TimeoutError()] if partial else replies)
         worker.bot.send_chat_action = AsyncMock(return_value=True)
         first = store.activities.add("cs_news", "Team Alpha beat Team Beta 2-1 in the Autumn Cup final.", felt="Close one.",
                                      source_url="http://127.0.0.1:8080/x" if local else page, now=now - 2 * 3600)
         ids = {"first": f"a{first}"}
         if two:
             ids["second"] = f"a{store.activities.add('tech_news', 'A new router has three antennas.', source_url=other_page, now=now - 3 * 3600)}"
-        notes.add(store, chat, "问问周末有没有人一起看比赛", motivation=4, now=now - 3600)
+        topic = "你的驾照考试考得怎么样了" if "驾照" in answer else "问问周末有没有人一起看比赛"
+        ids["note"] = notes.add(store, chat, topic, motivation=4, now=now - 3600)
         store.messages._add(chat, member, "Lin", "synthetic member line, an hour ago", message_id=9200, ts=int(now - 3600))
         worker.llm.complete = AsyncMock(return_value=answer.format(**ids))
         asyncio.run(worker._tick_chat(chat, now))
@@ -4296,6 +4651,34 @@ def test_s921_her_first_message_links_the_page() -> None:
         check("s921_linked_activity_is_told", "Team Alpha beat" not in later, later[-400:])
     finally:
         store.close()
+
+    from unittest.mock import patch
+    with patch("app.proactive.log_event") as events:
+        sent, _, _, _, store, _ = run("看这里 " + page + " [[link:{first}]]")
+    store.close()
+    check("s921_own_page_not_added", sent == ["看这里 " + page] and "Proactive link added" not in str(events.call_args_list),
+          (sent, events.call_args_list), raise_on_fail=False)
+    sent, _, _, _, store, _ = run("看呀|||刚读到这个比赛 [[link:{first}]]|||周末有没有空")
+    store.close()
+    check("s921_page_stays_with_merged_words", sent == ["看呀，刚读到这个比赛\n" + page, "周末有没有空"], sent, raise_on_fail=False)
+    for kind, answer in (("topic", "下雨啦|||问问周末有没有人一起看比赛"),
+                         ("tag", "周末有空吗|||你的驾照考试考得怎么样了 [[thought:{note}]]")):
+        attempts, _, ids, _, store, now = run(answer, partial=True)
+        try:
+            opened = [(t["id"], t["passes"]) for t in store.thoughts.open(chat, now=now)]
+            check(f"s921_unsent_{kind}_no_pass", len(attempts) == 2 and opened == [(ids["note"], 0)],
+                  (attempts, opened), raise_on_fail=False)
+        finally:
+            store.close()
+
+    for index, answer in enumerate(("周末有空吗|||刚读到这个 [[link:{first}]]", "周末有空吗|||Team Alpha beat Team Beta 2-1 in the Autumn Cup final.")):
+        attempts, _, ids, worker, store, _ = run(answer, partial=True)
+        try:
+            told = worker._told_ids(chat)
+            check(f"s921_unsent_activity_is_not_told_{index}", len(attempts) == 2 and (page in attempts[1]) == (index == 0)
+                  and int(ids["first"][1:]) not in told, (attempts, told), raise_on_fail=False)
+        finally:
+            store.close()
 
     sent, _, _, _, store, _ = run("刚刷到Team Alpha二比一赢了决赛 [[link:a999999]]|||你们看了吗")
     store.close()
@@ -4483,8 +4866,7 @@ def test_n62_the_day_cap_holds_on_the_day_of_the_send() -> None:
             {"id": 1, "text": "a synthetic note n62", "motivation": 3, "passes": 0}]
         worker._compose = AsyncMock(return_value="a synthetic first message n62")
         worker._speak = AsyncMock(return_value=SpeakOutcome.SENT)
-        worker._mark_said = AsyncMock(return_value=None)
-        worker._open_notes = lambda chat_id, now, limit=3, group_max=3: [
+        worker._open_notes = lambda chat_id, now, limit=3: [
             {"id": 1, "text": "a synthetic note n62", "motivation": 3, "passes": 0}]
         with patch.object(_proactive_mod.time, "time", lambda: midnight + 20):
             sent = asyncio.run(worker._tick_chat(group, midnight - 10))
@@ -4532,6 +4914,24 @@ from tests.suites._properties import CJK, PROPS, property_result
 
 
 TITLE = st.text(alphabet=CJK + "0123456789 ", min_size=1, max_size=11)
+
+
+def test_rate_own_message_at_the_window_edge() -> None:
+    """A fresh worker reads the stored rows at the last included and first excluded seconds."""
+    from app.db import Store
+
+    chat, start = -100123, 1_800_000_000
+    expired = []
+    for seconds, short, long in ((60, 1, 0), (600, 0, 1)):
+        with contextlib.closing(Store(":memory:")) as store:
+            store.clock.set(start)
+            store.messages.add_her(chat, 7, "N", "a line", message_id=42)
+            worker = _private_rules_worker(store, reply_window_short=60, reply_window_short_cap=short,
+                                           reply_window_long=600, reply_window_long_cap=long)
+            check(f"rate_own_full_{seconds}", worker._over_window(chat, start + seconds - 1))
+            if not worker._over_window(chat, start + seconds):
+                expired.append(seconds)
+    check("rate_own_open_at_window_edge", expired == [60, 600], f"opened: {expired}")
 
 
 def test_p14_a_list_of_titles_has_no_sentences() -> None:
@@ -4603,14 +5003,23 @@ def main() -> int:
     test_s74_her_own_message_and_the_lines_about_a_forgotten_member()
     test_s838_a_note_waits_while_its_member_talks_about_another_topic()
     test_s844_she_does_not_tell_her_topic_again()
+    test_a_page_told_in_a_group_is_not_told_to_the_owner_again()
+    test_a_row_with_no_text_is_told_one_time()
     test_s681_each_gate_stop_writes_one_line()
     test_s915_the_owner_private_chat_opens_with_a_group_note()
+    test_s915_a_group_note_keeps_the_gates_of_its_group()
+    test_s915_a_waiting_group_note_takes_no_place()
+    test_s915_a_note_of_a_group_is_not_told_in_both_chats()
     test_s921_her_first_message_links_the_page()
+    test_her_first_message_waits_for_her_own_time()
     test_s924_the_first_message_states_the_real_gap_and_count()
     test_s930_gate_stopped_once_per_change()
     test_s930_a_proactive_turn_logs_why()
     test_n62_the_day_cap_holds_on_the_day_of_the_send()
+    test_rate_own_message_at_the_window_edge()
 
+    for failure in FAILURES:
+        print(f"  [FAIL] {failure}", file=sys.stderr)
     print(f"\nPROACTIVE DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 

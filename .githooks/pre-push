@@ -1,0 +1,12 @@
+#!/bin/sh
+# Private data and keys in all that this push sends: each new commit, tag, file and ref name, also when a later commit
+# removes the data again. It also sees the commits of a rebase or a cherry-pick, which run no pre-commit.
+# `git push --no-verify` skips a hook, so the CI runs the same scan on the commits of each PR.
+# A deny list of private names and IDs: git config nami.denylist <file> (the two lines of ops/verify_open_source_clean.py).
+# Turn it on in a clone that stays on main: git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"
+# With a relative path, a branch that does not have this file yet is pushed with no check.
+set -e
+hooks=$(dirname "$(readlink -f "$0")")
+. "$hooks/find-python.sh"
+# $1 is the name of the remote, $2 the URL of this push. git gives one line for each ref on stdin.
+exec "$python" "$hooks/../ops/verify_open_source_clean.py" --push "$1" "$2"

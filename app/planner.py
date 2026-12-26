@@ -19,13 +19,14 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .config import local_zone, zone_of
+from .config import local_zone
 from .db.plans import PlanStatus
 from .events import raised_at
 from .holidays import calendar_entry, is_holiday
 from .i18n import get_chat_locale, normalize_locale
 from .i18n import t as i18n_t
 from .llm_types import LLMError
+from .local_time import Zone, zone_of
 from .model_json import Refused, parse_object
 from .prompt_files import prompt_template, with_output_language
 
@@ -294,6 +295,15 @@ def _extract_slot(slots: list[Any], slot_index: int) -> dict[str, Any] | None:
     return None
 
 
+def _asleep_by(plan: dict[str, Any] | None, slot_index: int) -> bool:
+    """Whether she sleeps in this slot by the row of a day plan. A row that cannot be read does not say that."""
+    try:
+        payload = json.loads((plan or {}).get("payload") or "null")
+        return rest_of(payload.get("slots") if isinstance(payload, dict) else payload or [], slot_index).asleep
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def plan_for_now(
     store: Store, *, local_dt: datetime, hour: int, chat_id: int | None = None
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
@@ -303,20 +313,27 @@ def plan_for_now(
     那段时间本来就是昨天那份计划的尾巴，按同一个钟点回看昨天的行，
     免得半夜因为读不到计划而被当成「醒着」。昨天也没有（新装或长期停机）
     时用本地确定性模板兜底，至少保证半夜是安静的。
+
+    From `hour` on, the plan of the new day takes some minutes. Until it is there, the day before still tells that she
+    sleeps in this slot: with no plan at all she was awake at 04:00, and her own jobs started in her sleep.
     """
     slot_index = local_dt.hour * 2 + (1 if local_dt.minute >= 30 else 0)
     day_key = local_dt.strftime("%Y-%m-%d")
     plan = store.plans.get("day", day_key)
     mood = store.moods.get(day_key)
-    if local_dt.hour >= hour or (plan and plan.get("payload")):
+    if plan and plan.get("payload"):
         return plan, mood, slot_index
 
     prev_dt = local_dt - timedelta(days=1)
     prev_key = prev_dt.strftime("%Y-%m-%d")
     prev_plan = store.plans.get("day", prev_key)
+    if local_dt.hour >= hour and not _asleep_by(prev_plan, slot_index):
+        return plan, mood, slot_index
     if prev_plan and prev_plan.get("payload"):
         prev_mood = store.moods.get(prev_key)
-        if prev_mood and prev_mood.get("curve"):
+        # From `hour` on, only her sleep comes from the day before: a mood of the new day is there first.
+        new_mood = local_dt.hour >= hour and mood and mood.get("curve")
+        if prev_mood and prev_mood.get("curve") and not new_mood:
             return prev_plan, prev_mood, slot_index
         return prev_plan, mood, slot_index
 
@@ -429,7 +446,7 @@ def mood_desc_en(value: float) -> str:
         return "Slightly irritable, low battery"
     return "Downcast and frustrated"
 
-def _local_now(now: datetime, tz: float) -> datetime:
+def _local_now(now: datetime, tz: Zone) -> datetime:
     tz_obj = zone_of(tz)
     return now.astimezone(tz_obj) if now.tzinfo else now.replace(tzinfo=tz_obj)
 
@@ -490,7 +507,7 @@ _PLAN_READ_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, KeyError, At
 
 
 def _rest_at(
-    store: Store, *, now: datetime, tz: float, hour: int, schedule: bool, chat_id: int | None
+    store: Store, *, now: datetime, tz: Zone, hour: int, schedule: bool, chat_id: int | None
 ) -> Rest:
     """Her state in the slot of `now`: today's plan, the day before after midnight, or the template.
 
@@ -514,7 +531,7 @@ def _rest_at(
 
 
 def rest_state(
-    store: Store, *, now: datetime, tz: float, hour: int = 4, schedule: bool = True, chat_id: int | None = None
+    store: Store, *, now: datetime, tz: Zone, hour: int = 4, schedule: bool = True, chat_id: int | None = None
 ) -> tuple[Rest, str]:
     """(her state at `now` by her plan, the type of the read error or ""). It does not raise.
 
@@ -533,7 +550,7 @@ def sleep_state(
     store: Store,
     *,
     now: datetime,
-    tz: float,
+    tz: Zone,
     hour: int = 4,
     schedule: bool = True,
     chat_id: int | None = None,
@@ -576,7 +593,7 @@ def asleep_for_own_time(store: Store, settings: Any, now: float, *, job: str, lo
             sleep_state(
                 store,
                 now=datetime.fromtimestamp(now, UTC),
-                tz=settings.tz_offset,
+                tz=local_zone(settings),
                 hour=settings.planner_hour,
                 schedule=settings.planner_schedule,
                 unreadable=True,
@@ -601,7 +618,7 @@ def her_day(now: float, settings: Any) -> tuple[str, float]:
     return f"{start:%Y-%m-%d}", start.timestamp()
 
 
-def asleep_state(store: Store, *, now: datetime, tz: float, hour: int = 4, schedule: bool = True) -> bool:
+def asleep_state(store: Store, *, now: datetime, tz: Zone, hour: int = 4, schedule: bool = True) -> bool:
     """Whether she sleeps at `now` by her plan (a meeting is not sleep). Same plan read as sleep_state."""
     rest, error = rest_state(store, now=now, tz=tz, hour=hour, schedule=schedule)
     if rest is Rest.UNKNOWN:
@@ -630,7 +647,7 @@ def render_state(
     store: Store,
     *,
     now: datetime,
-    tz: float,
+    tz: Zone,
     bot_name: str,
     hour: int = 4,
     schedule_enabled: bool = True,
@@ -767,7 +784,7 @@ def render_status(
     store: Store,
     *,
     now: datetime,
-    tz: float,
+    tz: Zone,
     bot_name: str,
     hour: int = 4,
     schedule_enabled: bool = True,
@@ -951,7 +968,7 @@ class PlannerWorker:
         *,
         store: Store,
         llm: LLMClient,
-        tz: float,
+        tz: Zone,
         enabled: bool = True,
         hour: int = 4,
         max_tokens: int = 1200,
@@ -961,7 +978,7 @@ class PlannerWorker:
     ) -> None:
         self.store = store
         self.llm = llm
-        self.tz = float(tz)
+        self.tz = zone_of(tz)
         self.enabled = bool(enabled)
         self.hour = int(hour)
         self.max_tokens = int(max_tokens)
@@ -978,13 +995,7 @@ class PlannerWorker:
             return
         async with self._lock:
             try:
-                tz_obj = zone_of(self.tz)
-                if now is None:
-                    local_now = datetime.now(tz_obj)
-                else:
-                    local_now = (
-                        now.astimezone(tz_obj) if now.tzinfo else now.replace(tzinfo=tz_obj)
-                    )
+                local_now = datetime.now(self.tz) if now is None else _local_now(now, self.tz)
 
                 # Today's plan is built after the reset time (default 04:00); before that,
                 # plan_for_now keeps using the previous day's plan.

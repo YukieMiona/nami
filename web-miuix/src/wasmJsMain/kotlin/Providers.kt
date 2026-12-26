@@ -2,7 +2,7 @@
 // or removes a provider of the control app. The data is `providers` of GET /api/models and
 // GET /api/models/presets. A change is POST /api/models/provider/<name> {format, base_url, headers, key}; a
 // removal is DELETE /api/models/provider/<name>. A provider of the environment (MODEL_PROVIDERS) or of the old
-// settings is read-only: its row opens nothing, and its facts are behind its (i) button.
+// settings has a sheet for its key only (POST and DELETE /api/models/key/<name>); its facts are behind its (i) button.
 //
 // The sheet that adds a provider has two steps. Step one: a grid of the presets, and one row for each
 // request format. Step two: the key, the name and the connect button; the format, the base URL and the
@@ -96,6 +96,9 @@ fun hostOf(baseUrl: String, format: String): String {
     return baseUrl.trim().substringAfter("://").substringBefore('/').substringBefore('?').substringAfterLast('@').substringBefore(':').lowercase()
 }
 
+/** The label of a key field: the word for "key", with the last characters of a stored key after a mask. */
+private fun keyLabel(texts: Texts, stored: Boolean, end: String): String = if (stored) texts["models_key"] + " ····" + end else texts["models_key"]
+
 /** The short word of the key test of a change (`test` of the answer), or "" when no test ran. */
 private fun testWord(texts: Texts, test: String): String = when {
     test.isEmpty() || test == "not_tested" -> ""
@@ -137,6 +140,14 @@ private data class HeaderLine(val name: String, val value: String)
 /** The provider that the sheet shows: null for a new one. */
 private class SheetState(val provider: JsonElement?)
 
+/** The result of the key test of the last change of each provider. It stays while the app is open: the page of a use
+ * takes the place of this card. */
+private var tests by mutableStateOf(mapOf<String, String>())
+
+/** A link can open a sheet: ?page=models&provider=new (the sheet that adds one) or &provider=<name>, once after the
+ * first load. */
+private var linked = namiQuery("provider")
+
 @Composable
 internal fun ProvidersCard(page: ModelsFrame) {
     val texts = page.texts
@@ -145,16 +156,11 @@ internal fun ProvidersCard(page: ModelsFrame) {
     LaunchedEffect(Unit) {
         call("GET", "/api/models/presets") { answer -> if (answer.status == 200) presets = answer.body.list("presets") }
     }
-    // The result of the key test of the last change of each provider, for this visit of the page.
-    var tests by remember { mutableStateOf(mapOf<String, String>()) }
     var sheet by remember { mutableStateOf<SheetState?>(null) }
     var shown by remember { mutableStateOf(false) }
-    // A link can open a sheet: ?page=models&provider=new (the sheet that adds one) or &provider=<name> (a provider
-    // of the control app), once after the first load.
-    var linked by remember { mutableStateOf(namiQuery("provider")) }
     LaunchedEffect(providers) {
         if (linked.isEmpty() || providers.isEmpty()) return@LaunchedEffect
-        val item = providers.firstOrNull { it.text("name") == linked && it.text("source") == "app" }
+        val item = providers.firstOrNull { it.text("name") == linked }
         if (linked == "new" || item != null) {
             sheet = SheetState(item)
             shown = true
@@ -175,13 +181,10 @@ internal fun ProvidersCard(page: ModelsFrame) {
                     if (host.isNotEmpty()) Value(host)
                 }
             }
-            if (item.text("source") == "app") {
-                ArrowRow(title = name, state = testWord(texts, tests[name] ?: ""), actions = end) {
-                    sheet = SheetState(item)
-                    shown = true
-                }
-            } else {
-                HeadRow(title = name, note = facts(texts, item), actions = end)
+            val note = if (item.text("source") == "app") null else facts(texts, item)
+            ArrowRow(title = page.label(name), note = note, state = testWord(texts, tests[name] ?: ""), actions = end) {
+                sheet = SheetState(item)
+                shown = true
             }
         }
         ArrowRow(title = texts["models_provider_add"]) {
@@ -190,6 +193,10 @@ internal fun ProvidersCard(page: ModelsFrame) {
         }
     }
     val open = sheet ?: return
+    if (open.provider != null && open.provider.text("source") != "app") {
+        key(open) { KeySheet(page, shown, open.provider, onClose = { shown = false }, onSaved = { name, test -> tests = tests + (name to test) }) }
+        return
+    }
     // A new sheet for each tap: the fields of an earlier sheet do not stay.
     key(open) { ProviderSheet(
         page = page, show = shown, provider = open.provider, presets = presets,
@@ -203,10 +210,98 @@ internal fun ProvidersCard(page: ModelsFrame) {
     ) }
 }
 
-/** The note of a read-only provider: its format, base URL, model and the variable of its key. */
+/** The note of a provider that the control app did not add: its format, base URL, model and the variable of its key. */
 private fun facts(texts: Texts, item: JsonElement): String {
-    val key = texts.fill(if (item.flag("key_set")) "models_key_set" else "models_key_missing", "env" to item.text("key_env"))
+    val key = when (item.text("key_source")) {
+        "stored" -> texts.fill("models_key_here", "end" to item.text("key_end"))
+        "environment" -> texts.fill("models_key_set", "env" to item.text("key_env"))
+        else -> texts.fill("models_key_missing", "env" to item.text("key_env"))
+    }
     return listOf(item.text("format"), item.text("base_url"), item.text("model"), key).filter { it.isNotEmpty() }.joinToString("\n")
+}
+
+/** The sheet of a provider that the control app did not add: only its key can change. A key that is stored here is
+ * used in place of the key of the environment, until the owner removes it. */
+@Composable
+private fun KeySheet(page: ModelsFrame, show: Boolean, provider: JsonElement, onClose: () -> Unit, onSaved: (String, String) -> Unit) {
+    val texts = page.texts
+    val name = provider.text("name")
+    var key by remember { mutableStateOf("") }
+    // `key_set`, `key_source` and `key_end` of now: of the page, then of the last answer.
+    var now by remember { mutableStateOf<JsonElement?>(provider) }
+    var problem by remember { mutableStateOf("") }
+    var test by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
+    fun send(method: String, body: String? = null) {
+        busy = true
+        problem = ""
+        test = ""
+        call(method, "/api/models/key/$name", body) { answer ->
+            busy = false
+            when (answer.status) {
+                200 -> {
+                    key = ""
+                    now = answer.body
+                    test = answer.body.text("test")
+                    page.reload()
+                    page.frame.tell(texts["changed"])
+                    onSaved(name, test)
+                }
+                400, 422 -> problem = answer.body.text("problem").ifEmpty { texts["models_refused"] }
+                else -> problem = failure(answer.status)
+            }
+        }
+    }
+    GlassBottomSheet(
+        onDismissRequest = onClose, show = show, backdrop = LocalBackdrop.current, title = page.label(name), insideMargin = DpSize(12.dp, 0.dp),
+        startAction = {
+            GlassIconButton(onClick = onClose, modifier = Modifier.padding(start = 12.dp)) {
+                Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1), contentDescription = texts["back"], tint = MiuixTheme.colorScheme.onSurface)
+            }
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxWidth().padding(padding).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (problem.isNotEmpty()) {
+                Text(problem, color = MiuixTheme.colorScheme.error, fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            GlassCard(Modifier.fillMaxWidth()) {
+                SheetField(key, label = keyLabel(texts, now.flag("key_set"), now.text("key_end")), keyboard = KeyboardType.Password, secret = true) {
+                    key = it.take(512)
+                    problem = ""
+                    test = ""
+                }
+            }
+            TextButton(
+                text = texts["save"], enabled = !busy && key.isNotEmpty(),
+                onClick = { send("POST", buildJsonObject { put("key", key) }.toString()) },
+                colors = ButtonDefaults.textButtonColorsPrimary(), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            )
+            val word = testWord(texts, test)
+            if (word.isNotEmpty()) {
+                Text(
+                    word, textAlign = TextAlign.Center, fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    color = if (test == "ok") MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+            }
+            // Only with a key in the environment: with none, a removal leaves the provider with no key.
+            if (now.text("key_source") == "stored" && provider.flag("key_env_set")) {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    TextButton(text = texts["models_key_remove"], enabled = !busy, onClick = { asking = true }, modifier = Modifier.fillMaxWidth().padding(12.dp))
+                }
+            }
+        }
+    }
+    PageDialog(show = asking, title = texts.fill("models_key_remove_ask", "env" to provider.text("key_env")), onDismiss = { asking = false }) {
+        DialogButtons(
+            texts["back"], texts["models_remove"], risk = true, onBack = { asking = false },
+            onDone = {
+                asking = false
+                send("DELETE")
+            },
+        )
+    }
 }
 
 /** The sheet of one provider of the control app (`provider` null: a new one). */
@@ -328,7 +423,7 @@ private fun ProviderSheet(
                 }
                 else -> {
                     busy = false
-                    problem = "(${answer.status})"
+                    problem = failure(answer.status)
                 }
             }
         }
@@ -346,7 +441,7 @@ private fun ProviderSheet(
                     onRemoved(target)
                 }
                 400, 422 -> problem = answer.body.text("problem").ifEmpty { texts["models_refused"] }
-                else -> problem = "(${answer.status})"
+                else -> problem = failure(answer.status)
             }
         }
     }
@@ -393,7 +488,7 @@ private fun ProviderSheet(
                     // empty field keeps the key.
                     SheetField(
                         key,
-                        label = if (keyStored) "····$keyEnd" else texts["models_key"],
+                        label = keyLabel(texts, keyStored, keyEnd),
                         keyboard = KeyboardType.Password,
                         secret = true,
                         trailing = if (keysUrl.startsWith("https://")) ({ IconAction(MiuixIcons.Symbol.Link) { namiOpen(keysUrl) } }) else null,
@@ -419,7 +514,8 @@ private fun ProviderSheet(
                 }
                 val ready = !busy && (!adding || shownName().isNotEmpty()) && (baseUrl.isNotBlank() || format == "anthropic-messages")
                 TextButton(
-                    text = texts["models_connect"], enabled = ready, onClick = { save() },
+                    // A provider that is saved (also a new one after its first save): the button saves the change.
+                    text = if (saved.isEmpty()) texts["models_connect"] else texts["save"], enabled = ready, onClick = { save() },
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 )

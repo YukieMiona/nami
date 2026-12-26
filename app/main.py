@@ -39,7 +39,7 @@ from aiohttp.http import SERVER_SOFTWARE
 
 from . import control_api, notes, provider_keys, report_bug, settings_table, trace
 from .access import AccessGuard
-from .config import Settings, load_env_file
+from .config import Settings, load_env_file, local_zone
 from .db import Store
 from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
@@ -120,8 +120,8 @@ def register_secret_values(values: Iterable[str]) -> None:
 
 def model_key_values(settings: Any) -> list[str]:
     """LLM_API_KEY, the key of each group, LLM_FALLBACK_API_KEY and ANTHROPIC_API_KEY."""
-    names = ["llm_api_key", "llm_fallback_api_key", "anthropic_api_key", *(f"llm_api_key_{g}" for g in KEY_GROUPS)]
-    return [str(getattr(settings, n, "") or "") for n in names]
+    return [settings.llm_api_key, settings.llm_fallback_api_key, settings.model_defaults.key,
+            *(getattr(settings, f"llm_api_key_{g}") for g in KEY_GROUPS)]
 
 
 class RedactingFormatter(logging.Formatter):
@@ -207,6 +207,38 @@ def configure_debug_log(settings: Settings) -> frozenset[str]:
     return on
 
 
+class _ShortOutages(logging.Filter):
+    """The polling of aiogram writes an ERROR line for each failed request, also when the network is back some seconds later and
+    she lost nothing. Such a line is a WARN here. An outage of OUTAGE_SECONDS is an ERROR, one time in that period. A refused
+    token or a second bot with the token does not go away: these stay errors."""
+
+    OUTAGE_SECONDS = 300.0
+    PASSING = frozenset({"TelegramNetworkError", "TelegramServerError", "TelegramRetryAfter", "RestartingTelegram"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._since = self._last = 0.0
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if str(record.msg).startswith("Connection established"):
+            self._last = 0.0  # the end of an outage
+        if record.levelno != logging.ERROR or not isinstance(record.args, tuple) or not self.PASSING & set(map(str, record.args[:1])):
+            return True
+        # aiogram tries again after 5 seconds, and a request that gets no answer takes 90 seconds. After a longer time, or with a
+        # clock that was set back, this is a new outage.
+        if not 0 <= record.created - self._last <= 180:
+            self._since = record.created
+        self._last = record.created
+        if record.created - self._since >= self.OUTAGE_SECONDS:
+            self._since = record.created
+        else:
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+        return True
+
+
+_short_outages = _ShortOutages()
+
+
 def setup_logging(level: str, log_dir: str | Path | None = None) -> None:
     level_name = str(level).strip().upper() if level else "INFO"
     # The five levels of AGENTS.md ("Logs"): ERROR, WARN, INFO, DEBUG, NONE. `logging` knows WARN.
@@ -248,6 +280,7 @@ def setup_logging(level: str, log_dir: str | Path | None = None) -> None:
     root_logger.addHandler(stdout_handler)
 
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
+    logging.getLogger("aiogram.dispatcher").addFilter(_short_outages)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     dir_str = str(log_dir or "").strip()
@@ -413,10 +446,6 @@ def build_llm(settings: Settings) -> LLMClient:
         api_keys={g: getattr(settings, f"llm_api_key_{g}") for g in KEY_GROUPS},
         kind_groups={settings.proactive_kind: "reply"},
     )
-    # REPLY_PROVIDER: the model of the direct replies; None keeps the primary.
-    # WORLD_MODEL_PROVIDER: her world visits ask the same model. Each use has its own
-    # order; the world use does not send direct replies to the reply model.
-    # The models of each use (MODEL_USE_*); a use with no order keeps the order of these old settings.
     apply_models(llm, settings)
     return llm
 
@@ -448,17 +477,16 @@ _LOCALIZED_COMMANDS: dict[str, list[BotCommand]] = {
 }
 
 
-def _default_language(locale: str | None = None) -> str:
+def _default_language() -> str:
     """Language for users whose Telegram language has no entry of its own:
-    the deployment locale (BOT_LOCALE unless given) when we have text for it,
-    otherwise English."""
-    loc = normalize_locale(locale)
+    the deployment locale (BOT_LOCALE) when we have text for it, otherwise English."""
+    loc = normalize_locale()
     return loc if loc in _LOCALIZED_COMMANDS else "en"
 
 
-def command_menus(locale: str | None = None) -> dict[str, list[BotCommand]]:
+def command_menus() -> dict[str, list[BotCommand]]:
     """Command menus keyed by Telegram language_code; "" is the default."""
-    return {"": _LOCALIZED_COMMANDS[_default_language(locale)], **_LOCALIZED_COMMANDS}
+    return {"": _LOCALIZED_COMMANDS[_default_language()], **_LOCALIZED_COMMANDS}
 
 
 async def _set_commands(bot: Bot) -> None:
@@ -490,14 +518,14 @@ BOT_SHORT_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-def bot_display_name(locale: str | None = None) -> str:
+def bot_display_name() -> str:
     """Telegram display name: the persona's catalog name for the deployment locale."""
-    return i18n_t("bot_name_fallback", locale=normalize_locale(locale))
+    return i18n_t("bot_name_fallback", locale=normalize_locale())
 
 
-def identity_texts(table: dict[str, str], locale: str | None = None) -> dict[str, str]:
+def identity_texts(table: dict[str, str]) -> dict[str, str]:
     """A description table keyed by language_code, with "" filled from the deployment locale."""
-    return {"": table[_default_language(locale)], **table}
+    return {"": table[_default_language()], **table}
 
 
 async def set_app_menu_button(bot: Bot, ctx: Any) -> int:
@@ -886,7 +914,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         llm = build_llm(settings)
         stack.push_async_callback(llm.aclose)
         stack.push_async_callback(close_jev_client)
-        if settings.reply_model_order == "second" and settings.reply_provider != "anthropic":
+        if settings.model_defaults.reply_second and not settings.model_defaults.selected("reply"):
             log.warning("REPLY_MODEL_ORDER=second has no effect: REPLY_PROVIDER is empty, so there is no reply model")
 
         # Shared persistent connection pool for vector embeddings
@@ -909,7 +937,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
             llm=llm,
             extract_every=settings.memory_extract_every,
             profile_every=settings.profile_refresh_every,
-            tz=settings.tz_offset,
+            tz=local_zone(settings),
             quiet_seconds=settings.memory_quiet_seconds,
             max_batch=settings.memory_max_batch,
             embedding_base_url=settings.embedding_base_url if settings.memory_vector_enabled else "",
@@ -925,7 +953,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         planner = PlannerWorker(
             store=store,
             llm=llm,
-            tz=settings.tz_offset,
+            tz=local_zone(settings),
             enabled=settings.planner_enabled,
             hour=settings.planner_hour,
             max_tokens=settings.planner_max_tokens,

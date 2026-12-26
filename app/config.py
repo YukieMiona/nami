@@ -10,12 +10,14 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import timedelta, timezone
+from datetime import timezone
+from functools import cached_property
 from typing import Any
 from urllib.parse import urlsplit
 
 from . import model_settings, provider_keys
 from .cost import COST_ALERT_WINDOW_SECONDS, COST_REPLY_RESERVE_MAX, REPLY_KINDS, parse_prices
+from .local_time import zone_of
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_SELF_LOOK
 
 ALLOWED_CONFIG_KEYS = frozenset({
@@ -211,6 +213,7 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "MODEL_USE_VISION",
     "TOOLS_ENABLED",
     "SEARXNG_BASE_URL",
+    "SEARCH_BACKUP_ENABLED",
     "DIARY_ENABLED",
     "DIARY_EVENING_ENABLED",
     "REMINDERS_ENABLED",
@@ -239,16 +242,6 @@ def extract_bot_id(token: str) -> int | None:
         return val if val > 0 else None
     except ValueError:
         return None
-
-
-def mask_secret(value: str) -> str:
-    """Produce a safe masked preview of a credential string without revealing full secrets."""
-    if not value:
-        return "<empty>"
-    val = value.strip()
-    if len(val) <= 8:
-        return "***"
-    return f"{val[:4]}...{val[-4:]}"
 
 
 def _str(name: str, default: str = "", *, allow_empty: bool = False) -> str:
@@ -512,9 +505,6 @@ LLM_PRIMARY_WAIT_MIN = 3.0
 
 # Welcome message template. Only the first newcomer is welcomed within cooldown window.
 WELCOME_COOLDOWN_MAX = 86400
-
-# Automatically unpin synced channel posts forwarded into linked discussion group.
-AUTO_UNPIN_CHAT_IDS_EMPTY_MEANS_ALL = True
 
 # Maximum candidate pool size for animation replies; 0 disables animation sending.
 STICKER_ANIMATION_CANDIDATES_MAX = 10
@@ -859,6 +849,8 @@ class Settings:
     tools_enabled: bool = False
     # Self-hosted SearXNG with JSON output (ops/searxng). Empty: no web_search.
     searxng_base_url: str = ""
+    # When SearXNG gives no result, ask api.keenable.ai (a third party; it gets and logs the search words).
+    search_backup_enabled: bool = False
     # Her diary: a write_diary tool she uses when she wants to (2026-11-07).
     diary_enabled: bool = False
     # With the diary on: one time each evening, in her own time, she can write the day's entry.
@@ -907,7 +899,7 @@ class Settings:
     world_enabled: bool = False
     # Folder for the world file (world.json); empty: <DATA_DIR>/world.
     world_dir: str = ""
-    world_gap_minutes: int = 20
+    world_gap_minutes: int = 30
     world_visits_per_day: int = 24
     world_steps_per_visit: int = 12
     # Her own phone: turns on the phone through ADB and the Portal app. Off by default; an
@@ -989,6 +981,11 @@ class Settings:
             ("proactive", bool(self.proactive_enabled)),
         )
         return [n for n, on in states if on], [n for n, on in states if not on]
+
+    @cached_property
+    def model_defaults(self) -> model_settings.ModelDefaults:
+        """A live change replaces this frozen object, so its new key or order gets fresh defaults."""
+        return model_settings.defaults(self)
 
     @classmethod
     def load(cls, *, stored_keys: dict[str, str] | None = None, stored_hosts: dict[str, str] | None = None) -> Settings:
@@ -1295,6 +1292,7 @@ class Settings:
             model_use_vision=_str("MODEL_USE_VISION").strip(),
             tools_enabled=_bool("TOOLS_ENABLED", False),
             searxng_base_url=_str("SEARXNG_BASE_URL").rstrip("/"),
+            search_backup_enabled=_bool("SEARCH_BACKUP_ENABLED", False),
             diary_enabled=_bool("DIARY_ENABLED", False),
             diary_evening_enabled=_bool("DIARY_EVENING_ENABLED", True),
             reminders_enabled=_bool("REMINDERS_ENABLED", False),
@@ -1312,7 +1310,7 @@ class Settings:
             room_dir=_str("ROOM_DIR"),
             world_enabled=_bool("WORLD_ENABLED", False),
             world_dir=_str("WORLD_DIR"),
-            world_gap_minutes=_int("WORLD_GAP_MINUTES", 20, min_val=10, max_val=720),
+            world_gap_minutes=_int("WORLD_GAP_MINUTES", 30, min_val=10, max_val=720),
             world_visits_per_day=_int("WORLD_VISITS_PER_DAY", 24, min_val=1, max_val=48),
             world_steps_per_visit=_int("WORLD_STEPS_PER_VISIT", 12, min_val=1, max_val=20),
             phone_enabled=_bool("PHONE_ENABLED", False),
@@ -1374,8 +1372,9 @@ class Settings:
             problems.append("FOCUS_WINDOW must be between 0.0 and 3600.0 (0 disables active topic boost)")
         if not 0 <= self.planner_hour <= 23:
             problems.append("PLANNER_HOUR must be between 0 and 23")
-        if self.planner_tick_seconds < 30:
-            problems.append("PLANNER_TICK_SECONDS must be at least 30")
+        if not 30 <= self.planner_tick_seconds <= 1800:
+            # The moment of her evening diary is 1 hour long (app/diary_evening.py).
+            problems.append("PLANNER_TICK_SECONDS must be between 30 and 1800")
         if not 0.0 <= self.planner_drift <= 1.0:
             problems.append("PLANNER_DRIFT must be between 0.0 and 1.0")
         if not 60 <= self.proactive_tick_seconds <= 3600:
@@ -1532,13 +1531,6 @@ class Settings:
         return problems
 
 
-def local_zone(settings: Any) -> timezone:
-    """Her time zone: TZ_OFFSET hours from UTC (`Settings.load` keeps it from -14 to 14). A settings
-    object with no `tz_offset` gives 8 hours."""
-    return zone_of(getattr(settings, "tz_offset", 8) or 0)
-
-
-def zone_of(hours: float) -> timezone:
-    """The fixed time zone `hours` from UTC (a half hour is 0.5). For code that has only the
-    TZ_OFFSET value; with a settings object, use `local_zone`."""
-    return timezone(timedelta(hours=float(hours)))
+def local_zone(settings: Any, *, default: float = 8.0) -> timezone:
+    """Her clock for every instant. The control API uses UTC for a missing setting."""
+    return zone_of(getattr(settings, "tz_offset", default) or 0)

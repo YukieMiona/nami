@@ -26,20 +26,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
           cache: pip
 
       - name: Install the packages of the test image
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-          python -m pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+          python -m pip install -r requirements/requirements.txt -r requirements/requirements-dev.txt -c requirements/requirements-lock.txt
 
       - name: Ruff
         run: ruff check .

@@ -28,6 +28,8 @@ flake8-tidy-imports.banned-api."app.proactive.set_paused".msg = "Use app.chat_se
 flake8-tidy-imports.banned-api."app.proactive.is_paused".msg = "Use app.chat_settings.is_paused."
 flake8-tidy-imports.banned-api."app.proactive.panel_state".msg = "Use app.chat_settings.panel_state."
 flake8-tidy-imports.banned-api."app.proactive.chat_configured".msg = "Use app.chat_settings.chat_configured."
+# A forwarded message starts no command.
+flake8-tidy-imports.banned-api."aiogram.filters.Command".msg = "Use app.handlers.commands.Command."
 # The room file has one write, `app.room._save`: it records the writer. Callers use `change_thing` or `put_back`.
 flake8-tidy-imports.banned-api."app.room._save".msg = "Write the room through app.room.change_thing or put_back."
 # Jev text checks are app/jev.py; app/closure.py keeps only the end of a talk.
@@ -78,11 +80,11 @@ flake8-tidy-imports.banned-api."app.world_chat.where_line".msg = "Use app.her_re
 flake8-tidy-imports.banned-api."app.world_chat.wants_block".msg = "Use app.her_record.wants_block."
 flake8-tidy-imports.banned-api."app.world_chat.WHERE_CHARS".msg = "Use app.her_record.WHERE_CHARS."
 flake8-tidy-imports.banned-api."app.world_chat.WANTS_CHARS".msg = "Use app.her_record.WANTS_CHARS."
-flake8-tidy-imports.banned-api."app.world.visit_began".msg = "Use app.her_record.visit_began."
-flake8-tidy-imports.banned-api."app.world.visit_ended".msg = "Use app.her_record.visit_ended."
+flake8-tidy-imports.banned-api."app.world.visit_began".msg = "Use app.her_record.take."
+flake8-tidy-imports.banned-api."app.world.visit_ended".msg = "Use app.her_record.take."
 flake8-tidy-imports.banned-api."app.world.visit_running".msg = "Use app.her_record.visit_running."
-flake8-tidy-imports.banned-api."app.world.state.visit_began".msg = "Use app.her_record.visit_began."
-flake8-tidy-imports.banned-api."app.world.state.visit_ended".msg = "Use app.her_record.visit_ended."
+flake8-tidy-imports.banned-api."app.world.state.visit_began".msg = "Use app.her_record.take."
+flake8-tidy-imports.banned-api."app.world.state.visit_ended".msg = "Use app.her_record.take."
 flake8-tidy-imports.banned-api."app.world.state.visit_running".msg = "Use app.her_record.visit_running."
 # Her own time reads her own view (app/own_view.py) and the record, not her state for a reply.
 flake8-tidy-imports.banned-api."app.her_state.own_view".msg = "Use app.own_view.own_view."
@@ -101,7 +103,6 @@ flake8-tidy-imports.banned-api."app.memory._SENSITIVE_WORDS".msg = "Use app.inpu
 flake8-tidy-imports.banned-api."app.diary_evening.her_day".msg = "Use app.planner.her_day."
 # The format of a memory vector is app/db/vectors.py, below the Store; the recall ranking is app/recall.py.
 flake8-tidy-imports.banned-api."app.embedding.vector_to_bytes".msg = "Use app.db.vectors.vector_to_bytes."
-flake8-tidy-imports.banned-api."app.embedding.bytes_to_vector".msg = "Use app.db.vectors.bytes_to_vector."
 flake8-tidy-imports.banned-api."app.embedding.is_finite_vector".msg = "Use app.db.vectors.is_finite_vector."
 # Her world job has one module per job: the gates, the prompts and the rules of her note.
 flake8-tidy-imports.banned-api."app.world_time.GAP_SPREAD".msg = "Use app.world_gates.GAP_SPREAD."

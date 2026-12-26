@@ -20,7 +20,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .config import local_zone
-from .her_record import COCOA_KIND, RECENT_ACTIVITIES, WORLD_KIND, activities_on, activity_ago
+from .her_record import (
+    COCOA_KIND,
+    DIARY_KIND,
+    RECENT_ACTIVITIES,
+    WORLD_KIND,
+    activities_on,
+    activity_ago,
+)
 from .planner import MOOD_TREND, curve_of, curve_value, holiday_note, mood_desc_en, plan_for_now
 from .trace import trace
 
@@ -30,15 +37,16 @@ log = logging.getLogger("tgbot")
 _PERIODS = ((22, "late evening"), (18, "evening"), (14, "afternoon"), (12, "midday"), (9, "morning"),
             (5, "early morning"), (0, "night"))
 OWN_DID_HEAD = "What you did lately outside your world of blocks (your own record):"
-# The words for the kinds of her activities (the kinds of `app/hobby.py`). Only the kind and the age reach a
+# The words for the kinds of her activities (the kinds of `app/hobby.py`, and her evening diary). Only the kind and the age reach a
 # prompt of her own time, never the text of the record: that text was written from web pages.
 OWN_KIND_WORDS = {
     "cs_news": "read Counter-Strike news",
     "tech_news": "read tech news",
-    "patch_notes": "read the patch notes of a game",
-    "anime": "read about an anime that is on air",
-    "music": "looked at new music",
+    "patch_notes": "read about a game",
+    "anime": "read about anime",
+    "music": "read about music",
     "rest": "took a rest",
+    DIARY_KIND: "wrote in your diary",
 }
 OWN_KIND_OTHER = "did something in your own time"
 
@@ -125,7 +133,7 @@ def own_view(store: Any, settings: Any, *, now: float, did: bool = True) -> OwnS
     Each part has its own `try`: a part that fails is empty, with a WARN line, and the other parts stay.
     - `now`: always (her clock and `TZ_OFFSET`).
     - `mood`: with PLANNER_ENABLED and PLANNER_MOOD, from the mood curve of her day.
-    - `did`: when the hobby job or her world writes activities; her last RECENT_ACTIVITIES rows that are not
+    - `did`: when the hobby job, her world or her diary writes activities; her last RECENT_ACTIVITIES rows that are not
       visits to her world and not a cup of cocoa (it has its own line in a reply), each as its age and its
       kind only. The text of a row (from a web page) and its site never reach the prompt, so no muted name can
       be in it. `did=False` does not read it (a prompt that has only `own_head`).

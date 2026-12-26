@@ -4,18 +4,20 @@
 emotion, a quote, a reaction, `[[felt]]`, `[[quiet]]`, `[[pass]]`, `[[wake]]`, `[[thought]]`).
 `stream_reader` gives the part of a streamed answer that the stream shows. The words of the emotions
 of a sticker (`emotion_words`) are here too. The reply, the input checks, her feelings and her messages
-read the same parser, so it imports only the locale catalog and is below each of them.
+read the same parser, so it imports only the locale catalog and the shared types of the model client, and is below each of them.
 """
 
 from __future__ import annotations
 
 import random
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 from .i18n import template_variants
+from .llm_types import without_thoughts
 
 _EMOTION_EMOJI: dict[str, list[str]] = {
     "happy": ["😂", "😄", "😁", "😊", "🤣", "😆", "🥳", "😹"],
@@ -139,6 +141,55 @@ _REACT_DIRECTIVE_RE = re.compile(
     r"\[\[\s*(?:回应|反应|react)\s*[:：]\s*([^\]\s|]{1,12}?)\s*(?:\|\s*(大|big))?\s*\]\]",
     re.IGNORECASE,
 )
+# The words of a directive, and the values that it can have.
+_DIRECTIVE_VALUES = {
+    "sticker|表情": "|".join([*EMOTION_IDS, *_EMOTION_ALIASES]),
+    # One emoji, with its joined parts and its skin color. The first ones are older than the emoji blocks, and ★ is no emoji.
+    "react|回应|反应": r"[☀☁☃☔☕☘☝☠☹☺♥⚠⚡⚽⛄⛅✅✈-✍✔✨❄❌❓❗❣❤⭐\U0001f170-\U0001faff][\ufe0f\u200d♀♂❤\U0001f170-\U0001faff]{0,9}(?:\|(?:大|big))?",
+    "reply|quote|回复": r"#?\d{1,12}",
+    "felt|感受": "|".join(FELT_IDS),
+    "quiet": r"\d{1,3}",
+    "thought": r"#?\d{1,12}",
+    "link": r"a\d{1,9}",
+}
+
+
+def _one_directive(to_value: str, words: Iterable[str] = tuple(_DIRECTIVE_VALUES)) -> str:
+    return "[ ]?(?:" + "|".join(f"(?:{word})(?:{to_value})(?:{_DIRECTIVE_VALUES[word]})" for word in words) + ")[ ]?"
+
+
+# A directive that the model wrote in another form: `[[link a5]]`, `[react:👍]`, `[[quote:5]`. With one bracket on each side it
+# needs the colon: `[felt hurt]` is a text. The word is in small letters, because `[[Reply 1988]]` is a title. Between backticks
+# and after one it is code, but a face such as (`^´) has backticks too: a text with other signs than ASCII is no code. With one bracket after a letter or a digit it is code too, `row[link:a5]`, but an emoji is no code.
+_LOOSE_DIRECTIVE_RE = re.compile(
+    r"(?P<code>```[\s\S]*?```|`[ -_a-~]+`)|"
+    rf"(?<![\[`])(?:\[\[{_one_directive('[ ]?[:：][ ]?|[ ]')}|(?<![A-Za-z0-9_])\[{_one_directive('[ ]?[:：][ ]?')}"
+    rf"|\[{_one_directive('[ ]?[:：][ ]?', ['react|回应|反应'])})\]{{1,2}}(?!\]|\(\w*:?//)"
+)
+
+
+def mend_directives(raw: str) -> str:
+    """The answer of the model with each directive in the form that the parse and the readers know. In another form, nothing was
+    done and members saw it as text. A text in brackets with no valid value is no directive and stays."""
+
+    raw, done, open_brackets = raw or "", 0, 0
+
+    def right_form(found: re.Match) -> str:
+        nonlocal done, open_brackets
+        # The brackets of the text that are open here, with no code and no directive in the count.
+        open_brackets = max(0, open_brackets + raw.count("[", done, found.start()) - raw.count("]", done, found.start()))
+        done = found.end()
+        if found["code"]:
+            return found[0]
+        # `[look [react:👍]]`: the second bracket at the end closes the one before the directive.
+        after = "]" if open_brackets and found[0].endswith("]]") and not found[0].startswith("[[") else ""
+        open_brackets -= len(after)
+        word, value = re.split(r"[ ]?[:：][ ]?|[ ]", found[0].strip("[] "), maxsplit=1)
+        return f"[[{'reply' if word == 'quote' else word}:{value}]]{after}"
+
+    return _LOOSE_DIRECTIVE_RE.sub(right_form, raw)
+
+
 # The start of a note of the model to itself, after the bracket: [心理活动：…], 【思考：…】, [23:50 …].
 _NOTE_WORDS = "心理活动|心理|内心独白|内心|思考|分析|推测|推断|回复思路|动作|叹气|笑|白眼|撇嘴"
 _NOTE_LABEL = rf"\s*(?:\d{{1,2}}:\d{{2}}(?::\d{{2}})?|{_NOTE_WORDS}|注意)[:：\s]"
@@ -169,6 +220,7 @@ _NOTE_CLOSERS = {"[": "]", "【": "】", "（": "）"}
 _LINK_TARGET_RE = re.compile(r"\(https?://", re.IGNORECASE)
 # In the place of a note until the split: the separators next to it keep their meaning.
 _NOTE_SLOT = "\ue002"
+_LINK_NOTE_SLOT = "\ue004"
 
 
 def _bracket_ends(text: str) -> dict[int, int]:
@@ -203,7 +255,7 @@ def _note_spans(text: str) -> list[tuple[int, int, bool]]:
     return spans
 
 
-def _strip_notes(text: str, slot: str = "", *, open_too: bool = False) -> str:
+def _strip_notes(text: str, slot: str = "", *, open_too: bool = False, link_id: str = "") -> str:
     """The text with `slot` in the place of each closed note. With `open_too`, an open square note at the start of a
     line takes the rest of the text."""
     kept: list[str] = []
@@ -211,6 +263,9 @@ def _strip_notes(text: str, slot: str = "", *, open_too: bool = False) -> str:
     for start, end, closed in _note_spans(text):
         if closed:
             kept += text[last:start], slot
+            if link_id and any(m[1].strip().lower() == link_id for m in LINK_DIRECTIVE_RE.finditer(text, start, end)):
+                # A reconstructed tag can close an earlier incomplete directive across several bubbles.
+                kept[-1] = _LINK_NOTE_SLOT
             last = end
         elif open_too and text[start] in "[【" and text[start - 1 : start] in ("", "\n"):
             return "".join((*kept, text[last:start], slot))
@@ -238,9 +293,9 @@ def _is_standalone_bracket_block(chunk: str) -> bool:
     if (stripped.startswith("(") and stripped.endswith(")")) or (
         stripped.startswith("（") and stripped.endswith("）")
     ):
-        # Asides around plain words, as in （笑）好（逃）, do not make the bubble a block.
+        # Asides around plain words, as in （笑）好（逃） or （笑）一共 120（每人 40）, do not make the bubble a block.
         # Any other bracket, such as a monologue or an unclosed note, keeps it a block, and so does a note between them.
-        rest = _ASIDE_RE.sub("", full)
+        rest = _put_for_details(_ASIDE_RE.sub("", full), lambda _: "")
         had_aside = rest != full
         return not had_aside or bool(_ANY_BRACKET_RE.search(rest)) or _NOTE_SLOT in rest
     if (stripped.startswith("[") and stripped.endswith("]")) or (
@@ -265,14 +320,26 @@ _SEGMENT_SPLIT_RE = re.compile(r"\|{3,}|(?<=[^\x00-\x7f]) ?\|\| ?(?=[^\x00-\x7f]
 _STREAM_DIRECTIVE_RE = re.compile(r"\[\[[^\]]*(?:\]\]|\]?\Z)")
 
 
+def _separators(text: str) -> Iterator[tuple[int, int]]:
+    """Between table rows, the outer bars of `|||||` belong to the rows."""
+    start = 0
+    for match in _SEGMENT_SPLIT_RE.finditer(text):
+        left, right = match.span()
+        if right - left >= 5 and text[left] == "|" and _is_markdown_table_row(text[start:left + 1]):
+            left += 1
+            right -= 1
+        yield left, right
+        start = right
+
+
 def _stream_cut(raw: str) -> int:
     """The end of the complete bubbles in the answer so far: the start of the last separator (`_SEGMENT_SPLIT_RE`)
     that is not inside a directive or a note of the model to itself, or 0."""
     inside = [found.span() for found in _STREAM_DIRECTIVE_RE.finditer(raw)]
     inside += [(start, end) for start, end, _ in _note_spans(raw)]
-    for found in reversed(list(_SEGMENT_SPLIT_RE.finditer(raw))):
-        if not any(start <= found.start() < stop for start, stop in inside):
-            return found.start()
+    for left, _ in reversed(list(_separators(raw))):
+        if not any(start <= left < stop for start, stop in inside):
+            return left
     return 0
 
 
@@ -303,7 +370,7 @@ def stream_reader(
         complete = raw[:_stream_cut(raw)] if max_segments > 1 else ""
         if complete != done:
             bubbles, _ = parse_reply_bubbles(
-                drop_reasoning_lines(complete, bot_name), max_segments=max_segments, sticker_enabled=False,
+                drop_reasoning_lines(mend_directives(complete), bot_name), max_segments=max_segments, sticker_enabled=False,
                 max_sentences=max_sentences, hour=hour, names=names,
             )
             done, shown = complete, bubbles[0].text if bubbles else ""
@@ -381,7 +448,8 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
     for name in sorted({n.strip() for n in names if n and n.strip()}, key=len, reverse=True):
         if len(name) > _NAME_PREFIX_CHARS or name.isdigit():
             continue
-        found = re.match(re.escape(name) + rf"\**\s*(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
+        # A line that answers another one has `（回复 other：text）` between the name and the colon (`persona`).
+        found = re.match(re.escape(name) + rf"\**\s*(?:[（(]\s*回复 (?:[^（()）:：\n]|[（(][^（()）\n]*[)）]){{1,40}}[:：](?:[^（()）\n]|[（(][^（()）\n]*[)）])*[)）]\s*)?(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
         if found:
             return start[found.end():]
     return text
@@ -412,7 +480,7 @@ _HTML_TAG_RE = re.compile(
     r"</?(?:tg-spoiler|b|i|u|s|code|pre|a|p|div|span|br)[^>]*>", re.IGNORECASE
 )
 # Filter trailing incomplete directives at line end to prevent internal syntax leakage. A directive that closes on
-# a later line is complete (the quote of `[[reply:12|...]]` can have a line break or a `[`): `_take_quote_tags`
+# a later line is complete (a quote can have a line break or a `[`): `_take_bubble_tags`
 # removes it. A `[[` before the end starts another directive, so the first one never closes.
 _DANGLING_DIRECTIVE_RE = re.compile(
     r"\[\[\s*(?:回复|reply|回应|react|表情|sticker|贴纸|反应|感受|felt|thought|wake|quiet|link)(?!(?:[^\[\]]|\[(?!\[))*\]\])[^\]\n]{0,24}$",
@@ -422,8 +490,8 @@ _DANGLING_DIRECTIVE_RE = re.compile(
 # Cuts text that was truncated after an open bracket. A lone trailing （ stays: she can trail off.
 # `（草` is her soft laugh, a form with no closing bracket (2026-11-20). It is not a cut
 # text: it stays at the end of a bubble and before a mark or a space (`（草，后来呢`), also as `（草草`
-#. `（草莓` is a word.
-_SOFT_LAUGH = r"草+(?:$|[^\w（()）])"
+# before words. A single 草 in `（草莓` starts a word.
+_SOFT_LAUGH = r"(?:草{2,}|草(?:$|[^\w（()）]))"
 _DANGLING_BRACKET_RE = re.compile(
     rf"(?:[\[【]|[（(](?!{_SOFT_LAUGH}))[^（()）\[\]【】\nA-Za-z0-9{_SAD_BRACKET}]{{1,24}}$"
 )
@@ -873,6 +941,48 @@ def _full_width_asides(text: str) -> str:
     return _HALF_ASIDE_RE.sub(_convert, text)
 
 
+# A price, a date or a time of hers in round brackets, right after a word: `一共 120(每人 40)`, `明天（周六）`, `See you (6 pm)`.
+# The whole inside has one of these forms, so no plan or note of the model can be in it: a list of what must go never had all
+# of them. A count is no detail: `（一共 3）` needs a unit, and a number alone can be a counter or an ID of the prompt.
+_AMOUNT = r"\d{1,7}(?:[.,]\d{1,3}){0,2} ?[万千kK]?"
+_MONEY = r"(?:元|块钱?|塊錢?|刀|円|日元|日圓|美元|欧元|歐元|港币|港幣|USD|EUR|JPY|CNY|RMB|dollars?|euros?|yen)"
+_PRICE = (
+    rf"(?:每人|人均|一人|1人|一个人|一個人|折后|折後|税込) ?{_AMOUNT} ?{_MONEY}?"
+    rf"|(?:(?:每个|每個|一共|总共|總共|原价|原價|现价|現價) ?)?(?:{_AMOUNT} ?{_MONEY}|[¥￥$€£] ?{_AMOUNT})(?: ?(?:each|per person))?"
+    r"|\d{1,7} (?:each|per person)"
+)
+_DAY = (
+    r"(?:\d{4} ?年 ?)?\d{1,2} ?月 ?\d{1,2} ?[日号號]|\d{1,2} ?[日号號]|(?:这|這|下|上|本)?(?:周|週|星期|礼拜|禮拜)[一二三四五六日天末]|[月火水木金土日]曜日?|(?<=日[(（])[月火水木金土日]"
+    r"|(?:this |next |last )?(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.? \d{1,2}(?:st|nd|rd|th)?"
+)
+_CLOCK = (
+    r"(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明晚|午前|午後|朝|夜|at |after |before |around |by )? ?"
+    r"(?:\d{1,2}[:：]\d{2}|\d{1,2} ?(?:[点點]半?|時半?)|\d{1,2}(?:[:.]\d{2})? ?[ap]\.?m\.?)(?: ?(?:前|后|後|左右|开始|開始|起|まで|から|頃|ごろ|くらい|ぐらい))?"
+)
+_DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
+_ARGUMENT = r"(?<=[a-zA-Z])\([a-zA-Z]\)"
+_DETAIL_RE = re.compile(
+    rf"{_ARGUMENT}|"
+    rf"(?<=[\w」”》%\ue001]) ?[(（](?:大概|大约|大約|约|約|about |たぶん)? ?{_DETAIL_PART}(?: ?[,，~～—–-]? ?{_DETAIL_PART}){{0,2}}[)）]", re.IGNORECASE,
+)
+
+
+def _put_for_details(text: str, put: Callable[[re.Match], str]) -> str:
+    """`text` with `put` in the place of each detail in brackets (_DETAIL_RE). One inside another bracket stays as it is: it is a
+    part of a plan or a note, also when that bracket has no end or is long."""
+    opened = read = 0
+
+    def one(found: re.Match) -> str:
+        nonlocal opened, read
+        for mark in text[read:found.start()]:
+            opened = opened + 1 if mark in "(（[【" else max(0, opened - 1) if mark in ")）]】" else opened
+        read = found.end()
+        return found.group() if opened else put(found)
+
+    return _DETAIL_RE.sub(one, text)
+
+
 _ASIDE_SLOT = "\ue000{}\ue001"
 
 
@@ -917,12 +1027,15 @@ def _clean_segment(
     # A face keeps its own brackets; it is taken out before the half-width asides become full-width.
     text = _FACE_RE.sub(_keep_aside, text)
     text = _ASIDE_RE.sub(_keep_aside, _full_width_asides(text))
+    text = _put_for_details(text, _keep_aside)
     for _ in range(3):
         prev = text
         text = _BRACKET_ACTION_RE.sub("", text)
         text = re.sub(r"[（(\[【]\s*[）)\]】]", "", text)
         if text == prev:
             break
+        if changes is not None and "bracket" not in changes:
+            changes.append("bracket")
     for index, aside in enumerate(asides):
         text = text.replace(_ASIDE_SLOT.format(index), aside)
     cut = _DANGLING_BRACKET_RE.sub("", text)
@@ -956,7 +1069,11 @@ def _bigrams(text: str) -> set[str]:
     """Character bigrams, ignoring punctuation, for a cheap similarity test."""
     # An aside counts by its words, not its brackets, so 嗯（笑） and 对（笑） are
     # not alike, while （气鼓鼓） and （气鼓鼓） still are.
-    compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], text))
+    # A detail in brackets does not count: the bubble after it can say the same price. A time such as (12:30) is a face for
+    # _FACE_RE and counts, as each face: two bubbles with other times are not alike.
+    words = _put_for_details(text, lambda m: m.group() if _FACE_RE.fullmatch(m.group().strip()) else "")
+    words = _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], words)
+    compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", words)
     if len(compact) < 2:
         return {compact} if compact else set()
     return {compact[i : i + 2] for i in range(len(compact) - 1)}
@@ -972,7 +1089,7 @@ class _SeenPieces:
 
     def __init__(self) -> None:
         self.sizes: list[int] = []
-        self.positions: dict[str, list[int]] = {}
+        self.positions: dict[tuple[str, ...], dict[str, list[int]]] = {}
         self.marks: set[str] = set()
         self.addresses: set[str] = set()
 
@@ -997,14 +1114,16 @@ class _SeenPieces:
                 return True
             self.marks.add(mark)
             return False
+        # Keep the usual overlap test inside each argument list. Different arguments change the answer.
+        positions = self.positions.setdefault(tuple(re.findall(_ARGUMENT, text)), {})
         counts: dict[int, int] = {}
         for gram in grams:
-            for i in self.positions.get(gram, ()):
+            for i in positions.get(gram, ()):
                 counts[i] = counts.get(i, 0) + 1
                 if 3 * counts[i] >= len(grams) + self.sizes[i]:
                     return True
         for gram in grams:
-            self.positions.setdefault(gram, []).append(len(self.sizes))
+            positions.setdefault(gram, []).append(len(self.sizes))
         self.sizes.append(len(grams))
         return False
 
@@ -1197,25 +1316,36 @@ class _Bubble:
     text: str
     quote_id: int = 0
     prefix: tuple[str, str] = ("", "")
+    linked: bool = False
 
 
-def _take_quote_tags(text: str) -> tuple[str, list[tuple[int, int, bool]]]:
-    """Write a space for each [[reply:N]] tag. Return the text and (position, ID, at line start) for each tag."""
+def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int]], int | None]:
+    """Replace tags by spaces. Keep the positions of the quotes and the selected page in that same text."""
     out: list[str] = []
-    marks: list[tuple[int, int, bool]] = []
+    marks: list[tuple[int, int]] = []
+    link_at = None
     size = 0
     last = 0
-    for found in _QUOTE_DIRECTIVE_RE.finditer(text):
+    for found in _ANY_DIRECTIVE_RE.finditer(text):
         before = text[last : found.start()]
+        # Tags with nothing between them share one space: two spaces beside a double bar hide the separator.
+        if last and not before:
+            out.pop()
+            size -= 1
         out += before, " "
         size += len(before)
-        line_start = text.rfind("\n", 0, found.start()) + 1
-        at_start = not text[line_start : found.start()].strip()
-        marks.append((size, int(found.group(2)), at_start))
+        if quote := _QUOTE_DIRECTIVE_RE.fullmatch(found.group()):
+            marks.append((size, int(quote.group(2))))
+        elif link_id and link_at is None and (link := LINK_DIRECTIVE_RE.fullmatch(found.group())) and link[1].strip().lower() == link_id:
+            link_at = size
         last = found.end()
         size += 1
     out.append(text[last:])
-    return "".join(out), marks
+    text = "".join(out)
+    hidden = text.find(_LINK_NOTE_SLOT)
+    if hidden >= 0 and (link_at is None or hidden < link_at):
+        link_at = hidden
+    return text.replace(_LINK_NOTE_SLOT, _NOTE_SLOT), marks, link_at
 
 
 def bubble_spans(text: str) -> list[tuple[int, int]]:
@@ -1224,25 +1354,30 @@ def bubble_spans(text: str) -> list[tuple[int, int]]:
     notes = [(start, end) for start, end, closed in reversed(_note_spans(text)) if closed]
     spans: list[tuple[int, int]] = []
     start = 0
-    for sep in _SEGMENT_SPLIT_RE.finditer(text):
-        while notes and notes[-1][1] <= sep.start():
+    for left, right in _separators(text):
+        while notes and notes[-1][1] <= left:
             notes.pop()
-        if notes and notes[-1][0] < sep.start():
+        if notes and notes[-1][0] < left:
             continue
-        spans.append((start, sep.start()))
-        start = sep.end()
+        spans.append((start, left))
+        start = right
     spans.append((start, len(text)))
     return spans
 
 
-def _chunk_of_mark(text: str, spans: list[tuple[int, int]], pos: int, at_start: bool) -> int | None:
-    """The chunk that a quote tag belongs to, or None.
+def _chunk_of_mark(text: str, spans: list[tuple[int, int]], pos: int, *, page: bool = False) -> int | None:
+    """The chunk of a quote or page after all tags became spaces, or None.
 
     A tag at the start of a line belongs to the chunk that it starts: the chunk around it with only
     spaces before it (a removed directive or an indent), else the next chunk. A tag on the last line
     with no words after it belongs to no chunk. A tag in a line belongs to the chunk around it; if
     a separator took its space, to the chunk before.
     """
+    lead = text[text.rfind("\n", 0, pos) + 1:pos].rstrip()
+    at_start = not lead or any(left[1] < pos <= right[0] for left, right in pairwise(spans))
+    if page and at_start:
+        # A page on a line of its own goes with the preceding words.
+        at_start = bool(text[pos:].partition("\n")[0].strip())
     if at_start:
         for index, (start, end) in enumerate(spans):
             if start >= pos or (start <= pos <= end and not text[start:pos].strip()):
@@ -1375,6 +1510,7 @@ def _fit_bubbles(
                     first.quote_id or second.quote_id,
                     first.prefix if any(first.prefix) else second.prefix,
                 )
+            joined.linked = first.linked or second.linked
             bubbles[i : i + 2] = [joined]
             merged += 1
         elif not leave_out:
@@ -1384,6 +1520,8 @@ def _fit_bubbles(
                 i = 0 if len(bubbles[0].text) <= len(bubbles[1].text) else 1
             else:
                 i = min(range(1, len(bubbles) - 1), key=lambda index: (len(bubbles[index].text), index))
+            if bubbles[i].linked:
+                bubbles[i - 1 if i else 1].linked = True
             del bubbles[i]
             left_out += 1
         if len(bubbles) > limit:
@@ -1404,6 +1542,7 @@ class Fitted:
     limit: int
     merged: int
     left_out: int
+    link_index: int = -1
 
 
 def fit_bubbles(
@@ -1415,6 +1554,7 @@ def fit_bubbles(
     first_target: int = 0,
     prefixes: list[tuple[str, str]] | None = None,
     leave_out: bool = True,
+    link_index: int = -1,
 ) -> Fitted:
     """`_fit_bubbles` for the bubble limit of the gate, after the parse.
 
@@ -1425,13 +1565,14 @@ def fit_bubbles(
     """
     ids = list(quote_ids) + [0] * (len(texts) - len(quote_ids))
     heads = list(prefixes or []) + [("", "")] * (len(texts) - len(prefixes or []))
-    bubbles = [_Bubble(text, ids[i], tuple(heads[i]) if heads[i] else ("", "")) for i, text in enumerate(texts)]
+    bubbles = [_Bubble(text, ids[i], tuple(heads[i]) if heads[i] else ("", ""), i == link_index) for i, text in enumerate(texts)]
     if most > limit:
         limit = max(limit, min(most, _target_runs(bubbles, first_target)))
     fitted, merged, left_out = _fit_bubbles(bubbles, limit, first_target=first_target, leave_out=leave_out)
     return Fitted(
         [bubble.text for bubble in fitted], [bubble.quote_id for bubble in fitted],
         [bubble.prefix for bubble in fitted], limit, merged, left_out,
+        next((i for i, bubble in enumerate(fitted) if bubble.linked), -1),
     )
 
 
@@ -1444,6 +1585,7 @@ def _parse_bubbles(
     changes: list[str] | None = None,
     names: Iterable[str] = (),
     whole_first: bool = False,
+    link_id: str = "",
 ) -> tuple[list[_Bubble], list[str], bool]:
     """The one parse of a reply: (bubbles, emotion directives, wanted a reaction).
 
@@ -1452,10 +1594,8 @@ def _parse_bubbles(
     `python` line before tagged bubbles moved each quote to the wrong bubble).
     """
     text = raw.strip()
-    # Strip embedded reasoning think tags and residual closing tags produced by models.
-    text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text)
-    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", text)
-    text = re.sub(r"^[\s\S]*?</think>", "", text)
+    # The client of the model took its thoughts out before (`ThoughtsInText`): a pair that is here is a pair.
+    text = _UNCLOSED_TRAILING_THINKING_RE.sub("", without_thoughts(text, clean=True))
     # Some providers wrap the answer in a fenced block, or embed code fences inside.
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
     text = re.sub(r"```[a-zA-Z]*\s*", "\n", text)
@@ -1468,25 +1608,29 @@ def _parse_bubbles(
     text = _FELT_DIRECTIVE_RE.sub(" ", text)
     text = _PASS_DIRECTIVE_RE.sub(" ", text)
     text = _WAKE_DIRECTIVE_RE.sub(" ", text)
-    # The quote tags stay until the split, so that each one is found in its chunk.
-    text = _ANY_DIRECTIVE_RE.sub(lambda m: m.group(0) if _QUOTE_DIRECTIVE_RE.fullmatch(m.group(0)) else " ", text)
+    # Only bubble tags need a position. Keep the same single space for each other directive.
+    text = _ANY_DIRECTIVE_RE.sub(
+        lambda m: m.group() if _QUOTE_DIRECTIVE_RE.fullmatch(m.group()) or LINK_DIRECTIVE_RE.fullmatch(m.group()) else " ", text,
+    )
     # Strip dangling trailing directives before segment partitioning.
     text = _DANGLING_DIRECTIVE_RE.sub(" ", text)
-    text = _strip_notes(text, _NOTE_SLOT, open_too=True)
-    text, marks = _take_quote_tags(text)
+    text = _strip_notes(text.replace(_LINK_NOTE_SLOT, ""), _NOTE_SLOT, open_too=True, link_id=link_id)
+    text, marks, link_at = _take_bubble_tags(text, link_id)
 
     spans = bubble_spans(text)
+    linked_chunk = _chunk_of_mark(text, spans, link_at, page=True) if link_at is not None else None
     chunk_ids: list[int] = [0] * len(spans)
-    for pos, quote_id, at_start in marks:
-        index = _chunk_of_mark(text, spans, pos, at_start)
+    for pos, quote_id in marks:
+        index = _chunk_of_mark(text, spans, pos)
         if index is not None and quote_id > 0 and not chunk_ids[index]:
             chunk_ids[index] = quote_id
 
     seen: _SeenPieces | None = None
     bubbles: list[_Bubble] = []
     pending = 0
-    for (start, end), tagged in zip(spans, chunk_ids, strict=True):
-        chunk = text[start:end]
+    for index, ((start, end), tagged) in enumerate(zip(spans, chunk_ids, strict=True)):
+        # Removing a note can expose a broken tag at the end of this bubble.
+        chunk = _DANGLING_DIRECTIVE_RE.sub(" ", text[start:end])
         block = _is_standalone_bracket_block(chunk)
         chunk = chunk.replace(_NOTE_SLOT, "")
         limit = 0 if whole_first and not bubbles else max_sentences
@@ -1518,11 +1662,16 @@ def _parse_bubbles(
                 continue
             bubbles.append(_Bubble(piece, quote_id if first else 0, prefix if first else ("", "")))
             first = False
+        if index == linked_chunk and bubbles:
+            # A marker alone on the next line belongs to the preceding bubble.
+            bubbles[-1].linked = True
         if not first:
             pending = 0
         elif tagged and not repeated:
             # A tag with no words of its own, as on a line by itself, goes to the next bubble.
             pending = tagged
+    if link_id and bubbles and not any(b.linked for b in bubbles):
+        bubbles[-1 if linked_chunk is None else 0].linked = True
     fitted, merged, left_out = _fit_bubbles(bubbles, max_segments)
     if changes is not None:
         if merged:
@@ -1577,6 +1726,7 @@ def parse_reply_bubbles(
     changes: list[str] | None = None,
     names: Iterable[str] = (),
     whole_first: bool = False,
+    link_id: str = "",
 ) -> tuple[list[_Bubble], str | None]:
     """The bubbles of `parse_reply` with their quote IDs and reply prefixes, and the emotion, from one parse.
 
@@ -1591,7 +1741,7 @@ def parse_reply_bubbles(
         return [], None
     bubbles, emotions, wanted_reaction = _parse_bubbles(
         raw, max_segments=max_segments, max_sentences=max_sentences, hour=hour, changes=changes,
-        names=tuple(names), whole_first=whole_first,
+        names=tuple(names), whole_first=whole_first, link_id=link_id,
     )
 
     emotion: str | None = None

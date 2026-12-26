@@ -26,10 +26,11 @@ This page tells which data goes where. It is for the owner, who runs the bot, an
 |---|---|---|
 | A second model (`LLM_FALLBACK_*`, `REPLY_PROVIDER`, `MODEL_PROVIDERS`) | that company | the same as for the first model |
 | Speech to text (`STT_*`) | the speech service | voice messages, audio files, and the sound of videos |
-| Her own voice (`TTS_JA_*`) | the speech service | the text that she says |
+| Her own voice (`TTS_JA_*`) | the speech service, then the AI model | the text that she says, and the text after `/say`. In a chat that is not in Japanese, the AI model gets that text for the translation under the voice message. |
 | Memories by meaning (`EMBEDDING_BASE_URL`) | the embedding service | her memories, and the message that she compares with them |
 | Web search (`SEARXNG_BASE_URL`) | your SearXNG, the search engines behind it, and the websites that she opens | her search words. Email addresses, handles and most phone numbers are removed first. |
-| Posts on X (`TWEET_TEXT_ENABLED`) | X; with `TWEET_TEXT_FALLBACK_ENABLED` also api.fxtwitter.com | the address of the post |
+| The backup search (`SEARCH_BACKUP_ENABLED`) | api.keenable.ai, only when SearXNG gives no result | the same search words, and the IP address of your computer. The service logs both with no fixed end date. Its terms let it use the words, also for AI models. |
+| Posts on X (`TWEET_TEXT_ENABLED`) | X; with `TWEET_TEXT_FALLBACK_ENABLED` also api.fxtwitter.com | X gets the address of the post. api.fxtwitter.com gets the ID of the post when X gives nothing, only a link, a text that ends with "…", or a post that quotes another post. To find a quoted post, the bot asks t.co (the link service of X) where the last link of the post leads. |
 | Videos (`WATCH_LINKS_ENABLED`) | Bilibili, then the AI model and the speech service | a request for the video, then its pictures and its sound |
 | The control app (`PANEL_URL`) | the company of your tunnel | what the app shows: her chats, memories and settings |
 | Error reports (`ERROR_ISSUES_REPO`) | your repository on GitHub | the kind of each error, and the bug reports that she writes in her own words |
@@ -39,7 +40,7 @@ This page tells which data goes where. It is for the owner, who runs the bot, an
 
 With a key, Jev helps her to see when a talk has ended, and if one of her lines repeats an earlier one. It is a service of TypeSafe.
 
-- From a group, it gets the last 8 lines of the members. She sends them after she speaks, and before she joins with no invitation. With `PROACTIVE_JEV_GATE`, she also sends them before she writes first. It also gets drafts of her own lines and notes.
+- From a group, it gets the last 8 lines of the members. She sends them after she speaks, and before she joins with no invitation. With `PROACTIVE_JEV_GATE`, she also sends them before she writes first. With her voice on, she can send the message that she answers, to learn if a spoken answer fits. It also gets drafts of her own lines and notes.
 - From the private chat of the owner, it gets only her own text. This is a line that is similar to one of her last 10 minutes, or two of her notes about the same topic.
 - With `PROACTIVE_DM_FOLLOW_UP`, it also gets the end of that private talk and her draft.
 - The name of each speaker becomes `Member1`, `Member2` and so on. Handles, emails and links are replaced. The words of a member who used `/forgetme` are left out. All other text goes as it is written, also a name that a member writes in a message.
@@ -63,14 +64,18 @@ Before you set a key, make sure that this service can read the chats.
 - `/forgetme` deletes her notes about you in every chat, and she writes no new ones. She also hides the memories that came from your messages, and `/rank` and the weekly report do not show you. For 10 minutes, `/rememberme` brings them back.
 - `/forgetme` does not delete your messages from the recent chat that she reads. They leave it when newer messages replace them.
 - `/forgetme` does not delete a summary or a diary entry that has your name. She does not read it again, but it stays on the computer.
+- After your `/forgetme`, when another member forwards a message of yours, she stores only that a message was forwarded. She does not read its words, its picture or its sound. When another member pins a message of yours, she stores the pin without your words. If your account is hidden in forwards, she can find you only by your name.
+- `/forgetme` does not change a forward of your message that she stored before. She can still use it.
 
 ## Between her chats
 
 What she remembers from one chat stays in that chat, with these exceptions:
 
 - **Her impression of you.** In a chat where she has none yet, she uses the one from a different chat. Her secret note about you stays in its chat.
-- **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list.
+- **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list. For 36 hours after an evening entry, she also knows in each chat that she wrote in her diary and when, but not what.
 - **Her room** (`ROOM_ENABLED`, off by default). All chats see the same room, with the names and notes that she gives to her things.
 - **What was said in her other chats** (`SELF_ACROSS_CHATS`, off by default). She then knows what was said in her other groups and in the private chat of the owner.
+- **The groups of the owner, in the private chat of the owner** (always on). There, she reads messages of each group where the owner wrote in the last 24 hours. She reads at most 12 for each group, up to the newest message of the owner. The messages of members who used `/forgetme` stay out. Another member with a private chat gets only the names of the groups where that member wrote.
+- **What the owner tells her about a sticker.** She knows it in every chat. What another member tells her about a sticker stays in that chat.
 
 She chooses what to bring up. No filter stops her from repeating it: only her instructions do.

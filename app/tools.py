@@ -4,7 +4,9 @@ Decision (2026-11-07): when she is not sure of a fact, she uses a tool.
 On 11-07 she called an HLTV ranking a "VRS" ranking and was corrected; a
 search would have answered it. Only read-only tools: no shell, no files, no
 host access (AGENTS.md rule 8). The search goes to a self-hosted SearXNG
-(ops/searxng): only the query leaves the host, through it.
+(ops/searxng): only the query leaves the host, through it. With
+SEARCH_BACKUP_ENABLED, the same query also goes to api.keenable.ai when
+SearXNG gives no result.
 
 Tool results are untrusted web text. They go back to the model as data, and
 the logs record only the tool name, the result size and the time.
@@ -40,7 +42,7 @@ from .reminders import NOT_SAVED, SENSITIVE_REFUSAL, SET_REMINDER, check_reminde
 from .report_bug import REPORT_BUG, report_bug
 from .room import ROOM_CHANGE, ROOM_LOOK, ROOM_NOTE, mentions_room, opted_out_check
 from .room import change as room_change
-from .say_across import SAY_IN_CHAT, say_in_chat
+from .say_across import SAY_IN_CHAT, SaySender, say_in_chat
 from .sticker_note import REMEMBER_STICKER, can_remember, remember_sticker
 from .system_prompt import SystemPrompt
 from .trace import text as trace_text
@@ -204,12 +206,12 @@ def public_query(query: Any, muted_names: Any = ()) -> str:
     return one_line(text, QUERY_CHARS)
 
 
-async def web_search(base_url: str, query: str, muted_names: Any = ()) -> str:
-    """Top results from SearXNG as numbered lines, or a short reason."""
+async def web_search(base_url: str, query: str, muted_names: Any = (), *, backup: bool = False) -> str:
+    """Top results of the search as numbered lines, or a short reason. `backup`: see `search_items`."""
     query = public_query(query, muted_names)
     if not query:
         return "No query given."
-    items = await search_items(base_url, query)
+    items = await search_items(base_url, query, backup=backup)
     if items is None:
         return "Search is unavailable right now."
     lines = [f"{index}. {item['title']} | {item['url']} | {item['content']}" for index, item in enumerate(items, 1)]
@@ -311,7 +313,7 @@ async def run_tool(
     *,
     store: Any = None,
     user_id: int = 0,
-    say: Callable[[int, str], Awaitable[bool]] | None = None,
+    say: SaySender | None = None,
     voice: VoiceBox | None = None,
     given: Mapping[str, str] | None = None,
 ) -> ToolResult:
@@ -325,7 +327,7 @@ async def run_tool(
     try:
         args = whole_text(arguments) if isinstance(arguments, dict) else {}
     except RecursionError:
-        # No tool has arguments with hundreds of levels: the tool sees missing values and gives its own refusal.
+        # No tool has arguments with so many levels: the tool sees missing values and gives its own refusal.
         args = {}
     tool = _BY_NAME.get(name)
     ctx = ToolContext(settings=settings, chat_id=chat_id, store=store, user_id=user_id, say=say, voice=voice, given=given or {})
@@ -397,9 +399,9 @@ class ToolContext:
     store: Any = None
     # The member she answers. Prompts have no user IDs, so the code supplies it.
     user_id: int = 0
-    # Sends her line to another chat and records it: `await say(chat_id, text) -> bool`.
+    # Sends her line to another chat and records it. A busy chat returns a specific refusal.
     # Only the reply to an owner has one (app/say_across.py).
-    say: Callable[[int, str], Awaitable[bool]] | None = None
+    say: SaySender | None = None
     # The box of this answer for a voice message (app/voice.py); None: she cannot choose one now.
     voice: VoiceBox | None = None
     # The addresses in the texts that she got in this answer (`given_addresses`).
@@ -440,7 +442,8 @@ def _setting(name: str) -> Callable[[ToolContext], bool]:
 
 async def _run_web_search(ctx: ToolContext, args: dict[str, Any]) -> str:
     return await web_search(
-        ctx.settings.searxng_base_url, args.get("query", ""), getattr(ctx.settings, "muted_names", ()) or ()
+        ctx.settings.searxng_base_url, args.get("query", ""), getattr(ctx.settings, "muted_names", ()) or (),
+        backup=bool(getattr(ctx.settings, "search_backup_enabled", False)),
     )
 
 
@@ -555,13 +558,17 @@ async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Ref
         return fn(*call) if runner is None else await runner(fn, *call)
 
     try:
+        changes = ctx.store.forgetme.changes
         refusal, note, due = await on_store(
             check_reminder, ctx.store, ctx.settings, ctx.user_id, args.get("note"), args.get("when")
         )
         if refusal is not None:
             return refusal
         # She can say the note in front of a group: the same last check as a thought.
-        # Last, so a note that is refused anyway never leaves (as `_save_thoughts`).
+        # Last, so a note that is refused anyway never leaves (as `_save_thoughts`). A /forgetme during the
+        # check above: the note can be about that member.
+        if ctx.store.forgetme.changes != changes:
+            return Refusal(f"{NOT_SAVED}: the note could not be saved right now.")
         if await is_sensitive_note(note, ctx.settings, ctx.chat_id, store=ctx.store):
             return SENSITIVE_REFUSAL
         return await on_store(save_reminder, ctx.store, ctx.settings, ctx.chat_id, ctx.user_id, note, due)
@@ -668,7 +675,7 @@ def turn_texts(lines: Iterable[Any], rows: Sequence[dict[str, Any]], *, now: flo
 
 
 def tool_specs(
-    settings: Any, *, say: Callable[[int, str], Awaitable[bool]] | None = None, chat_id: int = 0,
+    settings: Any, *, say: SaySender | None = None, chat_id: int = 0,
     turn: Sequence[str] | None = None, voice: VoiceBox | None = None,
 ) -> list[dict[str, Any]]:
     """The specs of the tools that are on for a reply in `chat_id`, in registry order.
@@ -755,7 +762,7 @@ async def answer_with_tools(
     on_text: Any = None,
     store: Any = None,
     user_id: int = 0,
-    say: Callable[[int, str], Awaitable[bool]] | None = None,
+    say: SaySender | None = None,
     voice: VoiceBox | None = None,
 ) -> str:
     """Reply text after at most MAX_TOOL_ROUNDS rounds of tool calls.
@@ -777,7 +784,8 @@ async def answer_with_tools(
     clock = asyncio.get_running_loop().time
     left = TOOLS_DEADLINE
     for round_no in range(MAX_TOOL_ROUNDS):
-        asked = await ask_with_tools(llm, convo, tools, chat_id, round_no=round_no + 1)
+        offer = convo if voice is None else voice.reminded(convo)
+        asked = await ask_with_tools(llm, offer, tools, chat_id, round_no=round_no + 1)
         if asked is None:
             break
         content, calls = asked

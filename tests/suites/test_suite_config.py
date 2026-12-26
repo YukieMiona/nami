@@ -227,6 +227,10 @@ def test_s2_settings_load_and_validation() -> None:
         for value, bad in ((63, True), (64, False), (16384, False), (16385, True)):
             token_problems = [p for p in dataclasses.replace(s, llm_max_tokens=value).validate() if "LLM_MAX_TOKENS" in p]
             check(f"s2_max_tokens_{value}_{'refused' if bad else 'accepted'}", bool(token_problems) == bad, token_problems)
+        # The moment of her evening diary is 1 hour long, so the planner job must look 2 times in an hour.
+        for value, bad in ((29, True), (30, False), (1800, False), (1801, True)):
+            tick_problems = [p for p in dataclasses.replace(s, planner_tick_seconds=value).validate() if "PLANNER_TICK" in p]
+            check(f"s2_planner_tick_{value}_{'refused' if bad else 'accepted'}", bool(tick_problems) == bad, tick_problems)
         # PROACTIVE_KIND must not be the kind of other calls (a reply kind, or `world`).
         for kind, bad in (("chat", True), ("sticker", True), ("remold", True), ("stt", True), ("world", True),
                           ("proactive", False), ("own_talk", False)):
@@ -386,20 +390,13 @@ def test_s5_owner_panel_config_mutation() -> None:
     check("s5_original_settings_immutable", s.llm_max_tokens != 2048)
 
 
-def test_s7_bot_id_and_secret_mask() -> None:
+def test_s7_bot_id() -> None:
     print("--- Section 7: Config Precedence, Provenance & Bot ID Audit (OPT-05) ---")
-    from app.config import (
-        extract_bot_id,
-        mask_secret,
-    )
+    from app.config import extract_bot_id
 
-    # 1. extract_bot_id and mask_secret contracts
     check("s7_extract_bot_id_valid", extract_bot_id("123456789:ABCdefGHIjk-lmnOPQ") == 123456789)
     check("s7_extract_bot_id_invalid", extract_bot_id("invalid_token") is None)
     check("s7_extract_bot_id_empty", extract_bot_id("") is None)
-    check("s7_mask_secret_masks_middle", mask_secret("123456789:abcdefghijklmn") == "1234...klmn")
-    check("s7_mask_secret_empty", mask_secret("") == "<empty>")
-    check("s7_mask_secret_short", mask_secret("short") == "***")
 
 
 def test_s7_the_override_file_wins_over_the_environment() -> None:
@@ -485,6 +482,22 @@ def test_s7_an_override_cannot_change_the_token() -> None:
             else: os.environ.pop("BOT_LOCALE", None)
             if saved_uid: os.environ["UID_ALIASES"] = saved_uid
             else: os.environ.pop("UID_ALIASES", None)
+
+
+def test_s7_the_backup_search_is_off_by_default() -> None:
+    """Another company gets her search words only when the owner turns the backup search on."""
+    import json
+    import tempfile
+    from unittest.mock import patch
+
+    for raw, want in ((None, False), ("", False), ("false", False), ("true", True)):
+        with patch.dict(os.environ, {} if raw is None else {"SEARCH_BACKUP_ENABLED": raw}):
+            if raw is None:
+                os.environ.pop("SEARCH_BACKUP_ENABLED", None)
+            check(f"s7_search_backup_{raw}", Settings.load().search_backup_enabled is want, raw)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"DATA_DIR": folder, "SEARCH_BACKUP_ENABLED": "false"}):
+        Path(folder, "env_override.json").write_text(json.dumps({"SEARCH_BACKUP_ENABLED": True}), encoding="utf-8")
+        check("s7_search_backup_in_the_override_file", Settings.load().search_backup_enabled is True)
 
 
 def test_s7_the_timeout_settings() -> None:
@@ -908,7 +921,7 @@ def test_s13_live_rows_and_refused_values() -> None:
             sent.append(json)
             return MagicMock(status_code=200, json=lambda: {"choices": [{"message": {"content": "ok"}}], "usage": {}})
 
-        client._client.post = post
+        client._primary._client.post = post
         path.unlink(missing_ok=True)
         ctx, _ = fresh()
         ctx.llm = client
@@ -1397,6 +1410,26 @@ def test_s14_the_routes_of_the_api() -> None:
         rows = {row["key"]: row for group in body["groups"] for row in group["settings"]} if status == 200 else {}
         check("s14_the_list_has_each_setting", status == 200 and sorted(rows) == sorted(names)
               and [g["name"] for g in body["groups"]] == list(table.GROUPS), status)
+        # The page puts the rows of a part in one card, and a row under the one that it needs.
+        parts = {key: (row["part"], row["part_title"]) for key, row in rows.items()}
+        check("s14_a_row_names_its_part_and_the_row_above_it", parts.get("DIARY_ENABLED") == ("days", "Her days")
+              and parts.get("LOG_LEVEL") == ("", "") and rows["DIARY_EVENING_ENABLED"]["under"] == "DIARY_ENABLED"
+              and rows["DIARY_ENABLED"]["under"] == "" and rows["PROACTIVE_OWNER_DM"]["under"] == "" and not any(title.startswith("setpart_") for _, title in parts.values()), parts)
+        check("s14_a_setting_can_have_a_shorter_name_on_its_page", rows["REPLY_MODEL_ORDER"].get("short") == "Order"
+              and rows["REPLY_MODEL_ORDER"]["name"] == "Order of the reply model" and rows["COCOA_ENABLED"].get("short") == ""
+              and not any(str(row.get("short")).startswith("setshort_") for row in rows.values()), rows["REPLY_MODEL_ORDER"])
+        misplaced = []
+        for group in body["groups"]:
+            seen: dict[str, str] = {}
+            order = [row["part"] for row in group["settings"]]
+            if [part for at, part in enumerate(order) if part not in order[:at]] != [part for at, part in enumerate(order) if at == 0 or order[at - 1] != part]:
+                misplaced.append((group["name"], order))
+            for row in group["settings"]:
+                above = rows.get(row["under"])
+                if row["under"] and (seen.get(row["under"]) != row["part"] or above["under"] or above["kind"] not in ("bool", "int", "float")):
+                    misplaced.append((row["key"], row["under"]))
+                seen[row["key"]] = row["part"]
+        check("s14_each_part_is_in_one_place_and_a_row_comes_after_the_one_that_it_needs", not misplaced, misplaced)
         check("s14_a_row_has_its_facts", rows.get("LLM_MAX_TOKENS", {}).get("live") is True and rows["LLM_MAX_TOKENS"]["kind"] == "int"
               and rows["LLM_MAX_TOKENS"]["low"] == 64 and rows["COCOA_ENABLED"]["value"] is False and rows["DEBUG_TOPICS"]["value"] == []
               and rows["PERSONA_TONE"]["choices"] == ["normal", "savage", "mild"], rows.get("LLM_MAX_TOKENS"))
@@ -1471,6 +1504,7 @@ def test_s14_the_model_routes() -> None:
     from app import config
     from app.llm import LLMClient
     from app.llm_types import LLMError
+    from app.model_settings import parse_order
 
     b = _s14_base()
     nami_cli, control_api = b.nami_cli, b.control_api
@@ -1507,9 +1541,14 @@ def test_s14_the_model_routes() -> None:
             check("s14m_the_providers_of_the_environment", sorted(names) == ["fallback", "open", "primary"] and names["primary"]["key_env"] == "LLM_API_KEY"
                   and names["primary"]["key_set"] is True and names["primary"]["built_in"] is True and names["primary"]["base_url"] == ""
                   and names["open"] == {"name": "open", "format": "openai-responses", "built_in": False, "source": "environment",
-                                        "base_url": "https://o.mock/v1", "headers": {}, "key_env": "SYNTH_API_KEY", "key_set": True,
-                                        "key_source": "environment", "key_end": "", "model": ""}
+                                        "base_url": "https://o.mock/v1", "headers": {}, "key_env": "SYNTH_API_KEY", "key_env_set": True, "key_set": True,
+                                        "key_source": "environment", "key_end": "", "model": "", "label": "open"}
                   and view["formats"] == ["openai-chat", "openai-responses", "anthropic-messages", "gemini-generate"], names)
+            chinese = ask("GET", "/api/models", head=f"tma {nami_cli.init_data(b.owner, now=b.now, lang='zh-hans')}")[1]
+            labels = [{p["name"]: p.get("label") for p in shown_view.get("providers", [])} for shown_view in (view, chinese)]
+            check("s14m_the_built_in_providers_show_by_their_role", labels == [
+                {"primary": "Main model", "fallback": "Backup model", "open": "open"},
+                {"primary": "主模型", "fallback": "备用模型", "open": "open"}], labels)
             check("s14m_a_member_gets_no_data", ask("GET", "/api/models", head=member) == (401, {"error": "unauthorized"})
                   and ask("GET", "/api/models", head="") == (401, {"error": "unauthorized"})
                   and ask("POST", "/api/models/use/reply", {"order": [{"provider": "primary"}]}, head=member)[0] == 401
@@ -1528,6 +1567,13 @@ def test_s14_the_model_routes() -> None:
                   and route.fallback is False and after["background"]["own"] is True
                   and after["background"]["order"] == [{"provider": "open", "model": "m-one"}, {"provider": "primary", "model": "pm-small"}]
                   and after["reply"]["own"] is False, (changed, after.get("background")))
+            # The page moves an entry: it posts the rows of the answer in another order.
+            ask("POST", "/api/models/use/world", {"order": [{"provider": "open", "model": "m-one", "effort": "low"}, {"provider": "primary"}]})
+            rows = {use["use"]: use for use in ask("GET", "/api/models")[1]["uses"]}["world"]["order"]
+            moved = ask("POST", "/api/models/use/world", {"order": rows[::-1]})
+            kept = [(entry.provider, entry.effort) for entry in parse_order(ctx.settings.model_use_world, "world")]
+            check("s14m_a_moved_entry_keeps_its_effort", moved[0] == 200 and kept == [("primary", ""), ("open", "low")], (rows, kept))
+            ask("POST", "/api/models/use/world", {"reset": True})
             before = path.read_text(encoding="utf-8")
             refused = [
                 ask("POST", "/api/models/use/reply", {"order": [{"provider": "primary"}, {"provider": "nobody"}]}),
@@ -1683,6 +1729,7 @@ def test_s14_the_key_routes() -> None:
             view = providers()
             check("s862_the_view_tells_the_source_and_the_end_only", view["primary"]["key_set"] is True and view["primary"]["key_source"] == "environment"
                   and view["primary"]["key_end"] == "0001" and view["open"]["key_set"] is False and view["open"]["key_source"] == "none"
+                  and (view["primary"]["key_env_set"], view["open"]["key_env_set"]) == (True, False)
                   and view["open"]["key_end"] == "", view)
 
             nobody = [ask("POST", "/api/models/key/nobody", {"key": key_one}), ask("DELETE", "/api/models/key/nobody"),
@@ -1709,8 +1756,8 @@ def test_s14_the_key_routes() -> None:
             check("s862_the_key_file_has_the_mode_600", key_file.stat().st_mode & 0o777 == 0o600
                   and _key_file(key_file) == {"primary": key_one} and _key_hosts(key_file) == {"primary": model_settings.host_of(ctx.settings.llm_base_url)}, oct(key_file.stat().st_mode))
             check("s862_the_key_is_live", ctx.settings.llm_api_key == key_one and ctx.llm._api_key == key_one
-                  and ctx.llm._client.headers["Authorization"] == f"Bearer {key_one}"
-                  and ctx.llm._auth_headers(ctx.llm._client, "chat") == {"Authorization": f"Bearer {key_one}"}, "")
+                  and ctx.llm._primary._client.headers["Authorization"] == f"Bearer {key_one}"
+                  and ctx.llm._auth_headers(ctx.llm._primary, "") == {"Authorization": f"Bearer {key_one}"}, "")
             check("s862_a_start_reads_the_stored_key", Settings.load().llm_api_key == key_one, "")
 
             # A provider of MODEL_PROVIDERS with no key in the environment: its stored key makes an order valid.
@@ -1728,10 +1775,10 @@ def test_s14_the_key_routes() -> None:
             ask("POST", "/api/models/use/background", {"reset": True})
 
             # The fallback: a stored key goes to its client at once.
-            ctx.llm._get_fallback_client()
+            ctx.llm._get_fallback().client
             fell = ask("POST", "/api/models/key/fallback", {"key": key_three})
             check("s862_the_fallback_key_is_live", fell[0] == 200 and ctx.llm._fallback_api_key == key_three
-                  and ctx.llm._fallback_client.headers["Authorization"] == f"Bearer {key_three}", fell)
+                  and ctx.llm._get_fallback()._client.headers["Authorization"] == f"Bearer {key_three}", fell)
 
             # DELETE: the key of the environment again, live; a provider with no key in the environment has none.
             back = ask("DELETE", "/api/models/key/primary")
@@ -1742,7 +1789,7 @@ def test_s14_the_key_routes() -> None:
             check("s862_after_delete_the_environment_key_is_used", back == (200, {"ok": True, "provider": "primary", "key_set": True,
                                                                                    "key_source": "environment", "key_end": "0001", "live": True, "test": "ok"})
                   and ctx.settings.llm_api_key == env_primary and ctx.llm._api_key == env_primary
-                  and ctx.llm._client.headers["Authorization"] == f"Bearer {env_primary}" and back_test == ("primary", env_primary), back)
+                  and ctx.llm._primary._client.headers["Authorization"] == f"Bearer {env_primary}" and back_test == ("primary", env_primary), back)
             check("s862_a_delete_with_no_environment_key", gone[0] == 200 and gone[1]["key_set"] is False and gone[1]["test"] == "no_key"
                   and ctx.llm._fallback_api_key == "synthetic-fallback-env" and not key_file.exists()
                   and again == (200, {"ok": True, "provider": "primary", "key_set": True, "key_source": "environment", "key_end": "0001",
@@ -2586,6 +2633,24 @@ def test_s14_the_texts_and_the_language_of_the_page() -> None:
         check("s14_the_page_texts_are_in_the_language_of_the_user", cocoa_en["name"] == "Hot cocoa" and cocoa_zh["name"] != "Hot cocoa"
               and en["groups"][0]["title"] == "Conversation" and zh["groups"][0]["title"] != "Conversation"
               and "cocoa" in cocoa_en["about"], [cocoa_en["name"], cocoa_zh["name"]])
+        # Each value of a choice has a word in each language; the log level shows the word of the log lines.
+        unnamed = []
+        for client in ("en", "zh-hans", "zh-hant", "ja"):
+            for row in (r for g in view(client)["groups"] for r in g["settings"] if r["kind"] == "choice"):
+                labels = row.get("labels", [])
+                if row["key"] == "LOG_LEVEL":
+                    ok = labels == row["choices"]
+                else:
+                    ok = len(labels) == len(row["choices"]) and all(
+                        label and label != value and not label.startswith("choice_") for label, value in zip(labels, row["choices"], strict=False))
+                if not ok:
+                    unnamed.append((client, row["key"], labels))
+        check("s14_each_choice_value_has_a_label_in_each_language", not unnamed, unnamed[:4])
+        # A value of .env that is not a choice has no label: a panel shows the value, not the name of a catalog key.
+        from app.handlers import panel_table
+        tone = panel_table.table.BY_KEY["PERSONA_TONE"]
+        shown = [panel_table._row_value(tone, value) for value in ("unlisted", "normal")]
+        check("s14_an_unknown_choice_value_shows_as_it_is", shown[0] == "unlisted" and shown[1] not in ("normal", ""), shown)
         all_texts = list(en["texts"].values()) + [r[k] for g in en["groups"] for r in g["settings"] for k in ("name", "about")]
         check("s14_the_page_texts_have_no_tags", set(en["texts"]) == set(control_api.PAGE_TEXTS) and all(all_texts)
               and not any("<" in text or text.startswith(("set_", "btn_", "panel_", "toast_")) for text in all_texts),
@@ -2621,7 +2686,7 @@ def test_s14_the_texts_and_the_language_of_the_page() -> None:
         check("s14_the_page_stores_its_own_language", stored_answer == (200, {"ok": True, "language": "zh"})
               and chat_rows == {("panel_locale", str(owner)): {"payload": "zh"}} and event.call_count == 1, [stored_answer, chat_rows])
         check("s14_the_stored_language_wins_over_the_client", after["language"] == "zh" and after["groups"][0]["title"] != "Conversation"
-              and after["texts"]["set"] != "Set", [after["language"], after["groups"][0]["title"]])
+              and after["texts"]["save"] != "Save", [after["language"], after["groups"][0]["title"]])
         chat_rows[("chat_locale", str(owner))] = {"payload": "ja"}
         check("s14_the_choice_of_the_page_wins_over_the_chat_language", lang_api.answer("GET", "/api/settings", english_client)[1]["language"] == "zh", "")
         del chat_rows[("panel_locale", str(owner))]
@@ -2696,11 +2761,10 @@ def test_s14_the_status() -> None:
         first_and_cooldown = status_of(models("claude-m", "", True))[1]["models"]
         check("s14_status_names_the_model_that_is_in_cooldown", first_and_cooldown["writer"] == "claude-m"
               and first_and_cooldown["primary_in_cooldown"] == "primary-m", first_and_cooldown)
-        on, off = ctx.settings.feature_names()
+        on = ctx.settings.feature_names()[0]
         check("s14_status_has_the_features_with_their_names", [f["id"] for f in second_order["features_on"]] == list(on)
-              and [f["id"] for f in second_order["features_off"]] == list(off)
-              and all(f["name"] and f["name"] != f["id"] for f in second_order["features_on"] + second_order["features_off"])
-              and "waiting" not in second_order, second_order.get("features_on"))
+              and all(f["name"] and f["name"] != f["id"] for f in second_order["features_on"])
+              and "features_off" not in second_order and "waiting" not in second_order, sorted(second_order))
         # The commit of the image: the build argument, checked; "" without one.
         revisions = {}
         sha256 = "979c1560024c83219f6c6a45a60992e4751e8c88b08af1caca57cff5cec1928a"
@@ -2795,6 +2859,111 @@ def test_s14_the_settings_of_the_server_and_its_start() -> None:
 
         # The server on a port is not started here: the test runner allows no listening socket.
         # `nami_cli.py api --http` sends the same requests through a server on a local port.
+
+
+async def _s14_send(runner, request: bytes) -> bytes:
+    """The status line that the server of `runner` gives for these bytes. The bytes go to the real protocol object, with a
+    transport in memory: the test runner allows no socket."""
+    import asyncio
+
+    class Wire(asyncio.Transport):
+        sent = b""
+
+        def write(self, data) -> None:
+            self.sent += bytes(data)
+
+        def is_closing(self) -> bool:
+            return False
+
+        def pause_reading(self) -> None:
+            pass
+
+        resume_reading = close = abort = pause_reading
+
+    wire, protocol = Wire(), runner.server()
+    protocol.connection_made(wire)
+    try:
+        protocol.data_received(request)
+        for _ in range(1000):
+            if wire.sent:
+                break
+            await asyncio.sleep(0.01)
+        return wire.sent.split(b"\r\n")[0]
+    finally:
+        protocol.connection_lost(None)
+
+
+def test_s14_a_compressed_body_of_a_stranger_stays_small() -> None:
+    """The HTTP library must not write out the whole compressed body of a request that has no login: the
+    control app has a public address."""
+    import asyncio
+    import tracemalloc
+    import zlib
+
+    b = _s14_base()
+    packer = zlib.compressobj(9)
+    body = b"".join(packer.compress(bytes(1 << 20)) for _ in range(64)) + packer.flush()
+    head = (b"POST /api/settings/COCOA_ENABLED HTTP/1.1\r\nHost: example.org\r\nContent-Encoding: deflate\r\n"
+            b"Content-Length: %d\r\n\r\n" % len(body))
+
+    async def ask(ctx) -> tuple[bytes, int]:
+        runner = b.control_api.make_runner(ctx)
+        await runner.setup()
+        tracemalloc.start()
+        try:
+            return await _s14_send(runner, head + body), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            await runner.cleanup()
+
+    with _s14_api(b) as env:
+        answer, peak = asyncio.run(ask(env.ctx))
+    check("s14_a_compressed_body_of_a_stranger_is_refused", b" 401 " in answer, answer)
+    check("s14_a_compressed_body_of_a_stranger_stays_small", peak < 8 << 20, f"{len(body)} bytes became {peak >> 20} MB")
+
+
+def test_s14_a_request_that_the_server_cannot_read() -> None:
+    """A stranger can send it: one WARN line, and no part of the request in the log. An idle connection ends after 75 s."""
+    import asyncio
+    import logging
+
+    b = _s14_base()
+    lines: list[tuple[str, str]] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append((record.levelname, self.format(record)))
+
+    async def ask(ctx) -> tuple[list[bytes], float]:
+        runner = b.control_api.make_runner(ctx)
+        await runner.setup()
+        try:
+            head = b" /api/settings HTTP/1.1\r\nHost: example.org\r\n"
+            long = b"GET" + head + b"Authorization: tma " + b"private" * 3000 + b"\r\n\r\n"
+            broken = b"POST" + head + b"Content-Encoding: deflate\r\nContent-Length: 7\r\n\r\nprivate"
+            answers = [await _s14_send(runner, long), await _s14_send(runner, broken)]
+            try:
+                raise RuntimeError("private")
+            except RuntimeError:
+                http.exception("Error handling request from %s", "192.0.2.1")
+            return answers, runner.server().keepalive_timeout
+        finally:
+            await runner.cleanup()
+
+    keep, http = Keep(), logging.getLogger("aiohttp.server")
+    http.addHandler(keep)
+    try:
+        with _s14_api(b) as env:
+            answers, idle = asyncio.run(ask(env.ctx))
+    finally:
+        http.removeHandler(keep)
+    check("s14_an_unreadable_request_gets_400", b" 400 " in answers[0] and b" 401 " in answers[1], answers)
+    check("s14_one_line_for_each_error_with_its_level", [(level, line.split(" at=")[0]) for level, line in lines] == [
+        ("WARNING", "Control API request not read error=LineTooLong"),
+        ("WARNING", "Control API request not read error=RequestPayloadError"),
+        ("ERROR", "Control API request failed error=RuntimeError")], lines)
+    check("s14_the_log_has_no_part_of_the_request", "private" not in str(lines), str(lines)[:300])
+    check("s14_an_idle_connection_ends_after_75_seconds", idle == 75, idle)
 
 
 def _config_allowed() -> frozenset:
@@ -3241,6 +3410,73 @@ def test_s16_the_turns_of_the_page_activity() -> None:
             os.environ["TG_BOT_TOKEN"] = saved
 
 
+def test_s16_her_room_for_the_picture() -> None:
+    """`GET /api/room` gives the things of her room with their place, for an owner only. Her words from an answer
+    to a member who used /forgetme are not in it (rule 1), nor words with a muted name, and a file that is not a room gives 503."""
+    import json
+    import os
+    import tempfile
+    from types import SimpleNamespace
+
+    eval_dir = str(Path(__file__).resolve().parent.parent / "eval")
+    if eval_dir not in sys.path:
+        sys.path.insert(0, eval_dir)
+    import nami_cli
+
+    from app import control_api, room
+    from app.config import Settings
+    from app.db import Store
+
+    owner, gone, kai = 111, 503, 502
+    saved = {n: os.environ.get(n) for n in ("DATA_DIR", "TG_BOT_TOKEN")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["DATA_DIR"] = tmp
+            os.environ["TG_BOT_TOKEN"] = nami_cli.API_TOKEN
+            store = Store(str(Path(tmp) / "room.db"))
+            settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner}), tz_offset=8.0, room_enabled=True,
+                                           muted_names=frozenset({"Vanish"}))
+            ctx = SimpleNamespace(settings=settings, store=store, llm=SimpleNamespace(max_tokens=0), proactive=None, follow_up=None)
+            now = 1_800_000_000.0  # 08:00 UTC, 16:00 on her clock
+            api = control_api.Api(ctx, clock=lambda: now, ticks=lambda: 0.0)
+            head = f"tma {nami_cli.init_data(owner, lang='en', now=now)}"
+            check("s16_a_new_room_is_empty", api.answer("GET", "/api/room", head) == (200, {"x": 6.0, "y": 4.0, "hour": 16, "things": []}),
+                  api.answer("GET", "/api/room", head))
+            for user, thing in (
+                (kai, {"kind": "desk", "name": "oak desk", "x": 5, "y": 3, "turn": 90, "colour": "wood", "note": "by the window"}),
+                (gone, {"kind": "cup", "name": "cup of Gone", "on": "1", "colour": "red", "note": "a present"}),
+                (kai, {"kind": "book", "name": "poems", "on": "1", "colour": "blue", "note": "from Vanish"}),
+            ):
+                # The name became a muted one after she wrote the note.
+                done = room.change(dataclasses.replace(settings, muted_names=frozenset()), {"action": "place", **thing}, user_id=user)
+                assert done.startswith("Done"), done
+            store.forgetme.set(gone, True)
+            status, body = api.answer("GET", "/api/room", head)
+            check("s16_her_things_with_their_place_and_no_word_from_an_opted_out_member", status == 200 and body["things"] == [
+                {"id": 1, "kind": "desk", "name": "oak desk", "note": "by the window", "colour": "wood", "x": 5.0, "y": 3.0, "turn": 90,
+                 "on": "floor", "item": ""},
+                {"id": 2, "kind": "cup", "name": "cup", "note": "", "colour": "red", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""},
+                {"id": 3, "kind": "book", "name": "book", "note": "", "colour": "blue", "x": 0.0, "y": 0.0, "turn": 0, "on": 1, "item": ""}], body)
+            check("s16_a_member_gets_no_room", api.answer("GET", "/api/room", f"tma {nami_cli.init_data(222, now=now)}")
+                  == (401, {"error": "unauthorized"}), "")
+            told = api.answer("GET", "/api/discover", head)[1].get("room")
+            broken = []
+            for kind in ("sofa", ["bed"], {"bed": 1}):
+                (Path(tmp) / "room" / "room.json").write_text(json.dumps({"things": [{"kind": kind}]}), encoding="utf-8")
+                broken.append(api.answer("GET", "/api/room", head))
+            ctx.settings = dataclasses.replace(settings, room_enabled=False)
+            off = [api.answer("GET", "/api/room", head), api.answer("GET", "/api/discover", head)[1].get("room")]
+            check("s16_a_broken_file_and_a_room_that_is_off", told is True and broken == [(503, {"error": "not_read"})] * 3
+                  and off == [(404, {"error": "no_room"}), False], [told, broken, off])
+            store.close()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
     """`GET /api/chats/<ID>` gives the newest feeling events, the members she is cool toward and the
     counts of the chat; `{"reset_feeling": ID}` puts a cool member back to neutral. A member who used
@@ -3341,6 +3577,117 @@ def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
                 os.environ[name] = value
 
 
+def test_s17_the_memories_of_a_chat() -> None:
+    """`GET /api/chats/<ID>/memories` gives the memories that she can still use, newest first, with a search;
+    `DELETE .../memories/<number>` retires one. Only an owner, and only for a chat of the list; a member who
+    used /forgetme has no memory there (rule 1). No log line has the text of a memory."""
+    import os
+    import sqlite3
+    import tempfile
+    import time
+    import urllib.parse
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    eval_dir = str(Path(__file__).resolve().parent.parent / "eval")
+    if eval_dir not in sys.path:
+        sys.path.insert(0, eval_dir)
+    import nami_cli
+
+    from app import control_api
+    from app.config import Settings
+    from app.db import Store
+
+    owner, second, group, other_group, outside = 111, 112, -100123, -100456, -100999
+    noon = 1_800_000_000  # 2027-01-15 08:00 UTC
+    saved = {n: os.environ.get(n) for n in ("DATA_DIR", "TG_BOT_TOKEN")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["DATA_DIR"] = tmp
+            os.environ["TG_BOT_TOKEN"] = nami_cli.API_TOKEN
+            store = Store(str(Path(tmp) / "memories.db"))
+            settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner, second}), tz_offset=8.0,
+                                           allowed_chat_ids=frozenset({group, other_group}), allow_any_chat=False)
+            ctx = SimpleNamespace(settings=settings, store=store, llm=SimpleNamespace(max_tokens=0), proactive=None, follow_up=None)
+            api = control_api.Api(ctx, clock=time.time, ticks=lambda: 0.0)
+            head = f"tma {nami_cli.init_data(owner, lang='en')}"
+            for chat, text, observed, source in (
+                (group, "Lin plays badminton", noon, 0), (group, "Kai drinks 100% juice", noon + 86400, 0),
+                (group, "Mio owns a red bicycle", noon + 9 * 3600, 0), (group, "Gone sings opera", noon + 90000, 503),
+                (other_group, "Another group climbs mountains", noon, 0), (second, "The second owner bakes bread", noon, 0),
+            ):
+                store.memories.add(chat, text, observed=observed, source_user_id=source)
+            store.forgetme.set(503, True)
+
+            def ask(method: str, chat: object, number: str = "", header: str = head, **query: object) -> tuple:
+                tail = "?" + urllib.parse.urlencode(query) if query else ""
+                return api.answer(method, f"/api/chats/{chat}/memories{number}{tail}", header)
+
+            def texts(got: tuple) -> list[str]:
+                return [row["text"] for row in got[1].get("memories", [])]
+
+            status, body = ask("GET", group)
+            check("s17_the_memories_newest_first_with_their_day_and_no_opted_out_member", status == 200 and body["total"] == 3
+                  and [(row["text"], row["day"]) for row in body["memories"]] == [
+                      ("Kai drinks 100% juice", "2027-01-16"), ("Mio owns a red bicycle", "2027-01-16"), ("Lin plays badminton", "2027-01-15")], body)
+            found = {word: texts(ask("GET", group, q=word)) for word in ("LIN", "100%", "%", "_", "opera", "mountains", "  red   bicycle ")}
+            check("s17_a_search_takes_each_sign_as_text", found == {
+                "LIN": ["Lin plays badminton"], "100%": ["Kai drinks 100% juice"], "%": ["Kai drinks 100% juice"], "_": [],
+                "opera": [], "mountains": [], "  red   bicycle ": ["Mio owns a red bicycle"]}, found)
+            one, odd = ask("GET", group, limit=1), ask("GET", group, limit="-1")
+            check("s17_a_limit_cuts_the_list_and_not_the_total", one[1]["total"] == 3 and texts(one) == ["Kai drinks 100% juice"]
+                  and texts(odd) == texts((status, body)), [one, odd])
+            refused = {name: ask(method, chat, number) for name, method, chat, number in (
+                ("outside", "GET", outside, ""), ("private_of_another_owner", "GET", second, ""), ("delete_outside", "DELETE", outside, "/1"),
+                ("long", "GET", "9" * 20, ""))}
+            check("s17_only_a_chat_of_the_list_has_memories", all(got == (404, {"error": "not_a_chat"}) for got in refused.values()), refused)
+            member = f"tma {nami_cli.init_data(222)}"
+            check("s17_a_member_gets_no_memory", ask("GET", group, header=member) == ask("DELETE", group, "/1", header=member)
+                  == (401, {"error": "unauthorized"}), "")
+            wrong = [ask("DELETE", group), ask("GET", group, "/1"), ask("POST", group, "/1"), ask("DELETE", group, "/x")]
+            check("s17_another_method_changes_nothing", [got[0] for got in wrong] == [404] * 4 and ask("GET", group)[1]["total"] == 3, wrong)
+
+            ids = {row["text"]: row["id"] for row in body["memories"]}
+            of_the_other = ask("GET", other_group)[1]["memories"][0]["id"]
+            check("s17_a_number_of_another_chat_is_not_deleted", ask("DELETE", group, f"/{of_the_other}") == (404, {"error": "not_a_memory"})
+                  and ask("GET", other_group)[1]["total"] == 1, of_the_other)
+            def recalled() -> bool:
+                return "Lin plays badminton" in repr(store.memories.recall_dated(group, "who plays badminton", 5))
+
+            before = recalled()
+            with patch.object(control_api.log, "info") as told:
+                done = ask("DELETE", group, f"/{ids['Lin plays badminton']}")
+            after = ask("GET", group)
+            check("s17_a_deleted_memory_leaves_the_list_and_her_recall", done == (200, {"ok": True}) and after[1]["total"] == 2
+                  and "Lin plays badminton" not in texts(after) and before and not recalled(), [done, after, before, recalled()])
+            # The page shows a list of before; the worker wrote a newer wording of the first memory since then.
+            store.memories.add(group, "Kai drinks 100% juice now", observed=noon + 2 * 86400)
+            old = ask("DELETE", group, f"/{ids['Kai drinks 100% juice']}")
+            now_there = texts(ask("GET", group, q="juice"))
+            check("s17_a_row_that_she_no_longer_uses_is_not_reported_as_deleted", old == ask("DELETE", group, f"/{ids['Lin plays badminton']}")
+                  == (404, {"error": "not_a_memory"}) and now_there == ["Kai drinks 100% juice now"], [old, now_there])
+            check("s17_the_count_of_the_chat_is_the_count_of_the_page",
+                  api.answer("GET", f"/api/chats/{group}", head)[1]["counts"]["memories_live"] == 2, "")
+            check("s17_the_delete_line_has_numbers_only", told.call_count == 1 and "badminton" not in repr(told.call_args)
+                  and told.call_args.args[1:] == (group, ids["Lin plays badminton"], owner), told.call_args)
+
+            def broken(*args, **kwargs):
+                raise sqlite3.OperationalError("synthetic")
+
+            with patch.object(store.memories, "page", broken), patch.object(store.memories, "invalidate", broken), \
+                    patch.object(control_api.log, "warning") as warned:
+                lost = [ask("GET", group), ask("DELETE", group, "/1")]
+            check("s17_a_database_error_of_the_memories_gets_503", lost == [(503, {"error": "not_read"}), (503, {"error": "not_stored"})]
+                  and warned.call_count == 2, lost)
+            store.close()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_s18_which_page_opened_is_logged() -> None:
     """GET /ui.json?seen=<word> writes one INFO line with a fixed word (the app started on a device,
     or why not), at most one in 60 s for each word; another value writes nothing."""
@@ -3364,10 +3711,12 @@ def test_s18_which_page_opened_is_logged() -> None:
         later = control_api.note_ui_seen("script_error", 1061.0)
         other = control_api.note_ui_seen("started", 1030.0)
         strange = [control_api.note_ui_seen(value, 5000.0) for value in ("html_<b>", "x" * 500, "", "Started", "html_asked")]
+        causes = [control_api.note_ui_seen(value, 9000.0) for value in ("old_browser", "memory", "download", "graphics")]
+        check("s18_seen_the_class_of_a_start_error", all(causes), causes)
         check("s18_seen_one_line_for_each_word_in_60_s", (first, again, later, other) == (True, False, True, True),
               (first, again, later, other))
         check("s18_seen_other_values_are_not_logged", not any(strange) and all(
-            line in ("Control app start word=script_error", "Control app start word=started") for line in lines), lines)
+            not any(value in line for value in ("html_", "xx", "Started")) for line in lines), lines)
 
         try:
             from aiohttp import web as aio  # noqa: F401
@@ -3536,13 +3885,35 @@ def test_s20_zone_of_and_local_zone() -> None:
     from datetime import UTC, timedelta, timezone
     from types import SimpleNamespace
 
-    from app.config import local_zone, zone_of
+    from app.config import local_zone
+    from app.local_time import zone_of
 
     for hours in (8, 8.0, -3.5, 5.5, 0, -14, 14):
         check(f"s20_zone_of_{hours}", zone_of(hours) == timezone(timedelta(hours=hours)), str(zone_of(hours)))
     check("s20_local_zone_uses_tz_offset", local_zone(SimpleNamespace(tz_offset=-3.5)) == zone_of(-3.5))
     check("s20_local_zone_none_is_utc", local_zone(SimpleNamespace(tz_offset=None)) == UTC)
     check("s20_local_zone_default_8", local_zone(object()) == zone_of(8))
+
+    # The same clock dates a memory, starts the budget day and ends a tone.
+    from app.chat_settings import next_4am
+    from app.cost import day_start
+    from app.textutil import dated_memory
+
+    zone = local_zone(SimpleNamespace(tz_offset=-3.5))
+    now = 3 * 3600  # 23:30 on the day before the epoch, on this clock.
+    failures = {}
+    for name, read, expected in (
+        ("midnight", lambda: day_start(now, zone), -86400 + 12600),
+        ("tone", lambda: next_4am(zone, now=now), 27000),
+        ("memory", lambda: dated_memory({"ts": now, "content": "rain"}, zone), "[1969-12-31] rain"),
+    ):
+        try:
+            value = read()
+        except TypeError as exc:
+            value = str(exc)
+        if value != expected:
+            failures[name] = value
+    check("s20_local_zone_midnight_tone_memory", not failures, failures)
 
 
 def test_s21_the_env_file_of_a_start() -> None:
@@ -3784,10 +4155,11 @@ def main() -> int:
     test_s2_memory_recent_fill_has_one_reader()
     test_s4_name_list_and_short_names()
     test_s5_owner_panel_config_mutation()
-    test_s7_bot_id_and_secret_mask()
+    test_s7_bot_id()
     test_s7_the_override_file_wins_over_the_environment()
     test_s7_an_override_cannot_change_the_token()
     test_s7_the_timeout_settings()
+    test_s7_the_backup_search_is_off_by_default()
     test_s8_env_example_is_a_start_file()
     test_s9_placeholders_and_feature_names()
     test_s10_model_key_for_each_use()
@@ -3816,13 +4188,17 @@ def main() -> int:
     test_s14_a_restart_request()
     test_s14_the_files_of_the_page()
     test_s14_the_settings_of_the_server_and_its_start()
+    test_s14_a_compressed_body_of_a_stranger_stays_small()
+    test_s14_a_request_that_the_server_cannot_read()
     test_s15_the_list_of_chats()
     test_s15_the_tone_of_a_chat()
     test_s15_the_pacing_her_own_messages_and_the_language_of_a_chat()
     test_s15_only_a_chat_of_the_list_and_the_errors_of_the_store()
     test_s16_the_discover_view_of_the_control_api()
     test_s16_the_turns_of_the_page_activity()
+    test_s16_her_room_for_the_picture()
     test_s17_the_page_of_a_chat_has_her_feelings()
+    test_s17_the_memories_of_a_chat()
     test_s18_the_files_of_the_miuix_app()
     test_s18_which_page_opened_is_logged()
     test_s19_the_cli_state_command()

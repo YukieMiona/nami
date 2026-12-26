@@ -139,7 +139,7 @@ def python_findings(source: str, lines: set[int]) -> list[tuple[int, str]]:
 
 def other_findings(path: str, source: str, lines: set[int]) -> list[tuple[int, str]]:
     found = []
-    hash_style = path.endswith(HASH_COMMENT) or Path(path).name in ("Dockerfile", "pre-commit")
+    hash_style = path.endswith(HASH_COMMENT) or Path(path).name in ("Dockerfile", "pre-commit", "pre-push")
     in_block = False
     for n, row in enumerate(source.splitlines(), 1):
         part = ""

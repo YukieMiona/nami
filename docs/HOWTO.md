@@ -47,7 +47,7 @@ There are two kinds of connection, and each one needs the proxy in a different l
 - a proxy program on the same Linux computer: `HTTPS_PROXY=http://172.17.0.1:<port>`. The program must also accept other computers (in Clash: **Allow LAN**).
 - a proxy on another host: `HTTPS_PROXY=http://<host>:<port>`
 
-For Telegram, the address must start with `http://`. A SOCKS proxy or `ALL_PROXY` does not work for it. Put the names of local services, for example `searxng`, in `NO_PROXY`. These requests do not use the proxy: embeddings, speech, web search and link previews.
+For Telegram, the address must start with `http://`. A SOCKS proxy or `ALL_PROXY` does not work for it. Put the names of local services, for example `searxng`, in `NO_PROXY`. These requests do not use the proxy: embeddings, speech, web search with SearXNG and link previews.
 
 ## Turn on more features
 
@@ -95,7 +95,7 @@ More than one model:
 
 - `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_MODEL` and `LLM_FALLBACK_API_KEY` give a second model. It answers when the first one gives an error or no answer.
 - `REPLY_PROVIDER=anthropic` with `ANTHROPIC_API_KEY` lets a Claude model write her direct replies.
-- `MODEL_PROVIDERS` and `MODEL_USE_REPLY`, `MODEL_USE_BACKGROUND`, `MODEL_USE_WORLD`, `MODEL_USE_VISION` give each kind of work its own list of models. The control app changes them on a page.
+- `MODEL_PROVIDERS` and `MODEL_USE_REPLY`, `MODEL_USE_BACKGROUND`, `MODEL_USE_WORLD`, `MODEL_USE_VISION` give each kind of work its own list of models. The control app changes them on a page, and also the key of each provider, the first one too.
 
 The chat text goes to each model that writes an answer.
 
@@ -166,9 +166,16 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 - One job makes a backup each day at 04:15, in `/opt/nami/backups`.
 - One job makes a GitHub issue for each kind of error. It is off until you set `ERROR_ISSUES_REPO`. Use a private repository. It needs the `gh` command, signed in for root.
 
-The jobs work only with the code in `/opt/nami`.
+The jobs work only with the code in `/opt/nami`. Update `ops/` as a unit. The default layout needs no manual migration.
 
-To restore, `python3 ops/restore_db.py --help` shows the options. The program examines the backup and writes it to a new location. It does not write over the live database.
+Check `run/backup.log` for warnings:
+
+- If the job keeps root privileges, check access to the named directory. The data owner needs traversal access but must not control the deploy root or `000 temp`.
+- If root owns `data/backups`, stop the bot. Check that it is a real directory. Give it to the data owner.
+- Unreadable old files stay past the retention limit. Check them before granting the data owner read access.
+- If the trash directory fills during rotation, the new backup stays valid. Free space for one more copy. The next job tries rotation again.
+
+To restore, `python3 ops/restore_db.py --help` shows the options. Choose a separate directory writable by the data owner. The program examines the backup and writes it to a new location. It does not write over the live database.
 
 ## Choose a version
 
@@ -204,11 +211,11 @@ The build downloads from these servers:
 
 Behind a proxy, give the proxy to Docker and also to the shell: `sudo HTTPS_PROXY=http://<host>:<port> bash deploy.sh --build`. If only Docker has the proxy, each lookup of a base image waits about 125 seconds.
 
-An image without ffmpeg is about 448 MB smaller: `docker compose build --build-arg WITH_FFMPEG=0`. Then run `docker compose up -d`. She sees only the thumbnail of an animated sticker, and cannot watch videos. `deploy.sh` does not use this option.
+An image without ffmpeg is about 200 MB smaller: `docker compose build --build-arg WITH_FFMPEG=0`. Then run `docker compose up -d`. She sees only the thumbnail of an animated sticker, and cannot watch videos. `deploy.sh` does not use this option.
 
 ## Run without Docker
 
-You need Python 3.12 and a clone of the repository.
+You need Python 3.15 and a clone of the repository.
 
 1. Copy `.env.example` to `.env`. Set `TG_BOT_TOKEN`, `LLM_API_KEY`, `ALLOWED_CHAT_IDS=*`, `DATA_DIR=./data` and `LOG_DIR=./data/logs`.
 2. Run the commands for your system.
@@ -218,16 +225,16 @@ You need Python 3.12 and a clone of the repository.
    ```bash
    python3 -m venv .venv
    . .venv/bin/activate
-   pip install -r requirements.txt -c constraints.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 
    Windows (PowerShell):
 
    ```powershell
-   py -3.12 -m venv .venv
+   py -3.15 -m venv .venv
    .venv\Scripts\Activate.ps1
-   pip install -r requirements.txt -c constraints.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 

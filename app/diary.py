@@ -198,10 +198,33 @@ def read_day(settings: Any, day: date) -> str:
         return handle.read()
 
 
+def wrote_between(settings: Any, start: float, end: float) -> bool:
+    """Whether her diary has an entry, from any chat, from `start` to `end` (times to the minute). A file that
+    cannot be read has none."""
+    tz = local_zone(settings)
+    day, last = (datetime.fromtimestamp(at, tz).date() for at in (start, end))
+    while day <= last:
+        try:
+            entries = split_entries(read_day(settings, day))
+        except OSError as exc:
+            log.info("Diary day not read error=%s", type(exc).__name__)
+            entries = []
+        for entry in entries:
+            clock = re.match(r"- ([01][0-9]|2[0-3]):([0-5][0-9]) ", entry)
+            if clock and start <= datetime(day.year, day.month, day.day, *map(int, clock.groups()), tzinfo=tz).timestamp() <= end:
+                return True
+        day += timedelta(days=1)
+    return False
+
+
 def split_entries(text: str) -> list[str]:
-    """The entries of one day file, oldest first. An entry is its `- HH:MM` line and its indented lines."""
+    """The entries of one day file, oldest first. An entry is its `- HH:MM` line and its indented lines.
+
+    `write_entry` indents the lines after a `\n`. `str.splitlines` also ends a line at U+0085, U+2028 and U+2029, so with
+    it a text could start an entry of its own, with a source that a group is shown.
+    """
     entries: list[str] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line.startswith("- "):
             entries.append(line)
         elif line.startswith("  ") and entries:
@@ -217,7 +240,8 @@ def _names_in(text: str, names: Iterable[str]) -> bool:
 
 
 def render_days(
-    settings: Any, days: list[date], *, limit: int, hidden: Iterable[str] = (), group: bool = False
+    settings: Any, days: list[date], *, limit: int, hidden: Iterable[str] = (), group: bool = False,
+    night: bool = False,
 ) -> tuple[str, int, int]:
     """(text, entries shown, entries left out, days not read) of her diary on `days`, for a prompt.
 
@@ -226,6 +250,8 @@ def render_days(
     - With `group`, an entry that a group may not be shown (`group_may_read`) is left out.
     - The source mark of an entry is never shown.
     - Muted names (MUTED_NAMES) are masked, as in the other prompt paths.
+    - With `night`, also the evening entry that she wrote after midnight, before the end of her last day in `days`:
+      it is in the file of the next date.
     - The newest whole entries are kept within `limit` characters (at least one); each
       day with a kept entry keeps its `# YYYY-MM-DD` line.
     """
@@ -233,7 +259,9 @@ def render_days(
     muted = getattr(settings, "muted_names", ()) or ()
     flat: list[tuple[date, str]] = []
     unread = 0
-    for day in days:
+    morning = f"{int(getattr(settings, 'planner_hour', 4)):02d}:00"
+    late = [days[-1] + timedelta(days=1)] if night and days[-1] < date.max else []
+    for day in [*days, *late]:
         try:
             text = read_day(settings, day)
         except OSError as exc:
@@ -243,6 +271,8 @@ def render_days(
             continue
         for source, entry in map(_split_source, split_entries(text)):
             if _names_in(entry, hidden) or (group and not group_may_read(settings, source)):
+                continue
+            if day in late and (source != EVENING or entry[2:7] >= morning):
                 continue
             flat.append((day, mask_muted(entry, muted)))
     kept: list[tuple[date, str]] = []
@@ -312,7 +342,10 @@ def read_entries(
         if count is None:
             return DiaryRead(f"Give days as a number from 1 to {READ_DAYS_MAX}.", 0, "bad_args")
         days = [today - timedelta(days=back) for back in range(count - 1, -1, -1)]
-    body, shown, left, unread = render_days(settings, days, limit=limit, hidden=hidden, group=group)
+    # Her evening of a date can end after midnight. "The last days" end today and have that entry.
+    body, shown, left, unread = render_days(
+        settings, days, limit=limit, hidden=hidden, group=group, night=raw_date not in (None, "")
+    )
     if not shown and unread:
         return DiaryRead("The diary could not be read now.", 0, "unreadable")
     if not shown:

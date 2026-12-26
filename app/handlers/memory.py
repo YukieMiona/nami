@@ -19,13 +19,14 @@ from typing import TYPE_CHECKING
 from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..canned import pick as canned_pick
+from ..config import local_zone
 from ..i18n import t as i18n_t
 from ..messages import actor_id, is_anonymous_sender
 from ..planner import render_status
+from .commands import Command
 
 if TYPE_CHECKING:
     from ..handlers import AppContext
@@ -48,7 +49,7 @@ async def on_status(message: Message, ctx: AppContext) -> None:
         render_status(
             ctx.store,
             now=datetime.now(UTC),
-            tz=ctx.settings.tz_offset,
+            tz=local_zone(ctx.settings),
             bot_name=ctx.bot_name or i18n_t("bot_name_fallback"),
             hour=ctx.settings.planner_hour,
             schedule_enabled=ctx.settings.planner_schedule,
@@ -68,10 +69,10 @@ def _page_of(text: str) -> int:
     return 1
 
 
-def _memory_line(row: dict, tz: float) -> str:
+def _memory_line(row: dict, tz: timezone) -> str:
     """One `#id date content` line for the owner listing."""
     observed = int(row.get("observed") or 0)
-    day = time.strftime("%m-%d", time.gmtime(observed + tz * 3600)) if observed else "----"
+    day = datetime.fromtimestamp(observed, tz).strftime("%m-%d") if observed else "----"
     body = " ".join(str(row.get("content") or "").split())
     if len(body) > 40:
         body = body[:40] + "…"
@@ -96,7 +97,8 @@ async def on_memories(message: Message, ctx: AppContext) -> None:
             canned_pick("memories_empty" if page <= 1 else "memories_empty_page", page=page)
         )
         return
-    lines = "\n".join(_memory_line(row, ctx.settings.tz_offset) for row in rows)
+    tz = local_zone(ctx.settings)
+    lines = "\n".join(_memory_line(row, tz) for row in rows)
     await message.reply(i18n_t("history_page_content", page=page, count=len(rows), lines=lines))
 
 

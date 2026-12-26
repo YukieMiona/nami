@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import time
@@ -63,8 +64,30 @@ def quarantine_root(owner_file: str | Path) -> Path:
     container = container.resolve()
     return container / "trashbin"
 
+
+def _copy_legacy(source: Path, destination: Path, info: os.stat_result) -> Path:
+    """A new file starts the trash clock when the worker cannot set the original's mtime."""
+    created = False
+    try:
+        with source.open("rb") as src, destination.open("xb") as dst:
+            created = True
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        current = source.lstat()
+        if (not os.path.samestat(info, current) or current.st_size != info.st_size
+                or destination.stat().st_size != info.st_size):
+            raise OSError("Legacy copy size or source changed")
+        source.unlink()
+    except OSError as exc:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise QuarantineError("Legacy copy retained. Check read access and free space in the trash directory.") from exc
+    return destination
+
+
 def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | Path = __file__) -> Path | None:
-    """Move one owned regular artifact once; never retry, overwrite or delete."""
+    """Retire a regular file without overwriting existing evidence."""
     source = Path(p)
     try:
         info = source.lstat()
@@ -83,6 +106,11 @@ def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | 
         destination = root / (source.name + "." + prefix + "-" + uuid.uuid4().hex)
         if destination.exists() or destination.is_symlink():
             raise QuarantineError("quarantine destination already exists")
+        if os.name == "posix" and info.st_uid != os.geteuid():
+            try:
+                os.utime(source, None, follow_symlinks=False)
+            except PermissionError:
+                return _copy_legacy(source, destination, info)
         os.rename(source, destination)
     except OSError as exc:
         raise QuarantineError("atomic quarantine failed; source retained: " + str(source)) from exc
@@ -153,34 +181,10 @@ CORE_TABLE_REQUIRED_COLUMNS: dict[str, set[str]] = {
     "memories": {"id", "chat_id", "content", "weight", "ts"},
 }
 
-# Comprehensive known business tables list
-ALL_KNOWN_TABLES: tuple[str, ...] = (
-    "messages",
-    "profiles",
-    "memories",
-    "memory_grams",
-    "stickers",
-    "counters",
-    "media_cache",
-    "plans",
-    "moods",
-    "llm_calls",
-    "summaries",
-    "reactions",
-    "sticker_sends",
-)
-
-# Tables tracked for restore comparison
-RESTORE_TABLES: tuple[str, ...] = ("messages", "memories", "memory_grams", "llm_calls")
-
 __all__ = [
-    "ALL_KNOWN_TABLES",
     "CORE_TABLE_REQUIRED_COLUMNS",
     "REQUIRED_CORE_TABLES",
-    "RESTORE_TABLES",
     "check_sqlite_integrity",
-    "get_table_counts",
-    "safe_compare_counts",
     "validate_tg_bot_schema",
 ]
 
@@ -201,9 +205,6 @@ def check_sqlite_integrity(con: sqlite3.Connection) -> tuple[bool, str]:
 
 def validate_tg_bot_schema(
     con: sqlite3.Connection,
-    *,
-    check_columns: bool = True,
-    check_sync: bool = True,
 ) -> dict[str, Any]:
     """Strictly validate whether database connection represents a compatible TG Bot database."""
     reasons: list[str] = []
@@ -231,20 +232,19 @@ def validate_tg_bot_schema(
 
     # 4. Core table required columns check
     missing_cols: dict[str, list[str]] = {}
-    if check_columns:
-        for tbl, req_cols in CORE_TABLE_REQUIRED_COLUMNS.items():
-            if tbl in all_tables:
-                cur.execute(f"PRAGMA table_info({tbl});")
-                existing_cols = {r[1] for r in cur.fetchall()}
-                diff = sorted(req_cols - existing_cols)
-                if diff:
-                    missing_cols[tbl] = diff
-                    reasons.append(f"数据表 '{tbl}' 缺少必要列: {diff}")
+    for tbl, req_cols in CORE_TABLE_REQUIRED_COLUMNS.items():
+        if tbl in all_tables:
+            cur.execute(f"PRAGMA table_info({tbl});")
+            existing_cols = {r[1] for r in cur.fetchall()}
+            diff = sorted(req_cols - existing_cols)
+            if diff:
+                missing_cols[tbl] = diff
+                reasons.append(f"数据表 '{tbl}' 缺少必要列: {diff}")
 
     # 5. FTS / bigram synchronization check
     fts_sync_ok = True
     grams_sync_ok = True
-    if check_sync and "memories" in all_tables:
+    if "memories" in all_tables:
         cur.execute("SELECT count(*) FROM memories;")
         m_row = cur.fetchone()
         mem_cnt = int(m_row[0]) if m_row else 0
@@ -343,58 +343,3 @@ def validate_tg_bot_schema(
         "grams_sync_ok": grams_sync_ok,
         "reasons": reasons,
     }
-
-
-def get_table_counts(
-    con: sqlite3.Connection,
-    tables: tuple[str, ...] = RESTORE_TABLES,
-) -> dict[str, int]:
-    """安全统计指定数据表的行数，表不存在返回 -1。"""
-    counts: dict[str, int] = {}
-    cur = con.cursor()
-    for tbl in tables:
-        try:
-            r = cur.execute(f"SELECT count(*) FROM {tbl};").fetchone()
-            counts[tbl] = int(r[0]) if r is not None else -1
-        except sqlite3.OperationalError:
-            counts[tbl] = -1
-    cur.close()
-    return counts
-
-
-def safe_compare_counts(
-    src_counts: dict[str, int],
-    res_counts: dict[str, int],
-    tables: tuple[str, ...] = RESTORE_TABLES,
-) -> dict[str, Any]:
-    """安全比对两库表行数，缺失表记入 missing_tables 且不参与数字相减。
-
-    避免 (-1) - (-1) == 0 伪成功问题。
-    """
-    delta: dict[str, int | None] = {}
-    missing_tables: list[str] = []
-
-    for tbl in tables:
-        s_cnt = src_counts.get(tbl, -1)
-        r_cnt = res_counts.get(tbl, -1)
-        if s_cnt < 0 or r_cnt < 0:
-            missing_tables.append(tbl)
-            delta[tbl] = None
-        else:
-            delta[tbl] = r_cnt - s_cnt
-
-    matched = bool(not missing_tables and all(delta.get(t) == 0 for t in tables))
-    result: dict[str, Any] = {
-        "source": src_counts,
-        "restored": res_counts,
-        "delta": delta,
-        "missing_tables": missing_tables,
-        "restored_ok": matched,
-    }
-    if missing_tables:
-        result["reason"] = f"比对失败：缺少必需表 {missing_tables}，不参与行数相减"
-    elif not matched:
-        result["reason"] = f"表行数比对不一致: delta={delta}"
-    else:
-        result["reason"] = ""
-    return result

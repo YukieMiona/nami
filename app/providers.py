@@ -32,6 +32,7 @@ Messages format). No request goes to a provider that the owner did not configure
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -48,8 +49,11 @@ import httpx
 from .llm_types import (
     OnText,
     ReplyUsage,
+    ThoughtsInText,
     ToolCall,
     UsePlan,
+    chat_ended,
+    cut_in_a_tag,
     parse_tool_calls,
     session_headers,
     sse_done,
@@ -69,7 +73,6 @@ from .model_settings import (
     Entry,
     NotValid,
     all_providers,
-    default_order,
     parse_order,
     provider_lists,
     refused_app_providers,
@@ -83,13 +86,12 @@ from .reply_model import (
     AnthropicReply,
     ReplyModelFailed,
     ReplyTotals,
-    build_reply_model,
     error_kind,
     http_failure,
-    model_orders,
     push_errors,
     strip_fence,
 )
+from .reply_model import log as reply_log
 from .trace import text as trace_text
 from .trace import trace
 
@@ -130,15 +132,6 @@ class _Status(Exception):
         self.body = body
 
 
-def _strip_think(text: str) -> str:
-    """The text without `<think>` reasoning (some chat-completions endpoints put it in the content)."""
-    if "<think>" in text:
-        text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text)
-    if "</think>" in text:
-        text = re.sub(r"^[\s\S]*?</think>", "", text)
-    return text.strip()
-
-
 def _content_text(content: Any) -> str:
     """The text of a message content: a text, or the text parts of a list."""
     if isinstance(content, str):
@@ -172,8 +165,10 @@ class _Answer:
     text: str = ""
     calls: list[ToolCall] | None = None
     usage: dict[str, int] | None = None
-    # "": a whole answer. "max_tokens": cut by the output limit. "refusal": the model refused.
+    # "": an answer. "max_tokens": cut by the output limit. "refusal": the model refused.
     stop: str = ""
+    # As in `ThoughtsInText.words`: does the server tell that the model itself ended the answer?
+    complete: bool | None = False
 
 
 class _HttpModel:
@@ -193,13 +188,13 @@ class _HttpModel:
         timeout: float = 60.0,
         max_tokens: int = MAX_TOKENS,
         provider: str = "",
-        effort: str = "",
+        effort: str | None = "",
         client: httpx.AsyncClient | None = None,
         headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.model = model
         self.provider = provider
-        # "" sends no effort field.
+        # "" sends no effort field. None (the primary with LLM_REASONING_FIELDS=false): no field for reasoning.
         self.effort = effort
         self._max_tokens = max_tokens
         self._client = client if client is not None else httpx.AsyncClient(
@@ -211,6 +206,13 @@ class _HttpModel:
         self.totals = ReplyTotals()
         # The calls that are no reply count apart, as for the reply model.
         self.world_totals = ReplyTotals()
+        # What the answers showed about thoughts in their text. `LLMClient` uses it too, for the primary and the fallback.
+        self.thoughts = ThoughtsInText()
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """The connection, with the key and the headers of the provider."""
+        return self._client
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -226,7 +228,7 @@ class _HttpModel:
     def _names(self, data: Any) -> list[str]:
         return names_of(data)
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         raise NotImplementedError
 
     def _reader(self) -> Any:
@@ -288,11 +290,13 @@ class _HttpModel:
         # The limit of a caller is for the visible answer; a thinking model counts its thinking in
         # the limit, so it gets THINKING_ROOM on top (as the reply model).
         out_limit = (max_tokens + THINKING_ROOM) if max_tokens else self._max_tokens
-        payload = self._payload(messages, tools, out_limit, json_mode, on_text is not None)
+        payload = self.payload(messages, tools, out_limit, json_mode, on_text is not None)
         path = self._path(on_text is not None)
         timeout = httpx.Timeout(limit, connect=min(15.0, max(0.01, limit)))
         started = time.monotonic()
-        shown = ""
+        shown = last = ""
+        on_screen = False
+        clean = self.thoughts.clean
         try:
             async with asyncio.timeout(max(0.01, limit)):
                 if on_text is None:
@@ -309,16 +313,19 @@ class _HttpModel:
                         async for line in resp.aiter_lines():
                             if not reader.feed(line):
                                 continue
-                            text = reader.text()
-                            if not text or text == shown:
-                                continue
-                            try:
-                                if await on_text(text):
-                                    shown = text
-                            except chat_errors as exc:
-                                # As the push of the primary stream (llm.py): the chat can refuse an
-                                # edit, and the answer still goes on and is sent at the end.
-                                log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            raw = reader.text()
+                            clean = reader.own_field or clean
+                            text = self.thoughts.so_far(raw, clean=clean).strip()
+                            if text and text != last:
+                                last = text
+                                try:
+                                    on_screen = await on_text(text)
+                                except chat_errors as exc:
+                                    # As the push of the primary stream (llm.py): the chat can refuse an
+                                    # edit, and the answer still goes on and is sent at the end.
+                                    log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            # The text to keep when the stream fails now: none when it was a thought, or can be one.
+                            shown = text if on_screen and not cut_in_a_tag(raw) else ""
                     data = reader.data()
                     if data is None:
                         self._fail("stream_ended_early", world)
@@ -348,7 +355,8 @@ class _HttpModel:
         totals.output_tokens += usage.get("output_tokens", 0)
         totals.cache_read += usage.get("cache_read", 0)
         took = int((time.monotonic() - started) * 1000)
-        text, calls = answer.text, (answer.calls or []) if tools else []
+        text = self.thoughts.words(answer.text, complete=answer.complete, clean=clean, json_mode=json_mode)
+        calls = (answer.calls or []) if tools else []
         if answer.stop == "refusal":
             totals.refusals += 1
             log.warning("Reply model refused model=%s category=none took=%d ms", self.model, took)
@@ -377,6 +385,8 @@ class _ChatStream:
     answer with no stream."""
 
     def __init__(self) -> None:
+        # True: the thoughts come in a field of their own, so the text has none (also in the other readers).
+        self.own_field = False
         self._pieces: list[str] = []
         self._calls: dict[int, dict[str, str]] = {}
         self._usage: Any = None
@@ -407,6 +417,8 @@ class _ChatStream:
             delta = choice.get("delta")
             if not isinstance(delta, dict):
                 continue
+            # vLLM calls the field `reasoning`; its older versions and other servers call it `reasoning_content`.
+            self.own_field = self.own_field or bool(delta.get("reasoning_content") or delta.get("reasoning"))
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
                 self._pieces.append(piece)
@@ -437,9 +449,7 @@ class _ChatStream:
                 call["arguments"] += fn["arguments"]
 
     def text(self) -> str:
-        full = "".join(self._pieces)
-        # Reasoning that is open (`<think>` with no end) is not shown.
-        return "" if "<think>" in full and "</think>" not in full else _strip_think(full)
+        return "".join(self._pieces)
 
     def data(self) -> dict | None:
         """The answer in the form of a response with no stream; None when the stream did not end
@@ -461,14 +471,31 @@ class OpenAIChatModel(_HttpModel):
     format = OPENAI_CHAT
     path = "/chat/completions"
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
-        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": limit, "stream": stream}
-        if self.effort:
+    def named(self, model: str) -> OpenAIChatModel:
+        """The model `model` (a name of a plan) on the same connection; "" keeps the name."""
+        other = copy.copy(self)
+        other.model = model or self.model
+        return other
+
+    def payload(
+        self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool, *,
+        temperature: float | None = None, penalty: float = 0.0, reasoning: dict[str, Any] | None = None,
+    ) -> dict:
+        """The body of a request. The three named values are for `LLMClient`: two fields that are not sent by default, and
+        the reasoning fields of the LLM_* settings in the place of `reasoning_effort`."""
+        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": limit}
+        if temperature is not None:
+            payload["temperature"] = temperature
+        payload["stream"] = stream
+        if self.effort and reasoning is None:
             payload["reasoning_effort"] = self.effort
         if stream:
             payload["stream_options"] = {"include_usage": True}
+        payload.update(reasoning or {})
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        elif penalty:
+            payload["frequency_penalty"] = penalty
         if tools:
             payload["tools"] = tools
         return payload
@@ -489,8 +516,8 @@ class OpenAIChatModel(_HttpModel):
         finish = first.get("finish_reason")
         stop = "max_tokens" if finish == "length" else "refusal" if finish == "content_filter" or message.get("refusal") else ""
         return _Answer(
-            text=_strip_think(_content_text(message.get("content"))),
-            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop,
+            text=_content_text(message.get("content")),
+            calls=parse_tool_calls(message) if tools else [], usage=usage, stop=stop, complete=chat_ended(finish),
         )
 
 
@@ -587,6 +614,7 @@ class _ResponsesStream:
     and the whole response of the `response.completed` or `response.incomplete` event."""
 
     def __init__(self) -> None:
+        self.own_field = False
         self._pieces: list[str] = []
         self._response: dict | None = None
         self._failed = False
@@ -599,14 +627,16 @@ class _ResponsesStream:
         if kind == "response.output_text.delta" and isinstance(event.get("delta"), str) and event["delta"]:
             self._pieces.append(event["delta"])
             return True
-        if kind in ("response.completed", "response.incomplete") and isinstance(event.get("response"), dict):
+        if isinstance(kind, str) and kind.startswith("response.reasoning"):
+            self.own_field = True
+        elif kind in ("response.completed", "response.incomplete") and isinstance(event.get("response"), dict):
             self._response = event["response"]
         elif kind in ("response.failed", "error"):
             self._failed = True
         return False
 
     def text(self) -> str:
-        return "".join(self._pieces).strip()
+        return "".join(self._pieces)
 
     def data(self) -> dict | None:
         return None if self._failed else self._response
@@ -618,7 +648,7 @@ class OpenAIResponsesModel(_HttpModel):
     format = OPENAI_RESPONSES
     path = "/responses"
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         instructions, items = to_responses_input(messages)
         if not items:
             raise ReplyModelFailed("No user turn for the reply model")
@@ -675,7 +705,7 @@ class OpenAIResponsesModel(_HttpModel):
             stop = "refusal" if reason == "content_filter" else "max_tokens"
         if refused and not texts:
             stop = "refusal"
-        return _Answer(text="".join(texts).strip(), calls=calls, usage=usage, stop=stop)
+        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop, complete=data.get("status") == "completed")
 
 
 # ---------------------------------------------------------------------- the Gemini API
@@ -818,6 +848,7 @@ class _GeminiStream:
     at the end one answer in the form of an answer with no stream."""
 
     def __init__(self) -> None:
+        self.own_field = False
         self._parts: list[dict] = []
         self._pieces: list[str] = []
         self._finish: Any = None
@@ -834,6 +865,8 @@ class _GeminiStream:
             return False
         if isinstance(chunk.get("usageMetadata"), dict):
             self._usage = chunk["usageMetadata"]
+            # The API counts the thoughts apart also when it does not send them.
+            self.own_field = self.own_field or bool(self._usage.get("thoughtsTokenCount"))
         if isinstance(chunk.get("promptFeedback"), dict):
             self._feedback = chunk["promptFeedback"]
         candidates = chunk.get("candidates")
@@ -853,7 +886,7 @@ class _GeminiStream:
         return changed
 
     def text(self) -> str:
-        return "".join(self._pieces).strip()
+        return "".join(self._pieces)
 
     def data(self) -> dict | None:
         """None when the stream ended with an error event, or with no finish reason and no block."""
@@ -903,7 +936,7 @@ class GeminiGenerateModel(_HttpModel):
             found.append({"id": name.removeprefix("models/") if isinstance(name, str) else name})
         return names_of({"data": found})
 
-    def _payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
+    def payload(self, messages: list[dict], tools: list[dict] | None, limit: int, json_mode: bool, stream: bool) -> dict:
         system, contents = to_gemini_contents(messages, self._calls)
         if not contents:
             raise ReplyModelFailed("No user turn for the reply model")
@@ -970,7 +1003,7 @@ class GeminiGenerateModel(_HttpModel):
             stop = "refusal"
         elif finish == "MAX_TOKENS":
             stop = "max_tokens"
-        return _Answer(text="".join(texts).strip(), calls=calls, usage=usage, stop=stop)
+        return _Answer(text="".join(texts), calls=calls, usage=usage, stop=stop, complete=finish == "STOP")
 
 
 # ---------------------------------------------------------------------- the Messages API
@@ -1003,7 +1036,7 @@ class AnthropicMessagesModel(AnthropicReply):
 def build_model(
     provider: Provider, model: str = "", *, timeout: float = 60.0, effort: str = "low", style: str = "",
     workspace_id: str = "", sdk: Any = None, transport_error: type[BaseException] | None = None, client: Any = None,
-    http_effort: str = "",
+    http_effort: str = "", default_messages: bool = False,
 ) -> Any:
     """The model `model` of `provider` (`provider.model` when `model` is empty), or None with one
     ERROR line when it cannot be built: an unknown format, no key, no model name, or the SDK of the
@@ -1024,6 +1057,9 @@ def build_model(
                 import anthropic as sdk
                 import httpx2
             except ImportError:
+                if default_messages:
+                    reply_log.error("Reply model not used provider=anthropic reason=sdk_not_installed")
+                    return None
                 reason = "sdk_not_installed"
             else:
                 transport_error = httpx2.HTTPError
@@ -1063,10 +1099,9 @@ def providers_of(settings: Any, env: Mapping[str, str] | None = None) -> dict[st
     fallback = (settings.llm_fallback_base_url, settings.llm_fallback_api_key, settings.llm_fallback_model)
     if all(fallback):
         found[FALLBACK] = Provider(FALLBACK, OPENAI_CHAT, *(str(value) for value in fallback))
-    if settings.anthropic_api_key:
-        found[ANTHROPIC] = Provider(
-            ANTHROPIC, ANTHROPIC_MESSAGES, "", str(settings.anthropic_api_key), str(settings.reply_model or DEFAULT_MODEL),
-        )
+    defaults = settings.model_defaults
+    if defaults.key:
+        found[ANTHROPIC] = Provider(ANTHROPIC, ANTHROPIC_MESSAGES, "", defaults.key, defaults.model or DEFAULT_MODEL)
     from_env, from_app, problems = provider_lists(settings)
     for problem in problems:
         log.error("Model providers not used reason=%s", problem)
@@ -1089,7 +1124,7 @@ def order_of(settings: Any, use: str) -> tuple[tuple[Entry, ...], bool]:
     except NotValid as exc:
         log.error("Model order not used use=%s reason=%s", use, exc)
         entries = ()
-    return (entries, True) if entries else (default_order(settings, use), False)
+    return (entries, True) if entries else (settings.model_defaults.orders[use], False)
 
 
 def plans_for(
@@ -1098,64 +1133,55 @@ def plans_for(
 ) -> tuple[dict[str, UsePlan], dict[Any, Any]]:
     """The plan of each use for `LLMClient.set_plans`, and the models of the plans by their settings.
 
-    A use with no MODEL_USE_* text has the plan of the old settings: the reply model of
-    `reply_model.build_reply_model`, before or after the primary (`reply_model.model_orders`); with no
-    such model, no plan. A use with a text has its entries: the models before `primary` are the `first`
-    models, the models after it the `second` models, and the fallback answers only when the text names it.
-    A model name at `primary` or `fallback` is the model of that use at that endpoint. A model that cannot
-    be built (no key in the environment, no model name) is left out with one ERROR line. `cache`: the models
-    of the plans of before; a model with the same settings is used again. `sdk`, `transport_error`: for tests."""
+    Both explicit and default orders use the entries that the control app shows. Keep their cache entries
+    separate: switching to an explicit order starts fresh usage counters. The two default uses share a client.
+    """
     providers = providers_of(settings, env)
     cache = cache or {}
     models: dict[Any, Any] = {}
-    timeout = float(getattr(settings, "llm_timeout", 60.0))
-    effort = str(getattr(settings, "reply_effort", "") or "low").strip().lower()
-    old_setting = (effort, timeout, str(getattr(settings, "reply_model_style", "")), str(getattr(settings, "anthropic_workspace_id", "")))
+    timeout = float(settings.llm_timeout)
+    defaults = settings.model_defaults
 
-    def model_of(entry: Entry, old: bool = False) -> Any:
-        """The model of an entry. `old`: the reply model of the old settings, built by
-        `build_reply_model` as before 2026-11-29; an entry of a MODEL_USE_* order is built from its provider."""
+    def model_of(entry: Entry, own: bool) -> Any:
         provider = providers.get(entry.provider)
         if provider is None:
-            log.error("Model not used provider=%s reason=not_configured", entry.provider[:40])
+            if own:
+                log.error("Model not used provider=%s reason=not_configured", entry.provider[:40])
+            else:
+                reply_log.error("Reply model not used provider=anthropic reason=no_ANTHROPIC_API_KEY")
             return None
         name = entry.model or provider.model
-        key = (provider, name, entry.effort, old, *old_setting)
+        key = (provider, name, entry.effort, not own, defaults.effort, timeout, defaults.style, defaults.workspace)
         if key not in models:
             if key in cache:
                 models[key] = cache[key]
-            elif old:
-                models[key] = build_reply_model(settings, sdk=sdk, transport_error=transport_error)
             else:
-                mine = provider.name == ANTHROPIC
-                models[key] = build_model(
-                    provider, name, timeout=timeout, effort=entry.effort or effort, http_effort=entry.effort,
-                    sdk=sdk, transport_error=transport_error,
-                    workspace_id=old_setting[3] if mine else "", style=old_setting[2] if mine else "",
+                model = build_model(
+                    provider, name, timeout=timeout, effort=entry.effort or defaults.effort, http_effort=entry.effort,
+                    sdk=sdk, transport_error=transport_error, style=defaults.style, default_messages=not own,
+                    workspace_id=defaults.workspace if provider.name == ANTHROPIC else "",
                 )
+                if not own and model is not None:
+                    reply_log.info("Reply model on provider=anthropic model=%s effort=%s style=%s",
+                                   model.model, model.effort, model.style or "off")
+                models[key] = model
         return models[key]
 
     plans: dict[str, UsePlan] = {}
-    old_orders = model_orders(settings)
     for use in USES:
         entries, own = order_of(settings, use)
-        if not own:
-            model = None
-            if use in old_orders:
-                # With no key, `build_reply_model` writes its ERROR line and the primary answers.
-                model = model_of(Entry(ANTHROPIC), old=True) if ANTHROPIC in providers else build_reply_model(settings, sdk=sdk)
-            if model is not None:
-                plans[use] = UsePlan(first=(model,)) if old_orders[use] == "first" else UsePlan(second=(model,))
-            continue
         names = [entry.provider for entry in entries]
         at = names.index(PRIMARY) if PRIMARY in names else len(entries)
-        first = tuple(m for m in (model_of(e) for e in entries[:at]) if m is not None)
-        second = tuple(m for m in (model_of(e) for e in entries[at + 1:] if e.provider != FALLBACK) if m is not None)
+        first = tuple(m for m in (model_of(e, own) for e in entries[:at]) if m is not None)
+        second = tuple(m for m in (model_of(e, own) for e in entries[at + 1:] if e.provider != FALLBACK) if m is not None)
+        if not own and not first and not second:
+            # No default writer: the client supplies the primary and any available fallback.
+            continue
         if at == len(entries) and not first:
             log.error("Model order not used use=%s reason=no_model_can_be_built; the primary answers", use)
             continue
         plans[use] = UsePlan(
-            first=first, second=second, primary=PRIMARY in names, fallback=FALLBACK in names,
+            first=first, second=second, primary=PRIMARY in names, fallback=not own or FALLBACK in names,
             model=entries[at].model if PRIMARY in names else "",
             fallback_model=entries[-1].model if FALLBACK in names else "",
         )
@@ -1181,9 +1207,9 @@ def plan_text(llm: Any, use: str) -> str:
 def ignored_old_settings(settings: Any) -> dict[str, tuple[str, ...]]:
     """The old settings that are set and have no effect, by the MODEL_USE_* setting that replaces them."""
     found: dict[str, tuple[str, ...]] = {}
-    if getattr(settings, "model_use_reply", "") and settings.reply_provider:
+    if settings.model_use_reply and settings.model_defaults.selected("reply"):
         found["MODEL_USE_REPLY"] = ("REPLY_PROVIDER", "REPLY_MODEL_ORDER")
-    if getattr(settings, "model_use_world", "") and settings.world_model_provider:
+    if settings.model_use_world and settings.model_defaults.selected("world"):
         found["MODEL_USE_WORLD"] = ("WORLD_MODEL_PROVIDER", "WORLD_MODEL_ORDER")
     return found
 

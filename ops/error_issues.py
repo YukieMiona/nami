@@ -46,9 +46,11 @@ of the cron job).
 from __future__ import annotations
 
 import argparse
+import builtins
 import dataclasses
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -60,6 +62,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+try:
+    if __package__:
+        from . import backup_user
+    else:
+        import backup_user
+except ImportError:
+    backup_user = None
+
+# Two 10 MiB logs can expand to 120 MiB when JSON escapes each byte as six ASCII bytes.
+# Leave another 8 MiB for the line list and cursor. Check the limit before parsing the pipe.
+MAX_READ_BYTES = 128 * 1024 * 1024
 REPO_KEY = "ERROR_ISSUES_REPO"
 REPO_NAME = re.compile(r"[a-z0-9][\w-]*/(?!\.\.?$)[\w.-]+", re.ASCII | re.IGNORECASE)
 LABEL = "production-error"
@@ -299,15 +312,80 @@ def save(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
+# The names that a report must not have come from these sources. No report goes out while one of them is broken.
+BROKEN_FILTERS = {
+    "env_override.json": "the owner of data must be able to read it, and it must be a JSON object in UTF-8 with no BOM; MUTED_NAMES is a text or not there",
+    OPTOUT_KIND: "a row of the table plans has no JSON list of names; restore the row, or that member sends /rememberme and then /forgetme",
+}
+
+
+class ReadError(Exception):
+    """A host diagnostic or a fixed source name. Never a row or a JSON parser message."""
+
+
+def _read(action, notice) -> dict:
+    def collect():
+        try:
+            return action()
+        except ReadError as exc:
+            return {"failure": str(exc)}
+        except (sqlite3.Error, OSError) as exc:
+            return {"failure": type(exc).__name__}
+
+    reader = getattr(backup_user, "run", None)
+    options = {"max_bytes": MAX_READ_BYTES, "notice": notice, "read_home": _root()}
+    try:
+        inspect.signature(reader).bind(collect, **options)
+    except (TypeError, ValueError):
+        raise ReadError("copy the full ops/ folder") from None
+    try:
+        data = reader(collect, **options)
+    except backup_user.JobError as exc:
+        raise ReadError(str(exc)) from exc
+    except (ValueError, RecursionError) as exc:
+        raise ReadError("invalid data worker response") from exc
+    # The host can also run collect directly when it keeps its original credentials.
+    if not isinstance(data, dict) or len(json.dumps(data)) > MAX_READ_BYTES:
+        raise ReadError("invalid data worker response")
+    if "failure" in data:
+        reason = data["failure"]
+        if isinstance(reason, str) and reason in BROKEN_FILTERS:
+            raise ReadError(f"{reason}: {BROKEN_FILTERS[reason]}")
+        kind = getattr(builtins, reason, None) or vars(sqlite3).get(reason) if isinstance(reason, str) else None
+        if isinstance(kind, type) and issubclass(kind, (OSError, sqlite3.Error)):
+            raise ReadError(reason)
+        raise ReadError("invalid data worker response")
+    return data
+
+
+def _read_log(log: Path, state: dict) -> dict:
+    if not log.exists():
+        return {}
+    lines, cursor = read_new(log, state)
+    return {"lines": lines, **cursor}
+
+
+def _strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(s, str) for s in value)
+
+
 def run_once(log: Path, state_path: Path, run: Callable[[list[str]], str], repo: str, *,
-             dry_run: bool = False, limit: int = MAX_POSTS) -> tuple[int, list[str]]:
+             dry_run: bool = False, limit: int = MAX_POSTS, notice=print) -> tuple[int, list[str]]:
     """One run: read, group, post. Returns the exit code and the lines to print. The state is saved
     after each post, with the classes that are not posted yet: a failure or the limit loses nothing,
     and nothing is posted two times."""
     state = load_state(state_path)
-    if not log.exists():
+    try:
+        packet = _read(lambda: _read_log(log, state), notice)
+    except ReadError as exc:
+        return 1, [f"error_issues: log not read error={exc}"]
+    if not packet:
         return 0, [f"error_issues: no log at {log} (set OPS_HOME, or give --log)"]
-    lines, offset = read_new(log, state)
+    lines = packet.pop("lines", None)
+    if (not _strings(lines) or packet.keys() != {"inode", "offset"}
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in packet.values())):
+        return 1, ["error_issues: invalid log data; state unchanged"]
+    offset = packet
     # The state of the reports (`run_reports`) stays as it is in each save of this function.
     offset = {**{k: state[k] for k in ("reports",) if k in state}, **offset}
     if "inode" not in state and not dry_run:
@@ -380,12 +458,15 @@ def read_names(db: Path) -> tuple[frozenset[str], frozenset[str]]:
         conn.close()
     forgotten: set[str] = set()
     for (payload,) in kept:
-        try:
-            names = json.loads(payload or "[]")
-        except ValueError:
+        if payload == "":  # /rememberme clears the stored names this way.
             continue
-        if isinstance(names, list):
-            forgotten |= {str(n) for n in names if isinstance(n, str)}
+        try:
+            names = json.loads(payload)
+        except (ValueError, TypeError, RecursionError):
+            raise ReadError(OPTOUT_KIND) from None
+        if not _strings(names):
+            raise ReadError(OPTOUT_KIND)
+        forgotten.update(names)
     return (frozenset(" ".join(n.split()) for n in members) - {""},
             frozenset(" ".join(n.split()) for n in forgotten) - {""})
 
@@ -394,23 +475,32 @@ def env_values(root: Path, name: str) -> list[str]:
     """Each value of the key `name` in `<root>/.env`. No other key is read."""
     try:
         lines = (root / ".env").read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError:
+        raise ReadError(".env") from None
     pairs = [line.strip().removeprefix("export ").partition("=") for line in lines]
     return [value.strip().strip("'\"") for key, _, value in pairs if key.strip() == name]
 
 
-def muted_names(root: Path) -> frozenset[str]:
+def _split_names(raw: list[str]) -> frozenset[str]:
+    return frozenset(part for value in raw for chunk in value.split(",") for part in chunk.split() if part)
+
+
+def muted_names(root: Path, *, include_env: bool = True) -> frozenset[str]:
     """The names of MUTED_NAMES in `<root>/.env` and in `<root>/data/env_override.json` (both: a name
     in one of them is enough)."""
-    raw = env_values(root, "MUTED_NAMES")
+    raw = env_values(root, "MUTED_NAMES") if include_env else []
     try:
         override = json.loads((root / "data" / "env_override.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         override = {}
-    if isinstance(override, dict) and isinstance(override.get("MUTED_NAMES"), str):
-        raw.append(override["MUTED_NAMES"])
-    return frozenset(part for value in raw for chunk in value.split(",") for part in chunk.split() if part)
+    except (OSError, ValueError, RecursionError):
+        raise ReadError("env_override.json") from None
+    if not isinstance(override, dict) or not isinstance(override.get("MUTED_NAMES", ""), str):
+        raise ReadError("env_override.json")
+    raw.append(override.get("MUTED_NAMES", ""))
+    return _split_names(raw)
 
 
 def _name_forms(name: str) -> set[str]:
@@ -424,13 +514,18 @@ def _name_forms(name: str) -> set[str]:
 
 def has_name(text: str, names: frozenset[str] | set[str]) -> bool:
     """True when `text` has one of `names`, without case. An end of a name that is an ASCII letter, digit
-    or "_" matches only at a word end ("Mio" in "Mio said" and "Mio说", not in "premio"); a Chinese or
-    Japanese name matches anywhere. A name of 1 character is not matched."""
+    or "_" matches only at a word end ("Mio" in "Mio said", "Mio说" and "mio_t", not in "premio"); a Chinese or
+    Japanese name matches anywhere. A name of 1 character is not matched. The ends are those of `_word_edge` in
+    `app/names.py`: this program runs with no `app` next to it."""
     low = " ".join(text.split()).casefold()
     for name in names:
         for form in _name_forms(name):
-            head = r"(?<![a-z0-9_])" if re.match(r"[a-z0-9_]", form[0]) else ""
-            tail = r"(?![a-z0-9_])" if re.match(r"[a-z0-9_]", form[-1]) else ""
+            first, last = (
+                "" if not re.match("[0-9a-z_]", char) else "a-z" if len(form) > 2 and char.isalpha() else "0-9a-z"
+                for char in (form[0], form[-1])
+            )
+            head = f"(?<![{first}])" if first else ""
+            tail = f"(?![{last}])" if last else ""
             if re.search(head + re.escape(form) + tail, low):
                 return True
     return False
@@ -459,9 +554,10 @@ def report_refusal(item: dict, names: frozenset[str], forgotten: frozenset[str],
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             return "bad_row"
     ts = item.get("ts")
-    if (item.get("place") not in REPORT_PLACES or item.get("chat") not in ("group", "private", "none")
+    if (not isinstance(item.get("place"), str) or item["place"] not in REPORT_PLACES
+            or item.get("chat") not in ("group", "private", "none")
             or not isinstance(ts, int) or isinstance(ts, bool) or not 0 < ts < 2**40
-            or not re.fullmatch(r"[0-9a-f]{8}|", str(item.get("turn", "")))):
+            or not isinstance(item.get("turn", ""), str) or not re.fullmatch(r"[0-9a-f]{8}|", item.get("turn", ""))):
         return "bad_row"
     text = f"{item['what']}\n{item['expected']}"
     if URL.search(text):
@@ -518,22 +614,60 @@ def posted_reports(run: Callable[[list[str]], str], repo: str) -> dict[str, int]
     return out
 
 
+def _filter_roots(root: Path | None, db: Path) -> tuple[Path, ...]:
+    """Trust the deployment link and the operator's directory, never a database file link."""
+    if root is None:
+        return ()
+    mount = root / "data"
+    directory = db.absolute().parent
+    if directory.is_relative_to(mount) or directory.is_relative_to(mount.resolve()):
+        directory = mount
+    other = directory.resolve().parent
+    return (root,) if other == root else (root, other)
+
+
+def _report_data(db: Path, done: dict, roots: tuple[Path, ...]) -> dict:
+    if not db.exists():
+        return {}
+    fields = ("id", "what", "expected", "ts", "place", "chat", "turn")
+    items = [{key: row[key] for key in fields if key in row} for row in read_reports(db)
+             if isinstance(row.get("id"), str) and REPORT_ID.fullmatch(row["id"])]
+    names = forgotten = muted = frozenset()
+    if any(item["id"] not in done for item in items):
+        names, forgotten = read_names(db)
+        for base in roots:
+            muted |= muted_names(base, include_env=False)
+    return {"items": items, "names": list(names), "forgotten": list(forgotten), "muted": list(muted)}
+
+
 def run_reports(db: Path, state_path: Path, run: Callable[[list[str]], str], repo: str, *,
                 muted: frozenset[str] = frozenset(), dry_run: bool = False, limit: int = MAX_POSTS,
-                scan: Callable[[str, str], list[str]] | None = None) -> tuple[int, list[str]]:
+                scan: Callable[[str, str], list[str]] | None = None, notice=print,
+                root: Path | None = None) -> tuple[int, list[str]]:
     """Post each new report of the database one time, or refuse it. Returns the exit code and the
     lines to print (no text of a report, except the issue body in a dry run). The state is saved
     after each post, so nothing is posted two times; a report that waits stays for the next run."""
-    if not db.exists():
-        return 0, []
     state = load_state(state_path)
     done = state.get("reports") if isinstance(state.get("reports"), dict) else {}
     try:
-        items = [item for item in read_reports(db) if REPORT_ID.match(str(item.get("id", "")))]
-        new = [item for item in items if item["id"] not in done]
-        names, forgotten = read_names(db) if new else (frozenset(), frozenset())
-    except sqlite3.Error as exc:
+        roots = _filter_roots(root, db)
+        for base in roots:
+            muted |= _split_names(env_values(base, "MUTED_NAMES"))
+        packet = _read(lambda: _report_data(db, done, roots), notice)
+    except ReadError as exc:
+        return 1, [f"error_issues: reports not read error={exc}"]
+    except OSError as exc:
         return 1, [f"error_issues: reports not read error={type(exc).__name__}"]
+    if not packet:
+        return 0, []
+    items = packet.get("items")
+    if (not isinstance(items, list) or len(items) > 30  # app/report_bug.py: KEEP_REPORTS
+            or any(not isinstance(it, dict) or not isinstance(it.get("id"), str) or not REPORT_ID.fullmatch(it["id"]) for it in items)
+            or not all(_strings(packet.get(key)) for key in ("names", "forgotten", "muted"))):
+        return 1, ["error_issues: invalid report data; state unchanged"]
+    names, forgotten = frozenset(packet["names"]), frozenset(packet["forgotten"])
+    muted |= frozenset(packet["muted"])
+    new = [item for item in items if item["id"] not in done]
     # A report that is not in the database any more is not needed in the state.
     done = {key: value for key, value in done.items() if any(item["id"] == key for item in items)}
     scan = scan if scan is not None else _deny_scan()
@@ -587,17 +721,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print what would be posted; change nothing")
     args = parser.parse_args(argv)
     # The `.env` of the deploy root, also when `--db` or a link gives a database in another folder.
-    repo = args.repo if args.repo is not None else (env_values(_root(), REPO_KEY) or [""])[-1]
+    try:
+        repo = args.repo if args.repo is not None else (env_values(_root(), REPO_KEY) or [""])[-1]
+    except ReadError as exc:
+        print(f"error_issues: repository not read error={exc}", file=sys.stderr)
+        return 1
     if repo and not REPO_NAME.fullmatch(repo):
         print(f"error_issues: {REPO_KEY} is not OWNER/NAME; nothing posted", file=sys.stderr)
         return 1
     if not repo and not args.dry_run:
         return 0
-    code, lines = run_once(args.log, args.state, gh, repo, dry_run=args.dry_run)
+    notices: set[str] = set()
+
+    def notice(text: str) -> None:
+        if text not in notices:
+            print(text, file=sys.stderr)
+            notices.add(text)
+
+    code, lines = run_once(args.log, args.state, gh, repo, dry_run=args.dry_run, notice=notice)
     for line in lines:
         print(line, file=sys.stderr if code else sys.stdout)
-    muted = muted_names(_root()) | muted_names(args.db.resolve().parent.parent)
-    report_code, report_lines = run_reports(args.db, args.state, gh, repo, muted=muted, dry_run=args.dry_run)
+    report_code, report_lines = run_reports(args.db, args.state, gh, repo, root=_root(), dry_run=args.dry_run, notice=notice)
     for line in report_lines:
         print(line, file=sys.stderr if report_code else sys.stdout)
     return code or report_code

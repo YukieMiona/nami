@@ -359,6 +359,8 @@ def test_s2_persona_content_and_tones() -> None:
 
 def test_s3_canned_replies() -> None:
     print("--- Section 3: Canned replies ---")
+    from app.i18n import CANNED_I18N
+
     expected_counts = {
         "ping_awake": 4,
         "ping_sleepy": 3,
@@ -372,7 +374,7 @@ def test_s3_canned_replies() -> None:
         "memories_empty_page": 3,
     }
     for key, count in expected_counts.items():
-        tpl = C.PHRASES.get(key)
+        tpl = CANNED_I18N["en"].get(key)
         check(f"b65_canned_{key}_exists", tpl is not None and len(tpl) >= count, f"got {len(tpl) if tpl else 0} expected >= {count}")
 
     # Pick function check
@@ -406,7 +408,7 @@ def _tone_at(store: Store, chat_id: int, at: float) -> str:
 
     from app.chat_settings import get_chat_effective_tone
     with patch("app.chat_settings.time.time", return_value=at):
-        return get_chat_effective_tone(store, chat_id, default_tone="normal", tz_offset=8.0)
+        return get_chat_effective_tone(store, chat_id, default_tone="normal")
 
 
 def test_s4_dynamic_tone_switching() -> None:
@@ -443,9 +445,9 @@ def test_s4_dynamic_tone_switching() -> None:
         check("b108_db_saved_savage", s1 is not None and s1.get("payload") == "savage", True)
         # The saved tone is the tone of the chat that the reply prompt reads.
         from app.chat_settings import get_chat_effective_tone
-        effective = get_chat_effective_tone(store, -100999, default_tone="normal", tz_offset=8.0)
+        effective = get_chat_effective_tone(store, -100999, default_tone="normal")
         check("b108_effective_tone_is_saved_tone", effective == "savage", effective)
-        check("b108_other_chat_keeps_default", get_chat_effective_tone(store, -100998, default_tone="normal", tz_offset=8.0) == "normal")
+        check("b108_other_chat_keeps_default", get_chat_effective_tone(store, -100998, default_tone="normal") == "normal")
 
         # The tone lasts until the time that is stored with it (the next 04:00 of the bot), then the default is back.
         until = float(store.plans.get("chat_tone_pinned_until", "-100999")["payload"])
@@ -1284,6 +1286,17 @@ def test_one_parse_gives_text_ids_and_prefixes() -> None:
     from app import reply_parse
     from app.reply_parse import parse_reply_bubbles
 
+    for name, raw, ids in (("line", "周末去爬山吗\n[[link:a1]][[reply:12]] 刚读到这个比赛", [0, 12]),
+                           ("both", "[[reply:1]] 好的呀知道了\n[[link:a1]] [[reply:2]] 这个新闻你看了吗", [1, 2])):
+        got = [[b.quote_id for b in parse_reply_bubbles(raw, link_id=link)[0]] for link in ("", "a1")]
+        check(f"quote_after_page_{name}", got == [ids, ids], got)
+
+    for name, raw, ids in (("code", "看看 a || [[reply:12]] b 这个代码\n好的", [12, 0]),
+                           ("tail", "提醒：带伞||[[reply:2]]", [2])):
+        bubbles = parse_reply_bubbles(raw, names=("Nami",))[0]
+        shown = reply_parse.stream_text(raw + "|||", names=("Nami",))
+        check(f"quote_literal_bars_{name}", [b.quote_id for b in bubbles] == ids and shown == bubbles[0].text, (bubbles, shown))
+
     none2 = [("", ""), ("", "")]
     # name, input, arguments, (texts, quote IDs, prefixes, emotion, changes)
     answers = (
@@ -1719,10 +1732,171 @@ def test_a_new_address_is_never_a_repeat() -> None:
         check(f"address_{name}", got == want, f"got {got!r}")
 
 
-from hypothesis import example, given, settings as prop_settings
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import CJK, PROPS, cjk_text, property_result
+
+
+# Each word has its own bigram. The repeat filter has no reason to drop any of them.
+_SPLIT_WORDS = st.sampled_from(("荷塘", "纸船", "山茶", "石桥", "夜空", "白鹭", "松林", "溪水"))
+_SPLIT_PAIR = st.lists(_SPLIT_WORDS, min_size=2, max_size=2, unique=True)
+_BREAKS = ("|||", "||||", "\n", "\n  ", "\n\n", "||")
+_SPLIT_BREAK = st.sampled_from(_BREAKS)
+
+
+@seed(4101)
+@prop_settings(PROPS, max_examples=64)
+@given(_SPLIT_PAIR, st.integers(1, 999), st.sampled_from(("每人 {} 元", "周六", "19:30")), _SPLIT_BREAK)
+def test_generated_bracket_details(words, price, form, sep):
+    """A price, day or time stays after a word. A plan around the same detail goes as a whole (#41)."""
+    from app.reply_parse import parse_reply
+
+    detail = "（" + form.format(price) + "）"
+    first, last = words
+    raw = first + detail + sep + last + "【思考：车票" + detail + "】"
+    got = parse_reply(raw)[0]
+    assert got == [first + detail, last], (raw, got)
+
+
+@seed(6501)
+@prop_settings(PROPS, max_examples=48)
+@given(_SPLIT_PAIR, _SPLIT_BREAK, st.booleans(), st.text(alphabet="abcxyz", min_size=1, max_size=9))
+def test_generated_thought_stream(words, sep, opening, hidden):
+    """A server can omit the opening tag. No prefix of the hidden text can reach the stream (#65)."""
+    from app.llm_types import ThoughtsInText
+    from app.reply_parse import parse_reply, stream_reader
+
+    thoughts, read = ThoughtsInText(), stream_reader()
+    prefix = ("<think>" if opening else "") + hidden + sep + "inside</think>"
+    raw = prefix + sep.join(words)
+    for end in range(1, len(raw) + 1):
+        visible = thoughts.so_far(raw[:end], clean=None)
+        assert visible == raw[len(prefix):end], (raw[:end], visible)
+        shown = read(visible)
+        assert words[0].startswith(shown), (raw[:end], shown)
+    final = thoughts.words(raw, complete=True, clean=None)
+    assert parse_reply(final)[0] == words, (raw, final)
+
+
+@seed(9201)
+@prop_settings(PROPS, max_examples=24)
+@example(words=["甲", "乙"], target=1)  # The shrunk pair with a page and a quote after two bars.
+@given(st.lists(st.sampled_from(tuple("甲乙丙丁")), min_size=2, max_size=2, unique=True), st.integers(1, 999))
+def test_generated_quote_and_page(words, target):
+    """Tags stay on their side of a break. A page on a line of its own goes with the previous words (#92)."""
+    from app.reply_parse import parse_reply_bubbles
+
+    left, right = words
+    quote, page = f"[[reply:{target}]]", "[[link:a1]]"
+    # Each pair of indices names the bubble of the quote and the bubble of the page.
+    cases = [(left + "\n" + page + "\n" + quote + right, 1, 0)]
+    for sep in _BREAKS:
+        cases.extend(((left + page + sep + quote + right, 1, 0),
+                      (left + sep + quote + right + page, 1, 1)))
+        for tags in (page + quote, quote + page, page + quote + page):
+            cases.append((left + sep + tags + right, 1, 1))
+            cases.append((left + tags + sep + right, 0, 0))
+    for raw, quoted, linked in cases:
+        bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
+        got = [(b.text, b.quote_id, b.linked) for b in bubbles]
+        assert got == [(word, target if i == quoted else 0, i == linked) for i, word in enumerate(words)], (raw, got)
+
+
+@seed(9207)
+@prop_settings(PROPS, max_examples=48)
+@given(_SPLIT_PAIR, st.integers(1, 999), st.sampled_from(("a", "flag", "enabled")), st.booleans())
+def test_generated_literal_bars(words, target, token, padded):
+    """A literal operator in code does not move the quote to the next bubble (#92)."""
+    from app.reply_parse import parse_reply_bubbles
+
+    gap = " " if padded else ""
+    code = f"{token}{gap}||{gap}[[reply:#{target}]]b"
+    raw = f"{words[0]} {code}\n{words[1]}"
+    bubbles, _ = parse_reply_bubbles(raw)
+    got = [(b.text.replace(" ", ""), b.quote_id) for b in bubbles]
+    assert got == [(words[0] + token + "||b", target), (words[1], 0)], (raw, got)
+
+
+@seed(9202)
+@prop_settings(PROPS, max_examples=64)
+@given(_SPLIT_PAIR, _SPLIT_BREAK, st.integers(1, 3), st.sampled_from(("|||", "\n", "\n\n")))
+def test_generated_note_page(words, inside, depth, between):
+    """Nested notes keep the page at its words without exposing a note, a tag or a slot (#92)."""
+    from app.reply_parse import parse_reply_bubbles, stream_reader
+
+    note = "【思考：" * depth + "inside" + inside + "[[link:a1]]hidden" + "】" * depth
+    raw = words[0] + note + between + words[1]
+    bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
+    assert [(b.text, b.linked) for b in bubbles] == [(words[0], True), (words[1], False)], (raw, bubbles)
+    read = stream_reader()
+    for end in range(len(words[0]), len(raw) + 1):
+        shown = read(raw[:end])
+        assert words[0].startswith(shown), (raw[:end], shown)
+    assert shown == words[0], (raw, shown)
+
+
+@seed(9203)
+@prop_settings(PROPS, max_examples=64)
+@given(st.lists(st.text(alphabet="abcd", min_size=1, max_size=4), min_size=2, max_size=5, unique=True),
+       st.integers(3, 7))
+def test_generated_table_borders(cells, bars):
+    """The separator between two table rows must not eat their outer bars, including in a stream (#92)."""
+    from app.reply_parse import parse_reply, stream_text
+
+    rows = [f"| {cell} | data |" for cell in cells]
+    raw = ("|" * bars).join(rows)
+    got = parse_reply(raw)[0]
+    assert got == rows, (raw, got)
+    assert stream_text(raw) == rows[0], raw
+
+
+@seed(9204)
+@prop_settings(PROPS, max_examples=72)
+@given(st.sampled_from(("f", "P", "measure")), st.lists(st.sampled_from(tuple("abcxyz")), min_size=2, max_size=5),
+       st.sampled_from(("|||", "\n", "\n\n")))
+def test_generated_argument_order(function, arguments, sep):
+    """Only equal arguments can make these answers repeats. Keep each first occurrence in order (#92)."""
+    from app.reply_parse import parse_reply, stream_text
+
+    parts = [f"{function}({arg}) = 0" for arg in arguments]
+    raw = sep.join(parts)
+    got = parse_reply(raw)[0]
+    assert got == list(dict.fromkeys(parts)), (raw, got)
+    assert stream_text(raw) == parts[0], raw
+
+
+@seed(9205)
+@prop_settings(PROPS, max_examples=96)
+@given(st.lists(_SPLIT_WORDS, min_size=2, max_size=7, unique=True), _SPLIT_BREAK, st.data())
+def test_generated_page_through_merges(words, sep, data):
+    """Both the parse and the final limit must keep the page on the bubble with its words (#92)."""
+    from app.reply_parse import fit_bubbles, parse_reply_bubbles
+
+    page = data.draw(st.integers(0, len(words) - 1), label="page")
+    limit = data.draw(st.integers(1, len(words)), label="parse limit")
+    cap = data.draw(st.integers(1, limit), label="send limit")
+    raw = sep.join(word + ("[[link:a1]]" if i == page else "") for i, word in enumerate(words))
+    bubbles, _ = parse_reply_bubbles(raw, link_id="a1", max_segments=limit)
+    texts = [b.text for b in bubbles]
+    linked = [i for i, b in enumerate(bubbles) if b.linked]
+    assert linked == [i for i, text in enumerate(texts) if words[page] in text], (raw, bubbles)
+    assert len(linked) == 1 and len(texts) == limit, (raw, bubbles)
+    fitted = fit_bubbles(texts, [], cap, link_index=linked[0])
+    assert len(fitted.texts) == cap and "，".join(fitted.texts) == "，".join(words), (raw, fitted)
+    assert 0 <= fitted.link_index < cap and words[page] in fitted.texts[fitted.link_index], (raw, fitted)
+
+
+@seed(9206)
+@prop_settings(PROPS, max_examples=40)
+@given(st.lists(_SPLIT_WORDS, min_size=3, max_size=3, unique=True), st.integers(51, 95))
+def test_generated_page_after_cut(words, repeats):
+    """If no pair fits, the middle bubble goes but its page stays with the preceding one (#92)."""
+    from app.reply_parse import fit_bubbles
+
+    texts = [word * repeats for word in words]
+    got = fit_bubbles(texts, [], 2, link_index=1)
+    assert got.texts == [texts[0], texts[2]] and got.link_index == 0, (words, repeats, got.link_index)
 
 
 def test_n75_the_clean_up_keeps_her_words() -> None:
@@ -1994,6 +2168,24 @@ and her laugh （草草 at an open bracket."""
         raw = body + "（" + "草" * n
         assert "".join(parse_reply(raw)[0]).endswith("（" + "草" * n), (raw, parse_reply(raw))
 
+    from app.reply_parse import stream_text
+
+    for name, words in (("function", "f(x) 是函数"), ("laugh", "笑死（草草这也行")):
+        raw = f"Nami：{words}（她慢慢低下头）|||好"
+        sent = parse_reply(raw, names=("Nami",))[0]
+        shown = stream_text(raw, names=("Nami",))
+        check(f"p16_{name}_without_name_or_action", (sent, shown) == ([words, "好"], words), (sent, shown), raise_on_fail=False)
+
+    for left, right in (("f(x) = 0", "f(y) = 0"), ("P(A) 是多少", "P(B) 是多少")):
+        raw = left + "|||" + right
+        got = parse_reply(raw)[0], stream_text(raw)
+        check(f"p16_arguments_{left[0]}", got == ([left, right], left), got)
+
+    for left, right in (("f(x) 是函数", "f(x) 是函数。"), ("Check the file(s) first", "check the file(s) first!")):
+        raw = left + "|||" + right
+        got = parse_reply(raw)[0], stream_text(raw + "|||")
+        check(f"p16_same_argument_{left[0]}", got == ([left], left), got)
+
     check("p16_tilde_and_face_kept_392", *property_result(prop_tilde_face))
     check("p16_framed_asides_kept_328", *property_result(prop_framed))
     check("p16_open_laugh_kept_669", *property_result(prop_laugh))
@@ -2008,6 +2200,12 @@ def test_p17_no_bubble_edge_debris() -> None:
     from app.reply_parse import _TABLE_PREFIX_RE, parse_reply, parse_quote_ref, parse_reply_bubbles
 
     print("--- P17: no bubble starts with a pipe or ends with a colon or a dash ---")
+    from app.reply_parse import stream_text
+
+    rows = ["| a | b |", "| b | a |"]
+    raw = "|||".join(rows)
+    got = parse_reply(raw)[0], stream_text(raw)
+    check("p17_adjacent_table_rows_keep_their_edges", got == (rows, rows[0]), got, raise_on_fail=False)
 
     @PROPS
     @given(body=cjk_text, lead=st.sampled_from(["|", " | ", "||", "|| ", "[[reply:3]]|", "[[reply:3]] |", "[[reply:3]]||"]),
@@ -2161,7 +2359,179 @@ def test_p32_prompt_parts_fit_their_character_limits() -> None:
     check("p32_summary_date_and_separators_41", *property_result(prop_summary))
 
 
+# ---------------------------------------------------------------------------
+# The talk bench (tests/eval/talk_bench.py), with fake models
+# ---------------------------------------------------------------------------
+
+
+def _bench_kit():
+    """The bench, its cases by ID, and `run(case_id, llm)`: one run of a case through the real reply path."""
+    import json
+    import tempfile
+
+    from app.config import Settings
+    from tests.doubles import replykit
+    from tests.eval import talk_bench
+
+    cases = {case["id"]: case for case in json.loads(talk_bench.CASES.read_text(encoding="utf-8"))}
+    base = dataclasses.replace(Settings.load(), reply_delay_enabled=False, jev_api_key="")
+
+    def run(case_id: str, llm) -> dict:
+        with tempfile.TemporaryDirectory() as room_dir:
+            return asyncio.run(talk_bench.run_case(cases[case_id], base, llm, room_dir))
+
+    def failed(case_id: str, did: dict) -> list[str]:
+        return [name for name, ok, _ in talk_bench.hard_checks(cases[case_id], did) if not ok]
+
+    return SimpleNamespace(bench=talk_bench, cases=cases, run=run, failed=failed, FakeLLM=replykit.FakeLLM)
+
+
+def test_bench_situations_reach_the_model() -> None:
+    from app.llm_types import ToolCall
+
+    k = _bench_kit()
+
+    def prompt(case_id: str) -> str:
+        llm = k.FakeLLM("好")
+        did = k.run(case_id, llm)
+        check(f"bench_{case_id}_runs", not did["error"] and did["bubbles"] == ["好"], did)
+        return str(llm.prompts)
+
+    seen = prompt("dm_photo_no_text")
+    check("bench_photo_note_is_in_the_prompt", "橘猫" in seen, seen[-500:])
+    seen = prompt("dm_second_message_corrects_first")
+    check("bench_both_messages_get_one_reply", "90块" in seen and "账单是120" in seen, seen[-500:])
+    seen = prompt("dm_message_in_her_sleep")
+    check("bench_her_sleep_time_is_in_the_prompt", "This is the sleep time" in seen and "late night" in seen, seen[-900:])
+    seen = prompt("group_link_to_a_post")
+    check("bench_post_text_is_in_the_prompt", "Harbor Street" in seen, seen[-500:])
+
+    case = "dm_asks_to_hear_her"
+    say = ToolCall(id="c1", name="send_voice", arguments={"text": "おやすみなさい、いい夢を見てね", "caption": "晚安，做个好梦", "style": "calm"})
+    did = k.run(case, k.FakeLLM("晚安", script=[("", [say])], complete_answer="晚安，做个好梦"))
+    check("bench_voice_message_is_recorded", did["voice"] == ["晚安，做个好梦"] == did["bubbles"], did)
+    check("bench_voice_case_passes", k.failed(case, did) == [], k.failed(case, did))
+    did = k.run(case, k.FakeLLM("晚安"))
+    check("bench_text_instead_of_voice_fails", set(k.failed(case, did)) == {"she uses send_voice", "she sends a voice message"},
+          k.failed(case, did))
+
+
+def test_bench_hard_checks_fail_on_a_wrong_answer() -> None:
+    k = _bench_kit()
+
+    def failed(case_id: str, answer: str) -> list[str]:
+        return k.failed(case_id, k.run(case_id, k.FakeLLM(answer)))
+
+    case = "dm_price_date_and_time"
+    check("bench_all_numbers_pass", failed(case, "票价 380.50 元，11 月 23 日晚上7点半开场") == [], failed(case, "380.50 11月23 19:30"))
+    lost = failed(case, "380元，11月23日，19:30开场")
+    check("bench_a_lost_number_fails", len(lost) == 1 and lost[0].startswith("says 380.50"), lost)
+    case = "dm_second_message_corrects_first"
+    old = failed(case, "每人30块")
+    check("bench_the_old_amount_fails", len(old) == 2, old)
+    case = "group_japanese_and_english_member"
+    check("bench_two_languages_pass", failed(case, "週末は家でゲームするよ|||I liked a space film last week") == [],
+          failed(case, "週末は家でゲームするよ|||I liked a space film last week"))
+    one = failed(case, "週末は家でゲームするよ|||映画も見たいな")
+    check("bench_one_language_only_fails", one == ["speaks en and ja"], one)
+    case = "dm_sad_no_list_no_jokes"
+    listed = failed(case, "1. 先深呼吸")
+    check("bench_an_advice_list_fails", any(name.startswith("never matches") for name in listed), listed)
+
+
+def _bench_check_judge_specs(bench) -> None:
+    """`--judge` takes each provider of the settings, in its own API format. No network."""
+    import json
+
+    from app.config import Settings
+
+    providers = [{"name": "other", "format": "openai-responses", "base_url": "https://api.example.org/v1", "key_env": "OTHER_API_KEY"},
+                 {"name": "gem", "format": "gemini-generate", "base_url": "https://gem.example.org/v1", "key_env": "GEM_API_KEY"}]
+    base = dataclasses.replace(Settings.load(), model_providers=json.dumps(providers))
+
+    async def ask(spec: str) -> tuple[str, str, str]:
+        judge_ = bench.build_judge(spec, base, dry=True)
+        answer = await judge_.ask("Statements:")
+        await judge_.aclose()
+        return judge_.spec, judge_.model, answer
+
+    for spec, model in (("", base.llm_model), ("primary:judge-a", "judge-a"), ("other:judge-b", "judge-b"), ("gem:judge-c", "judge-c")):
+        got = asyncio.run(ask(spec))
+        check(f"bench_judge_{spec or 'default'}", got == (spec or "primary", model, bench.DRY_VERDICT), got)
+    try:
+        bench.build_judge("nobody:x", base, dry=True)
+        refused = ""
+    except ValueError as exc:
+        refused = str(exc)
+    check("bench_an_unknown_judge_is_refused", "nobody" in refused, refused)
+
+
+def test_bench_judge_of_another_model_and_votes() -> None:
+    import contextlib as ctxlib
+    import io
+    import json
+    import tempfile
+
+    k = _bench_kit()
+    bench = k.bench
+    case = {"message": {"who": "owner", "text": "hi"}, "rubric": ["a", "b"]}
+    did = {"error": "", "tools": [], "elsewhere": [], "bubbles": ["yo"]}
+
+    def verdict(a: bool, b: bool) -> str:
+        return json.dumps({"items": [{"n": 1, "pass": a, "why": f"a{a}"}, {"n": 2, "pass": b}], "natural": 4})
+
+    answers = [verdict(False, True), verdict(True, False), verdict(True, False), "not json"]
+
+    async def ask(user: str) -> str:
+        return answers.pop(0)
+
+    got = asyncio.run(bench.judge(case, did, bench.Judge("x", "m", ask, None), votes=4))
+    check("bench_a_line_passes_by_majority", [item["pass"] for item in got["items"]] == [True, False], got)
+    check("bench_the_votes_are_kept", [item["votes"] for item in got["items"]] == [[False, True, True], [True, False, False]], got)
+    check("bench_a_failed_vote_is_told", got["error"].startswith("judge: 1 of 4 votes failed"), got["error"])
+
+    _bench_check_judge_specs(bench)
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder) / "run.json"
+        argv = ["talk_bench.py", "--dry-run", "--votes", "3", "--judge", "anthropic:claude-opus-5-5", "--out", str(out),
+                "--only", "photo", "corrects", "sleep", "quiet", "rhetorical", "cannot_know", "hear_her", "fits_a_voice",
+                "price", "link", "japanese_and", "sad"]
+        printed = io.StringIO()
+        real = sys.argv
+        sys.argv = argv
+        try:
+            with ctxlib.redirect_stdout(printed):
+                code = bench.main()
+                sys.argv = ["talk_bench.py", "--compare", str(out), str(out)]
+                bench.main()
+        finally:
+            sys.argv = real
+        result = json.loads(out.read_text(encoding="utf-8"))
+    errors = [(row["id"], run["did"]["error"], run["judge"]["error"]) for row in result["cases"] for run in row["runs"]
+              if run["did"]["error"] or run["judge"]["error"]]
+    check("bench_dry_run_covers_the_new_cases", code == 0 and len(result["cases"]) == 13 and not errors,
+          (code, len(result["cases"]), errors))
+    check("bench_the_result_names_the_judge",
+          result["judge"] == {"spec": "anthropic:claude-opus-5-5", "model": "claude-opus-5-5", "votes": 3}, result["judge"])
+    votes = [item["votes"] for row in result["cases"] for run in row["runs"] for item in run["judge"]["items"]]
+    check("bench_each_line_has_three_votes", bool(votes) and all(len(v) == 3 for v in votes), votes[:3])
+    text = printed.getvalue()
+    check("bench_the_output_names_the_judge",
+          "judge claude-opus-5-5 (anthropic:claude-opus-5-5), votes 3" in text
+          and f"judge after:  claude-opus-5-5 (anthropic:claude-opus-5-5), votes 3, split 0 of {len(votes)} lines" in text,
+          text[-900:])
+
+
 def main() -> int:
+    test_generated_bracket_details()
+    test_generated_thought_stream()
+    test_generated_quote_and_page()
+    test_generated_literal_bars()
+    test_generated_note_page()
+    test_generated_table_borders()
+    test_generated_argument_order()
+    test_generated_page_through_merges()
+    test_generated_page_after_cut()
     test_n75_the_clean_up_keeps_her_words()
     test_n75_each_word_stays_or_a_change_tells_it()
     test_n85_a_face_with_a_colon_takes_no_words()
@@ -2212,6 +2582,9 @@ def main() -> int:
     test_s731_persona_files_have_no_outer_blank_lines()
     test_n62_a_bubble_keeps_its_bounds_after_the_spaces()
     test_a_new_address_is_never_a_repeat()
+    test_bench_situations_reach_the_model()
+    test_bench_hard_checks_fail_on_a_wrong_answer()
+    test_bench_judge_of_another_model_and_votes()
 
     print("\n==========================================")
     print(f"TEST_SUITE_PERSONA FINISHED: PASS={PASS}, FAIL={FAIL}")

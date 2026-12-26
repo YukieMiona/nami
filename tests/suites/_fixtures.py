@@ -146,7 +146,11 @@ def check(name: str, cond: bool, detail: object = "", *, raise_on_fail: bool | N
 
 @contextmanager
 def background_vacuum(store, path: str, hold: float):
-    """Start both foreground checks after the maintenance connection acquires its SQLite write lock."""
+    """Run `store.defragment` in a thread, and stop it while its connection has the SQLite write lock.
+
+    A read of the store runs at that point. If the vacuum kept the lock of the store, the read would wait, the vacuum
+    would get no `proceed` in 5 s, and the job would raise. This needs no limit in ms, which a slow host can exceed.
+    Then the body runs, and the vacuum keeps the write lock for `hold` seconds more: a write of the body waits for it."""
     import sqlite3
     import threading
     import time
@@ -162,7 +166,7 @@ def background_vacuum(store, path: str, hold: float):
                 self.execute("BEGIN IMMEDIATE")
                 ready.set()
                 if not proceed.wait(5):
-                    raise AssertionError("The foreground check did not start")
+                    raise AssertionError("No `proceed` in 5 s: a read of the store, or the second defragment, waited for the vacuum")
                 time.sleep(hold)
                 self.commit()
             return super().executescript(sql)
@@ -178,6 +182,7 @@ def background_vacuum(store, path: str, hold: float):
             if not ready.wait(5):
                 raise AssertionError("No maintenance write lock")
             concurrent = store.defragment(threshold=0.01, min_free_pages=1)
+            store.fragmentation_report()
             proceed.set()
             yield job, concurrent
         finally:

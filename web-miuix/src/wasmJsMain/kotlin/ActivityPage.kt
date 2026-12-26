@@ -17,35 +17,41 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassCard
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 
 /** The name of the page in the frame (no group of the settings table has this name). */
 const val ACTIVITY_PAGE = "activity"
+
+/** The turns that the page shows first, and how many more a tap on "More" shows. */
+private const val TURNS_STEP = 50
 
 @Composable
 fun ActivityPage(frame: Frame) {
     val texts = frame.texts
     var turns by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     var chats by remember { mutableStateOf<JsonElement?>(null) }
     var open by remember { mutableStateOf<JsonElement?>(null) }
     var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        call("GET", "/api/turns") { answer -> if (answer.status == 200) turns = answer.body else frame.tell("(${answer.status})") }
+    var count by remember { mutableStateOf(TURNS_STEP) }
+    var loads by remember { mutableStateOf(0) }
+    LaunchedEffect(loads) {
+        call("GET", "/api/turns") { answer -> if (answer.status == 200) turns = answer.body else problem = answer.status }
         // The names only: with no answer, a row shows the chat ID.
         call("GET", "/api/chats") { answer -> if (answer.status == 200) chats = answer.body }
     }
     val all = turns
     if (all == null) {
-        Loading()
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val names = chats.list("chats").associate { it.long("id") to chatName(texts, it) }
@@ -53,24 +59,30 @@ fun ActivityPage(frame: Frame) {
     PageColumn {
         if (rows.isEmpty()) PageCard { Text(texts["none"], Modifier.padding(16.dp)) }
         else PageCard {
-            for (turn in rows) {
+            for (turn in rows.take(count)) {
                 val chat = turn.long("chat")
-                BasicComponent(
-                    title = names[chat] ?: chat.toString(),
-                    summary = clockShort(turn.number("started")) + "  ·  " + kindName(texts, turn.text("kind")),
-                    endActions = { OutcomeValue(texts, turn, seconds(turn.number("ms")) + " s") },
+                FactRow(
+                    title = names[chat] ?: chat.toString(), summary = kindName(texts, turn.text("kind")),
+                    value = outcomeName(texts, turn.text("outcome")), under = clockShort(texts.language, turn.number("started")),
+                    alert = if (turn.text("outcome") == "failed") 1 else 0,
                     onClick = {
                         call("GET", "/api/turns/${turn.text("id")}") { answer ->
                             if (answer.status == 200) {
                                 open = answer.body
                                 shown = true
                             } else {
-                                frame.tell("(${answer.status})")
+                                frame.tell(failure(answer.status))
                             }
                         }
                     },
                 )
             }
+        }
+        if (rows.size > count) {
+            TextButton(
+                text = texts["more"], onClick = { count += TURNS_STEP },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            )
         }
     }
     val one = open
@@ -83,49 +95,44 @@ fun ActivityPage(frame: Frame) {
     }
 }
 
-/** The steps of one turn: the facts of the turn, then one row for each step (stage · rule, the verdict, the ms
- * since the start of the turn). */
+/** One turn: its facts, then its steps: the rule and, under it, the stage; at the right the verdict and the ms
+ * since the start of the turn. */
 @Composable
 private fun TurnSheet(texts: Texts, turn: JsonElement, modifier: Modifier) {
     Column(modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         GlassCard(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-            BasicComponent(
-                title = clockShort(turn.number("started")) + "  ·  " + kindName(texts, turn.text("kind")),
-                endActions = { OutcomeValue(texts, turn, "") },
+            FactRow(
+                title = kindName(texts, turn.text("kind")), summary = null,
+                value = outcomeName(texts, turn.text("outcome")), under = clockShort(texts.language, turn.number("started")),
+                alert = if (turn.text("outcome") == "failed") 1 else 0,
             )
-            ValueRow(texts["activity_rule"], turn.text("rule"))
             if (turn.text("model").isNotEmpty()) ValueRow(texts["activity_model"], turn.text("model"))
-            if (turn.number("bubbles") > 0 || turn.text("kind") in setOf("reply", "join")) {
-                ValueRow(texts["activity_bubbles"], whole(turn.number("bubbles")))
-            }
-            ValueRow(texts["activity_took"], seconds(turn.number("ms")) + " s")
+            if (turn.number("bubbles") > 0) ValueRow(texts["activity_bubbles"], whole(turn.number("bubbles")))
+            val took = lasted(turn.number("ms"))
+            if (took.isNotEmpty()) ValueRow(texts["activity_took"], took)
         }
-        SmallTitle(texts["activity_steps"], insideMargin = PaddingValues(start = 16.dp, top = 12.dp, end = 0.dp, bottom = 8.dp))
-        GlassCard(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+        // The steps are the words of the logs, for a search of a defect: closed until a tap.
+        var steps by remember { mutableStateOf(false) }
+        GlassCard(Modifier.fillMaxWidth().padding(top = 12.dp), insideMargin = PaddingValues(0.dp)) {
+            BasicComponent(
+                title = texts["activity_steps"], onClick = { steps = !steps },
+                endActions = {
+                    Column(Modifier.align(Alignment.CenterVertically)) { Value(whole(turn.list("steps").size + turn.number("more_steps"))) }
+                    IconAction(MiuixIcons.Symbol.ChevronForward, turn = if (steps) -90f else 90f) { steps = !steps }
+                },
+            )
             // A `drop` is not an error (a pass of hers is one), so the steps have no error color.
-            for (step in turn.list("steps")) {
-                BasicComponent(
-                    title = step.text("stage") + " · " + step.text("rule"),
-                    endActions = { Value(step.text("verdict") + "  +" + whole(step.number("ms")) + " ms") },
+            if (steps) for (step in turn.list("steps")) {
+                val rule = step.text("rule")
+                FactRow(
+                    title = rule.ifEmpty { step.text("stage") }, summary = if (rule.isEmpty()) null else step.text("stage"),
+                    value = step.text("verdict"), under = if (step.number("ms") > 0) "+" + whole(step.number("ms")) + " ms" else null,
                 )
             }
-            val more = turn.number("more_steps")
-            if (more > 0) ValueRow("…", "+" + whole(more))
+            if (steps && turn.number("more_steps") > 0) ValueRow("…", "+" + whole(turn.number("more_steps")))
+            // The one end that neither the outcome nor a step tells.
+            if (steps && turn.text("rule") == "cancelled") FactRow(title = "cancelled", summary = null, value = "")
         }
-    }
-}
-
-/** The outcome as one short word (the error color for a failed turn), and `extra` after it. */
-@Composable
-private fun OutcomeValue(texts: Texts, turn: JsonElement, extra: String) {
-    val outcome = turn.text("outcome")
-    Column(horizontalAlignment = Alignment.End) {
-        Text(
-            outcomeName(texts, outcome),
-            color = if (outcome == "failed") MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions,
-            fontSize = MiuixTheme.textStyles.body2.fontSize, textAlign = TextAlign.End,
-        )
-        if (extra.isNotEmpty()) Value(extra)
     }
 }
 
@@ -143,7 +150,10 @@ private fun kindName(texts: Texts, kind: String): String = when (kind) {
     else -> kind
 }
 
-@JsFun("(seconds) => { const d = new Date(seconds * 1000); return d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}); }")
-private external fun clockShortOf(seconds: Double): String
+/** How long a turn took, in seconds; "" when it rounds to 0.0 s. */
+private fun lasted(ms: Double): String = if (ms >= 100) seconds(ms) + " s" else ""
 
-fun clockShort(seconds: Double): String = if (seconds > 0) clockShortOf(seconds) else "—"
+@JsFun("(language, seconds) => new Date(seconds * 1000).toLocaleTimeString(language, {hour: '2-digit', minute: '2-digit'})")
+private external fun clockShortOf(language: String, seconds: Double): String
+
+fun clockShort(language: String, seconds: Double): String = if (seconds > 0) clockShortOf(language, seconds) else "—"

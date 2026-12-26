@@ -102,6 +102,8 @@ Sender = Callable[[int, str], Awaitable[bool]]
 _SENDER: Sender | None = None
 # The reports of this process that are not in the store yet: (time.time(), place, the key of `what`).
 _PENDING: list[tuple[float, str, str]] = []
+# A successful save moves a report out of _PENDING. Readers that were waiting still need to count it.
+_SAVES = 0
 
 
 def configure(sender: Sender | None) -> None:
@@ -192,6 +194,7 @@ def check(settings: Any, args: dict[str, Any]) -> tuple[Refusal | None, str, str
 
 async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None) -> str | Refusal:
     """Run the action for a `tools.ToolContext`. Never raises; the result is plain text, or a `Refusal`."""
+    global _SAVES
     settings = ctx.settings
     owners = sorted(int(owner) for owner in getattr(settings, "owner_ids", ()) or () if int(owner) > 0)
     sender = _SENDER
@@ -211,8 +214,16 @@ async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None
     try:
         if store is None:
             raise RuntimeError("no store")
-        names = await call(store.forgetme.names, shared=True)
+        revision = _SAVES
         earlier = await call(saved, store)
+        # A /forgetme can land while the names are read: then this report is not checked with all names.
+        changes = store.forgetme.changes
+        names = await call(store.forgetme.names, shared=True)
+        if revision != _SAVES:
+            # Another chat finished a save during the reads. Read the single row again without a wait.
+            earlier = saved(store)
+        if store.forgetme.changes != changes:
+            raise RuntimeError("the names changed")
     except (sqlite3.Error, RuntimeError) as exc:
         # Without the names, a report about a /forgetme member cannot be found; without the saved
         # reports, the limit cannot be counted: not sent.
@@ -223,15 +234,16 @@ async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None
         return Refusal(f"{NOT_REPORTED}: the report names a person. Write it without names.")
     stamp = time.time() if now is None else now
     # No wait from here to the reservation: a second call that runs at the same time sees this report.
-    recent = [row for row in _PENDING if stamp - row[0] < DAY_SECONDS]
-    recent += [
-        (float(item["ts"]), str(item.get("place")), _key(str(item.get("what") or "")))
+    # A committed row can still be pending until the store worker returns. Count each report once.
+    recent = {(where, text_key) for ts, where, text_key in _PENDING if stamp - ts < DAY_SECONDS}
+    recent.update(
+        (str(item.get("place")), _key(str(item.get("what") or "")))
         for item in earlier
         if isinstance(item.get("ts"), (int, float)) and not isinstance(item.get("ts"), bool)
         and 0 <= stamp - item["ts"] < DAY_SECONDS
-    ]
+    )
     key = _key(what)
-    if any(row[1] == place and row[2] == key for row in recent):
+    if (place, key) in recent:
         log_event(log, "Bug report refused reason=duplicate place=%s", place)
         return Refusal(f"{NOT_REPORTED}: you reported this already in the last 24 hours. The owner has it.")
     if len(recent) >= REPORTS_PER_DAY:
@@ -258,12 +270,16 @@ async def report_bug(ctx: Any, args: dict[str, Any], *, now: float | None = None
     item = {"id": uuid.uuid4().hex[:12], "ts": int(stamp), "place": place, "what": what, "expected": expected,
             "chat": _chat_kind(ctx.chat_id), "turn": turn if turn != "-" else ""}
     try:
-        await call(_save, store, item, stamp)
+        if store.forgetme.changes != changes and names_in_text(f"{what}\n{expected}", store.forgetme.names(shared=True)):
+            # A /forgetme while the message went out: the owner has it, and no new row names the member.
+            log_event(log, "Bug report not kept place=%s reason=forgotten_name", place)
+        else:
+            await call(_save, store, item, stamp)
+            _SAVES += 1
+            log_event(log, "Bug report kept place=%s id=%s", place, item["id"])
     except sqlite3.Error as exc:
         # The owners have the message; only the limit after a restart and the issue are lost.
         log.warning("Bug report not kept place=%s error=%s", place, type(exc).__name__)
-    else:
-        log_event(log, "Bug report kept place=%s id=%s", place, item["id"])
     finally:
         if row in _PENDING:
             _PENDING.remove(row)

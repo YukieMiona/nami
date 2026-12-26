@@ -1,20 +1,7 @@
-"""The model for her direct replies, when it is not the primary model.
+"""The Messages transport for models of a use plan.
 
-With `REPLY_PROVIDER=anthropic`, the answer of a direct reply (a member called her)
-comes from the Anthropic Messages API, through the official `anthropic` SDK. Joins,
-follow-ups, the tool rounds and all other uses keep the primary client of `app/llm.py`.
-With `REPLY_MODEL_FOR=all` the scope is wider: a reply where she joins and a message that she
-starts herself (a first message and its follow-up) go to this model also.
-
-`LLMClient` calls `AnthropicReply.answer()` inside a `direct_reply()` scope. When the
-answer fails (an API error, a timeout, a refusal, `max_tokens` before text, no text),
-`answer()` raises `ReplyModelFailed` (an `LLMError`), and `LLMClient` sends the same
-request on its usual path: the primary, then the fallback. When a failure comes after text
-went to the chat, that text is the answer if it ends at the end of a sentence; else the
-primary answers, and the streamer edits the bubble to the answer of the primary.
-
-The SDK is imported only when the provider is built, so the bot and the suites run
-without the package when the setting is off.
+The SDK is imported only when the provider is built. `LLMClient` selects the next model
+when a request raises `ReplyModelFailed`. The exception also carries the text on screen.
 """
 
 from __future__ import annotations
@@ -31,15 +18,22 @@ from typing import Any
 
 from .config import REPLY_MODEL_STYLES
 from .i18n import current_locale
-from .llm_types import LLMError, OnText, ReplyUsage, ToolCall, session_headers
-from .model_json import Refused, null_non_finite, parse_arguments
+from .llm_types import (
+    LLMError,
+    OnText,
+    ReplyUsage,
+    ThoughtsInText,
+    ToolCall,
+    cut_in_a_tag,
+    session_headers,
+)
+from .model_json import Refused, parse_arguments
 from .prompt_files import prompt_text, with_output_language
 from .trace import text as trace_text
 from .trace import trace
 
 log = logging.getLogger(__name__)
 
-PROVIDERS = ("", "anthropic")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_MODEL = "claude-haiku-5-5"
 # The output limit of one answer. Thinking counts in it; a chat reply is far shorter.
@@ -240,17 +234,18 @@ def to_tools(tools: list[dict]) -> list[dict]:
 
 def _tool_calls(message: Any) -> list[ToolCall]:
     """The `tool_use` blocks of the response as the tool calls of the client. A block with no name,
-    or an input that is not an object, is dropped (model output is untrusted)."""
+    or an input that is not an object or has too many levels, is dropped (model output is untrusted)."""
     calls: list[ToolCall] = []
     for block in getattr(message, "content", None) or []:
         if getattr(block, "type", "") != "tool_use":
             continue
         name = getattr(block, "name", None)
-        args = getattr(block, "input", None)
+        given = getattr(block, "input", None)
+        args = parse_arguments(given) if isinstance(given, dict) else None
         if not isinstance(name, str) or not name.strip() or not isinstance(args, dict):
             log.warning("Tool call dropped reason=bad_tool_use_block")
             continue
-        calls.append(ToolCall(id=str(getattr(block, "id", "") or f"toolu_{uuid.uuid4().hex[:16]}"), name=name, arguments=null_non_finite(args)))
+        calls.append(ToolCall(id=str(getattr(block, "id", "") or f"toolu_{uuid.uuid4().hex[:16]}"), name=name, arguments=args))
     return calls
 
 
@@ -350,7 +345,7 @@ def _answer_text(message: Any) -> str:
     for block in getattr(message, "content", None) or []:
         if getattr(block, "type", "") == "text" and isinstance(getattr(block, "text", None), str):
             parts.append(block.text)
-    return "".join(parts).strip()
+    return "".join(parts)
 
 
 # Tokens added to a caller's max_tokens for the model's thinking, which counts against the limit.
@@ -393,7 +388,7 @@ class AnthropicReply:
         # `app/providers.py`); with none the SDK uses its default.
         more = {"base_url": base_url} if base_url else {}
         if client is None:
-            # The HTTP client of the SDK follows a redirect by default, with `x-api-key` and the headers of
+            # The HTTP client of the SDK follows a redirect by default, with the key and the headers of
             # the provider. `DefaultAsyncHttpxClient` keeps the connection limits of the SDK; a
             # redirect is then an `APIStatusError`, and the next model answers. `close` closes it.
             http = sdk.DefaultAsyncHttpxClient(timeout=float(timeout), follow_redirects=False)
@@ -404,6 +399,8 @@ class AnthropicReply:
         self.totals = ReplyTotals()
         # The world calls count apart: the panel counts the direct replies only.
         self.world_totals = ReplyTotals()
+        # The API of Anthropic gives the thoughts in blocks of their own. Another server can leave them in the text.
+        self.thoughts = ThoughtsInText(clean=None if base_url else True)
         if transport_error is None:
             # The HTTP library of the SDK: its errors while a streamed body is read are not
             # wrapped by the SDK (ReadError, RemoteProtocolError, ReadTimeout).
@@ -495,7 +492,9 @@ class AnthropicReply:
         response with calls and no text is an answer; with none, no text is a failure."""
         params = self._params(messages, limit, tools, max_tokens, json_mode, world)
         started = time.monotonic()
-        shown = ""
+        shown = last = ""
+        on_screen = False
+        clean = self.thoughts.clean
         try:
             async with asyncio.timeout(max(0.01, limit)):
                 if on_text is None:
@@ -508,16 +507,18 @@ class AnthropicReply:
                             if not isinstance(piece, str) or not piece:
                                 continue
                             pieces.append(piece)
-                            text = "".join(pieces).strip()
-                            if not text:
-                                continue
-                            try:
-                                if await on_text(text):
-                                    shown = text
-                            except chat_errors as exc:
-                                # As the push of the primary stream (llm.py): the chat can refuse an
-                                # edit, and the answer still goes on and is sent at the end.
-                                log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            raw = "".join(pieces)
+                            text = self.thoughts.so_far(raw, clean=clean).strip()
+                            if text and text != last:
+                                last = text
+                                try:
+                                    on_screen = await on_text(text)
+                                except chat_errors as exc:
+                                    # As the push of the primary stream (llm.py): the chat can refuse an
+                                    # edit, and the answer still goes on and is sent at the end.
+                                    log.warning("Stream push to the chat failed error=%s", type(exc).__name__)
+                            # The text to keep when the stream fails now: none when it was a thought, or can be one.
+                            shown = text if on_screen and not cut_in_a_tag(raw) else ""
                         message = await stream.get_final_message()
         except TimeoutError as exc:
             self._fail("timeout", world)
@@ -538,7 +539,9 @@ class AnthropicReply:
         usage = usage_of(message)
         self._note(usage, world)
         stop = getattr(message, "stop_reason", None)
-        text = _answer_text(message)
+        text = self.thoughts.words(
+            _answer_text(message), complete=stop in ("end_turn", "tool_use", "stop_sequence"), clean=clean, json_mode=json_mode,
+        )
         took = int((time.monotonic() - started) * 1000)
         if stop == "refusal":
             (self.world_totals if world else self.totals).refusals += 1
@@ -566,55 +569,3 @@ class AnthropicReply:
             self._fail("empty", world)
             raise ReplyModelFailed(EMPTY, usage=usage, shown=shown)
         return text, calls, usage
-
-
-def model_orders(settings: Any) -> dict[str, str]:
-    """The uses of the reply model and the order of each, for `LLMClient.set_reply_model`: `reply`
-    with REPLY_PROVIDER=anthropic (order REPLY_MODEL_ORDER), `world` with WORLD_MODEL_PROVIDER=anthropic
-    (order WORLD_MODEL_ORDER). A use with no provider is not in it: the primary answers its calls."""
-    orders: dict[str, str] = {}
-    if settings.reply_provider == "anthropic":
-        orders["reply"] = settings.reply_model_order
-    if settings.world_model_provider == "anthropic":
-        orders["world"] = settings.world_model_order
-    return orders
-
-
-def build_reply_model(
-    settings: Any, *, sdk: Any = None, transport_error: type[BaseException] | None = None,
-) -> AnthropicReply | None:
-    """The reply model of the settings, or None (the primary answers the direct replies).
-
-    With `REPLY_PROVIDER=anthropic` and the SDK not installed, an ERROR line tells it and the
-    primary answers. `sdk` and `transport_error` (the base error of its HTTP library) are for tests.
-    """
-    provider = str(getattr(settings, "reply_provider", "") or "").strip().lower()
-    world = str(getattr(settings, "world_model_provider", "") or "").strip().lower()
-    # One object for both uses; `model_orders` gives the uses and their orders to `LLMClient.set_reply_model`.
-    if provider != "anthropic" and world != "anthropic":
-        return None
-    key = str(getattr(settings, "anthropic_api_key", "") or "").strip()
-    if not key:
-        log.error("Reply model not used provider=anthropic reason=no_ANTHROPIC_API_KEY")
-        return None
-    if sdk is None:
-        try:
-            import anthropic as sdk
-            import httpx2
-        except ImportError:
-            log.error("Reply model not used provider=anthropic reason=sdk_not_installed")
-            return None
-        transport_error = httpx2.HTTPError
-    model = str(getattr(settings, "reply_model", "") or "").strip() or DEFAULT_MODEL
-    effort = str(getattr(settings, "reply_effort", "") or "low").strip().lower()
-    reply = AnthropicReply(
-        sdk=sdk, api_key=key, model=model, effort=effort, timeout=float(getattr(settings, "llm_timeout", 60.0)),
-        workspace_id=str(getattr(settings, "anthropic_workspace_id", "") or "").strip(),
-        transport_error=transport_error,
-        style=str(getattr(settings, "reply_model_style", "") or "").strip().lower(),
-    )
-    log.info(
-        "Reply model on provider=anthropic model=%s effort=%s style=%s",
-        reply.model, reply.effort, reply.style or "off",
-    )
-    return reply

@@ -13,9 +13,10 @@ on:
       - locales/**
       - tests/eval/app_page.py
       - tests/eval/app_page_check.mjs
+      - tests/eval/chrome.mjs
       - tests/eval/nami_cli.py
-      - requirements.txt
-      - constraints.txt
+      - requirements/requirements.txt
+      - requirements/requirements-lock.txt
       - .github/workflows/app-page.yml
   workflow_dispatch:
 
@@ -36,26 +37,26 @@ jobs:
     # The first build makes the emoji font (about 11 minutes with 8 cores); the cache keeps it.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
           cache: "pip"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: The cache of Gradle and the fonts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .miuix-cache
           key: miuix-${{ hashFiles('web-miuix/build.sh', 'web-miuix/emoji/make_font.py', 'web-miuix/*.kts') }}
@@ -68,8 +69,8 @@ jobs:
           cp -r web-miuix/build/dist/wasmJs/productionExecutable/. app/web/miuix/
           find app/web/miuix -name '*.map' -delete
 
-      - name: Packages of the server (requirements.txt under constraints.txt)
-        run: python -m pip install --quiet -r requirements.txt -c constraints.txt
+      - name: Packages of the server (requirements/requirements.txt under requirements/requirements-lock.txt)
+        run: python -m pip install --quiet -r requirements/requirements.txt -c requirements/requirements-lock.txt
 
       - name: The app in headless Chrome (tests/eval/app_page_check.mjs)
         env:
@@ -78,3 +79,12 @@ jobs:
         run: |
           google-chrome --version
           node tests/eval/app_page_check.mjs
+
+      # After the check, and also when it fails: an error of the upload does not hide the result of the check.
+      - name: The bundle as a download (to look at the pages with tests/eval/app_page.py on another computer)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: miuix
+          path: app/web/miuix
+          retention-days: 3

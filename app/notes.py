@@ -142,9 +142,13 @@ async def topic_said(
     ts = time.time() if now is None else now
     if int(source_user_id) <= 0 or int(due_at) > ts:
         return False
+    changes = store.forgetme.changes
     names, rows = await store.run(
         store.thoughts._said_of_member, chat_id, source_user_id, hours=SAID_TOPIC_HOURS, now=now,  # noqa: SLF001
     )
+    if store.forgetme.changes != changes:
+        # A /forgetme during the read: a note can be about that member.
+        return False
     said_ids = await _confirmed(store, text, rows, names, settings, chat_id)
     if said_ids:
         log_event(log, "Note refused chat=%s said=%s reason=topic_said", chat_id, said_ids[0])
@@ -190,8 +194,9 @@ def said(store: Any, note_id: int, *, now: float | None = None, how: str = "") -
 async def close_same_topic(store: Any, settings: Any, note_id: int, *, now: float | None = None) -> list[int]:
     """After `said`: close the other open notes of the same member in the chat on the topic of the said note,
 and return their IDs. Without Jev nothing closes: a note told twice is better than a lost note."""
+    changes = store.forgetme.changes
     topic = await store.run(store.thoughts._topic_of, note_id, now=now)  # noqa: SLF001 - the owner of the notes
-    if topic is None or not topic["others"]:
+    if topic is None or not topic["others"] or store.forgetme.changes != changes:
         return []
     closed = await _confirmed(store, topic["text"], topic["others"], topic["names"], settings, topic["chat_id"])
     done: list[int] = []

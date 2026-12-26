@@ -23,7 +23,8 @@
 //   above the sheet, or its connect button sends no POST /api/models/provider/<name> with the chosen format,
 //   the base URL of that format and the headers of the preset;
 //   23. the page Activity does not ask for /api/turns and /api/chats, a tap on its first row asks for
-//   no turn or opens no sheet, or a tap over the sheet does not close it.
+//   no turn or opens no sheet, or a tap over the sheet does not close it;
+//   24. the sheet of a provider of the environment sends no key, or its removal button (with its dialog) sends no DELETE.
 // It prints one line for each step and `PAGE CHECK passed` or `PAGE CHECK failed` at the end.
 //
 // The script of Telegram is not loaded from the network: Chrome gets a small double of
@@ -32,10 +33,9 @@
 // Environment: CHROME (default google-chrome), PYTHON (default python3).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { firstPage, openChrome } from "./chrome.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
@@ -69,14 +69,13 @@ const steps = [];
 // The y of the first row of the page Activity at the size of the phone of the miuix steps (CSS pixels).
 const ACTIVITY_FIRST_ROW = 115;
 let server = null;
-let chrome = null;
-let profile = "";
+let closeChrome = () => {};
 
 function cleanUp() {
-  if (chrome) { chrome.kill("SIGKILL"); }
+  closeChrome();
   if (server) { server.kill("SIGKILL"); }
-  if (profile) { try { rmSync(profile, { recursive: true, force: true }); } catch { /* Chrome can hold a file for a moment */ } }
 }
+process.on("exit", cleanUp);
 
 // Start app_page.py serve and give the address that it prints.
 async function startServer() {
@@ -103,26 +102,12 @@ async function startServer() {
 }
 
 async function startChrome() {
-  profile = mkdtempSync(join(tmpdir(), "nami-page-check-"));
   // The app draws with WebGL2. A machine for checks has no GPU, and Chrome 159 uses the software WebGL only with
-  // --enable-unsafe-swiftshader. Without it the page has no canvas, and no tap has an effect.
-  chrome = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--enable-unsafe-swiftshader",
-    "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "--remote-debugging-port=0",
-    "--window-size=412,915", "about:blank"], { stdio: "ignore" });
-  const portFile = join(profile, "DevToolsActivePort");
-  for (let i = 0; i < 150; i++) {
-    if (existsSync(portFile)) {
-      const port = readFileSync(portFile, "utf8").split("\n")[0].trim();
-      if (port) {
-        const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-        const page = targets.find((target) => target.type === "page");
-        if (page) { return page.webSocketDebuggerUrl; }
-      }
-    }
-    if (chrome.exitCode !== null) { throw new Error(`Chrome stopped with exit code ${chrome.exitCode}`); }
-    await sleep(100);
-  }
-  throw new Error("Chrome did not start in 15 s");
+  // --enable-unsafe-swiftshader (openChrome gives it). Without it the page has no canvas, and no tap has an effect.
+  const browser = openChrome(["--disable-gpu", "--no-first-run", "--no-default-browser-check",
+    "--remote-debugging-port=0", "--window-size=412,915"]);
+  closeChrome = browser.close;
+  return firstPage(browser);
 }
 
 async function main() {
@@ -134,7 +119,7 @@ async function main() {
   let id = 0;
   const waiting = new Map();
   const open = new Map();
-  // The body of each POST to /api/ (the steps look for the value that the number field sent).
+  // Each POST to /api/ with its body, and each DELETE (the steps look for the value that a field sent).
   const posts = [];
   // The path and the query of each GET to /api/ (the step of the page Activity looks for its requests).
   const gets = [];
@@ -176,6 +161,7 @@ async function main() {
         problems.push(`${where()}: ${p.request.method} ${path} has no initData`);
       }
       if (p.request.method === "POST" && path.startsWith("/api/")) { posts.push(`${path} ${p.request.postData || ""}`); }
+      if (p.request.method === "DELETE" && path.startsWith("/api/")) { posts.push(`DELETE ${path}`); }
       if (p.request.method === "GET" && path.startsWith("/api/")) { gets.push(path + new URL(p.request.url).search); }
       open.set(p.requestId, p.request.url.slice(0, 120));
       lastNetwork = Date.now();
@@ -239,7 +225,8 @@ async function main() {
   // The script of the app is blocked, so the app cannot start before the notice: an `error` event at
   // DOMContentLoaded must show it. Then the script is added again: the late start must remove the screen.
   const early = await send("Page.addScriptToEvaluateOnNewDocument", { source:
-    "document.addEventListener('DOMContentLoaded', function () { window.dispatchEvent(new Event('error')); });" });
+    "document.addEventListener('DOMContentLoaded', function () { window.dispatchEvent(new ErrorEvent('error', " +
+    "{ error: new WebAssembly.CompileError('invalid value type') })); });" });
   await send("Network.setBlockedURLs", { urls: ["*/m/nami.js*"] });
   const failing = new URL(url);
   failing.pathname = "/m/";
@@ -262,8 +249,17 @@ async function main() {
   while (Date.now() < until && !(await evaluate(gone).catch(() => false))) { await sleep(200); }
   const removed = await evaluate(gone).catch(() => false);
   if (!shown) { problems.push("start failure: the notice start_failed is not shown"); }
+  // The log of the server gets the class of the error, as one word of UI_SEEN.
+  const told = await evaluate("performance.getEntriesByType('resource').map((e) => e.name.split('seen=')[1]).filter(Boolean)[0] || ''");
+  if (told !== "old_browser") { problems.push(`start failure: the server was told ${JSON.stringify(told)}, not old_browser`); }
+  const causes = await evaluate(`[new WebAssembly.LinkError("import object field"), new RangeError("could not allocate memory"),
+    new TypeError("Failed to fetch dynamically imported module"), new TypeError("Load failed"), new Error("Failed to create WebGL context"),
+    new Error("x"), "text", null, undefined].map((e) => window.namiStartCause(e, "rejection")).join(" ")`);
+  if (causes !== "old_browser memory download download graphics rejection rejection rejection rejection") {
+    problems.push(`start failure: the classes of the errors are ${causes}`);
+  }
   if (!removed) { problems.push("start failure: the app started late and the loading screen stays"); }
-  console.log(`step start failure: notice=${shown} removed=${removed}`);
+  console.log(`step start failure: notice=${shown} told=${told} removed=${removed}`);
   await miuix({ url, send, evaluate, settle, posts, gets });
   ws.close();
 }
@@ -330,7 +326,7 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     return true;
   };
   // 12. Pages that are longer than the screen with the synthetic data: each must move under a finger.
-  // The page Models is one of them: it opens from a link and has a card for each use.
+  // The page Models is one of them: it opens from a link and has the uses and the providers.
   for (const [name, query] of [["miuix settings", "?tab=settings"], ["miuix group", "?group=conversation"], ["miuix models", "?page=models"]]) {
     if (!(await open(name, query))) { continue; }
     let last = await still();
@@ -348,11 +344,12 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     console.log(`step ${name}: touch drags that moved the page=${moved}`);
   }
   // 19 to 21. The glass layers. The first row of the group "conversation" is a choice (PERSONA_TONE)
-  // with a note: its (i) button is beside its name, its value at the right. A row is 56 pixels high.
+  // with a note: its (i) button is beside its name, its value at the right. A row is 56 pixels high, and
+  // the title of the first part is above it.
   if (await open("miuix note", "?group=conversation")) {
     const rest = await still();
     const before = posts.length;
-    await touch([{ x: 82, y: 133 }]);
+    await touch([{ x: 82, y: 168 }]);
     const shown = await still();
     if (shown === rest) { problems.push("miuix note: a tap on the (i) button opens no popup"); }
     if (posts.length !== before) { problems.push(`miuix note: a tap on the (i) button sent ${JSON.stringify(posts[posts.length - 1])}`); }
@@ -360,12 +357,12 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     if ((await still()) !== rest) { problems.push("miuix note: a tap beside the popup does not close it"); }
     console.log(`step miuix note: popup=${shown !== rest}`);
     // The list of the choice: its second entry is 64 pixels under the row.
-    await touch([{ x: 350, y: 133 }]);
+    await touch([{ x: 350, y: 168 }]);
     const list = await still();
     if (list === rest) { problems.push("miuix choice: a tap on the row opens no list"); }
     // Before 2026-12-02 the whole row opened its list: then the (i) tap and the row tap show the same picture.
     if (list === shown) { problems.push("miuix note: the (i) button opens the list of the row, not its note"); }
-    await touch([{ x: 217, y: 197 }]);
+    await touch([{ x: 217, y: 232 }]);
     await sleep(1500);
     await settle();
     const sent = posts.slice(before).find((one) => one.startsWith("/api/settings/PERSONA_TONE "));
@@ -401,6 +398,41 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     if ((await still()) !== rest) { problems.push("miuix activity: a tap over the sheet does not close it"); }
     console.log(`step miuix activity: asked=${JSON.stringify(asked)} turn=${one || ""} sheet=${shown !== rest}`);
   }
+  // 25. The memories of a chat, opened by their link. A typed word asks the server for the memories with it; the
+  // sign of the first row asks a question, and only its button deletes that memory.
+  if (await open("miuix memories", "?chat=-100123/memories")) {
+    const before = posts.length;
+    await still();
+    await touch([{ x: 200, y: 125 }]);
+    await send("Input.insertText", { text: "Kai" });
+    await sleep(1000);
+    await settle();
+    const search = gets.find((path) => path.startsWith("/api/chats/-100123/memories?") && /[?&]q=(Kai|%4b%61%69)$/i.test(path));
+    if (!search) { problems.push("miuix memories: a typed word asks for no memories"); }
+    await still();
+    await touch([{ x: 352, y: 200 }]);
+    await still();
+    if (posts.length !== before) { problems.push("miuix memories: the sign of a row deletes with no question"); }
+    await touch([{ x: 284, y: 799 }]);
+    await sleep(1000);
+    await settle();
+    const deleted = posts.slice(before);
+    // The first row of the search is the second synthetic memory.
+    if (deleted.length !== 1 || deleted[0] !== "DELETE /api/chats/-100123/memories/2") {
+      problems.push(`miuix memories: the button of the question sent ${JSON.stringify(deleted)}`);
+    }
+    console.log(`step miuix memories: search=${Boolean(search)} sent=${JSON.stringify(deleted)}`);
+  }
+  // 26. Her room, opened by its link: it asks for the room, and the page with the picture moves under a finger.
+  const roomMark = gets.length;
+  if (await open("miuix room", "?page=room")) {
+    const asked = gets.slice(roomMark).includes("/api/room");
+    if (!asked) { problems.push("miuix room: the page asks for no room"); }
+    const rest = await still();
+    await dragUp();
+    if ((await still()) === rest) { problems.push("miuix room: the page has no list of her things under the picture"); }
+    console.log(`step miuix room: asked=${asked}`);
+  }
   // 22. The sheet that adds a provider, opened by its link. Step one is a grid of the presets of the
   // server in their order, 2 in a row (OpenCode Go: the second of the second row). Step two has the key, the
   // name and the connect button, then the row "Advanced". The format row under it opens its list in a window
@@ -427,12 +459,36 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     }
     console.log(`step miuix provider: sent=${JSON.stringify(sent || "")}`);
   }
-  // 13 and 14. The first number of the group "conversation" (LLM_MAX_TOKENS, a whole number): the second row
-  // of the page, under the choice row (each row is one line of 56 pixels). A tap on the row opens the
-  // dialog of the number, with the cursor in its field.
+  // 24. The sheet of a provider that the control app did not add: only its key. A typed key and the connect button
+  // send POST /api/models/key/<name>; then the sheet has a button that removes the key, and its dialog asks first.
+  if (await open("miuix key", "?page=models&provider=fallback")) {
+    const before = posts.length;
+    await still();
+    await touch([{ x: 200, y: 742 }]);
+    await sleep(500);
+    await send("Input.insertText", { text: "synthetic-key-0001" });
+    await sleep(500);
+    await touch([{ x: 200, y: 812 }]);
+    await sleep(1500);
+    await settle();
+    await still();
+    await touch([{ x: 200, y: 800 }]);
+    await still();
+    await touch([{ x: 285, y: 800 }]);
+    await sleep(1500);
+    await settle();
+    const sent = posts.slice(before).filter((one) => one.includes("/api/models/key/"));
+    if (sent[0] !== '/api/models/key/fallback {"key":"synthetic-key-0001"}' || sent[1] !== "DELETE /api/models/key/fallback" || sent.length !== 2) {
+      problems.push(`miuix key: a typed key, the connect button and the removal sent ${JSON.stringify(sent)}`);
+    }
+    console.log(`step miuix key: sent=${JSON.stringify(sent)}`);
+  }
+  // 13 and 14. A number of the group "conversation" (LLM_MAX_TOKENS, a whole number): the last row of the
+  // second part (each row is one line of 56 pixels). A tap on the row opens the dialog of the number, with
+  // the cursor in its field.
   if (await open("miuix number", "?group=conversation")) {
     let field = "";
-    await touch([{ x: 100, y: 190 }]);
+    await touch([{ x: 100, y: 551 }]);
     for (let i = 0; i < 20 && !field; i++) {
       await sleep(300);
       field = await focused();

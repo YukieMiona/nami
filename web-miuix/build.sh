@@ -2,7 +2,7 @@
 # Build the miuix app on Linux (the miuix stage of the Dockerfile, or by hand). It does what build.ps1 does:
 #   bash build.sh [cache folder] [fonts]   (the default cache folder is ../.miuix-cache)
 # With the word `fonts`, it only gets Gradle and makes the two fonts in the cache folder (a Docker layer of its own).
-# It needs Java 17 or newer, python3 with venv, curl and unzip. It downloads Gradle 9.9.3, the font MiSans and
+# It needs Java 17 or newer, python3 with venv, curl and unzip. It downloads Gradle 9.9.4, the font MiSans and
 # Fluent UI Emoji into the cache folder, and writes the bundle to build/dist/wasmJs/productionExecutable.
 # The emoji font takes about 11 minutes the first time; the cache folder keeps it.
 set -euo pipefail
@@ -10,12 +10,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "${1:-$here/../.miuix-cache}"
 cache="$(cd "${1:-$here/../.miuix-cache}" && pwd)"
 step="${2:-all}"
-version="9.9.3"
+version="9.9.4"
 gradle="$cache/gradle-$version/bin/gradle"
 if [ ! -x "$gradle" ]; then
     curl -fsSL -o "$cache/gradle.zip" "https://services.gradle.org/distributions/gradle-$version-bin.zip"
-    # The checksum of gradle-9.9.3-bin.zip from https://services.gradle.org/distributions/gradle-9.9.3-bin.zip.sha256.
-    echo "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b  $cache/gradle.zip" | sha256sum -c --quiet
+    # The checksum of gradle-9.9.4-bin.zip from https://services.gradle.org/distributions/gradle-9.9.4-bin.zip.sha256.
+    echo "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b  $cache/gradle.zip" | sha256sum -c --quiet
     unzip -q -o "$cache/gradle.zip" -d "$cache"
     rm -f "$cache/gradle.zip"
 fi

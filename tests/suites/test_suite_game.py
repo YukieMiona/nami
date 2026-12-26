@@ -102,8 +102,6 @@ def _get_router_command_names(handler_name: str) -> set[str]:
 
 def test_s0_source_guards() -> None:
     print("--- Section 0: Router integration ---")
-    from app.handlers import games as handlers_games
-
     # Extract root router registration sequence, verify route ordering and command aliases
     router = getattr(handlers, "router", None)
     router_callbacks = [
@@ -113,19 +111,11 @@ def test_s0_source_guards() -> None:
 
     # The idiom game command reaches the games module
     router_game_cmds = _get_router_command_names("on_game_command")
-    is_canonical_game = (
-        getattr(handlers, "on_game_command", None) is getattr(handlers_games, "on_game_command", None)
-        and router_game_cmds == {"game", "idiom"}
-    )
-    check("s0_handlers_has_game_cmd", is_canonical_game)
+    check("s0_handlers_has_game_cmd", router_game_cmds == {"game", "idiom"})
 
     # Daily fortune command aliases
     router_fortune_cmds = _get_router_command_names("on_fortune_command")
-    is_canonical_fortune = (
-        getattr(handlers, "on_fortune_command", None) is getattr(handlers_games, "on_fortune_command", None)
-        and router_fortune_cmds == {"fortune", "jrrp", "运势"}
-    )
-    check("s0_handlers_has_fortune_cmd", is_canonical_fortune)
+    check("s0_handlers_has_fortune_cmd", router_fortune_cmds == {"fortune", "jrrp", "运势"})
 
     # A dice turn reads on the model's user line with its outcome
     from app.handlers import core
@@ -147,11 +137,6 @@ def test_s0_source_guards() -> None:
             router_callbacks.index("on_game_command") < router_callbacks.index("on_guess_command")
         )
     check("s0_handlers_has_guess_command", has_guess_cmd)
-
-    check(
-        "s0_handlers_has_on_guess_func",
-        getattr(handlers, "on_guess_command", None) is getattr(handlers_games, "on_guess_command", None),
-    )
 
 
 def test_s2_domain_mechanics() -> None:

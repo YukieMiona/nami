@@ -1,4 +1,4 @@
-"""Lightweight vector embedding utilities and cosine similarity calculations.
+"""Lightweight vector embedding utilities and the cosine score of a vector scan.
 
 Provides standard OpenAI-compatible /v1/embeddings client integration without heavy
 third-party dependencies. The format of a vector in SQLite is app/db/vectors.py.
@@ -17,50 +17,6 @@ from .db.vectors import is_finite_vector
 from .events import log_refused_key
 
 log = logging.getLogger(__name__)
-
-
-def cosine_similarity(
-    v1: Sequence[float] | bytes,
-    v2: Sequence[float] | bytes,
-) -> float:
-    """Compute cosine similarity between two dense vectors.
-
-    Accepts either float sequences or raw packed float32 byte buffers.
-    Returns float in range [-1.0, 1.0], or 0.0 for zero vectors or errors.
-    """
-    if isinstance(v1, bytes):
-        if not v1 or len(v1) < 4 or len(v1) % 4 != 0:
-            return 0.0
-        try:
-            v1 = struct.unpack(f"{len(v1) // 4}f", v1)
-        except struct.error:
-            return 0.0
-    if isinstance(v2, bytes):
-        if not v2 or len(v2) < 4 or len(v2) % 4 != 0:
-            return 0.0
-        try:
-            v2 = struct.unpack(f"{len(v2) // 4}f", v2)
-        except struct.error:
-            return 0.0
-
-    if not v1 or not v2 or len(v1) != len(v2):
-        return 0.0
-
-    dot = math.sumprod(v1, v2)
-    norm_a = math.sumprod(v1, v1)
-    norm_b = math.sumprod(v2, v2)
-
-    if norm_a <= 0.0 or norm_b <= 0.0 or not math.isfinite(norm_a) or not math.isfinite(norm_b):
-        return 0.0
-
-    denom = math.sqrt(norm_a) * math.sqrt(norm_b)
-    if denom <= 0.0 or not math.isfinite(denom):
-        return 0.0
-
-    score = dot / denom
-    if not math.isfinite(score):
-        return 0.0
-    return max(-1.0, min(1.0, score))
 
 
 def fit_dims(vec: Sequence[float] | None, dims: int) -> list[float] | None:
@@ -87,11 +43,11 @@ def fit_dims(vec: Sequence[float] | None, dims: int) -> list[float] | None:
 
 
 def cosine_scorer(query: Sequence[float] | bytes) -> Callable[[bytes], float]:
-    """Return a scorer computing cosine_similarity(query, row) for packed rows.
+    """Return a scorer computing the cosine similarity of `query` and a packed row, in [-1.0, 1.0].
 
+    A zero vector, a row of another size or a value that is not finite gives 0.0.
     The query vector is unpacked and its norm computed once instead of once per
-    row, which roughly halves the work of a full vector scan. Scores are
-    bit-identical to cosine_similarity: both use math.sumprod.
+    row, which roughly halves the work of a full vector scan.
     """
     if isinstance(query, bytes):
         if not query or len(query) % 4 != 0:
@@ -147,11 +103,14 @@ class EmbeddingBatch:
 
     An entry is None when the text was empty or the answer had no valid vector
     for it. `retry_after` has the seconds of a `Retry-After` header of an HTTP
-    429 answer, from RETRY_AFTER_MIN to RETRY_AFTER_MAX.
+    429 answer, from RETRY_AFTER_MIN to RETRY_AFTER_MAX. `answered`: the endpoint
+    read the texts (HTTP 200) or refused them (HTTP 400, 413 or 422), so an
+    entry with no vector is None again at the next request.
     """
 
     vectors: list[list[float] | None]
     retry_after: float | None = None
+    answered: bool = False
 
 
 def _api_url(base_url: str) -> str:
@@ -183,8 +142,8 @@ async def _post(
     api_key: str,
     timeout: float,
     session: Any | None,
-) -> tuple[Any, float | None]:
-    """POST one embeddings request. Gives (the JSON of a 200 answer or None, the Retry-After of a 429)."""
+) -> tuple[Any, float | None, int]:
+    """POST one embeddings request. Gives (the JSON of a 200 answer or None, the Retry-After of a 429, the status)."""
     import aiohttp
 
     headers = {"Content-Type": "application/json"}
@@ -192,9 +151,9 @@ async def _post(
         headers["Authorization"] = f"Bearer {api_key}"
     timeout_cfg = aiohttp.ClientTimeout(total=timeout, sock_connect=min(3.0, timeout))
 
-    async def read(resp: Any) -> tuple[Any, float | None]:
+    async def read(resp: Any) -> tuple[Any, float | None, int]:
         if resp.status == 200:
-            return await resp.json(), None
+            return await resp.json(), None, 200
         err_text = await resp.text()
         wait = _retry_after(resp.headers.get("Retry-After")) if resp.status == 429 else None
         if not log_refused_key(log, "embeddings", resp.status, "memory_search_by_keyword_only"):
@@ -202,7 +161,7 @@ async def _post(
                 "Embedding endpoint refused url=%s status=%d body_chars=%d retry_after=%s",
                 api_url, resp.status, len(err_text), wait,
             )
-        return None, wait
+        return None, wait, resp.status
 
     # Re-use caller session when provided, or open an ephemeral context session
     if session is not None and not getattr(session, "closed", True):
@@ -285,16 +244,16 @@ async def get_embeddings(
         log.warning("Embedding unavailable reason=aiohttp_not_installed")
         return EmbeddingBatch(vectors)
     try:
-        data, wait = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
+        data, wait, status = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
     except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as exc:
         # ValueError: a body that is not JSON.
         log.warning("Embedding batch request failed texts=%d error=%s", len(sent), type(exc).__name__)
         return EmbeddingBatch(vectors)
     if data is None:
-        return EmbeddingBatch(vectors, retry_after=wait)
+        return EmbeddingBatch(vectors, retry_after=wait, answered=status in (400, 413, 422))
     for i, vec in zip(sent, _vectors_from_answer(data, len(sent), api_url), strict=True):
         vectors[i] = vec
-    return EmbeddingBatch(vectors)
+    return EmbeddingBatch(vectors, answered=True)
 
 
 async def get_embedding(
@@ -326,7 +285,7 @@ async def get_embedding(
         }
         if dimensions > 0:
             payload["dimensions"] = dimensions
-        data, _wait = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
+        data, _wait, _status = await _post(payload, api_url=api_url, api_key=api_key, timeout=timeout, session=session)
         if data is not None:
             return _vector_from_answer(data, api_url)
     except ImportError:

@@ -568,7 +568,7 @@ def own(
         return answer
 
     state = SimpleNamespace(last_reply=0.0, since_reply=0, pending=[], proactive_wait_until=0.0, busy=asyncio.Lock(),
-                            pacing=SimpleNamespace(note_own_line=lambda: None))
+                            told_quiet_until=0.0, pacing=SimpleNamespace(note_own_line=lambda: None))
 
     class Grab(logging.Handler):
         def __init__(self) -> None:
@@ -1046,17 +1046,16 @@ def state(
     """`render_state` and `render_status` at `at` (`YYYY-MM-DD HH:MM` on her clock, default now), with a day plan
     whose sleep window is `sleep`, a mood curve `mood`, and the locale `lang` of the chat. With no `sleep` the store
     has no plan, as on a new install: the planner then uses its own default day. Nothing is sent anywhere."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from app import planner
-    from app.config import Settings
+    from app.config import Settings, local_zone
     from app.db import Store
     from app.her_state import render_now
 
     base = Settings.load()
     settings = dataclasses.replace(base, **_overrides(base, list(sets or [])))
-    tz = float(settings.tz_offset)
-    zone = timezone(timedelta(hours=tz))
+    zone = local_zone(settings)
     try:
         now = datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=zone) if at else datetime.now(zone)
     except ValueError:
@@ -1078,11 +1077,11 @@ def state(
             text = render_now(store, settings, now=now, bot_name="Nami", chat_id=chat_id)
             # Her state in the slot of `now` (planner.Rest), and if a job of her own waits for it.
             rest, rest_error = planner.rest_state(
-                store, now=now, tz=tz, hour=hour, schedule=settings.planner_schedule, chat_id=chat_id,
+                store, now=now, tz=zone, hour=hour, schedule=settings.planner_schedule, chat_id=chat_id,
             )
             own_time = planner.asleep_for_own_time(store, settings, now.timestamp(), job="Cli")
             status = planner.render_status(
-                store, now=now, tz=tz, bot_name="Nami", hour=hour, schedule_enabled=settings.planner_schedule,
+                store, now=now, tz=zone, bot_name="Nami", hour=hour, schedule_enabled=settings.planner_schedule,
                 mood_enabled=settings.planner_mood, locale=lang or None,
             )
         finally:
@@ -1315,10 +1314,10 @@ def visit(
     answer for her note. The world is a copy of `world` or a new one; nothing is written back."""
     import asyncio
     import shutil
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime
 
     from app import world_prompt, world_time
-    from app.config import Settings
+    from app.config import Settings, local_zone
     from app.db import Store
     from app.llm_types import ToolCall
 
@@ -1331,7 +1330,7 @@ def visit(
         }
         changes.update(_overrides(base, list(sets or [])))
         settings = dataclasses.replace(base, **changes)
-        zone = timezone(timedelta(hours=float(settings.tz_offset)))
+        zone = local_zone(settings)
         try:
             now = (datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=zone) if at else datetime.now(zone)).timestamp()
         except ValueError:

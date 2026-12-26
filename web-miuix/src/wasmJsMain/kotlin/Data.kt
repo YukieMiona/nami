@@ -64,8 +64,9 @@ private object Character {
     fun charCount(code: Int): Int = if (code >= 0x10000) 2 else 1
 }
 
-/** The texts of the page in its language (`texts` of GET /api/settings); the key when one is missing. */
-class Texts(private val all: JsonElement?) {
+/** The texts of the page in its language (`texts` of GET /api/settings); the key when one is missing.
+ * `language`: the code of that language, for the dates and times that the app formats. */
+class Texts(private val all: JsonElement?, val language: String) {
     operator fun get(key: String): String = plain(all.text(key)).ifEmpty { key }
     fun fill(key: String, vararg values: Pair<String, Any>): String =
         values.fold(get(key)) { text, (name, value) -> text.replace("{$name}", value.toString()) }

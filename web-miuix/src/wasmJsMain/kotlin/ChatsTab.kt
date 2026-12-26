@@ -1,6 +1,6 @@
 // The tab Chats: the allowed groups and the private chat of the owner, with a
 // search field; the page of a chat has its tone, pacing, her own messages, its language, her feelings and
-// its counts. The name of the chat is the title of the top bar. GET /api/chats, GET /api/chats/<ID>; a change is POST /api/chats/<ID> with one key.
+// its counts; the row of the memories opens MemoryPage.kt. The name of the chat is the title of the top bar. GET /api/chats, GET /api/chats/<ID>; a change is POST /api/chats/<ID> with one key.
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,24 +25,35 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 
-/** The page of the tab Chats: the ID of the open chat as text (a page name of the frame), or null. */
+/** The page of the tab Chats: the ID of the open chat as text (a page name of the frame), the ID with MEMORIES
+ * for its memories, or null. */
 @Composable
 fun ChatsTab(frame: Frame, page: String?) {
+    if (page != null && page.endsWith(MEMORIES)) {
+        MemoryPage(frame, page.removeSuffix(MEMORIES))
+        return
+    }
     var chats by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     var loads by remember { mutableStateOf(0) }
     LaunchedEffect(loads) {
-        call("GET", "/api/chats") { answer -> if (answer.status == 200) chats = answer.body else frame.tell("(${answer.status})") }
+        call("GET", "/api/chats") { answer ->
+            when {
+                answer.status == 200 -> chats = answer.body
+                chats == null -> problem = answer.status
+                else -> frame.tell(failure(answer.status))
+            }
+        }
     }
     val all = chats
     if (all == null) {
-        Loading()
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val chat = all.list("chats").firstOrNull { page != null && it.long("id").toString() == page }
     val reload = { loads += 1 }
-    PageColumn {
-        if (chat != null) ChatPage(frame, all, chat, reload) else ChatList(frame, all)
-    }
+    // The page of a chat has its own column: it waits for the answer about the chat first.
+    if (chat != null) ChatPage(frame, all, chat, reload) else PageColumn { ChatList(frame, all) }
 }
 
 fun chatName(texts: Texts, chat: JsonElement): String = when {
@@ -70,11 +81,8 @@ private fun ChatList(frame: Frame, all: JsonElement) {
     // No chat for the typed text: no card.
     if (found.isNotEmpty()) PageCard {
         for (chat in found) {
-            val facts = buildList {
-                add(toneName(all, chat.text("tone")))
-                if (chat.text("kind") != "private") add(percent(chat.number("pacing")))
-            }.joinToString(" · ")
-            ArrowRow(title = chatName(texts, chat), actions = { Value(facts) }, onClick = { frame.open(chat.long("id").toString()) })
+            val tone = toneName(all, chat.text("tone"))
+            ArrowRow(title = chatName(texts, chat), actions = { Value(tone) }, onClick = { frame.open(chat.long("id").toString()) })
         }
     }
 }
@@ -85,8 +93,15 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     val id = chat.long("id")
     var detail by remember(id) { mutableStateOf<JsonElement?>(null) }
     var detailLoads by remember(id) { mutableStateOf(0) }
+    var problem by remember(id) { mutableStateOf<Int?>(null) }
     LaunchedEffect(id, detailLoads) {
-        call("GET", "/api/chats/$id") { answer -> if (answer.status == 200) detail = answer.body else frame.tell("(${answer.status})") }
+        call("GET", "/api/chats/$id") { answer ->
+            when {
+                answer.status == 200 -> detail = answer.body
+                detail == null -> problem = answer.status
+                else -> frame.tell(failure(answer.status))
+            }
+        }
     }
     fun send(body: String) {
         call("POST", "/api/chats/$id", body) { answer ->
@@ -96,7 +111,19 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
         }
     }
     val name = chatName(texts, chat)
-    LaunchedEffect(name) { frame.name(name) }
+    PageTitle(frame, name)
+    PageColumn {
+        // The settings come with the list of chats: they stay when the request for the counts fails.
+        ChatSettings(frame, all, chat) { body -> send(body) }
+        val now = detail
+        if (now != null) ChatFacts(frame, id, now) { body -> send(body) } else problem?.let { Problem(it) { problem = null; detailLoads += 1 } }
+    }
+}
+
+/** The card of the settings of a chat: its tone, pacing, her own messages and its language. */
+@Composable
+private fun ChatSettings(frame: Frame, all: JsonElement, chat: JsonElement, send: (String) -> Unit) {
+    val texts = frame.texts
     PageCard {
         val tones = listOf("default") + all.list("tones").map { (it as? JsonPrimitive)?.content ?: "" }
         ChoiceRow(
@@ -129,18 +156,21 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
             note = texts["chat_language_about"],
         ) { index -> send(buildJsonObject { put("language", codes[index]) }.toString()) }
     }
-    val now = detail ?: return
+}
+
+/** Her feelings in a chat and the counts of the chat (`now`, the answer of GET /api/chats/<ID>). */
+@Composable
+private fun ChatFacts(frame: Frame, id: Long, now: JsonElement, send: (String) -> Unit) {
+    val texts = frame.texts
     // No feeling and no cool member: no card.
     val events = now.list("events")
     if (events.isNotEmpty()) SmallTitle(texts["chat_feelings"])
     if (events.isNotEmpty()) PageCard {
         for (event in events) {
             val delta = event.long("delta")
-            BasicComponent(
-                title = plain(event.text("name")),
-                summary = texts.fill("chat_feeling_line", "delta" to (if (delta > 0) "+$delta" else "$delta"),
-                    "affinity" to event.long("affinity"), "ago" to event.text("ago")),
-                endActions = { Value(texts["felt_" + event.text("felt")]) },
+            FactRow(
+                title = plain(event.text("name")), summary = texts["felt_" + event.text("felt")],
+                value = if (delta > 0) "+$delta" else "$delta", under = event.text("ago"),
             )
         }
     }
@@ -150,13 +180,14 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
         for (member in cool) {
             BasicComponent(
                 title = plain(member.text("name")),
+                summary = texts.fill("chat_affinity", "n" to member.long("affinity")),
                 insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 endActions = {
-                    Column(Modifier.align(Alignment.CenterVertically).padding(end = 12.dp)) { Value(member.long("affinity").toString()) }
                     TextButton(text = texts["chat_reset_feeling"], onClick = {
-                        frame.ask(texts.fill("chat_reset_ask", "name" to plain(member.text("name"))), texts["chat_reset_feeling"]) {
+                        val asked = texts.fill("chat_reset_ask", "name" to plain(member.text("name")))
+                        frame.ask(Question(asked, texts["chat_reset_feeling"], destroys = true) {
                             send(buildJsonObject { put("reset_feeling", member.long("user_id")) }.toString())
-                        }
+                        })
                     })
                 },
             )
@@ -165,9 +196,11 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     SmallTitle(texts["chat_counts"])
     PageCard {
         val counts = now.obj("counts")
-        for ((label, key) in listOf("chat_messages" to "messages", "chat_memories" to "memories_live", "chat_stickers" to "stickers_sent",
+        ArrowRow(title = texts["chat_memories"], actions = { Value(counts.long("memories_live").toString()) }, onClick = { frame.open("$id$MEMORIES") })
+        // A count of 0 has no row. The row of the memories stays: it opens their page.
+        for ((label, key) in listOf("chat_messages" to "messages", "chat_stickers" to "stickers_sent",
             "chat_stickers_answered" to "stickers_reacted", "chat_reactions_today" to "reactions")) {
-            ValueRow(texts[label], counts.long(key).toString())
+            if (counts.long(key) > 0) ValueRow(texts[label], counts.long(key).toString())
         }
     }
 }

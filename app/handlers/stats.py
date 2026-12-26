@@ -10,15 +10,16 @@ import time
 from typing import TYPE_CHECKING
 
 from aiogram import Bot, Router
-from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..canned import pick as canned_pick
+from ..config import local_zone
 from ..cost import KIND_LABEL, day_start, format_money
 from ..health import HealthWatch
 from ..i18n import t as i18n_t
 from ..messages import actor_id
 from ..textutil import human_size
+from .commands import Command
 
 HEALTH = HealthWatch()
 
@@ -191,7 +192,7 @@ async def _stats_all(ctx: AppContext, bot: Bot, since: int, day_start: float) ->
 async def on_stats(message: Message, bot: Bot, ctx: AppContext) -> None:
     now = time.time()
     since = int(now) - 86400
-    today = day_start(now, ctx.settings.tz_offset)
+    today = day_start(now, local_zone(ctx.settings))
     words = (message.text or "").split()
     if len(words) > 1 and words[1].lower() in ("all", "全部", "总体"):
         if actor_id(message) not in ctx.settings.owner_ids:

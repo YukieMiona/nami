@@ -1,6 +1,6 @@
 # 操作指南
 
-[English](HOWTO.md) · [回到首页](../README_CN.md)
+[English](HOWTO.md) · [回到首页](README_CN.md)
 
 每一节完成一件事。没有特别说明时，命令都在机器人的文件夹里运行（先输入 `cd ~/nami`）。
 
@@ -47,7 +47,7 @@
 - 代理软件在同一台 Linux 电脑上：`HTTPS_PROXY=http://172.17.0.1:<端口>`。代理软件还要允许其他电脑连接（在 Clash 里启用「允许局域网」）。
 - 代理在另一台主机上：`HTTPS_PROXY=http://<主机>:<端口>`
 
-连接 Telegram 时，代理地址必须以 `http://` 开头。SOCKS 代理和 `ALL_PROXY` 对它无效。把本地服务的名称（例如 `searxng`）写进 `NO_PROXY`。这些请求不经过代理：向量检索、语音、网页搜索和链接预览。
+连接 Telegram 时，代理地址必须以 `http://` 开头。SOCKS 代理和 `ALL_PROXY` 对它无效。把本地服务的名称（例如 `searxng`）写进 `NO_PROXY`。这些请求不经过代理：向量检索、语音、用 SearXNG 的网页搜索和链接预览。
 
 ## 启用更多功能
 
@@ -95,7 +95,7 @@ COST_GATE=on
 
 - `LLM_FALLBACK_BASE_URL`、`LLM_FALLBACK_MODEL` 和 `LLM_FALLBACK_API_KEY` 设置第二个模型。第一个模型出错或不回答时，由它回答。
 - 设置 `REPLY_PROVIDER=anthropic` 和 `ANTHROPIC_API_KEY` 后，别人直接跟她说话时，由 Claude 模型写回复。
-- `MODEL_PROVIDERS` 和 `MODEL_USE_REPLY`、`MODEL_USE_BACKGROUND`、`MODEL_USE_WORLD`、`MODEL_USE_VISION` 为每类工作分别设置模型的顺序。控制应用里有一个页面可以修改它们。
+- `MODEL_PROVIDERS` 和 `MODEL_USE_REPLY`、`MODEL_USE_BACKGROUND`、`MODEL_USE_WORLD`、`MODEL_USE_VISION` 为每类工作分别设置模型的顺序。控制应用里有一个页面可以修改它们，也可以修改每个服务商的密钥，包括第一个。
 
 每个写回答的模型都会收到聊天文字。
 
@@ -166,9 +166,16 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 - 一个任务每天 04:15 备份，备份在 `/opt/nami/backups` 里。
 - 一个任务为每类错误建一个 GitHub 议题。设置 `ERROR_ISSUES_REPO` 之前它是关闭的。使用私有仓库。它需要 `gh` 命令，并且已经用 root 登录。
 
-代码在 `/opt/nami` 时，这些任务才能工作。
+代码在 `/opt/nami` 时，这些任务才能工作。升级时，更新整个 `ops/` 文件夹。默认目录布局无需手动迁移。
 
-恢复时，`python3 ops/restore_db.py --help` 显示可用的选项。这个程序检查备份，并写到一个新位置。它不覆盖正在使用的数据库。
+查看 `run/backup.log` 中的警告：
+
+- 如果任务保留 root 权限，检查日志指明的目录。`data` 的所有者需要通行权限，但不能控制部署根目录或 `000 temp`。
+- 如果 `data/backups` 归 root，先停止机器人。确认它是真实目录。把目录交给 `data` 的所有者。
+- 无法读取的旧文件超过保留期后仍留在原处。先检查文件，再授予 `data` 的所有者读取权限。
+- 如果清理旧副本时废件目录空间不足，新备份仍然有效。腾出能再容纳一个副本的空间。下次备份时，任务会再次尝试清理。
+
+恢复时，`python3 ops/restore_db.py --help` 显示可用的选项。另选一个 `data` 的所有者能写入的目录。这个程序检查备份，并写到一个新位置。它不覆盖正在使用的数据库。
 
 ## 选择版本
 
@@ -205,11 +212,11 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 
 使用代理时，Docker 和运行命令的 shell 都要设置：`sudo HTTPS_PROXY=http://<主机>:<端口> bash deploy.sh --build`。只有 Docker 设置了代理时，每次查找基础镜像要等约 125 秒。
 
-不带 ffmpeg 的镜像约小 448 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，也不能看视频。`deploy.sh` 不使用这个选项。
+不带 ffmpeg 的镜像约小 200 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，也不能看视频。`deploy.sh` 不使用这个选项。
 
 ## 不用 Docker 运行
 
-你需要 Python 3.12 和仓库的克隆。
+你需要 Python 3.15 和仓库的克隆。
 
 1. 把 `.env.example` 复制为 `.env`。设置 `TG_BOT_TOKEN`、`LLM_API_KEY`、`ALLOWED_CHAT_IDS=*`、`DATA_DIR=./data` 和 `LOG_DIR=./data/logs`。
 2. 运行你的系统对应的命令。
@@ -219,16 +226,16 @@ sudo bash /opt/nami/ops/install_watchdog.sh
    ```bash
    python3 -m venv .venv
    . .venv/bin/activate
-   pip install -r requirements.txt -c constraints.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 
    Windows（PowerShell）：
 
    ```powershell
-   py -3.12 -m venv .venv
+   py -3.15 -m venv .venv
    .venv\Scripts\Activate.ps1
-   pip install -r requirements.txt -c constraints.txt
+   pip install -r requirements/requirements.txt -c requirements/requirements-lock.txt
    python -m app.main
    ```
 

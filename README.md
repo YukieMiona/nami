@@ -2,7 +2,7 @@
 
 Nami is an AI that lives in your Telegram group as a member. She reads the talk, joins it when she has something to say, and remembers people. She has her own day, with plans, moods and sleep.
 
-[中文说明](README_CN.md)
+[中文说明](docs/README_CN.md)
 
 ## Set her up
 
@@ -59,7 +59,7 @@ To copy a line of this page, press the button at the right end of its box. To pa
 cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/yukiemiona/nami python -m app.setup; docker compose up -d
 ```
 
-Docker first downloads about 260 MB. You see lines in English for some minutes: wait until it asks for a language. Then the setup asks you for one thing at a time, in your language:
+Docker first downloads about 180 MB. You see lines in English for some minutes: wait until it asks for a language. Then the setup asks you for one thing at a time, in your language:
 
 | It asks for | What you do |
 |---|---|
@@ -167,7 +167,7 @@ The messages that she reads go to the AI model that you choose, because the mode
 | [How-to](docs/HOWTO.md) | A server, a proxy, more features, a different character, backups, your own image |
 | [Privacy](docs/PRIVACY.md) | Which data goes where |
 | [`.env.example`](.env.example) | Each setting, with its default |
-| [Changelog](CHANGELOG.md) | What changed in each version |
+| [Changelog](docs/CHANGELOG.md) | What changed in each version |
 | [AGENTS.md](AGENTS.md) and the [feature map](docs/FEATURES.md) | Change the code: the rules, and where each feature starts |
 
 ## License

@@ -7,9 +7,9 @@ on:
     branches: [ main ]
     paths:
       - Dockerfile
-      - requirements.txt
-      - requirements-dev.txt
-      - constraints.txt
+      - requirements/requirements.txt
+      - requirements/requirements-dev.txt
+      - requirements/requirements-lock.txt
       - .github/workflows/test-image.yml
   workflow_dispatch:
 
@@ -29,14 +29,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Build the test image
         run: docker build --target test -t nami-dev:local .
 
-      - name: Tools of requirements-dev.txt and git
+      - name: Tools of requirements/requirements-dev.txt and git
         run: docker run --rm nami-dev:local sh -c "pytest --version && ruff --version && git --version"
 
       - name: One reply through the reply path (no network)
