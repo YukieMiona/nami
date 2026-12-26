@@ -775,9 +775,46 @@ def test_case_16_expanded_fail_scanner_matrix() -> None:
     print("  [PASS] Case 16: Expanded fail scanner matrix verified.")
 
 
+def test_case_17_failure_report() -> None:
+    from unittest.mock import patch
+
+    from tests import run_all
+
+    noise = "print('log line\\n' * 500, file=sys.stderr)\n"
+    scripts = {
+        "checks": "print('[FAIL] alpha: ' + 'x' * 201)\nprint('FAIL beta: mismatch')\n"
+                  "print('[FAIL] alpha: ' + 'x' * 201, file=sys.stderr)\nprint(\"FAILED: ['gamma']\")\n" + noise + "sys.exit(1)",
+        "crash": "import atexit\natexit.register(lambda: print('noise\\n' * 500, file=sys.stderr))\n"
+                 "print('[FAIL] delta: stopped')\nraise AssertionError('delta: stopped')",
+        "slow": "import time\nprint('[FAIL] before_timeout: pending', flush=True)\ntime.sleep(60)",
+        "many": "for i in range(43): print(f'[FAIL] case_{i}: detail')",
+        "clean": "print('ordinary output')",
+    }
+    suites, output = [], io.StringIO()
+    with tempfile.TemporaryDirectory() as folder:
+        for name, code in scripts.items():
+            script = Path(folder) / f"{name}.py"
+            script.write_text("import sys\n" + code, encoding="utf-8")
+            suites.append(dict(name=name, script=str(script), note="synthetic"))
+        with patch.object(run_all, "SUITES", suites), patch.object(run_all, "get_suite_timeout", lambda name: 2 if name == "slow" else 30), \
+                contextlib.redirect_stdout(output):
+            rc = run_all.main(["-j", "1"])
+    text = output.getvalue()
+    report = text.partition("FAILED SUITES DIRECT REPORT:")[2]
+    cases = {
+        "checks_after_noise": all(t in report for t in ("alpha: " + "x" * 200, "beta: mismatch", "gamma")),
+        "bounded_once": text.count("alpha: ") == 1 and "x" * 201 not in text and "log line" not in text,
+        "traceback": "Traceback (most recent call last):" in report and "crash.py" in report and "AssertionError: delta: stopped" in report,
+        "timeout": "timeout > 2s" in report and "before_timeout: pending" in report,
+        "first_40": "43 failed checks" in report and "case_39:" in report and "case_40:" not in text,
+        "unchanged_status": rc == 1 and "SUMMARY pass=1 fail=4 skip=0" in text and "ordinary output" not in text,
+    }
+    _assert(all(cases.values()), f"failure report: {[name for name, ok in cases.items() if not ok]}")
+
+
 def main() -> int:
     print("============================================================")
-    print("RUNNING TEST RUNNER SAFETY & RECOVERY SUITE (16 CASES)...")
+    print("RUNNING TEST RUNNER SAFETY & RECOVERY SUITE (17 CASES)...")
     print("============================================================")
     test_case_1_concurrent_runners_isolation()
     test_case_2_fake_env_overrides_real_keys()
@@ -795,8 +832,9 @@ def main() -> int:
     test_case_14_canonical_db_and_uri_protection()
     test_case_15_critical_suite_skip_gate()
     test_case_16_expanded_fail_scanner_matrix()
+    test_case_17_failure_report()
     print("============================================================")
-    print("ALL 16 RUNNER SAFETY CHECKS PASSED: FAILS: none")
+    print("ALL 17 RUNNER SAFETY CHECKS PASSED: FAILS: none")
     print("============================================================")
     return 0
 
