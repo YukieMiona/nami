@@ -650,13 +650,16 @@ def start_bilibili_title(store: Store, url: str, cache_key: str, label: str, loc
         return
 
     async def run() -> None:
-        from .watch import one_at_a_time
+        from .watch import cached_watch_title, one_at_a_time
 
         digest = ""
         try:
             async with one_at_a_time:
-                info = await asyncio.wait_for(asyncio.to_thread(_bilibili_metadata, url), BILIBILI_TITLE_TIMEOUT)
-            title = _clean_title(info.get("title"))
+                # A watch ahead of us can supply the title while we wait for the lock.
+                title = cached_watch_title(store, url, locale)
+                if title is None:
+                    info = await asyncio.wait_for(asyncio.to_thread(_bilibili_metadata, url), BILIBILI_TITLE_TIMEOUT)
+                    title = _clean_title(info.get("title"))
             if title:
                 title_part = t("link_title_wrap", title=title, locale=locale)
                 digest = i18n.t("link_info_format", label=label, title_part=f" {title_part}", locale=locale).strip()
