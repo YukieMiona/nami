@@ -1794,7 +1794,7 @@ def test_generated_quote_and_page(words, target):
     for sep in _BREAKS:
         cases.extend(((left + page + sep + quote + right, 1, 0),
                       (left + sep + quote + right + page, 1, 1)))
-        for tags in (page + quote, quote + page):
+        for tags in (page + quote, quote + page, page + quote + page):
             cases.append((left + sep + tags + right, 1, 1))
             cases.append((left + tags + sep + right, 0, 0))
     for raw, quoted, linked in cases:

@@ -1328,11 +1328,8 @@ def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int
     last = 0
     for found in _ANY_DIRECTIVE_RE.finditer(text):
         before = text[last : found.start()]
-        # Adjacent tags beside a double bar share one space. Two spaces hide the separator.
-        if last and not before and (
-            (out[-2].endswith("||") and not out[-2].endswith("|||"))
-            or (text.startswith("||", found.end()) and not text.startswith("|||", found.end()))
-        ):
+        # Tags with nothing between them share one space: two spaces beside a double bar hide the separator.
+        if last and not before:
             out.pop()
             size -= 1
         out += before, " "
