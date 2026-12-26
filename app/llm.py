@@ -233,10 +233,10 @@ def chat_scope(chat_id: int):
         _CHAT_ID.reset(token)
 
 
-def _retry_after(value: str | None) -> float:
+def _retry_after(value: str | None, *, limit: float = _MAX_RETRY_AFTER) -> float:
     """Seconds a `Retry-After` header asks us to wait. 0.0 when unusable."""
     try:
-        return max(0.0, min(_MAX_RETRY_AFTER, float(str(value or "").strip())))
+        return max(0.0, min(limit, float(str(value or "").strip())))
     except (TypeError, ValueError):
         return 0.0
 
@@ -1019,6 +1019,7 @@ class LLMClient:
 
     def _primary_refusal(
         self, status: int, full_body: str, target: providers.OpenAIChatModel, *, fail_fast: bool, started: float, kind: str,
+        retry_after: str | None,
     ) -> LLMError | None:
         """The error to raise at once for an answer of the primary, or None when the usual
         retry rules apply (always for the fallback). By HTTP status, with the code of the body as detail:
@@ -1052,6 +1053,10 @@ class LLMClient:
                 self._cooldown(self._cooldown_name(kind)).start_refusal(status, code, other)
             if not fail_fast and not isinstance(err, NoMoney):
                 return None
+            if status == 429 and retry_after:
+                # The other models can answer during this wait. Keep the full time so a long
+                # Retry-After can rule out the last attempt instead of starting it too soon.
+                err.retry_at = time.monotonic() + _retry_after(retry_after, limit=math.inf)
             fallback = self._has_fallback and self._plan(self._use(kind)[0]).fallback
             action = ("fallback" if fallback else "next_model") if fail_fast else "raise"
         else:
@@ -1547,9 +1552,11 @@ class LLMClient:
                 raise
             # Give the second models priority over a retry. If none answers, use only the time
             # they left. A refusal for an empty account cannot change during this call.
+            retry_at = exc.retry_at if isinstance(exc, LLMError) else 0.0
             recover = (
                 bool(route.second) and not route.fallback and not isinstance(exc, NoMoney)
-                and (_no_answer(exc) or str(exc).startswith("HTTP 429,"))
+                and retry_at <= dl - _REPLY_MODEL_MIN_SECONDS
+                and (_no_answer(exc) or str(exc).startswith("HTTP 429,") or str(exc) == _STREAM_ERROR_EVENT)
             )
             second = await ask_second("primary_failover", recover)
             if second is not None:
@@ -1558,7 +1565,12 @@ class LLMClient:
             if shown() or time.monotonic() >= dl:
                 raise
             if not route.fallback:
-                if not recover or dl - time.monotonic() < _REPLY_MODEL_MIN_SECONDS:
+                if not recover:
+                    raise
+                wait = retry_at - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                if dl - time.monotonic() < _REPLY_MODEL_MIN_SECONDS:
                     raise
                 if cooldown.active(True):
                     cooldown.end_after_next_failure(other, "no answer", retry=True)
@@ -1993,7 +2005,7 @@ class LLMClient:
                     attempt=curr_attempt,
                     retry_reason=reason,
                 )
-                if retries and self._key_refused(resp.status_code, group):
+                if self._key_refused(resp.status_code, group):
                     # The same request again at once, with LLM_API_KEY; it is no attempt.
                     group = ""
                     attempt_i -= 1
@@ -2005,6 +2017,7 @@ class LLMClient:
                     fail_fast=not retry_no_answer,
                     started=attempt_started,
                     kind=kind,
+                    retry_after=resp.headers.get("Retry-After"),
                 )
                 if refusal is not None:
                     raise refusal
@@ -2373,7 +2386,7 @@ class LLMClient:
                             retry_reason=f"http_{resp.status_code}",
                         )
                         # The status comes before any text, so no text was sent yet.
-                        if retries and self._key_refused(resp.status_code, group):
+                        if self._key_refused(resp.status_code, group):
                             group = ""
                             key_refused[0] = True
                             return None
@@ -2384,6 +2397,7 @@ class LLMClient:
                             fail_fast=not retry_no_answer,
                             started=attempt_started,
                             kind=kind,
+                            retry_after=resp.headers.get("Retry-After"),
                         )
                         if refusal is not None:
                             raise refusal

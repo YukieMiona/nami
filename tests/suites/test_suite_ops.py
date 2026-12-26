@@ -2432,12 +2432,24 @@ def test_s23_primary_recovers_after_the_second_model_fails() -> None:
     messages = [{"role": "user", "content": "Hello"}]
     tool = {"type": "function", "function": {"name": "look", "parameters": {"type": "object"}}}
 
+    primary_times = []
+
     async def exercise(path, mode):
         visits, limits, rows, shown = [], [], [], []
+        primary_times.clear()
 
         def primary(req):
+            if mode == "key" and req.headers["authorization"] == "Bearer group":
+                visits.append("group")
+                return httpx.Response(401, json={"error": {}})
             visits.append("primary")
-            if len(visits) == 1:
+            primary_times.append(time.monotonic())
+            if len(primary_times) == 1:
+                if mode == "event":
+                    return httpx.Response(200, content=b'data: {"error":{"code":"server_busy"}}\n\n')
+                if mode in ("wait", "too_late"):
+                    wait = "5" if mode == "wait" else "16"
+                    return httpx.Response(429, headers={"Retry-After": wait}, json={"error": {}})
                 if mode == "timeout":
                     raise httpx.ReadTimeout("No answer", request=req)
                 if mode == "empty_account":
@@ -2461,6 +2473,8 @@ def test_s23_primary_recovers_after_the_second_model_fails() -> None:
                 limits.append(limit)
                 if self.model == "B":
                     return "B answered", [], {}
+                if mode in ("wait", "too_late"):
+                    await asyncio.sleep(0.2)
                 if mode == "pair":
                     await asyncio.sleep(limit)
                 if mode == "late":
@@ -2474,6 +2488,7 @@ def test_s23_primary_recovers_after_the_second_model_fails() -> None:
             return True
 
         client = LLMClient(api_key="k", base_url="https://p.mock", model="primary", timeout=16, total_timeout=16,
+                           api_keys={"reply": "group"} if mode == "key" else None,
                            fallback_base_url="https://unused.invalid", fallback_api_key="fk", fallback_model="unused")
         client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
         writers = (Writer("A"), Writer("B")) if mode == "pair" else (Writer("A"),)
@@ -2515,6 +2530,20 @@ def test_s23_primary_recovers_after_the_second_model_fails() -> None:
         check("s23_next_writer_has_time", got[:2] == ("B answered", ["primary", "A", "B"]) and len(limits) == 2
               and all(7 < limit <= 8 for limit in limits) and any("then=next_model" in line for line in lines),
               (got, limits, lines), raise_on_fail=False)
+
+        got, _, _ = vclock.run(exercise("stream", "event"))
+        check("s23_recover_stream_error_event", got[:2] == ("Recovered", ["primary", "A", "primary"]),
+              got, raise_on_fail=False)
+        for path in ("chat", "stream"):
+            got, _, _ = vclock.run(exercise(path, "wait"))
+            delay = primary_times[-1] - primary_times[0]
+            check(f"s23_{path}_recover_after_wait", got[:2] == ("Recovered", ["primary", "A", "primary"])
+                  and 5 <= delay < 5.2, (got, delay), raise_on_fail=False)
+            got, _, _ = vclock.run(exercise(path, "too_late"))
+            check(f"s23_{path}_skip_late_retry", got[:2] == ("no answer", ["primary", "A"]), got, raise_on_fail=False)
+            got, _, _ = vclock.run(exercise(path, "key"))
+            check(f"s23_{path}_recover_with_main_key",
+                  got[:2] == ("Recovered", ["group", "primary", "A", "group", "primary"]), got, raise_on_fail=False)
 
 
 def test_s20_follow_up_loop() -> None:
