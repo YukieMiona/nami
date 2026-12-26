@@ -24,12 +24,16 @@ import kotlinx.serialization.json.JsonElement
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** The name of the page in the frame (no group of the settings table has this name). */
 const val ACTIVITY_PAGE = "activity"
+
+/** The turns that the page shows first, and how many more a tap on "More" shows. */
+private const val TURNS_STEP = 50
 
 @Composable
 fun ActivityPage(frame: Frame) {
@@ -39,6 +43,7 @@ fun ActivityPage(frame: Frame) {
     var chats by remember { mutableStateOf<JsonElement?>(null) }
     var open by remember { mutableStateOf<JsonElement?>(null) }
     var shown by remember { mutableStateOf(false) }
+    var count by remember { mutableStateOf(TURNS_STEP) }
     LaunchedEffect(Unit) {
         call("GET", "/api/turns") { answer -> if (answer.status == 200) turns = answer.body else problem = answer.status }
         // The names only: with no answer, a row shows the chat ID.
@@ -54,12 +59,12 @@ fun ActivityPage(frame: Frame) {
     PageColumn {
         if (rows.isEmpty()) PageCard { Text(texts["none"], Modifier.padding(16.dp)) }
         else PageCard {
-            for (turn in rows) {
+            for (turn in rows.take(count)) {
                 val chat = turn.long("chat")
-                BasicComponent(
+                ArrowRow(
                     title = names[chat] ?: chat.toString(),
-                    summary = clockShort(turn.number("started")) + "  ·  " + kindName(texts, turn.text("kind")),
-                    endActions = { OutcomeValue(texts, turn, seconds(turn.number("ms")) + " s") },
+                    state = clockShort(texts.language, turn.number("started")) + "\n" + kindName(texts, turn.text("kind")),
+                    actions = { OutcomeValue(texts, turn, lasted(turn.number("ms"))) },
                     onClick = {
                         call("GET", "/api/turns/${turn.text("id")}") { answer ->
                             if (answer.status == 200) {
@@ -73,6 +78,12 @@ fun ActivityPage(frame: Frame) {
                 )
             }
         }
+        if (rows.size > count) {
+            TextButton(
+                text = texts["more"], onClick = { count += TURNS_STEP },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
     }
     val one = open
     val title = if (one == null) "" else (names[one.long("chat")] ?: one.long("chat").toString())
@@ -84,30 +95,36 @@ fun ActivityPage(frame: Frame) {
     }
 }
 
-/** The steps of one turn: the facts of the turn, then one row for each step (stage · rule, the verdict, the ms
- * since the start of the turn). */
+/** The steps of one turn: the facts of the turn, then one row for each step: its rule and, under it, its stage;
+ * at the right the verdict and the ms since the start of the turn. */
 @Composable
 private fun TurnSheet(texts: Texts, turn: JsonElement, modifier: Modifier) {
     Column(modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         GlassCard(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(
-                title = clockShort(turn.number("started")) + "  ·  " + kindName(texts, turn.text("kind")),
+                title = kindName(texts, turn.text("kind")),
+                summary = clockShort(texts.language, turn.number("started")),
                 endActions = { OutcomeValue(texts, turn, "") },
             )
-            ValueRow(texts["activity_rule"], turn.text("rule"))
             if (turn.text("model").isNotEmpty()) ValueRow(texts["activity_model"], turn.text("model"))
-            if (turn.number("bubbles") > 0 || turn.text("kind") in setOf("reply", "join")) {
-                ValueRow(texts["activity_bubbles"], whole(turn.number("bubbles")))
-            }
-            ValueRow(texts["activity_took"], seconds(turn.number("ms")) + " s")
+            if (turn.number("bubbles") > 0) ValueRow(texts["activity_bubbles"], whole(turn.number("bubbles")))
+            val took = lasted(turn.number("ms"))
+            if (took.isNotEmpty()) ValueRow(texts["activity_took"], took)
         }
         SmallTitle(texts["activity_steps"], insideMargin = PaddingValues(start = 16.dp, top = 12.dp, end = 0.dp, bottom = 8.dp))
         GlassCard(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             // A `drop` is not an error (a pass of hers is one), so the steps have no error color.
             for (step in turn.list("steps")) {
+                val rule = step.text("rule")
                 BasicComponent(
-                    title = step.text("stage") + " · " + step.text("rule"),
-                    endActions = { Value(step.text("verdict") + "  +" + whole(step.number("ms")) + " ms") },
+                    title = rule.ifEmpty { step.text("stage") },
+                    summary = if (rule.isEmpty()) null else step.text("stage"),
+                    endActions = {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Value(step.text("verdict"))
+                            if (step.number("ms") > 0) Value("+" + whole(step.number("ms")) + " ms")
+                        }
+                    },
                 )
             }
             val more = turn.number("more_steps")
@@ -144,7 +161,10 @@ private fun kindName(texts: Texts, kind: String): String = when (kind) {
     else -> kind
 }
 
-@JsFun("(seconds) => { const d = new Date(seconds * 1000); return d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}); }")
-private external fun clockShortOf(seconds: Double): String
+/** How long a turn took, in seconds; "" when it rounds to 0.0 s. */
+private fun lasted(ms: Double): String = if (ms >= 100) seconds(ms) + " s" else ""
 
-fun clockShort(seconds: Double): String = if (seconds > 0) clockShortOf(seconds) else "—"
+@JsFun("(language, seconds) => new Date(seconds * 1000).toLocaleTimeString(language, {hour: '2-digit', minute: '2-digit'})")
+private external fun clockShortOf(language: String, seconds: Double): String
+
+fun clockShort(language: String, seconds: Double): String = if (seconds > 0) clockShortOf(language, seconds) else "—"

@@ -61,16 +61,7 @@ private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
     PageCard {
         // The models of each use: its own page, as the first row.
         ArrowRow(title = texts["models_row"], onClick = { frame.open(MODELS_PAGE) })
-        for (group in groups) {
-            val settings = group.list("settings")
-            val changed = settings.count { it.flag("overridden") }
-            // The number of settings with a value that is not the start value, when there is one.
-            ArrowRow(
-                title = group.text("title"),
-                actions = if (changed > 0) ({ Value(changed.toString()) }) else null,
-                onClick = { frame.open(group.text("name")) },
-            )
-        }
+        for (group in groups) ArrowRow(title = group.text("title"), onClick = { frame.open(group.text("name")) })
     }
     SmallTitle(texts["sec_application"])
     PageCard {
@@ -86,7 +77,6 @@ private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
         }
         ArrowRow(title = texts["row_restart"], onClick = { askRestart(frame) })
     }
-    SmallTitle(texts["sec_information"])
     PageCard {
         ArrowRow(title = texts["row_about"], onClick = { frame.open(ABOUT_PAGE) })
     }

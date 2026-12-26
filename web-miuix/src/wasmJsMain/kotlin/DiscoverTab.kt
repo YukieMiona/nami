@@ -38,52 +38,59 @@ fun DiscoverTab(frame: Frame, page: String?) {
             ArrowRow(title = texts["activity"], onClick = { frame.open(ACTIVITY_PAGE) })
             if (now.flag("room")) ArrowRow(title = texts["room"], onClick = { frame.open(ROOM_PAGE) })
         }
-        SmallTitle(texts["today"])
-        PageCard {
-            ValueRow(texts["today_requests"], whole(total.number("requests")))
-            ValueRow(texts["today_attempts"], whole(total.number("attempts")))
-            ValueRow(texts["today_failed"], whole(total.number("failed")))
-            ValueRow(texts["today_tokens"], whole(total.number("output_tokens")))
-            ValueRow(texts["today_cost"], total.text("cost"))
+        // A count of 0 has no row, and a card with no row is not there.
+        val today = buildList {
+            for ((label, key) in listOf("today_requests" to "requests", "today_failed" to "failed", "today_tokens" to "output_tokens")) {
+                if (total.number(key) > 0) add(texts[label] to whole(total.number(key)))
+            }
+            if (total.text("cost") != "0") add(texts["today_cost"] to total.text("cost"))
         }
-        for ((title, key, name) in listOf(Triple("by_model", "by_model", "model"), Triple("by_kind", "by_kind", "label"))) {
-            val rows = now.list(key)
+        Counts(texts["today"], today)
+        // A model counts its attempts (a request that went to a second model is at each), a kind its requests.
+        for ((title, number, name) in listOf(Triple("by_model", "attempts", "model"), Triple("by_kind", "requests", "label"))) {
+            val count = if (number == "attempts") "count_attempts" else "count_requests"
+            val rows = now.list(title)
             if (rows.isEmpty()) continue
             SmallTitle(texts[title])
             PageCard {
                 for (row in rows) {
-                    val line = if (key == "by_model") {
-                        texts.fill("model_line", "attempts" to whole(row.number("attempts")), "failed" to whole(row.number("failed")),
-                            "mean" to seconds(row.number("mean_ms")))
-                    } else {
-                        texts.fill("use_line", "requests" to whole(row.number("requests")), "failed" to whole(row.number("failed")),
-                            "mean" to seconds(row.number("mean_ms")))
+                    val facts = buildList {
+                        if (row.number("failed") > 0) add(texts.fill("count_failed", "n" to whole(row.number("failed"))))
+                        if (row.number("mean_ms") >= 100) add(texts.fill("mean_time", "n" to seconds(row.number("mean_ms"))))
                     }
-                    BasicComponent(title = row.text(name).ifEmpty { "—" }, summary = line)
+                    BasicComponent(
+                        title = row.text(name).ifEmpty { "—" },
+                        summary = facts.joinToString("\n").ifEmpty { null },
+                        endActions = { Value(texts.fill(count, "n" to whole(row.number(number)))) },
+                    )
                 }
             }
         }
         val own = now.obj("own_messages")
-        SmallTitle(texts["own_messages"])
-        PageCard {
-            ValueRow(texts["own_sent"], whole(own.number("sent")))
-            ValueRow(texts["own_passed"], whole(own.number("passed")))
-            ValueRow(texts["own_dropped"], whole(own.number("dropped")))
-            ValueRow(texts["own_failed"], whole(own.number("failed")))
-        }
-        // No failed attempt: no card (the count of today says 0).
+        val outcomes = listOf("own_sent" to "sent", "own_passed" to "passed", "own_dropped" to "dropped", "own_failed" to "failed")
+        Counts(texts["own_messages"], outcomes.filter { own.number(it.second) > 0 }.map { texts[it.first] to whole(own.number(it.second)) })
+        // No failed attempt: no card.
         val failures = now.list("failures")
         if (failures.isNotEmpty()) SmallTitle(texts["failures"])
         if (failures.isNotEmpty()) PageCard {
             for (item in failures) {
+                val attempt = item.number("attempt")
                 BasicComponent(
                     title = item.text("model").ifEmpty { "—" },
-                    summary = texts.fill("failure_line", "kind" to item.text("kind"), "attempt" to whole(item.number("attempt"))) +
-                        "  ·  " + item.text("time"),
+                    summary = item.text("kind") + if (attempt > 1) "\n" + texts.fill("attempt_number", "n" to whole(attempt)) else "",
+                    endActions = { Value(item.text("time")) },
                 )
             }
         }
     }
+}
+
+/** A title and a card with one row for each name and its value; nothing when there is no row. */
+@Composable
+private fun Counts(title: String, rows: List<Pair<String, String>>) {
+    if (rows.isEmpty()) return
+    SmallTitle(title)
+    PageCard { for ((label, value) in rows) ValueRow(label, value) }
 }
 
 fun whole(value: Double): String = value.toLong().toString()

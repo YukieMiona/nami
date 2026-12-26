@@ -189,12 +189,12 @@ PAGE_TEXTS = {
     "changed": "toast_setting_changed", "stored_for_restart": "toast_setting_restart", "refused": "panel_table_refused",
     "reset_done": "toast_setting_reset", "restarting": "toast_restarting", "save": "app_save", "language": "app_language",
     "tab_status": "app_tab_status", "tab_settings": "app_tab_settings", "sec_behavior": "app_sec_behavior",
-    "sec_application": "app_sec_application", "sec_advanced": "app_sec_advanced", "sec_information": "app_sec_information",
+    "sec_application": "app_sec_application", "sec_advanced": "app_sec_advanced",
     "row_restart": "app_row_restart", "row_about": "app_row_about", "about_text": "app_about_text",
     "changed_count": "app_changed_count", "count": "app_count", "status_since": "app_status_since", "status_revision": "app_status_revision",
     "status_writer": "app_status_writer", "status_second": "app_status_second", "status_backup": "app_status_backup",
     "status_cooldown": "app_status_cooldown", "status_features_on": "app_status_features_on",
-    "status_features_off": "app_status_features_off", "status_waiting": "app_status_waiting",
+    "status_waiting": "app_status_waiting",
     "status_nothing_waits": "app_status_nothing_waits", "status_models": "app_status_models", "none": "app_none",
     "owner": "app_owner", "back": "app_back",
     "models_row": "app_models_row", "models_row_about": "app_models_row_about", "models_about": "app_models_about",
@@ -226,9 +226,10 @@ PAGE_TEXTS = {
     "chat_language": "app_chat_language", "chat_language_about": "app_chat_language_about", "default": "app_default",
     "chat_changed": "app_chat_changed", "chat_untitled": "app_chat_untitled",
     "tab_discover": "app_tab_discover", "today": "app_today", "today_requests": "app_today_requests",
-    "today_attempts": "app_today_attempts", "today_failed": "app_today_failed", "today_tokens": "app_today_tokens",
+    "today_failed": "app_today_failed", "today_tokens": "app_today_tokens",
     "today_cost": "app_today_cost", "by_kind": "app_by_kind", "by_model": "app_by_model",
-    "use_line": "app_use_line", "model_line": "app_model_line", "failures": "app_failures", "failure_line": "app_failure_line",
+    "count_requests": "app_count_requests", "count_attempts": "app_count_attempts", "count_failed": "app_count_failed",
+    "mean_time": "app_mean_time", "failures": "app_failures", "attempt_number": "app_attempt_number",
     "no_failures": "app_no_failures", "own_messages": "app_own_messages", "own_sent": "app_own_sent",
     "own_passed": "app_own_passed", "own_dropped": "app_own_dropped", "own_failed": "app_own_failed",
     "chat_feelings": "app_chat_feelings", "chat_feelings_none": "app_chat_feelings_none", "chat_cool": "app_chat_cool",
@@ -243,7 +244,7 @@ PAGE_TEXTS = {
     "room": "app_room", "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
     "activity_own": "app_activity_own", "activity_follow_up": "app_activity_follow_up",
     "activity_passed": "app_activity_passed", "activity_waited": "app_activity_waited",
-    "activity_unknown": "app_activity_unknown", "activity_rule": "app_activity_rule", "activity_model": "app_activity_model",
+    "activity_unknown": "app_activity_unknown", "activity_model": "app_activity_model",
     "activity_bubbles": "app_activity_bubbles", "activity_took": "app_activity_took", "activity_steps": "app_activity_steps",
 }
 #: The notices that the page shows when it has no answer of the API (`GET /texts.json`): the
@@ -413,7 +414,7 @@ def status_view(ctx: Any, locale: str) -> dict[str, Any]:
     primary = str(models.get("model") or getattr(settings, "llm_model", "") or "")
     first = str(models.get("reply_model") or "")
     names = getattr(settings, "feature_names", None)
-    on, off = names() if callable(names) else ([], [])
+    on = names()[0] if callable(names) else []
     # The commit of the image (the build argument NAMI_REVISION): 7 to 64 hex characters (SHA-1 has 40, SHA-256
     # has 64), or "".
     revision = os.environ.get("NAMI_REVISION", "").strip().lower()
@@ -430,7 +431,6 @@ def status_view(ctx: Any, locale: str) -> dict[str, Any]:
             "primary_in_cooldown": primary if models.get("primary_in_cooldown") else "",
         },
         "features_on": [_feature(str(name), locale) for name in on],
-        "features_off": [_feature(str(name), locale) for name in off],
     }
 
 

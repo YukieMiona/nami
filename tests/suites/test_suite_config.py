@@ -2728,11 +2728,10 @@ def test_s14_the_status() -> None:
         first_and_cooldown = status_of(models("claude-m", "", True))[1]["models"]
         check("s14_status_names_the_model_that_is_in_cooldown", first_and_cooldown["writer"] == "claude-m"
               and first_and_cooldown["primary_in_cooldown"] == "primary-m", first_and_cooldown)
-        on, off = ctx.settings.feature_names()
+        on = ctx.settings.feature_names()[0]
         check("s14_status_has_the_features_with_their_names", [f["id"] for f in second_order["features_on"]] == list(on)
-              and [f["id"] for f in second_order["features_off"]] == list(off)
-              and all(f["name"] and f["name"] != f["id"] for f in second_order["features_on"] + second_order["features_off"])
-              and "waiting" not in second_order, second_order.get("features_on"))
+              and all(f["name"] and f["name"] != f["id"] for f in second_order["features_on"])
+              and "features_off" not in second_order and "waiting" not in second_order, sorted(second_order))
         # The commit of the image: the build argument, checked; "" without one.
         revisions = {}
         sha256 = "979c1560024c83219f6c6a45a60992e4751e8c88b08af1caca57cff5cec1928a"

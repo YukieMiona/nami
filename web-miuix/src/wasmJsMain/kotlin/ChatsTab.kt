@@ -34,20 +34,26 @@ fun ChatsTab(frame: Frame, page: String?) {
         return
     }
     var chats by remember { mutableStateOf<JsonElement?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     var loads by remember { mutableStateOf(0) }
     LaunchedEffect(loads) {
-        call("GET", "/api/chats") { answer -> if (answer.status == 200) chats = answer.body else frame.tell("(${answer.status})") }
+        call("GET", "/api/chats") { answer ->
+            when {
+                answer.status == 200 -> chats = answer.body
+                chats == null -> problem = answer.status
+                else -> frame.tell("(${answer.status})")
+            }
+        }
     }
     val all = chats
     if (all == null) {
-        Loading()
+        Waiting(problem)
         return
     }
     val chat = all.list("chats").firstOrNull { page != null && it.long("id").toString() == page }
     val reload = { loads += 1 }
-    PageColumn {
-        if (chat != null) ChatPage(frame, all, chat, reload) else ChatList(frame, all)
-    }
+    // The page of a chat has its own column: it waits for the answer about the chat first.
+    if (chat != null) ChatPage(frame, all, chat, reload) else PageColumn { ChatList(frame, all) }
 }
 
 fun chatName(texts: Texts, chat: JsonElement): String = when {
@@ -75,11 +81,8 @@ private fun ChatList(frame: Frame, all: JsonElement) {
     // No chat for the typed text: no card.
     if (found.isNotEmpty()) PageCard {
         for (chat in found) {
-            val facts = buildList {
-                add(toneName(all, chat.text("tone")))
-                if (chat.text("kind") != "private") add(percent(chat.number("pacing")))
-            }.joinToString(" · ")
-            ArrowRow(title = chatName(texts, chat), actions = { Value(facts) }, onClick = { frame.open(chat.long("id").toString()) })
+            val tone = toneName(all, chat.text("tone"))
+            ArrowRow(title = chatName(texts, chat), actions = { Value(tone) }, onClick = { frame.open(chat.long("id").toString()) })
         }
     }
 }
@@ -90,8 +93,15 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     val id = chat.long("id")
     var detail by remember(id) { mutableStateOf<JsonElement?>(null) }
     var detailLoads by remember(id) { mutableStateOf(0) }
+    var problem by remember(id) { mutableStateOf<Int?>(null) }
     LaunchedEffect(id, detailLoads) {
-        call("GET", "/api/chats/$id") { answer -> if (answer.status == 200) detail = answer.body else frame.tell("(${answer.status})") }
+        call("GET", "/api/chats/$id") { answer ->
+            when {
+                answer.status == 200 -> detail = answer.body
+                detail == null -> problem = answer.status
+                else -> frame.tell("(${answer.status})")
+            }
+        }
     }
     fun send(body: String) {
         call("POST", "/api/chats/$id", body) { answer ->
@@ -102,6 +112,21 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     }
     val name = chatName(texts, chat)
     LaunchedEffect(name) { frame.name(name) }
+    val now = detail
+    if (now == null) {
+        Waiting(problem)
+        return
+    }
+    PageColumn {
+        ChatSettings(frame, all, chat) { body -> send(body) }
+        ChatFacts(frame, id, now) { body -> send(body) }
+    }
+}
+
+/** The card of the settings of a chat: its tone, pacing, her own messages and its language. */
+@Composable
+private fun ChatSettings(frame: Frame, all: JsonElement, chat: JsonElement, send: (String) -> Unit) {
+    val texts = frame.texts
     PageCard {
         val tones = listOf("default") + all.list("tones").map { (it as? JsonPrimitive)?.content ?: "" }
         ChoiceRow(
@@ -134,7 +159,12 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
             note = texts["chat_language_about"],
         ) { index -> send(buildJsonObject { put("language", codes[index]) }.toString()) }
     }
-    val now = detail ?: return
+}
+
+/** Her feelings in a chat and the counts of the chat (`now`, the answer of GET /api/chats/<ID>). */
+@Composable
+private fun ChatFacts(frame: Frame, id: Long, now: JsonElement, send: (String) -> Unit) {
+    val texts = frame.texts
     // No feeling and no cool member: no card.
     val events = now.list("events")
     if (events.isNotEmpty()) SmallTitle(texts["chat_feelings"])
@@ -171,9 +201,10 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     PageCard {
         val counts = now.obj("counts")
         ArrowRow(title = texts["chat_memories"], actions = { Value(counts.long("memories_live").toString()) }, onClick = { frame.open("$id$MEMORIES") })
+        // A count of 0 has no row. The row of the memories stays: it opens their page.
         for ((label, key) in listOf("chat_messages" to "messages", "chat_stickers" to "stickers_sent",
             "chat_stickers_answered" to "stickers_reacted", "chat_reactions_today" to "reactions")) {
-            ValueRow(texts[label], counts.long(key).toString())
+            if (counts.long(key) > 0) ValueRow(texts[label], counts.long(key).toString())
         }
     }
 }

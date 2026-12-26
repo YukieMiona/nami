@@ -99,7 +99,7 @@ fun Themed(content: @Composable () -> Unit) {
 @Composable
 fun App() {
     var settings by remember { mutableStateOf<JsonElement?>(null) }
-    var problem by remember { mutableStateOf(0) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     // A link can open a tab or a page: ?tab=chats, ?chat=-100123, ?group=models, ?page=models;
     // ?page=models&provider=new opens the sheet of a provider (Providers.kt); ?page=activity opens the page
     // Activity of the tab Discover, ?page=room her room.
@@ -141,7 +141,7 @@ fun App() {
             when {
                 answer.status == 200 -> {
                     settings = answer.body
-                    problem = 0
+                    problem = null
                 }
                 // A reload after a change failed: the data that is on the page stays.
                 settings != null -> message = "(${answer.status})"
@@ -159,7 +159,7 @@ fun App() {
             message = ""
         }
     }
-    val texts = Texts(settings.obj("texts"))
+    val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
     val frame = Frame(
         settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { chatName = it },
         ask = { text, button, action -> question = Triple(text, button, action); asking = true },
@@ -229,8 +229,7 @@ fun App() {
                             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
                         ) { (shownTab, shownPage) ->
                             when {
-                                problem != 0 -> PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
-                                settings == null -> Loading()
+                                settings == null -> Waiting(problem)
                                 shownTab == 0 -> StatusTab(texts)
                                 shownTab == 1 -> ChatsTab(frame, shownPage)
                                 shownTab == 2 -> DiscoverTab(frame, shownPage)
