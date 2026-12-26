@@ -3540,9 +3540,8 @@ def test_s25_probe_and_registered_kinds() -> None:
     capture = Capture()
 
     async def run():
-        with patch("httpx.AsyncClient", factory):
-            client = make(keys, fallback=True)
-            default = make({})
+        client = make(keys, fallback=True)
+        default = make({})
         try:
             for c, expected in ((client, keys["background"]), (default, "sk-test-default")):
                 seen.clear()
@@ -3576,7 +3575,9 @@ def test_s25_probe_and_registered_kinds() -> None:
 
     llm.log.addHandler(capture)
     try:
-        vclock.run(run())
+        # The fallback opens its client on the first request.
+        with patch("httpx.AsyncClient", factory):
+            vclock.run(run())
     finally:
         llm.log.removeHandler(capture)
 

@@ -49,8 +49,9 @@ class _Calls(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        # The SDK stream takes wire fields, not a model call kind.
-        if self.module == "app.reply_model" and name == "stream" and isinstance(node.func, ast.Attribute) and getattr(node.func.value, "attr", "") == "messages":
+        # The SDK stream takes only wire fields.
+        if (self.module == "app.reply_model" and name == "stream" and isinstance(node.func, ast.Attribute)
+                and getattr(node.func.value, "attr", "") == "messages"):
             self.generic_visit(node)
             return
         if name in _CALLS:
