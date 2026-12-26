@@ -195,7 +195,11 @@ _NOTE_WORDS = "心理活动|心理|内心独白|内心|思考|分析|推测|推�
 _NOTE_LABEL = rf"\s*(?:\d{{1,2}}:\d{{2}}(?::\d{{2}})?|{_NOTE_WORDS}|注意)[:：\s]"
 _REASONING_PREFIX_RE = re.compile(rf"^{_NOTE_LABEL}")
 # Any bracket left after the kept asides are removed.
-_ANY_BRACKET_RE = re.compile(r"[()（）\[\]【】]")
+_BRACKETS = {"(": ")", "（": "）", "[": "]", "【": "】"}
+_OPEN = re.escape("".join(_BRACKETS))
+_CLOSE = re.escape("".join(_BRACKETS.values()))
+_ANY_BRACKET_RE = re.compile(rf"[{_OPEN}{_CLOSE}]")
+_EMPTY_BRACKETS_RE = re.compile(rf"[{_OPEN}]\s*[{_CLOSE}]")
 # A face in brackets, as (｡>﹏<｡), (≧▽≦) or (T_T): she can use it (2026-11-11). It has
 # no CJK word and no word of 4 or more Latin letters or digits, and at least one sign that is
 # not a Latin letter, a digit or a space. So (歪头), (thinking) and (OwO) are not faces.
@@ -216,7 +220,7 @@ _BRACKET_ACTION_RE = re.compile(
 # Where a note can start. In （） a label has a colon, and a time or 注意： is no label: it can be a plan or advice of hers.
 # Half-width round brackets are not here, because `:(` and `:)` have them too.
 _NOTE_RE = re.compile(rf"(?<!\[)[\[【](?={_NOTE_LABEL})|（(?=[^\S\n]*(?:{_NOTE_WORDS})[:：])")
-_NOTE_CLOSERS = {"[": "]", "【": "】", "（": "）"}
+_NOTE_CLOSERS = {k: v for k, v in _BRACKETS.items() if k != "("}
 _LINK_TARGET_RE = re.compile(r"\(https?://", re.IGNORECASE)
 # In the place of a note until the split: the separators next to it keep their meaning.
 _NOTE_SLOT = "\ue002"
@@ -227,11 +231,11 @@ def _bracket_ends(text: str) -> dict[int, int]:
     """The end of each closed pair of `_NOTE_CLOSERS`, by the position where the pair starts."""
     ends: dict[int, int] = {}
     waiting: dict[str, list[int]] = {closer: [] for closer in _NOTE_CLOSERS.values()}
-    for found in re.finditer(r"[\[\]【】（）]", text):
+    for found in _ANY_BRACKET_RE.finditer(text):
         mark = found.group()
         if mark in _NOTE_CLOSERS:
             waiting[_NOTE_CLOSERS[mark]].append(found.start())
-        elif waiting[mark]:
+        elif waiting.get(mark):
             ends[waiting[mark].pop()] = found.end()
     return ends
 
@@ -457,7 +461,9 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
 # `>` is a mark only as a quote at the start of a line: a `>` in the text, as in `><`, `>_<`,
 # `a > b` or `->`, is her words (2026-11-11: `一上来就 >< 犯规` went out as `一上来就 < 犯规`).
 # For the same reason one `_` is removed only around a word (`_word_`), not in `>_<` or `a_b`.
-_MD_RE = re.compile(r"[*#]+|_{2,}")
+# A single star between a number or `)` and a number or `(` is multiplication, not Markdown,
+# with a space on both sides or on none.
+_MD_RE = re.compile(r"(?P<product>(?<=[0-9)])\*(?=[(0-9])|(?<=[0-9)] )\*(?= [(0-9]))|[*#]+|_{2,}")
 # `code` loses its marks. One backtick alone stays: a face can have one, as (´･ω･`).
 _MD_CODE_RE = re.compile(r"`+([^`\n]+)`+")
 # `~~x~~` is struck text. One `~`, or `~~~` after a word, is her own mark and stays (2026-11-11).
@@ -493,7 +499,7 @@ _DANGLING_DIRECTIVE_RE = re.compile(
 # before words. A single 草 in `（草莓` starts a word.
 _SOFT_LAUGH = r"(?:草{2,}|草(?:$|[^\w（()）]))"
 _DANGLING_BRACKET_RE = re.compile(
-    rf"(?:[\[【]|[（(](?!{_SOFT_LAUGH}))[^（()）\[\]【】\nA-Za-z0-9{_SAD_BRACKET}]{{1,24}}$"
+    rf"(?:[\[【]|[（(](?!{_SOFT_LAUGH}))[^{_OPEN}{_CLOSE}\nA-Za-z0-9{_SAD_BRACKET}]{{1,24}}$"
 )
 # The half-width form `(草` is written as `（草`. Not after a letter or a digit (`f(草` is not a laugh).
 _SOFT_LAUGH_RE = re.compile(rf"(?<![A-Za-z0-9_])\((?={_SOFT_LAUGH})")
@@ -685,6 +691,8 @@ def _strip_emoji_tags(text: str) -> str:
 
     def repl(match: re.Match) -> str:
         inner = match.group(1).strip()
+        if match.start() and _INDEX_RE.match(text, match.start()):
+            return match.group()
         if inner and all(ch.isdigit() or not ch.isalnum() for ch in inner):
             return ""
         return match.group(0)
@@ -961,7 +969,18 @@ _CLOCK = (
     r"(?:\d{1,2}[:：]\d{2}|\d{1,2} ?(?:[点點]半?|時半?)|\d{1,2}(?:[:.]\d{2})? ?[ap]\.?m\.?)(?: ?(?:前|后|後|左右|开始|開始|起|まで|から|頃|ごろ|くらい|ぐらい))?"
 )
 _DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
-_ARGUMENT = r"(?<=[a-zA-Z])\([a-zA-Z]\)"
+# An ordinary word in parentheses can be a stage direction, also with a hyphen or a slash: (half-asleep), (sigh/shrug).
+# So a calculation has only numbers and single letters, and a unit needs its number.
+_INDEX_RE = re.compile(r"(?<=[a-zA-Z_])\[\d{1,9}\]")
+_OPERAND = r"(?:[A-Za-z_][A-Za-z_0-9]{0,23}|\d{1,10}(?:\.\d{1,6})?)"
+_TERM = r"(?:[A-Za-z](?![A-Za-z])|\d{1,10}(?:\.\d{1,6})?)"
+_UNIT = r"(?:[mkcμ]?m[²³]?|[mk]?g|[mk]?L|[km]?m/[sh]|km/h|ms|s|min|h|Hz|kHz|MHz|GB|MB|°[CF]|米|千米|公里|厘米|毫米|公斤|千克|克|毫升|升|秒|小时|小時)"
+_ARGUMENT = (
+    rf"(?<=[a-zA-Z])\([a-zA-Z]\)|{_INDEX_RE.pattern}|"
+    rf"(?<![a-zA-Z0-9_])(?:(?:len|max|min|range|abs|sqrt|sin|cos)\({_OPERAND}|[A-Za-z]\({_TERM})\)|"
+    rf"\( *{_TERM}(?: *[+*/^×÷-] *{_TERM}){{1,5}} *\)|"
+    rf"(?<=[\w」”》]) ?[(（](?:(?:19|20)\d{{2}}年?|\d{{1,9}}(?:\.\d{{1,6}})? ?{_UNIT})[)）]"
+)
 _DETAIL_RE = re.compile(
     rf"{_ARGUMENT}|"
     rf"(?<=[\w」”》%\ue001]) ?[(（](?:大概|大约|大約|约|約|about |たぶん)? ?{_DETAIL_PART}(?: ?[,，~～—–-]? ?{_DETAIL_PART}){{0,2}}[)）]", re.IGNORECASE,
@@ -976,7 +995,10 @@ def _put_for_details(text: str, put: Callable[[re.Match], str]) -> str:
     def one(found: re.Match) -> str:
         nonlocal opened, read
         for mark in text[read:found.start()]:
-            opened = opened + 1 if mark in "(（[【" else max(0, opened - 1) if mark in ")）]】" else opened
+            if mark in _BRACKETS:
+                opened += 1
+            elif mark in _BRACKETS.values():
+                opened = max(0, opened - 1)
         read = found.end()
         return found.group() if opened else put(found)
 
@@ -1031,7 +1053,7 @@ def _clean_segment(
     for _ in range(3):
         prev = text
         text = _BRACKET_ACTION_RE.sub("", text)
-        text = re.sub(r"[（(\[【]\s*[）)\]】]", "", text)
+        text = _EMPTY_BRACKETS_RE.sub("", text)
         if text == prev:
             break
         if changes is not None and "bracket" not in changes:
@@ -1049,7 +1071,7 @@ def _clean_segment(
     text = _strip_emoji_tags(text)
     text = _MD_STRIKE_RE.sub(r"\1", text)
     text = _MD_CODE_RE.sub(r"\1", text)
-    text = _MD_RE.sub("", text)
+    text = _MD_RE.sub(r"\g<product>", text)
     text = _MD_ITALIC_RE.sub(r"\1", text)
     text = _HTML_TAG_RE.sub("", text)
     changes = [] if changes is None else changes

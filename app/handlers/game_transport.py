@@ -10,6 +10,7 @@ The game rules are in app.game. The game commands are in app.handlers.games.
 from __future__ import annotations
 
 import contextlib
+import re
 from typing import Any
 
 from aiogram.types import Message
@@ -50,6 +51,51 @@ def get_dice_arousal_stimulus(message: Any) -> float:
     return 0.08 if is_high_excitement_dice(emoji, val) else 0.0
 
 
+# An invitation: a clause of the name of the game and words of an invitation only. So a clause about the game is none
+# ("什么是猜拳", "how do you play rock paper scissors").
+_RPS_INVITE_RE = re.compile(
+    r"(?:要不|不如|那|就|要|想|来|來|再|玩|一起|陪我|和我|跟我|我们|我們|咱们|咱|我|你|一局|一把|一盘|一盤|个|個)*"
+    r"(?:猜拳|石头剪刀布|剪刀石头布|石頭剪刀布|剪刀石頭布)(?:吗|嗎|吧|么|嘛|不|呀|啊|呗|啦|喽|哦|呢|好|怎么样|怎麼樣|如何|一局|一把|一盘|一盤)*"
+    r"|(?:(?:hey|ok|okay|so|then|let's|lets|let us|shall we|can we|could we|do you want to|want to|wanna|why not|how about|up for|play|playing"
+    r"|a game of|a round of|some|we|you|another) *)*rock[ ,-]*paper[ ,-]*scissors(?: *(?:with me|again|now|together|then))*"
+    r"|(?:(?:ねえ|ねぇ|じゃあ|一緒に|もう一回|また|今から)[ 、]*)*(?:じゃんけん|ジャンケン)"
+    r"(?:しよう?|しようよ|しようか|する|やろう?|やろうよ|しない|しませんか|しましょう|ぽん|ポン)?",
+    re.IGNORECASE,
+)
+_RPS_REFUSE_RE = re.compile(
+    r"不玩|不猜|不来|不來|不想|不要|不了|别玩|別玩|别再|別再|算了|下次吧|改天|没兴趣|沒興趣|才不|\b(?:no thanks|no way|nope|nah|not now|don't|later)\b|^no\b(?! (?:problem|worries))|しない|やめ|無理|また今度", re.IGNORECASE
+)
+# A mood sign at the end is no part of a clause: an emoji, or a word in brackets. The pattern reads the reversed clause:
+# with "$" behind the repeat, a line of 50 brackets took 20 seconds.
+_RPS_MOOD_RE = re.compile(r"(?:[）)][^（）()]*[（(]|\W)*")
+# An invitation holds for the next lines of the chat and for some minutes.
+_RPS_INVITE_LINES = 4
+_RPS_INVITE_SECONDS = 300.0
+
+
+def _rps_open(ctx: Any, chat_id: int, message_id: int, now: float) -> bool:
+    """In a private chat: did she or the member propose the game just before, and nobody refused since?"""
+    if ctx is None:
+        return False
+    for row in reversed(ctx.store.messages.recent(chat_id, _RPS_INVITE_LINES + 1)):
+        if int(row.get("message_id") or 0) == message_id:
+            continue
+        if now - float(row.get("ts") or 0) > _RPS_INVITE_SECONDS:
+            return False
+        # The form "want not want" (X, the negation, X) is a question, and no refusal.
+        line = re.sub(r"(\w)不\1", r"\1", str(row.get("text") or "").replace("’", "'"))
+        for clause in reversed(re.split(r"[。，！？!?~～\n]+|, (?!paper|scissors)|\. ", line)):
+            end = len(clause) - len(_RPS_MOOD_RE.match(clause[::-1]).group())
+            clause, mood = clause[:end].strip(" 、…"), clause[end:]
+            if _RPS_REFUSE_RE.search(mood):
+                return False
+            if _RPS_INVITE_RE.fullmatch(clause):
+                return True
+            if _RPS_REFUSE_RE.search(clause):
+                return False
+    return False
+
+
 async def handle_instant_game_move(
     *,
     message: Message,
@@ -60,6 +106,7 @@ async def handle_instant_game_move(
     direct: bool,
     user: Any,
     now: float,
+    ctx: Any = None,
 ) -> bool:
     """处理即时休闲游戏收发与状态流转，包括成语接龙、数字炸弹与猜拳互动。"""
     clean_text = text.strip() if text else ""
@@ -106,6 +153,11 @@ async def handle_instant_game_move(
         or clean_text in ("石头", "剪刀", "布", "✊", "✌️", "🖐️")
         or clean_lower in ("rock", "scissors", "paper", "rps")
     )
+    # A private line is always direct, and `布` or `paper` can be the answer to a question of hers.
+    if gesture and not is_group and "猜拳" not in clean_text and not _rps_open(
+        ctx, chat_id, int(getattr(message, "message_id", 0) or 0), now
+    ):
+        return False
     if gesture and (direct or is_explicit_rps):
         loc = current_locale()
         rps_result = play_rock_paper_scissors(gesture, locale=loc)
