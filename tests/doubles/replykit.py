@@ -438,7 +438,7 @@ def reply_once(
                 with trace.turn("reply") as turn_id:
                     await core._flush(ctx, bot, in_chat.id)
                 if not (bot.sends or bot.voices or bot.stickers or bot.reactions or bot.albums):
-                    # A preceding go/change is not a reason to stop. Check this exact turn, not the last chat entry.
+                    # Use the current turn ID. A preceding go or change does not explain a stop.
                     summary = activity.find(turn_id)
                     steps = summary["steps"] if summary else []
                     assert steps and steps[-1]["verdict"] in ("wait", "drop") and steps[-1]["rule"] not in (
