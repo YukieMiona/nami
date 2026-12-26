@@ -74,6 +74,7 @@ def plan_dedupe_clusters(
     threshold: float = 0.8,
     sample: int = 6,
     bots: frozenset[int] = frozenset(),
+    expiring: frozenset[int] = frozenset(),
     privacy_groups: list[set[int]] | None = None,
 ) -> tuple[list[tuple[int, int]], int, int, list[dict[str, Any]]]:
     """Cluster memory rows by bigram similarity and plan merges, holding no DB locks.
@@ -142,16 +143,20 @@ def plan_dedupe_clusters(
             continue
         survivor_index = max(group, key=lambda i: data[i][0])
         survivor = data[survivor_index][0]
+        permanent = max((data[i][0] for i in group if data[i][0] not in expiring), default=survivor)
+        if permanent != survivor and privacy_groups is not None:
+            privacy_groups.append({data[i][0] for i in group})
         for i in group:
             if i == survivor_index:
                 continue
-            plan.append((data[i][0], survivor))
+            if data[i][0] != permanent:
+                plan.append((data[i][0], survivor if data[i][0] in expiring else permanent))
         if len(examples) < max(0, int(sample)):
             examples.append(
                 {
                     "keep": survivor,
                     "drop": sorted(
-                        data[i][0] for i in group if i != survivor_index
+                        data[i][0] for i in group if data[i][0] not in (survivor, permanent)
                     ),
                     "content": data[survivor_index][2][:80],
                 }
@@ -452,14 +457,14 @@ class Memories(TableGroup):
                 if len(head_grams) >= 2:
                     hits = " + ".join("(content LIKE ?)" for _ in head_grams)
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id FROM memories"
+                        "SELECT id, content, privacy, source_user_id, invalid_at FROM memories"
                         f" WHERE chat_id = ? AND superseded = 0 AND (({hits}) >= 2)",
                         (chat_id, *[f"%{g}%" for g in sorted(head_grams)]),
                     ).fetchall()
                 else:
                     # Fallback to 8-character prefix exact matching for short strings under two bigrams.
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id FROM memories"
+                        "SELECT id, content, privacy, source_user_id, invalid_at FROM memories"
                         " WHERE chat_id = ? AND superseded = 0 AND substr(content, 1, 8) = ?",
                         (chat_id, content[:8]),
                     ).fetchall()
@@ -470,8 +475,10 @@ class Memories(TableGroup):
                         continue
                     if near_duplicate(str(row["content"]), content):
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
-                        if bot_id and author == bot_id and row["source_user_id"] != bot_id:
-                            if privacy == "avoid":
+                        if (bot_id and author == bot_id and row["source_user_id"] != bot_id) or (
+                            dup_live and new_inv and not row["invalid_at"]
+                        ):
+                            if privacy == "avoid" or (dup_live and dup["privacy"] == "avoid"):
                                 self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (row["id"],))
                             continue
                         stale.append(int(row["id"]))
@@ -610,9 +617,10 @@ class Memories(TableGroup):
         plan, clusters, rows_in_clusters, examples = plan_dedupe_clusters(
             rows, threshold=threshold, sample=sample, privacy_groups=privacy_groups if apply else None,
             bots=frozenset(r["id"] for r in rows if bot_id and r["source_user_id"] == bot_id),
+            expiring=frozenset(r["id"] for r in rows if r["invalid_at"]),
         )
         merged = 0
-        if apply and plan:
+        if apply and (plan or privacy_groups):
             now = self._clock.now()
             with self._transaction():
                 # Read current labels before the first merge. A later pass cannot see retired rows.
@@ -640,7 +648,8 @@ class Memories(TableGroup):
                         " privacy = CASE WHEN (SELECT m.privacy FROM memories m WHERE m.id = ?) = 'avoid'"
                         " THEN 'avoid' ELSE privacy END"
                         " WHERE id = ? AND superseded = 0 AND (invalid_at = 0 OR invalid_at > ?)"
-                        " AND EXISTS (SELECT 1 FROM memories m WHERE m.id = ? AND m.superseded = 0)",
+                        " AND EXISTS (SELECT 1 FROM memories m WHERE m.id = ? AND m.superseded = 0"
+                        " AND (m.invalid_at != 0 OR memories.invalid_at = 0))",
                         (spoke, spoke, survivor, now, spoke),
                     )
                     if grown.rowcount:

@@ -3625,11 +3625,9 @@ def test_avoid_before_retirement() -> None:
 
 def test_permanent_memory_outlasts_a_repeat() -> None:
     from unittest.mock import patch
-
     from app.db import memories
-
     text = "Finch works the night shift at the city library every single week"
-    now, failures = 1_800_000_000, []
+    now = 1_800_000_000
     with contextlib.closing(Store(":memory:")) as store:
         m = store.memories
         for who in (222, 333):
@@ -3644,9 +3642,7 @@ def test_permanent_memory_outlasts_a_repeat() -> None:
                 m.dedupe(apply=True, bot_id=900, chat_id=chat)
                 assert m.page(chat)[0] <= 4
             store.clock.set(now + 5 * 86400)
-            if m.newest(chat, 10) != [text]:
-                failures.append(f"claim_{who}")
-
+            assert m.newest(chat, 10) == [text], ("claim", who)
         plan = memories.plan_dedupe_clusters
         for chat, case in enumerate(("stored", "cross", "shortened", "extended", "batch"), 701):
             with patch("app.db.memories.near_duplicate", return_value=False):
@@ -3661,7 +3657,7 @@ def test_permanent_memory_outlasts_a_repeat() -> None:
             def change(*args, mode=case, keys=ids, target=chat, **kwargs):
                 result = plan(*args, **kwargs)
                 if mode == "shortened":
-                    m.invalidate(target, keys[0], now + 86400)
+                    m.invalidate(target, keys[0], store.clock.now() + 86400)
                 if mode == "extended":
                     store._conn.execute("UPDATE memories SET invalid_at=0 WHERE id=?", (keys[-1],))
                 return result
@@ -3669,11 +3665,8 @@ def test_permanent_memory_outlasts_a_repeat() -> None:
             with patch.object(memories, "plan_dedupe_clusters", change):
                 m.dedupe(apply=True, chat_id=chat, bot_id=900)
             permanent = [r["id"] for r in m.list_admin(chat) if not r["invalid_at"]]
-            if permanent != (ids[1:] if case == "shortened" else [ids[-1] if case in ("extended", "batch") else ids[1]]):
-                failures.append(case)
-        if failures:
-            print("permanent_memory", failures, file=sys.stderr)
-        check("permanent_memory", not failures, failures, raise_on_fail=False)
+            expected = ids[1:] if case == "shortened" else [ids[-1] if case in ("extended", "batch") else ids[1]]
+            assert permanent == expected, (case, permanent, expected)
 
 
 def test_shared_name_profiles() -> None:
