@@ -532,7 +532,7 @@ async def own_message(box: VoiceBox, content: str, calls: Sequence[Any]) -> str:
     return box.answer(content)
 
 
-async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str, **kwargs: Any) -> Any:
+async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str, *, link_preview_options: Any = None, **kwargs: Any) -> Any:
     """Send `caption` as the text of the voice message `voice`, or alone when Telegram does not take the voice message
     (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts both
     (`_SENT`). `kwargs`: the reply target, the thread and the notification flag, as for
@@ -543,6 +543,8 @@ async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str
             log_event(log, "Voice message left out chat=%s reason=voice_run", chat_id)
         elif sent := await _send_sound(bot, chat_id, voice, caption=caption, **kwargs):
             return sent
+    if link_preview_options is not None:
+        kwargs["link_preview_options"] = link_preview_options
     sent = await bot.send_message(chat_id, caption, **kwargs)
     if voice.waking is not None:
         voice.waking.text_id = int(getattr(sent, "message_id", 0) or 0)

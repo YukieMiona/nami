@@ -765,7 +765,7 @@ def send_telegram(
 ) -> bool:
     """Send private Telegram message with bounded retries."""
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
+    payload = json.dumps({"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,

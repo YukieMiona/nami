@@ -20,8 +20,9 @@ from .i18n import get_chat_locale
 from .jev import looks_like_a_plan
 from .llm_types import LLMError
 from .own_prompts import follow_up_task
-from .proactive import HUMAN_LOOKBACK, OwnMessages, SendPause, SpeakOutcome
+from .proactive import HUMAN_LOOKBACK, Delivery, OwnMessages, SendPause, SpeakOutcome
 from .reply_parse import is_pass, is_reasoning_leak, said_thought
+from .tools import PageSources
 from .trace import text as trace_text
 from .trace import trace
 from .watch import WATCH_THOUGHT_HEAD, watch_thought_waiting
@@ -239,8 +240,9 @@ class FollowUpWorker(OwnMessages):
             t for t in self._thoughts(chat_id, now, limit=self.store.thoughts.OPEN_MAX)
             if str(t.get("text") or "").startswith(WATCH_THOUGHT_HEAD)
         ][:1]
-        prompt = self._follow_up_prompt(chat_id, now - int(facts["last_bot_ts"]), loc, watched=watched)
-        raw = await self._compose(chat_id, now, [], prompt=prompt, kind=FOLLOW_UP_KIND)
+        delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
+        prompt = self._follow_up_prompt(chat_id, now - int(facts["last_bot_ts"]), loc, watched=watched, sources=delivery.sources)
+        raw = await self._compose(chat_id, now, [], prompt=prompt, kind=FOLLOW_UP_KIND, delivery=delivery)
         trace(
             "proactive", "follow-up answer", chat=chat_id, since_her_reply=now - int(facts["last_bot_ts"]),
             chars=len(raw or ""), is_pass=bool(raw) and is_pass(raw), answer=trace_text(raw or ""),
@@ -261,7 +263,7 @@ class FollowUpWorker(OwnMessages):
             if int(fresh["last_human_ts"]) != turn or not follow_up_due(now=later, followed_turn=0, **fresh):
                 self._note(chat_id, "follow_up_dropped", now)
                 return False
-            outcome = await self._speak(chat_id, raw)
+            outcome = await self._speak(chat_id, raw, delivery=delivery)
         sent = outcome in (SpeakOutcome.SENT, True)
         self._note(chat_id, "follow_up_sent" if sent else "follow_up_dropped", now)
         if sent and watched and said_thought(raw) == int(watched[0]["id"]):
@@ -274,7 +276,7 @@ class FollowUpWorker(OwnMessages):
                 )
         return sent
 
-    async def _speak(self, chat_id: int, raw: str) -> SpeakOutcome:
+    async def _speak(self, chat_id: int, raw: str, *, delivery: Delivery | None = None) -> SpeakOutcome:
         """The check of a follow-up, then the send step that her first messages use too (`OwnMessages._send`).
 
         A second thought builds on her own words, so the topic check of first messages would
@@ -289,11 +291,12 @@ class FollowUpWorker(OwnMessages):
             self._log.info("Proactive line discarded chat=%s reason=repeats_her_line follow_up=yes", chat_id)
             trace("proactive", "discarded", chat=chat_id, reason="repeats one of her last lines", line=trace_text(segments[0]), her_last=trace_text(recent_bot[:3]))
             return SpeakOutcome.DISCARDED
-        outcome, _started = await self._send(chat_id, segments)
+        outcome, _started = await self._send(chat_id, segments, delivery=delivery)
         return outcome
 
-    def _follow_up_prompt(self, chat_id: int, quiet: float, loc: str, watched: list[dict] | None = None) -> str:
+    def _follow_up_prompt(self, chat_id: int, quiet: float, loc: str, watched: list[dict] | None = None,
+                          sources: PageSources | None = None) -> str:
         """The prompt for a follow-up line: the lines of the chat, then `own_prompts.follow_up_task`."""
         # More and longer lines than a first message gets: she must see what she said.
-        lines = self._recent_lines(chat_id, FOLLOW_UP_LINES, FOLLOW_UP_LINE_CHARS)
+        lines = self._recent_lines(chat_id, FOLLOW_UP_LINES, FOLLOW_UP_LINE_CHARS, sources=sources)
         return follow_up_task(lines, quiet, loc, watched)

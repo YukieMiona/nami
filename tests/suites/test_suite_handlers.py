@@ -2201,6 +2201,14 @@ def test_s14_core_exception_narrowing_and_boundary_resilience() -> None:
     )
     asyncio.run(gates.cost_alert(mock_ctx, mock_bot, -1001, mock_state, spent=10.0, budget=5.0, blocked=True))
     check("s14_cost_alert_handles_client_error", True)
+    mock_ctx.settings.cost_gate = "on"
+    mock_ctx.settings.cost_alert_group_text = "See https://owner.example/status"
+    mock_bot.send_message.side_effect = None
+    mock_state.cost_alert_at = 0.0
+    asyncio.run(gates.cost_alert(mock_ctx, mock_bot, -1001, mock_state, spent=10.0, budget=5.0, blocked=True))
+    sent = mock_bot.send_message.await_args
+    check("preview_owner_group_alert", sent.args == (-1001, mock_ctx.settings.cost_alert_group_text)
+          and getattr(sent.kwargs.get("link_preview_options"), "url", None) == "https://owner.example/status", sent)
 
     # 6. Unexpected error in _cost_alert escapes narrowed catch
     mock_state.cost_alert_at = 0.0
@@ -12031,6 +12039,9 @@ def test_s47_a_poll_is_not_echoed_and_its_options_do_not_call_her() -> None:
                  patch("app.handlers.game_transport.handle_instant_game_move", new=AsyncMock(return_value=False)):
                 for i, uid in enumerate((201, 202, 203)):
                     asyncio.run(core._handle(ctx, bot, make(chat, uid, 4700 + chat.id % 10 * 10 + i)))
+            if chat.id == -100131:
+                check("preview_echo_off", len(bot.sends) == 1 and getattr(bot.sends[0].kwargs.get("link_preview_options"),
+                                                                       "is_disabled", None) is True, bot.sends)
             return [s.text for s in bot.sends if s.chat_id == chat.id]
 
         # Control: the same short text from 3 members is echoed.
@@ -13742,6 +13753,430 @@ def test_s913_the_activity_of_a_reply() -> None:
     check("s913_a_direct_reply_is_sent", (got.get("kind"), got.get("outcome"), got.get("bubbles")) == ("reply", "sent", 2), got)
 
 
+def test_preview_address_authors() -> None:
+    """Only the author and an accepted public source authorize a page, even across turns."""
+    import random
+    from functools import partial
+    from unittest.mock import AsyncMock, patch
+    from app import tools
+    from app.handlers import core
+    from app.llm_types import ToolCall
+    from app.quotes import Quote
+    from tests.doubles import replykit as kit
+
+    chat, other, member = -100456, -100457, 111
+    page = "https://known.example/story"
+    cfg = kit.settings(owner_ids=frozenset({member}), allowed_chat_ids=frozenset({chat, other}), allow_any_chat=False,
+                       sticker_enabled=False, stream_enabled=False, tools_enabled=True, searxng_base_url="https://search.invalid",
+                       reply_delay_enabled=False, direct_cooldown=0, self_across_chats=True, hobby_enabled=True)
+    read = ToolCall(id="p1", name="read_page", arguments={"url": page})
+    search = ToolCall(id="q1", name="search_chat", arguments={"query": "archive"})
+    web = ToolCall(id="w1", name="web_search", arguments={"query": "match"})
+
+    class Snapshot(kit.FakeLLM):
+        async def chat_with_tools(self, messages, tools, **kwargs):
+            # The tool loop appends to its list after each call. Keep what each round received.
+            return await super().chat_with_tools(list(messages), tools, **kwargs)
+
+    def answer(store, *, line="爬山去吗", quote=None, answer="See " + page, script=(), settings=cfg,
+               model=Snapshot, direct=True, chat_id=chat, mid=101, body="Page body", digest="", **fields):
+        selected = fields.pop("selected", None)
+        turn = kit.turn(line, member, "Mio", message_id=mid, direct=direct, quote=quote, **fields)
+        if selected:
+            turn.fields["quote"] = selected
+        with patch.object(tools, "fetched_text", AsyncMock(return_value=body)) as fetch, \
+                patch.object(batching, "digest_urls_cached", AsyncMock(return_value=digest)):
+            llm = model(answer, script=list(script))
+            out = kit.reply_once(settings, kit.chat(chat_id, "Hall"), [turn], llm=llm, store=store)
+        options = [s.kwargs.get("link_preview_options") for s in out.bot.sends]
+        return ([c.args[0] for c in fetch.await_args_list], [o.url if o and o.is_disabled is not True else None if o else "missing" for o in options],
+                page in str(llm.prompts), out)
+
+    class ReplyRoute(kit.FakeLLM):
+        def reply_model_active(self):
+            return True
+
+    for name in ("her_row", "quote", "search", "other_chat", "summary", "memory", "no_tools", "no_call", "reply_route", "join"):
+        with contextlib.closing(Store(":memory:")) as store:
+            args = dict(script=[("", [read])])
+            row = "archive 爬山 " + page
+            if name == "quote":
+                args.update(quote=Quote("Nami", row, is_bot=True), reply_to_message=kit.fake_message(row, kit.chat(chat), kit.BOT_ID, "Nami"))
+            elif name == "summary":
+                store.summaries.add(chat, 1, 30, "2026-11-11", row, 5, 200)
+            elif name == "memory":
+                store.memories.add(chat, row, weight=3)
+            else:
+                store.messages.add_her(other if name == "other_chat" else chat, kit.BOT_ID, "Nami", row, message_id=11)
+                if name == "search":
+                    store.messages._add(chat, member, "Mio", "something else", message_id=12)
+                    args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), ("", [read])])
+                elif name in ("no_tools", "no_call", "reply_route", "join"):
+                    args.update(script=[], settings=dataclasses.replace(cfg, tools_enabled=name != "no_tools"),
+                                direct=name != "join", model=ReplyRoute if name == "reply_route" else kit.FakeLLM)
+            opened, previews, seen, out = answer(store, **args)
+            visible = page in out.first_prompt
+            if name == "search":
+                visible = not visible and any(m.get("role") == "tool" and page in str(m.get("content")) for m in out.llm.prompts[1])
+            expected = [None]
+            if name in ("no_tools", "no_call", "reply_route", "join"):
+                with contextlib.closing(Store(":memory:")) as given:
+                    given.messages._add(chat, member, "Lin", "Map " + page + ".", message_id=11, ts=time.time() - 700)
+                    _, positive, _, control = answer(given, answer="See " + page + ".", **args)
+                    visible = visible and page in control.first_prompt
+                    previews.extend(positive)
+                    expected.append(page)
+            check(f"preview_author_{name}", visible and opened == [] and previews == expected
+                  and out.bot.sends[0].kwargs["link_preview_options"].is_disabled is True, (visible, opened, previews, out.bubbles))
+
+    from app import watch
+    video = "https://www.bilibili.com/video/BV1xx411c7mD"
+    first_video = ToolCall(id="v1", name="read_page", arguments={"url": video})
+    with contextlib.closing(Store(":memory:")) as store, patch.object(watch, "cached_watch", return_value=watch.Watched(1, 1, page)):
+        opened, previews, seen, out = answer(store, line="Video " + video, script=[("", [first_video]), ("", [read])])
+        check("preview_watch_note_not_a_source", seen and not opened and previews == [None], (seen, opened, previews))
+
+    for name in ("member_quote", "member_search", "link_note"):
+        with contextlib.closing(Store(":memory:")) as store:
+            args = dict(script=[("", [read])], answer="See " + page + "♪")
+            if name == "member_quote":
+                args.update(quote=Quote("Lin", page), reply_to_message=kit.fake_message(page, kit.chat(chat), 222, "Lin"))
+            elif name == "member_search":
+                store.messages._add(chat, 222, "Lin", "archive " + page, message_id=11, ts=time.time() - 700)
+                store.messages._add(chat, member, "Mio", "something else", message_id=12)
+                args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), ("", [read])])
+            else:
+                args.update(line="Read https://given.example/post", digest="More: " + page)
+            opened, previews, _, out = answer(store, **args)
+            check(f"preview_source_{name}", (opened, previews) == ([page], [page]), (opened, previews, out.bubbles))
+
+    # A stored photo line has two authors. A plain message or a direct Telegram quote has one.
+    from app.handlers import compose
+    caption = "https://caption.example/item"
+    read_caption = ToolCall(id="cap", name="read_page", arguments={"url": caption})
+    for name in ("history", "search", "late_search", "text", "quote"):
+        row = caption + " ｜ " + ("detail " * 32 if name == "late_search" else "") + "archive " + page
+        with contextlib.closing(Store(":memory:")) as store:
+            args = dict(answer=page + "|||See " + caption, script=[("", [read, read_caption])])
+            if name == "quote":
+                args.update(quote=Quote("Lin", row), reply_to_message=kit.fake_message(row, kit.chat(chat), 222, "Lin"))
+            else:
+                store.messages._add(chat, 222, "Lin", row, kind="text" if name == "text" else "photo", message_id=11, ts=time.time() - 700)
+                if name.endswith("search"):
+                    store.messages._add(chat, member, "Mio", "newer", message_id=12)
+                    args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), *args["script"]])
+            opened, previews, _, out = answer(store, **args)
+            visible = page in (str(out.llm.prompts[1]) if name.endswith("search") else out.first_prompt)
+            expected = [page if name in ("text", "quote") else None, None if name == "late_search" else caption]
+            check(f"preview_photo_{name}", visible and previews == expected and sorted(opened) == sorted(filter(None, expected)),
+                  (visible, opened, previews, out.bubbles))
+
+    with contextlib.closing(Store(":memory:")) as store, patch.object(compose, "digest_without_request", AsyncMock(return_value=("", ""))) as digest:
+        store.messages._add(chat, 222, "Lin", "[Photo] ｜ " + page, kind="photo", message_id=11)
+        opened, previews, _, out = answer(store, script=[("", [read])])
+        check("preview_photo_digest", page in out.first_prompt and not digest.await_count and not opened and previews == [None],
+              (digest.await_count, opened, previews))
+
+    for name in ("made", "web", "activity", "page", "member", "not_sent", "other_chat"):
+        with contextlib.closing(Store(":memory:")) as store, patch.object(core, "AppContext", partial(core.AppContext, states={})), \
+                patch.object(tools, "web_search", AsyncMock(return_value="Result: " + page)):
+            if name == "activity":
+                store.activities.add("cs_news", "Team Alpha won the cup", source_url=page, now=time.time() - 7200)
+            source = "https://given.example/post"
+            request = ToolCall(id="p2", name="read_page", arguments={"url": source})
+            first = answer(store, mid=100, line="Read " + source if name == "page" else "Read " + page if name == "member" else "Find news",
+                           script=[("", [request])] if name == "page" else [("", [web])] if name in ("web", "not_sent", "other_chat") else [],
+                           body="Related: " + page, answer="News [[link:a1]]" if name == "activity" else "Other news" if name == "not_sent" else "News " + page)
+            # Remove history from the next prompt except in the turn that tests her own line.
+            if name != "made":
+                store.messages._add(chat, member, "Mio", "Next question", message_id=103)
+            opened, previews, seen, out = answer(store, script=[("", [read])], settings=dataclasses.replace(cfg, history_window=1),
+                                                  chat_id=other if name == "other_chat" else chat)
+            expected = ([page], [page]) if name in ("web", "activity", "page") else ([], [None])
+            check(f"preview_next_turn_{name}", bool(first[3].bubbles) and (opened, previews) == expected
+                  and (name != "made" or page in out.first_prompt), (first[3].bubbles, opened, previews))
+
+    with contextlib.closing(Store(":memory:")) as store, patch.object(core, "AppContext", partial(core.AppContext, states={})):
+        pages = [f"https://x.example/{i}" for i in range(51)]
+        bubbles = [" ".join(pages[i:i+9]) for i in range(0, len(pages), 9)]
+        settings = dataclasses.replace(cfg, history_window=1, reply_segments_max=6, reply_segments_hard_max=6)
+        clock = SimpleNamespace(time=time.time, monotonic=lambda: 100.)
+        with patch.object(tools, "time", clock), patch.object(tools, "web_search", AsyncMock(return_value=" ".join(pages))):
+            sent = answer(store, mid=100, answer="|||".join(bubbles), script=[("", [web])], settings=settings)[3].bubbles
+            store.messages._add(chat, member, "Mio", "Next question", message_id=103)
+            calls = [ToolCall(id=f"r{i}", name="read_page", arguments={"url": pages[i]}) for i in (0, 1)]
+            opened = answer(store, answer="All done", script=[("", calls)], settings=settings)[0]
+            clock.monotonic = lambda: 100. + 86400
+            expired = answer(store, mid=104, answer="I see", script=[("", calls)], settings=settings)[0]
+            check("preview_public_page_bounds", sent == bubbles and opened == [pages[1]] and not expired, (len(sent), opened, expired))
+
+    rng = random.Random(381)
+    failures = []
+    kinds = ("text", "poll", "photo", "video", "animation", "document", "media", "voice", "sticker", "event", "", "future")
+    for n, kind in enumerate(kinds):
+        for author in (kit.BOT_ID, 222):
+            with contextlib.closing(Store(":memory:")) as store:
+                authors = [rng.choice([kit.BOT_ID, 222, 333]) for _ in range(6)]
+                authors[n % len(authors)] = author
+                for i, uid in enumerate(authors):
+                    target = i == n % len(authors)
+                    body = page if target else f"https://other.example/{n}/{i}"
+                    store.messages._add(chat, uid, "Same name", body, kind=kind if target else rng.choice(kinds), message_id=401 + i, ts=time.time() - 700)
+                opened, previews, _, out = answer(store, script=[("", [read])])
+                known = author != kit.BOT_ID and kind in ("text", "poll", "photo", "video", "animation", "document", "media", "voice")
+                if page not in out.first_prompt or (opened, previews) != (([page], [page]) if known else ([], [None])):
+                    failures.append((kind, author, opened, previews))
+    check("preview_generated_authors", not failures, failures)
+    _preview_row_sources(answer, cfg, chat, member, page, read, search)
+
+
+def _preview_row_sources(answer, cfg, chat, owner, page, read, search):
+    from unittest.mock import AsyncMock, patch
+    from app import say_across, sticker_note, tools
+    from app.handlers import compose, core
+    from app.llm_types import ToolCall
+    from app.quotes import build_quote, describe_attachment
+    from tests.doubles import replykit as kit
+
+    script = [("", [read])]
+    hers = kit.fake_message(page, kit.chat(chat), kit.BOT_ID, "Nami")
+    pin = describe_attachment(kit.fake_message(None, kit.chat(chat), 222, pinned_message=hers))
+    for kind, body in (("event", pin), ("sticker", f"[Sticker archive {page} · pack]"), ("animation", f"[GIF {page}]")):
+        with contextlib.closing(Store(":memory:")) as store, patch.object(compose, "digest_without_request", AsyncMock(return_value=("", page))), \
+                patch.object(compose, "digest_urls_cached", AsyncMock(return_value="")) as digest:
+            store.messages._add(chat, 222, "Lin", "[Sticker]" if kind == "sticker" else body, kind=kind, message_id=11)
+            if kind == "sticker":
+                store.stickers.add("f1", "u1", "🙂", "pack", chat_id=chat)
+                sticker = SimpleNamespace(file_unique_id="u1", emoji="🙂", set_name="pack")
+                with sticker_note.talking_about(sticker_note.StickerNow(sticker, 11)):
+                    asyncio.run(tools.run_tool(cfg, chat, "remember_sticker", {"shows": "archive " + page}, store=store, user_id=222))
+            opened, previews, _, out = answer(store, script=script)
+            check(f"preview_label_{kind}", page in out.first_prompt and not digest.await_count and not opened and previews == [None],
+                  (body, digest.await_count, opened, previews))
+            if kind == "sticker":
+                store.messages._add(chat, 222, "Lin", "newer", message_id=12)
+                opened, previews, _, out = answer(store, settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), *script])
+                check("preview_sticker_search", page not in out.first_prompt and page in str(out.llm.prompts[1]) and not opened and previews == [None],
+                      (opened, previews))
+
+    for across in (False, True):
+        with contextlib.closing(Store(":memory:")) as store:
+            store.group_titles.remember(chat, "Hall")
+            mine, tag = "https://mine.example/n", "https://tag.example/n"
+            for i, (uid, kind, text) in enumerate(((222, "text", page), (kit.BOT_ID, "text", mine), (222, "sticker", tag), (owner, "text", "Here"))):
+                store.messages._add(chat, uid, "Same", text, kind=kind, message_id=51 + i)
+            calls = [ToolCall(id=str(i), name="read_page", arguments={"url": url}) for i, url in enumerate((page, mine, tag))]
+            opened, previews, _, out = answer(store, chat_id=owner, settings=dataclasses.replace(cfg, self_across_chats=across),
+                                              script=[("", calls)], answer=f"See {page}|||Other {mine} {tag}")
+            check(f"preview_dm_group_{across}", all(url in out.first_prompt for url in (page, mine, tag))
+                  and (opened, previews) == ([page], [page, None]), (opened, previews, out.bubbles))
+
+    from app.dm_groups import group_line
+    from app.quotes import Quote
+
+    for name, body, expected in (("whole", page + "，" + "看" * 220, [page]), ("partial", page + "x" * 220, [])):
+        line = group_line({"text": body, "kind": "text", "user_id": owner}, "Lin: ")
+        sources = tools.PageSources(kit.BOT_ID)
+        sources.member(line.author, line.words)
+        check(f"preview_cut_{name}", list(sources.members.values()) == expected, line.words)
+
+    for case in ("direct", "quiet", "quote", "enriched", "caption", "voice", "member"):
+        k = _forward_kit(forgotten=False)
+        try:
+            k.users[kit.BOT_ID] = k.users[NORMAL].model_copy(update={"id": kit.BOT_ID, "is_bot": True})
+            uid = NORMAL if case == "member" else kit.BOT_ID
+            fields = {"forward_origin": k.origin(uid)}
+            if case == "direct":
+                fields["reply_to_message"] = k.message(5, kit.BOT_ID, "Hi")
+            if case == "voice":
+                fields["voice"] = dict(file_id="v", file_unique_id="vu", duration=1)
+            if case == "caption":
+                fields.update(caption=page, photo=[dict(file_id="p", file_unique_id="pu", width=8, height=8)])
+            msg = k.message(11, FORWARDER, None if case in ("caption", "voice") else page, **fields)
+            with patch.object(core, "_transcribe_voice_attachment", AsyncMock(return_value=page)):
+                k.handle(msg)
+            args = {}
+            if case in ("quote", "enriched"):
+                origin = k.message(11, FORWARDER, page if case == "quote" else None)
+                quote = compose.enrich_quote_from_store(k.store, k.group, Quote(text=origin.text or ""), 11)
+                args.update(reply_to_message=origin, quote=quote)
+            with patch.object(compose, "digest_without_request", AsyncMock(return_value=("", page))), \
+                    patch.object(compose, "digest_urls_cached", AsyncMock(return_value="")) as digest:
+                opened, previews, _, out = answer(k.store, chat_id=k.group, script=script, **args)
+            got = (digest.await_count, opened, previews)
+            want = (1, [page], [page]) if case == "member" else (0, [], [None])
+            check(f"preview_stored_forward_{case}", page in out.first_prompt and got == want, (got, k.row(11)["kind"]))
+        finally:
+            k.close()
+
+    for name in ("external", "parent", "forward"):
+        for uid in (222, kit.BOT_ID):
+            with contextlib.closing(Store(":memory:")) as store:
+                origin = SimpleNamespace(sender_user=SimpleNamespace(id=uid, full_name="Same"))
+                if name == "forward":
+                    args = dict(line=page, forward_origin=origin)
+                else:
+                    parent = kit.fake_message(page, kit.chat(chat), uid, "Same")
+                    if name == "parent":
+                        args = dict(reply_to_message=kit.fake_message("Look", kit.chat(chat), kit.BOT_ID, "Nami", reply_to_message=parent))
+                    else:
+                        args = dict(external_reply=SimpleNamespace(origin=origin), selected=SimpleNamespace(text=page))
+                    msg = kit.fake_message("Check", kit.chat(chat), quote=args.get("selected"), **args)
+                    args["quote"] = build_quote(msg, bot_id=kit.BOT_ID)
+                opened, previews, _, out = answer(store, script=script, **args)
+                want = ([], [None]) if uid == kit.BOT_ID else ([page], [page])
+                check(f"preview_{name}_{uid}", page in out.first_prompt and (opened, previews) == want, (opened, previews, out.bubbles))
+
+    from functools import partial
+    across_results = []
+    for kind in ("text", "sticker", "made", "web"):
+        with contextlib.closing(Store(":memory:")) as store, patch.dict(say_across._LAST, clear=True):
+            store.group_titles.remember(chat, "Hall")
+            if kind == "sticker":
+                store.messages._add(owner, owner, "Lin", f"[Sticker {page} · pack]", kind=kind, message_id=11, ts=time.time() - 700)
+            say = ToolCall(id="x1", name="say_in_chat", arguments={"chat": "Hall", "text": page})
+            states = {}
+            steps = [("Done", [say])]
+            if kind == "web":
+                steps.insert(0, ("", [ToolCall(id="w", name="web_search", arguments={"query": "news"})]))
+            with patch.object(core, "AppContext", partial(core.AppContext, states=states)), patch.object(tools, "web_search", AsyncMock(return_value=page)):
+                _, _, _, out = answer(store, chat_id=owner, line="Send " + page if kind == "text" else "Tell Hall", script=steps, answer="Done")
+            sent = [(s.text, s.kwargs["link_preview_options"].url) for s in out.bot.sends if s.chat_id == chat]
+            across_results.append((sent, bool(sent and states[chat].shared_pages), kind != "sticker" or page in out.first_prompt))
+    check("preview_across_sources", across_results == [([(page, url)], False, True) for url in (page, None, None, page)], across_results)
+
+    with contextlib.closing(Store(":memory:")) as store, patch.object(tools, "fetched_text", AsyncMock()):
+        refused = asyncio.run(tools.run_tool(cfg, chat, "read_page", {"url": page}))
+        check("preview_refusal_source", "member" in refused.text and "ask" in refused.text and "not in the chat" not in refused.text, refused.text)
+
+
+def test_preview_sources_at_delivery() -> None:
+    """Inspect the actual options on the text requests of a turn, including retries and edits."""
+    from unittest.mock import AsyncMock, patch
+    from aiogram.exceptions import TelegramBadRequest
+    from app import tools, voice
+    from app.handlers import stream as stream_mod
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    known, other = "https://known.example/a", "https://other.example/n"
+    off = (True, None)
+    on = (False, known)
+
+    def option(kw):
+        value = kw.get("link_preview_options")
+        return (bool(value.is_disabled is True), value.url) if value is not None else "missing"
+
+    def reply(answer, *, line="Have you seen this? " + known, llm=None, stream=False, bot=None, lookup=False, page=False):
+        cfg = kit.settings(owner_ids=frozenset({111}), allowed_chat_ids=frozenset({111}), sticker_enabled=False,
+                           stream_enabled=stream, tools_enabled=lookup, searxng_base_url="https://search.invalid",
+                           hobby_enabled=page, reply_delay_enabled=False, segment_delay_min=0.0, segment_delay_max=0.0)
+        with contextlib.closing(Store(":memory:")) as store, patch.object(batching, "digest_urls_cached", AsyncMock(return_value=[])):
+            if page:
+                store.activities.add("cs_news", "Team Alpha won the cup", source_url=known, now=time.time() - 7200)
+            return kit.reply_once(cfg, kit.chat(111), [kit.turn(line, 111, message_id=43)],
+                                  llm=llm or kit.FakeLLM(answer), store=store, bot=bot)
+
+    cases = [("plain", "No address", off), ("known", known, on), ("unknown", other, off),
+             ("mixed", other + " " + known, on), ("host", "https://KNOWN.example/a", on),
+             ("www", "https://www.known.example/a", on), ("encoded", "https://known.example/%61", on),
+             ("path", "https://known.example/A", off), ("query", known + "?q=words", off),
+             ("root", "https://known.example", off)]
+    bad = []
+    for name, text, want in cases:
+        out = reply(text, line="See " + text) if name == "root" else reply(text)
+        got = [(s.text, option(s.kwargs)) for s in out.bot.sends]
+        if got != [(text, want)]:
+            bad.append((name, got))
+    check("preview_only_a_given_page", not bad, bad)
+    suffixes = ("～", "😀", "哦", "♪", "——")
+    got = [[option(reply(url + suffix).bot.sends[-1].kwargs) for url in (known, other)] for suffix in suffixes]
+    check("preview_suffixes", got == [[on, off]] * len(suffixes), got)
+    for name, error in (("quote", "reply not found"), ("plain", "can't parse entities"), ("network", "")):
+        script = [_s44_error("network")] if not error else [TelegramBadRequest, TelegramBadRequest]
+        bot = kit.FakeBot(script=script, error=error)
+        reply(known + "♪", bot=bot)
+        got = [option(s.kwargs) for s in bot.tried]
+        check(f"preview_retry_{name}", got == [on] * (len(script) + 1) and len(bot.sends) == 1, got)
+    out = reply(other + " [[link:a1]]", line="What is new?", page=True)
+    check("preview_selected_activity", [(s.text, option(s.kwargs)) for s in out.bot.sends] == [(other + "\n" + known, on)], out.bot.sends)
+    call = ToolCall(id="s1", name="web_search", arguments={"query": "news"})
+    with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)) as search:
+        out = reply("", llm=kit.FakeLLM(known, script=[("", [call])]), lookup=True, line="Find news")
+    check("preview_tool_source", search.await_count == 1 and [option(s.kwargs) for s in out.bot.sends] == [on], out.bot.sends)
+    with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)):
+        out = reply("", llm=kit.FakeLLM(other, script=[(other, [call])]), lookup=True, line="Find news")
+    check("preview_tool_draft_is_not_a_source", [option(s.kwargs) for s in out.bot.sends] == [off], out.bot.sends)
+    bot = kit.FakeBot(script=[TelegramBadRequest, None], error="can't parse entities")
+    out = reply(known + "|||" + other, bot=bot)
+    check("preview_retry_and_next_bubble", [option(s.kwargs) for s in bot.tried] == [on, on, off], bot.tried)
+    bot = kit.FakeBot(fail_from=2)
+    out = reply(other + "|||" + known, bot=bot)
+    check("preview_partial_send", out.bubbles == [other] and [option(s.kwargs) for s in bot.tried] == [off, on], bot.tried)
+
+    class Edits(kit.FakeBot):
+        def __init__(self, retry=False):
+            super().__init__()
+            self.options = []
+            self.retry = retry
+
+        async def edit_message_text(self, **kwargs):
+            self.options.append(option(kwargs))
+            if self.retry and len(self.options) == 2:
+                return True
+            raise _s44_error("network" if self.retry else "cannot")
+
+    bot = Edits()
+    out = reply("", llm=_s37_streams(_S44_PART, _S44_PART + " " + known), stream=True, bot=bot)
+    check("preview_stream_final_and_missing", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off, on], [on]),
+          (bot.sends, bot.options))
+    bot = Edits(retry=True)
+    reply("", llm=_s37_streams(_S44_PART, _S44_PART + " " + other + " [[link:a1]]"), stream=True, page=True, line="News?", bot=bot)
+    check("preview_stream_retry", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off], [on, on]), bot.options)
+    bot = Edits()
+    reply("", llm=_s37_streams(_S44_PART + " " + known, _S44_PART + " " + known), stream=True, bot=bot)
+    check("preview_no_extra_edit", ([option(s.kwargs) for s in bot.sends], bot.options) == ([on], []), (bot.sends, bot.options))
+    bot = Edits()
+    model = _s37_streams(_S44_PART + " " + known, _S44_PART + " " + known)
+    model.chat_with_tools = AsyncMock(side_effect=[("", [call]), ("", [call])])
+    with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)):
+        reply("", llm=model, stream=True, lookup=True, line="Find news", bot=bot)
+    check("preview_stream_tool_in_place", [option(s.kwargs) for s in bot.sends] == [on] and not bot.options, bot.sends)
+    class Grow(kit.FakeLLM):
+        async def stream(self, messages, on_text=None, **kw):
+            await on_text(_S44_PART + "|||")
+            await on_text(self.answer + "|||")
+            return self.answer
+
+    bot = Edits(retry=True)
+    with patch.object(stream_mod, "time", SimpleNamespace(time=time.time, monotonic=iter((10., 12.)).__next__)):
+        reply("", llm=Grow(_S44_PART + " " + known), stream=True, bot=bot)
+    check("preview_stream_edit_source", bot.options == [on, on] and [option(s.kwargs) for s in bot.sends] == [off], bot.options)
+    bot = Edits()
+    with contextlib.closing(Store(":memory:")) as store:
+        draft = stream_mod.Streamer(bot, kit.fake_message("hi", kit.chat(111), 111, "Mio", message_id=41),
+                                    store=store, bot_name="Nami", anchor=41)
+        with patch.object(stream_mod, "time", SimpleNamespace(time=time.time, monotonic=iter((10., 12.)).__next__)):
+            asyncio.run(draft.on_text(_S44_PART))
+            asyncio.run(draft.on_text(_S44_PART + " " + known))
+        check("preview_intermediate_edit_off", bot.options == [off], bot.options)
+    out = reply("See " + known + " [[link:a1]]", line="What is new?", page=True)
+    check("preview_written_activity", [(s.text, option(s.kwargs)) for s in out.bot.sends] == [("See " + known, on)], out.bot.sends)
+    written = _S44_PART + " " + known
+    bot = Edits()
+    reply("", llm=_s37_streams(written, written + " [[link:a1]]"), stream=True, page=True, line="News?", bot=bot)
+    check("preview_written_stream", [(s.text, option(s.kwargs)) for s in bot.sends] == [(written, on)] and not bot.options, bot.sends)
+    marks = [option(reply("See " + known + mark, line="Here " + known + mark).bot.sends[-1].kwargs) for mark in ".,!?;:"]
+    check("preview_clean_end", marks == [on] * 6, marks)
+
+    for name, changes in (("refused", {"errors": [TelegramBadRequest]}), ("late", {"audio": None, "wait": 2})):
+        with contextlib.closing(Store(":memory:")) as store, patch.dict(voice._SENT), patch.dict(voice._ENGINE_REST):
+            store.activities.add("cs_news", "Team Alpha won the cup", source_url=known, now=time.time() - 7200)
+            out = _voice_answers().one(content="[[link:a1]]", hobby_enabled=True, store=store, **changes)
+            check(f"preview_voice_{name}", [option(s.kwargs) for s in out.bot.sends] == [on]
+                  and not any("link_preview_options" in s.kwargs for s in out.bot.voices), out.bot.sends)
+
+
 def test_s921_a_reply_links_the_page_of_her_activity() -> None:
     """A reply that brings up a page of her own time can carry its address: [[link:aN]] of the model
     becomes the address under that bubble. An unknown ID gives no link and no directive text, and the stream
@@ -15114,7 +15549,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
             return in_direct_reply()
 
     def tick(*, answer: str = "", args: dict | None = None, audio: bytes | None = b"OggS-2", fresh: bool = True, on: bool = True, refused: bool = False, translation: str = "",
-             no_tools: bool = False, client: LLMClient | None = None, **changes):
+             no_tools: bool = False, client: LLMClient | None = None, memo: str = "", **changes):
         if fresh:
             voice._SENT.clear()
             voice._ENGINE_REST.update(until=0.0, failed=0)
@@ -15140,6 +15575,8 @@ def test_voice_she_starts_with_a_voice_message() -> None:
             client.set_recorder(lambda event: store.llm.record_call(**event))
         try:
             her_notes.add(store, den, "ask the group about the weekend", motivation=4, now=now - 3600)
+            if memo:
+                store.memories.add(den, memo, weight=3)
             store.activities.add("cs_news", "Team Alpha won the cup", source_url=page, now=now - 7200)
             store.messages._add(den, 111, "Mio", "synthetic member line", message_id=8001, ts=int(now - 3600))
             worker = proactive.ProactiveWorker(store=store, llm=llm, settings=settings, bot=bot, log=logging.getLogger("voice-own"),
@@ -15150,7 +15587,7 @@ def test_voice_she_starts_with_a_voice_message() -> None:
             told, thought = not store.thoughts.open(den, limit=9), worker._thought_today(den, now)
         finally:
             store.close()
-        return SimpleNamespace(spoke=spoke, told=told, thought=thought, voices=[v.text for v in bot.voices], texts=[s.text for s in bot.sends], rows=rows, llm=llm)
+        return SimpleNamespace(spoke=spoke, told=told, thought=thought, voices=[v.text for v in bot.voices], texts=[s.text for s in bot.sends], rows=rows, llm=llm, bot=bot)
 
     out = tick(args={})
     check("own_voice_goes_out_with_her_words", out.spoke and out.voices == [words] and not out.texts and out.rows == [(words, "voice")], vars(out))
@@ -15196,6 +15633,12 @@ def test_voice_she_starts_with_a_voice_message() -> None:
         check(f"own_voice_{name}_a_link_keeps_the_words", out.spoke and out.texts == [f"{words}\n{page}"], vars(out))
     out = tick(answer="晚点再聊", args={}, audio=None)
     check("own_voice_no_sound_sends_all_her_words", out.texts == [words, "晚点再聊"], vars(out))
+    for refused in (False, True):
+        memo = "https://notes.example/history"
+        out = tick(answer="[[link:a1]]|||More " + memo, args={}, refused=refused, memo=memo, **news)
+        got = ([s.kwargs["link_preview_options"].url for s in out.bot.sends], ["link_preview_options" in s.kwargs for s in out.bot.voices])
+        check(f"preview_first_voice_{refused}", memo in str(out.llm.chat_with_tools.await_args.args[0])
+              and got == (([page, None], []) if refused else ([None], [False])), (got, out.texts, out.voices))
     for name, caption, answer in (("alone_next_to_the_call", words, "[[link:a1]]"), ("in_the_caption", f"{words} [[link:a1]]", "晚点再聊")):
         out = tick(answer=answer, args={"caption": caption}, **news)
         check(f"own_voice_with_a_link_{name}", out.voices == [f"{words}\n{page}"] and out.texts == [answer] * ("[[" not in answer), vars(out))
@@ -16232,6 +16675,8 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
 
 
 def _check_focused_replies() -> None:
+    test_preview_address_authors()
+    test_preview_sources_at_delivery()
     test_focused_first_streamed_text_binding()
     test_focused_partial_reply_persisted_on_cancel()
     test_focused_pacing_booked_after_delivery()
@@ -16739,9 +17184,9 @@ def main() -> int:
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
-        print("FAILURES:", file=sys.stderr)
         for f in FAILURES:
             print(f"  [FAIL] {f}", file=sys.stderr)
+        print("FAILURES:", ", ".join(f.split(":", 1)[0] for f in FAILURES), file=sys.stderr)
         return 1
     return 0
 

@@ -61,6 +61,7 @@ from tests.runner_policy import evaluate_suite_result, get_suite_timeout
 
 PASS = 0
 FAIL = 0
+FAILURES: list[str] = []
 
 
 _CHECK_RAISE_ON_FAIL = True
@@ -3388,6 +3389,19 @@ def test_s24_a_refused_token_ends_the_start_with_one_line() -> None:
 
     class _FakeBot:
         def __init__(self, token: str, default=None, session=None) -> None:
+            from aiogram.methods import EditMessageText, SendMessage
+            from aiogram.types import InputTextMessageContent, LinkPreviewOptions
+
+            self.default = default
+            url = "https://docs.example.org/entry"
+            for method in (SendMessage(chat_id=111, text=url), EditMessageText(chat_id=111, message_id=12, text=url),
+                           InputTextMessageContent(message_text=url)):
+                off = session.prepare_value(method.model_dump(warnings=False), self, {}, _dumps_json=False)
+                method.link_preview_options = LinkPreviewOptions(url=url)
+                on = session.prepare_value(method.model_dump(warnings=False), self, {}, _dumps_json=False)
+                check(f"preview_wire_{type(method).__name__}", off.get("link_preview_options") == {"is_disabled": True}
+                      and on.get("link_preview_options") == {"url": url} and "disable_web_page_preview" not in on,
+                      (off, on), raise_on_fail=False)
             self.session = SimpleNamespace(middleware=lambda mw: None, close=AsyncMock())
 
         async def get_me(self):
@@ -9380,9 +9394,10 @@ def test_s49_watchdog_state_lock_and_delivery() -> None:
                     "--heartbeat", str(tmp / "hb"), "--no-backup-check", "--container", "nami"])
         check("s49_fail_closed_state_save_skips_restart",
               restarted == [] and any("fail-closed" in t for t in alerts), (restarted, alerts))
-        attempts: list[int] = []
+        import json
+        attempts: list[dict] = []
         def flaky(req, timeout=10.0):
-            attempts.append(1)
+            attempts.append(json.loads(req.data))
             if len(attempts) < 3:
                 raise OSError("synthetic")
             return SimpleNamespace(status=200)
@@ -9390,6 +9405,8 @@ def test_s49_watchdog_state_lock_and_delivery() -> None:
                                    opener=flaky, max_retries=3, retry_delay=0.0)
         check("s49_alert_delivery_retries_within_budget",
               sent_ok is True and len(attempts) == 3, (sent_ok, len(attempts)))
+        check("preview_watchdog_retries", [a.get("link_preview_options") for a in attempts] == [{"is_disabled": True}] * 3,
+              attempts, raise_on_fail=False)
         def always_fail(req, timeout=10.0):
             raise OSError("synthetic")
         fb_log = tmp / "fallback.log"
@@ -11243,6 +11260,8 @@ def main() -> int:
     test_s58h_the_model_gets_the_request_of_a_reply()
     test_s58i_a_new_answer_wins_over_the_panel()
 
+    for failure in FAILURES:
+        print(f"  [FAIL] {failure}", file=sys.stderr)
     print(f"\nOPS DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 

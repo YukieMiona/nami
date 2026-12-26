@@ -65,7 +65,7 @@ def _idle_prompt_worker():
 
     worker = ProactiveWorker(store=Store(":memory:"), llm=None, settings=Settings.load(), ctx=SimpleNamespace(), bot=None)
     worker._last_human_ts = lambda cid: 1700000000.0
-    worker._recent_lines = lambda cid: ["Alice: Hello world"]
+    worker._recent_lines = lambda cid, *, sources=None: ["Alice: Hello world"]
     worker._recent_bot_topics = lambda cid: []
     return worker
 
@@ -1182,7 +1182,7 @@ def test_section_21_activity_escape_and_proactive_localization() -> None:
     pw = _idle_prompt_worker()
     try:
         pw._last_human_ts = lambda cid: 1700000000.0
-        pw._recent_lines = lambda cid: ["Alice: Hello world"]
+        pw._recent_lines = lambda cid, *, sources=None: ["Alice: Hello world"]
         pw._recent_bot_topics = lambda cid: []
 
         old_loc = os.environ.get("BOT_LOCALE")
@@ -1346,7 +1346,7 @@ def test_section_23_human_span_and_idle_prompt() -> None:
         pw = _idle_prompt_worker()
         try:
             pw._last_human_ts = lambda cid: 1700000000.0
-            pw._recent_lines = lambda cid: ["Bob: Good morning"]
+            pw._recent_lines = lambda cid, *, sources=None: ["Bob: Good morning"]
             pw._recent_bot_topics = lambda cid: []
 
             os.environ["BOT_LOCALE"] = "en"

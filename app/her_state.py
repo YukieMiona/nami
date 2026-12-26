@@ -155,14 +155,14 @@ def link_id(row: dict) -> str:
     except (TypeError, ValueError):
         return ""
     url = str(row.get("source_url") or "").strip()
-    return f"a{row_id}" if row_id > 0 and url and is_safe_public_url(url) and not _is_front_page(url) else ""
+    return f"a{row_id}" if row_id > 0 and url and is_safe_public_url(url) and not is_front_page(url) else ""
 
 
 # Query keys that choose only the language of a page.
 _LANGUAGE_KEYS = frozenset({"hl", "lang", "language", "locale"})
 
 
-def _is_front_page(url: str) -> bool:
+def is_front_page(url: str) -> bool:
     """True when `url` is the front page of a site: it shows other things some hours later, so a reader does not find there
     what she read. `/?p=12` and `/#/p/12` are pages of their own."""
     parts = urlparse(url)
