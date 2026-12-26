@@ -217,10 +217,12 @@ except BaseException:
             files = [folder / ".env", folder / COMPOSE, folder / "data" / "marker"]
             for path in files:
                 with path.open("ab") as out:
-                    out.write(b"\r\n# keep me\r\n")
+                    # Setup writes LF in its settings file, also on Windows.
+                    out.write(b"# keep me\n" if path.name == ".env" else b"\r\n# keep me\r\n")
             before = [path.read_bytes() for path in files]
             paste(line, home, "again", cli)
-            require(before == [path.read_bytes() for path in files], "second paste changed files")
+            for path, saved in zip(files, before, strict=True):
+                require(path.read_bytes() == saved, f"second paste changed {path.name}")
     print("RESULT: PASS")
 
 
