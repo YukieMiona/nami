@@ -452,6 +452,13 @@ def look_place(world: World, name: str, x: int, y: int, note: str, now: float, t
     return f"{head} Around it: {around or 'open grass'}."
 
 
+def far_place(world: World, place: dict) -> str:
+    """The sentence for one named place in a distant view."""
+    x, y, _ = world.pos
+    away = blocks_away(distance(x, y, place["x"], place["y"]))
+    return f' Your place "{place["name"]}" is {away} away.'
+
+
 def look_far(world: World, way: str, now: float, tz_offset: Zone) -> str:
     """A long look in one direction: higher ground shows more (6 blocks more for each 2 blocks of height)."""
     x, y, z = world.pos
@@ -476,7 +483,7 @@ def look_far(world: World, way: str, now: float, tz_offset: Zone) -> str:
             bands.append(", ".join(parts))
     places = [p for p in world.places if 0 < distance(x, y, p["x"], p["y"]) <= span
               and compass_word(p["x"] - x, p["y"] - y) == way]
-    names = "".join(f' Your place "{p["name"]}" is {blocks_away(distance(x, y, p["x"], p["y"]))} away.' for p in places[:3])
+    names = "".join(far_place(world, p) for p in places[:3])
     seen = "; then ".join(bands) if bands else "open land"
     return f"From height {z} you see {span} blocks {way}: {seen}.{names}"
 

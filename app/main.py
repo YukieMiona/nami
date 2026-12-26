@@ -967,6 +967,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
             max_tokens=settings.planner_max_tokens,
             schedule=settings.planner_schedule,
             mood=settings.planner_mood,
+            muted_names=settings.muted_names,
         )
         ctx = AppContext(
             settings=settings,

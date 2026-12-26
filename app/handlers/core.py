@@ -125,6 +125,7 @@ from .bg import (
     spawn_memory,
     spawn_sticker_tag,
 )
+from .cards import card_html
 from .commands import Command
 from .compose import (
     ChoseSilence,
@@ -1381,7 +1382,8 @@ async def _prepare(run: ReplyRun) -> bool:
         return False
     run.user_line = "\n".join(run.lines)
     if run.title_notice:
-        run.user_line = f"{run.user_line}\n{run.title_notice}".strip()
+        notice = mask_muted(run.title_notice, settings.muted_names)
+        run.user_line = f"{run.user_line}\n{notice}".strip()
     run.note_owner = _note_owner(turns)
     run.read = run.early.result(ctx)
     run.took = {}
@@ -2955,7 +2957,7 @@ async def on_taboo(message: Message, ctx: AppContext) -> None:
             return
         lines = [i18n_t("taboo_list_header"), _DIVIDER]
         for idx, (t, r) in enumerate(taboos.items(), start=1):
-            lines.append(f"{idx}. <b>「{html.escape(t)}」</b>：{html.escape(r)}")
+            lines.append(f"{idx}. <b>「{card_html(ctx, t)}」</b>：{card_html(ctx, r)}")
         lines.extend(
             [
                 _DIVIDER,
