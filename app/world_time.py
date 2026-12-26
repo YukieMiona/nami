@@ -285,6 +285,7 @@ class WorldWorker:
         notes = await self._notes(now)
         locale = normalize_locale()
         muted = getattr(settings, "muted_names", ()) or ()
+        changed = "\n".join(line for line in changed.split("\n") if not mentions_muted(line, muted))
         look = "\n".join(line for line in look.split("\n") if not mentions_muted(line, muted))
         notes = [line for line in notes if not mentions_muted(line, muted)]
         # Keep the original numbers and times for the done_wish action.
