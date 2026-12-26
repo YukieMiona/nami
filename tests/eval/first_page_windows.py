@@ -112,8 +112,8 @@ def setup_console():
     def result():
         text = screen()
         # Record signals only, never the console contents or the synthetic credentials.
-        # The start of each text is enough: the console wraps a long line.
-        signals = [t(name, locale="zh").strip()[:8] in text for name in ("setup_welcome", "setup_stopped", "setup_done")]
+        # The start of each text is enough: the console wraps a long line. The welcome has left the screen buffer by now.
+        signals = [t(name, locale="zh").strip()[:8] in text for name in ("setup_stopped", "setup_done")]
         signals.append(len(page.asked))
         target.with_suffix(".screen").write_text(json.dumps(signals))
 
@@ -179,7 +179,7 @@ if ((Convert-Path ~) -ne $env:USERPROFILE) { throw 'Unexpected home' }
     require(calls[1][4] == (not stopped) and result.returncode == int(stopped), "Compose readiness and exit")
     require(record.with_suffix(".exit").read_text() == ("130" if stopped else "0"), "setup exit")
     signals = json.loads(record.with_suffix(".screen").read_text())
-    require(signals == [True, stopped, not stopped, 0 if mode in ("stop", "again") else 3], f"console signals: {signals}")
+    require(signals == [stopped, not stopped, 0 if mode in ("stop", "again") else 3], f"console signals: {signals}")
     if stopped:
         require(page.TOKEN.encode() in (folder / ".env").read_bytes() and not (folder / COMPOSE).exists(), "resume state")
     else:
