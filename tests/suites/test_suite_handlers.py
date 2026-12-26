@@ -16153,7 +16153,7 @@ def test_rate_at_delivery_and_at_the_window_edge() -> None:
                 check("rate_join_last_long_place", (await admit()).reply_cap == 1)
                 now.return_value += 479
                 check("rate_long_expires_on_time", gates.window_counts(ctx, chat, ctx.settings, time.time()) == (0, 1))
-                ctx.settings = dataclasses.replace(settings, reply_window_long=0, reply_window_short_cap=0)
+                ctx.settings = dataclasses.replace(ctx.settings, reply_window_long=0, reply_window_short_cap=0)
                 check("rate_disabled_windows_do_not_cut", (await admit()).reply_cap == 2)
 
     vclock.run(run())
@@ -16257,7 +16257,7 @@ def test_rate_report_during_a_store_read() -> None:
     from app import report_bug as rb, tools
     from tests.doubles import replykit as kit, vclock
 
-    async def race():
+    async def race(*, saving):
         bot = kit.FakeBot()
         settings = kit.settings(report_bug_enabled=True, owner_ids=frozenset({111}))
         entered, resume = asyncio.Event(), asyncio.Event()
@@ -16266,10 +16266,11 @@ def test_rate_report_during_a_store_read() -> None:
             run = store.run
 
             async def pause(fn, *args, **kwargs):
-                if fn == store.forgetme.names and not entered.is_set():
+                result = await run(fn, *args, **kwargs)
+                if fn == (rb._save if saving else store.forgetme.names) and not entered.is_set():
                     entered.set()
                     await resume.wait()
-                return await run(fn, *args, **kwargs)
+                return result
 
             async def report(chat_id, what):
                 return await tools.run_tool(settings, chat_id, "report_bug", {
@@ -16277,19 +16278,26 @@ def test_rate_report_during_a_store_read() -> None:
                 }, store=store, user_id=333)
 
             await report(-100126, "The switch is gone.")
-            await report(-100126, "The lamp is dark.")
+            if not saving:
+                await report(-100126, "The lamp is dark.")
             with patch.object(store, "run", pause):
                 first = asyncio.create_task(report(-100126, "The lamp is red."))
-                await entered.wait()
+                await asyncio.wait_for(entered.wait(), 5)
                 other = await report(-100127, "The lamp is blue.")
                 resume.set()
                 result = await first
-            check("rate_report_stale_read", result.refused and not other.refused and len(bot.sends) == 3, len(bot.sends))
+            name = "rate_report_counted_twice" if saving else "rate_report_stale_read"
+            check(name, result.refused == (not saving) and not other.refused and len(bot.sends) == 3, len(bot.sends))
 
-    vclock.run(race())
+    vclock.run(race(saving=False))
+    vclock.run(race(saving=True))
 
 
 def _check_echo_voice_inline_and_forwards() -> None:
+    test_rate_report_during_a_store_read()
+    test_rate_at_delivery_and_at_the_window_edge()
+    test_rate_across_chats()
+    test_rate_sound_already_offered()
     test_n62_an_echo_obeys_the_rate_window()
     test_n62_an_echo_rechecks_after_the_pause()
     test_n62_echo_reset_and_storage_errors()
@@ -16505,10 +16513,6 @@ def main() -> int:
     test_s930_a_turn_logs_its_input_and_prompt_text()
     test_s930_the_reply_logs_its_context_and_guards()
     _check_echo_voice_inline_and_forwards()
-    test_rate_report_during_a_store_read()
-    test_rate_at_delivery_and_at_the_window_edge()
-    test_rate_across_chats()
-    test_rate_sound_already_offered()
 
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
