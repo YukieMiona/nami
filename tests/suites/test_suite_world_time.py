@@ -1561,6 +1561,23 @@ def test_w24_only_tell_what_happened() -> None:
         assert not engine.load(on).told
 
 
+def test_w24_tell_can_recall_a_planting() -> None:
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
+
+        def visit(hour, did, tell="", action="look"):
+            args = {"item": "sapling", "dir": "east"} if action == "plant" else {}
+            llm = ScriptLLM([("", [call(action, args)])], note(did, "", tell))
+            now = AFTERNOON + hour * 3600
+            return asyncio.run(worker(store, llm, on, [now]).visit(now)).note
+
+        assert visit(0, "我种了一棵树苗。", action="plant").did
+        assert visit(1, "我种了一棵树苗。").reason == "not_done"
+        line = "前几天种下的树苗长高了，想给你看看。"
+        got = visit(2, "我看了看树苗。", line)
+        assert got.tell == line, ("tell_recent_plant", got)
+
+
 def _false_verb_visit() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder)
@@ -3500,6 +3517,7 @@ def main() -> int:
     test_w23_wishes_by_number()
     test_w24_truth_check_from_the_engine()
     test_w24_only_tell_what_happened()
+    test_w24_tell_can_recall_a_planting()
     test_w25_a_visit_that_repeats()
     test_w26_her_room_in_her_home()
     test_w27_review_of_the_room()
