@@ -1335,6 +1335,7 @@ def test_s14_the_init_data_check() -> None:
 def test_s14_the_routes_of_the_api() -> None:
     """The answers of the 2 routes through `Api.answer()`, the refusal lines and the request limit."""
     import json
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     b = _s14_base()
