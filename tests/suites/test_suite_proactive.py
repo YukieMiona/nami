@@ -3107,6 +3107,10 @@ def test_s25_muted_history_in_her_own_message() -> None:
                 wanted = ("" if limit == 40 else "[forwarded] ") + prefix + "◯◯"
                 check(f"masked_before_cut_{limit}_{name}", wanted in line and prefix + name[:2] not in line
                       and not source.member.called, line[-90:], raise_on_fail=False)
+                def sample(names):
+                    clean = _private_rules_worker(store, muted_names=names)
+                    return clean._recent_bot_topics(111) if limit == 40 else clean._recent_lines(111, chars=limit)
+                check(f"cut_clean_same_{limit}_{name}", sample(()) == sample(("Fern",)))
     for method in ("first", "worker"):
         for names in ((), ("Zed",)):
             with closing(Store(":memory:")) as store:

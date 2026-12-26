@@ -428,7 +428,7 @@ async def on_hub_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | None
         await query.answer(i18n_t("toast_stats_expanded"))
         return
     elif action == "digest":
-        text = build_group_digest(ctx.store, chat_id, chat_title)
+        text = build_group_digest(ctx.store, chat_id, chat_title, muted=ctx.settings.muted_names)
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [

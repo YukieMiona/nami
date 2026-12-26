@@ -571,7 +571,8 @@ class OwnMessages:
         if not bot_id:
             return []
         try:
-            return self.store.messages.recent_of_bot(chat_id, bot_id, limit=5, with_hidden=with_hidden)
+            return self.store.messages.recent_of_bot(chat_id, bot_id, limit=5, with_hidden=with_hidden,
+                                                     muted=() if with_hidden else self.settings.muted_names)
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive recent topics read unavailable chat=%s: %s", chat_id, exc)
             return []
@@ -613,10 +614,11 @@ class OwnMessages:
             name = str(row.get("name") or NO_NAME)
             if bot_id and user_id == bot_id:
                 name = f"{name} (you)"
-            if sources is not None and mask_muted(text[:chars], muted) == text[:chars]:
+            shown, speaker = mask_muted(text, muted), mask_muted(name, muted)
+            if sources is not None and shown == text and speaker == name:
                 sources.member(user_id, page_source_text(text, row.get("kind"))[:chars])
-            shown_names.add(mask_muted(name, muted))
-            lines.append(mask_muted(f"{name}：{forward_mark(row)}{text[:chars]}", muted))
+            shown_names.add(speaker)
+            lines.append(f"{speaker}：{forward_mark(row)}{shown[:chars]}")
         return lines
 
     def _max_bubbles(self, chat_id: int) -> int:
@@ -672,6 +674,9 @@ class OwnMessages:
         bubbles, _ = parse_reply_bubbles(raw, sticker_enabled=False, changes=(changes := []), link_id=link_id,
                                          **self._parse_options(chat_id))
         segments = [b.text for b in bubbles]
+        if self.settings.muted_names and any("◯◯" in text for text in segments):
+            self._log.info("Proactive line discarded chat=%s reason=copied_name_mask", chat_id)
+            return [], -1
         if changes:
             log_event(self._log, "Proactive line changed by the parse chat=%s changes=%s", chat_id, ",".join(changes))
         if not segments:
@@ -1342,7 +1347,7 @@ class ProactiveWorker(OwnMessages):
         silence = now - self._last_human_ts(chat_id)
         lines = self._recent_lines(chat_id, sources=sources)
         muted = self.settings.muted_names
-        recent_bot = [mask_muted(line, muted) for line in self._recent_bot_topics(chat_id)]
+        recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
         did = "\n\n".join(f"({part})" for part in (did, where) if part)  # the one wrapper of each part

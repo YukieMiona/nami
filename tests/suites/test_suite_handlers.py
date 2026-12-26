@@ -8171,7 +8171,8 @@ def test_s36_muted_history_in_a_reply() -> None:
     hall = -100885
     original = pick(())
     check("sticker_clean_same", "Zed naps" in original and original == pick(("Fern",)), original)
-    check("sticker_muted_note", pick(muted) == original.replace("Zed naps", "cat tag"), pick(muted))
+    shown = pick(muted)
+    check("sticker_muted_note", shown == original.replace("Zed naps", "cat tag"), shown)
 
 
 def test_s36_the_recall_hides_a_muted_name() -> None:
