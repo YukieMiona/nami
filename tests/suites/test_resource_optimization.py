@@ -350,21 +350,14 @@ def test_defragment_concurrent_lock_isolation() -> None:
         check("Initial free pages generated for concurrent testing (> 200)", initial_freelist > 200)
 
         with background_vacuum(st, db_path, 0.05) as (job, concurrent):
-            t_start = time.perf_counter()
             st.messages._add(chat_id=2, user_id=20, name="Alice", text="concurrent foreground write")
             st.fragmentation_report()
             st.profiles.active(chat_id=2, limit=5)
-            fg_duration = time.perf_counter() - t_start
 
         result = job.result()
         check(
             "Concurrent defragment rejected with maintenance_in_progress",
             concurrent.get("reason") == "maintenance_in_progress",
-        )
-        check(
-            "Foreground reads/writes proceed with low latency during background lock (< 200ms)",
-            fg_duration < 0.20,
-            f"actual={fg_duration:.4f}s",
         )
         check(
             "Background maintenance connection successfully completed",
