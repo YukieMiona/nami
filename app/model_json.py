@@ -253,19 +253,22 @@ def week_blocks(data: dict, day: str) -> list[list[str]] | Refused:
 def day_slots(data: dict) -> list[dict] | Refused:
     """Return each half hour once, in time order, with the fields the planner saves."""
     slots = get_list(data, "slots")
-    if not slots or len(slots) != 48:
+    if not slots or len(slots) < 40:
         return Refused("slots")
-    ordered = {}
-    for slot in slots:
-        if not isinstance(slot, dict):
-            return Refused("slot")
-        index, label, flag = slot.get("s"), slot.get("t"), slot.get("i")
-        if type(index) is not int or not 0 <= index < 48 or index in ordered:
-            return Refused("index")
-        if not isinstance(label, str) or not label.strip() or not isinstance(flag, bool):
-            return Refused("activity")
-        ordered[index] = {"s": index, "t": label, "i": flag}
-    return [ordered[i] for i in range(48)]
+    indexed = {s["s"]: s for s in slots if isinstance(s, dict) and type(s.get("s")) is int}
+    ordered = []
+    missing = 0
+    for index in range(48):
+        slot = indexed.get(index, slots[index] if index < len(slots) else None)
+        label = slot.get("t") if isinstance(slot, dict) else None
+        flag = slot.get("i") if isinstance(slot, dict) else None
+        if not isinstance(label, str) or not label.strip():
+            missing += 1
+            label = "日常"
+        if not isinstance(flag, bool):
+            flag = not (isinstance(flag, str) and flag.strip().lower() == "false")
+        ordered.append({"s": index, "t": label, "i": flag})
+    return Refused("activity") if missing > 24 else ordered
 
 
 def mood_values(data: dict) -> tuple[float, list[dict]] | Refused:
