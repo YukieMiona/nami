@@ -1697,7 +1697,7 @@ def test_s8_upgrade_preserves_the_original_authority() -> None:
         run(_OLD_GROUP, "777,888", grant)
         run(-20, "777,888")  # The setting replaces this grant, then the group leaves the setting.
         run(_OLD_GROUP, "777,888", upgrade)
-        run(_OLD_GROUP, "888", back)  # The grants belong to the original owner, not the admin who upgraded.
+        run(_OLD_GROUP, "888", back)  # The original owner keeps authority through an upgrade by another admin.
     check("s8_upgrade_inherits_only_original_grants", got == [([_ELSEWHERE_NEW - 2, _ELSEWHERE_NEW - 1, _OLD_GROUP], 0),
           [_OLD_GROUP]], got, raise_on_fail=False)
 

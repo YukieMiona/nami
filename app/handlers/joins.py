@@ -47,7 +47,7 @@ async def _notify(ctx: AppContext, bot: Bot, event: ChatMemberUpdated) -> None:
     title = mask_muted(ctx.store.group_titles.known([chat]).get(chat, ""), ctx.settings.muted_names)
     locale = owner_locale(ctx.store, owner)
     note = t("owner_added_her", locale=locale, group=title)
-    if not ctx.can_read_all_group_messages:
+    if not ctx.can_read_all_group_messages and event.new_chat_member.status != "administrator":
         note += " " + t("owner_added_privacy", locale=locale)
     try:
         await bot.send_message(owner, note, link_preview_options=LinkPreviewOptions(is_disabled=True))
@@ -89,8 +89,10 @@ async def on_her_place(event: ChatMemberUpdated, event_update: Update, ctx: AppC
             return
         active = bool(row and row["status"] == "in")
         status, source, marker = "off", "0", "0"
-        if is_in and was_in and row:
-            # A promotion changes neither a grant nor the event that identifies a migration.
+        if is_in and was_in:
+            if row is None:
+                # A role change alone cannot establish or block an inherited grant.
+                return
             status, source, marker = row["status"], row["source"], row["content_hash"]
         elif not is_in and was_in and active:
             status, source = "left", row["source"]
