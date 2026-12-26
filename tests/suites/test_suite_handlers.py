@@ -13971,6 +13971,44 @@ def _preview_row_sources(answer, cfg, chat, owner, page, read, search):
             check(f"preview_dm_group_{across}", all(url in out.first_prompt for url in (page, mine, tag))
                   and (opened, previews) == ([page], [page, None]), (opened, previews, out.bubbles))
 
+    from app.dm_groups import group_line
+    from app.quotes import Quote
+
+    for name, body, expected in (("whole", page + "，" + "看" * 220, [page]), ("partial", page + "x" * 220, [])):
+        line = group_line({"text": body, "kind": "text", "user_id": owner}, "Lin: ")
+        sources = tools.PageSources(kit.BOT_ID)
+        sources.member(line.author, line.words)
+        check(f"preview_cut_{name}", list(sources.members.values()) == expected, line.words)
+
+    for case in ("direct", "quiet", "quote", "enriched", "caption", "voice", "member"):
+        k = _forward_kit(forgotten=False)
+        try:
+            k.users[kit.BOT_ID] = k.users[NORMAL].model_copy(update={"id": kit.BOT_ID, "is_bot": True})
+            uid = NORMAL if case == "member" else kit.BOT_ID
+            fields = {"forward_origin": k.origin(uid)}
+            if case == "direct":
+                fields["reply_to_message"] = k.message(5, kit.BOT_ID, "Hi")
+            if case == "voice":
+                fields["voice"] = dict(file_id="v", file_unique_id="vu", duration=1)
+            if case == "caption":
+                fields.update(caption=page, photo=[dict(file_id="p", file_unique_id="pu", width=8, height=8)])
+            msg = k.message(11, FORWARDER, None if case in ("caption", "voice") else page, **fields)
+            with patch.object(core, "_transcribe_voice_attachment", AsyncMock(return_value=page)):
+                k.handle(msg)
+            args = {}
+            if case in ("quote", "enriched"):
+                origin = k.message(11, FORWARDER, page if case == "quote" else None)
+                quote = compose.enrich_quote_from_store(k.store, k.group, Quote(text=origin.text or ""), 11)
+                args.update(reply_to_message=origin, quote=quote)
+            with patch.object(compose, "digest_without_request", AsyncMock(return_value=("", page))), \
+                    patch.object(compose, "digest_urls_cached", AsyncMock(return_value="")) as digest:
+                opened, previews, _, out = answer(k.store, chat_id=k.group, script=script, **args)
+            got = (digest.await_count, opened, previews)
+            want = (1, [page], [page]) if case == "member" else (0, [], [None])
+            check(f"preview_stored_forward_{case}", page in out.first_prompt and got == want, (got, k.row(11)["kind"]))
+        finally:
+            k.close()
+
     for name in ("external", "parent", "forward"):
         for uid in (222, kit.BOT_ID):
             with contextlib.closing(Store(":memory:")) as store:
