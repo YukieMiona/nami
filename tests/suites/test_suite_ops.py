@@ -5780,9 +5780,84 @@ def _error_job_install(home):
     # A successful run saves the same state with the reports key first.
     assert (json.loads(before[0]), before[1]) == (job.load_state(state), len(calls))
     before = state.read_bytes(), len(calls)
-    job.MAX_READ_BYTES = 8
-    check("s35_worker_response_limit", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    with patch.object(job, "MAX_READ_BYTES", 8):
+        check("s35_worker_response_limit", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    _error_job_sources(job, backup_user, home, calls, reports)
     raise SystemExit(int(FAIL > 0))
+
+
+def _error_job_sources(job, worker, home, calls, reports):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    data = home / "data"
+    db, override = data / "bot.db", data / "env_override.json"
+    state = home / "run/filter-state.json"
+    state.write_text('{"reports": {}}')
+    escaped = len(json.dumps("\0")) - 2
+    check("s35_two_full_logs_fit", job.MAX_READ_BYTES >= 2 * 10 * 1024 * 1024 * escaped + 1024,
+          raise_on_fail=False)
+
+    def read():
+        with (home / "output").open("w+") as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code, lines = job.run_reports(db, state, job.gh, "x/y", root=home)
+            output.seek(0)
+            return code, output.read() + "\n".join(lines)
+
+    initial = state.read_bytes()
+
+    def refused(name, source):
+        state.write_bytes(initial)
+        count = len(calls)
+        code, text = read()
+        check("s35_" + name, code == 1 and source in text and "PrivateMarker" not in text
+              and "copy the full ops/ folder" not in text and state.read_bytes() == initial and len(calls) == count,
+              raise_on_fail=False)
+
+    with patch.object(job, "MAX_READ_BYTES", 8):
+        refused("size_limit_reason", "size limit")
+    with patch.object(worker, "run", side_effect=worker.JobError("synthetic layout reason")):
+        refused("job_error_reason", "synthetic layout reason")
+    with closing(sqlite3.connect(db)) as con:
+        def execute(sql, params=()):
+            con.execute(sql, params)
+            con.commit()
+
+        execute("INSERT INTO messages VALUES (CAST(? AS TEXT))", (b"PrivateMarker\xff",))
+        refused("bad_utf8_name", "OperationalError")
+        execute("DELETE FROM messages")
+        execute("UPDATE plans SET payload=CAST(? AS TEXT)", (b"PrivateMarker\xff",))
+        refused("bad_utf8_report", "OperationalError")
+        execute("UPDATE plans SET payload=?", (json.dumps(reports),))
+        for name, value in (("broken", "{PrivateMarker"), ("object", "{}"), ("number", "42"), ("entry", "[42]")):
+            execute("INSERT INTO plans VALUES ('profile_optout','1',?)", (value,))
+            refused("forgotten_" + name, "profile_optout")
+            execute("DELETE FROM plans WHERE kind='profile_optout'")
+        execute("INSERT INTO plans VALUES ('profile_optout','1','')")  # /rememberme clears the row.
+        for name, value in (("broken", "{PrivateMarker"), ("list", "[]"), ("number", '{"MUTED_NAMES":42}')):
+            override.write_text(value)
+            refused("override_" + name, "env_override.json")
+        override.write_text('{}')
+        override.chmod(0o600)
+        refused("override_unreadable", "env_override.json")
+        override.unlink()
+        (home / ".env").rename(home / "saved")
+        (home / ".env").mkdir()  # Even root cannot read a directory as a configuration file.
+        refused("env_unreadable", ".env")
+        (home / ".env").rmdir()
+        (home / "saved").rename(home / ".env")
+        execute("UPDATE plans SET payload=? WHERE kind='bug_report'", (json.dumps([*reports, dict(reports[0], id=123456789012)]),))
+    state.write_bytes(initial)
+    disk = home / "disk"
+    disk.mkdir()
+    data.rename(disk / "data")
+    data.symlink_to(disk / "data")
+    (disk / ".env").write_text("MUTED_NAMES=Sunset\n")
+    (disk / ".env").chmod(0o600)
+    code, _ = read()
+    check("s35_linked_data_private_env", code == 0 and sorted(job.load_state(state)["reports"].values())
+          == ["posted #7", "refused muted_name", "refused muted_name"], raise_on_fail=False)
 
 
 def test_s35_data_reader_rights() -> None:
@@ -5797,7 +5872,8 @@ def test_s35_data_reader_rights() -> None:
         Path(tmp).chmod(0o711)
         cmd = [sys.executable, "-B", __file__, "--error-job", tmp]
         result = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=60)
-        check("s35_error_job_install", result.returncode == 0, result.stdout + result.stderr)
+        failures = [line for line in result.stdout.splitlines() if "[FAIL]" in line]
+        check("s35_error_job_install", result.returncode == 0, " ".join(failures) + result.stderr)
 
 
 def test_s37_her_reports_become_issues() -> None:
