@@ -145,7 +145,7 @@ private fun pageMotion(from: Pair<Int, String?>, to: Pair<Int, String?>): Conten
 private fun twoLines(title: String): String {
     val measurer = rememberTextMeasurer()
     val style = MiuixTheme.textStyles.title1
-    val width = LocalWindowInfo.current.containerSize.width - with(LocalDensity.current) { (TopAppBarDefaults.TitlePadding * 2).roundToPx() }
+    val width = LocalWindowInfo.current.containerSize.width - 2 * with(LocalDensity.current) { TopAppBarDefaults.TitlePadding.roundToPx() }
     return remember(title, width, style, measurer) {
         fun lines(text: String) = measurer.measure(text, style, constraints = Constraints(maxWidth = width.coerceAtLeast(1)))
         val whole = lines(title)
