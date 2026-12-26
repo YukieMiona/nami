@@ -68,6 +68,13 @@ jobs:
           cp -r web-miuix/build/dist/wasmJs/productionExecutable/. app/web/miuix/
           find app/web/miuix -name '*.map' -delete
 
+      - name: The bundle as a download (to look at the pages with tests/eval/app_page.py on another computer)
+        uses: actions/upload-artifact@v7
+        with:
+          name: miuix
+          path: app/web/miuix
+          retention-days: 3
+
       - name: Packages of the server (requirements/requirements.txt under requirements/requirements-lock.txt)
         run: python -m pip install --quiet -r requirements/requirements.txt -c requirements/requirements-lock.txt
 

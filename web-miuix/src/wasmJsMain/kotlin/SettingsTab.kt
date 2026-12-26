@@ -1,7 +1,9 @@
-// The tab Settings: the settings that wait for a restart, the row of the page
-// Models (ModelsPage.kt), a row for each group of the settings table (a row opens the page of the group),
-// the language of the app, about (a page of its own).
+// The tab Settings: the settings that wait for a restart, then a row for each page: the groups of the settings
+// table, the models (ModelsPage.kt; it has the group of the reply model too) and about. The language and the restart
+// are rows of the tab.
 // A change is POST /api/settings/<KEY> {"value": ...} or {"reset": true}; the frame loads the data again.
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -16,7 +18,16 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.CoolFeatures
+import top.yukonga.miuix.kmp.icon.symbol.Financial
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.Log1
+import top.yukonga.miuix.kmp.icon.symbol.Messages
+import top.yukonga.miuix.kmp.icon.symbol.Notifications
+import top.yukonga.miuix.kmp.icon.symbol.Processor
 import top.yukonga.miuix.kmp.icon.symbol.Reset
+import top.yukonga.miuix.kmp.icon.symbol.Smile
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
 
 /** The name of the page About in the frame (no group of the settings table has this name). */
 const val ABOUT_PAGE = "about_page"
@@ -42,9 +53,9 @@ class Frame(
 fun SettingsTab(frame: Frame, page: String?) {
     val groups = frame.settings.list("groups")
     val group = groups.firstOrNull { it.text("name") == page }
-    // The page Models has its own column: it waits for its data first.
-    if (page == MODELS_PAGE) {
-        ModelsPage(frame)
+    // The page Models and the pages of its uses have their own column: they wait for their data first.
+    if (page != null && page.substringBefore('/') == MODELS_PAGE) {
+        ModelsPage(frame, page.substringAfter('/', ""))
         return
     }
     PageColumn {
@@ -60,14 +71,27 @@ fun SettingsTab(frame: Frame, page: String?) {
 @Composable
 private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
     val texts = frame.texts
-    Pending(frame)
-    SmallTitle(texts["sec_behavior"])
-    PageCard {
-        // The models of each use: its own page, as the first row. The group of the reply model is the next one.
-        ArrowRow(title = texts["models_row"], onClick = { frame.open(MODELS_PAGE) })
-        for (group in groups.sortedByDescending { it.text("name") == "models" }) ArrowRow(title = group.text("title"), onClick = { frame.open(group.text("name")) })
+    val title = { name: String -> groups.firstOrNull { it.text("name") == name }.text("title") }
+    val group: @Composable (String, VariableSymbol, Tint) -> Unit = { name, icon, tint ->
+        IconRow(icon, tint, title(name)) { frame.open(name) }
     }
-    SmallTitle(texts["sec_application"])
+    Pending(frame)
+    // Each row opens a page; a control is on the page of its thing. The first card is about her, the second about
+    // the models that she uses, the third about the program.
+    PageCard {
+        group("conversation", MiuixIcons.Symbol.Messages, Tint.Blue)
+        group("proactive", MiuixIcons.Symbol.Notifications, Tint.Pink)
+        group("stickers", MiuixIcons.Symbol.Smile, Tint.Gold)
+        group("abilities", MiuixIcons.Symbol.CoolFeatures, Tint.Purple)
+    }
+    PageCard {
+        IconRow(MiuixIcons.Symbol.Processor, Tint.Teal, texts["models_row"]) { frame.open(MODELS_PAGE) }
+        group("cost", MiuixIcons.Symbol.Financial, Tint.Green)
+    }
+    PageCard {
+        group("logging", MiuixIcons.Symbol.Log1, Tint.Teal)
+        IconRow(MiuixIcons.Symbol.Info, Tint.Blue, texts["row_about"]) { frame.open(ABOUT_PAGE) }
+    }
     PageCard {
         val languages = frame.settings.list("languages")
         val codes = languages.map { it.text("code") }
@@ -80,9 +104,6 @@ private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
             call("POST", "/api/language", body) { answer -> frame.tell(result(texts, answer)); frame.reload() }
         }
         ArrowRow(title = texts["row_restart"], onClick = { askRestart(frame) })
-    }
-    PageCard {
-        ArrowRow(title = texts["row_about"], onClick = { frame.open(ABOUT_PAGE) })
     }
 }
 
@@ -107,10 +128,21 @@ private fun askRestart(frame: Frame) {
     })
 }
 
+/** The settings of one group: a card for each part, with the title of the part. */
 @Composable
-private fun GroupPage(frame: Frame, group: JsonElement) {
-    PageCard {
-        for (setting in group.list("settings")) SettingRow(frame, setting)
+fun GroupPage(frame: Frame, group: JsonElement?) {
+    val settings = group.list("settings")
+    val on = settings.filter { it.text("stored") != "false" && it.number("stored") != 0.0 || it.text("stored") == "true" }.map { it.text("key") }
+    for ((_, rows) in settings.groupBy { it.text("part") }) {
+        if (rows.first().text("part").isNotEmpty()) SmallTitle(rows.first().text("part_title"))
+        PageCard {
+            for (setting in rows) {
+                val above = setting.text("under")
+                // A row that has an effect only with the row above it: farther right, and not there while that one is off.
+                if (above.isEmpty()) SettingRow(frame, setting)
+                else AnimatedVisibility(visible = above in on) { Box(Modifier.padding(start = 16.dp)) { SettingRow(frame, setting) } }
+            }
+        }
     }
 }
 

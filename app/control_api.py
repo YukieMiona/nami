@@ -186,14 +186,13 @@ PAGE_TEXTS = {
     "needs_restart": "panel_table_needs_restart", "pending": "app_pending", "limits": "panel_table_limits",
     "changed": "toast_setting_changed", "stored_for_restart": "toast_setting_restart", "refused": "panel_table_refused",
     "restarting": "toast_restarting", "save": "app_save", "language": "app_language",
-    "tab_status": "app_tab_status", "tab_settings": "app_tab_settings", "sec_behavior": "app_sec_behavior",
-    "sec_application": "app_sec_application", "sec_advanced": "app_sec_advanced",
+    "tab_status": "app_tab_status", "tab_settings": "app_tab_settings", "sec_advanced": "app_sec_advanced",
     "row_restart": "app_row_restart", "row_about": "app_row_about", "about_text": "app_about_text",
     "status_since": "app_status_since", "status_revision": "app_status_revision",
     "status_writer": "app_status_writer", "status_second": "app_status_second", "status_backup": "app_status_backup",
     "status_cooldown": "app_status_cooldown", "status_features_on": "app_status_features_on",
     "status_models": "app_status_models", "none": "app_none", "back": "app_back",
-    "models_row": "app_models_row", "models_about": "app_models_about",
+    "models_row": "app_models_row", "models_uses": "app_models_uses", "models_first": "app_models_first", "models_next": "app_models_next", "models_about": "app_models_about",
     "models_from_old": "app_models_from_old", "models_own": "app_models_own", "models_providers": "app_models_providers",
     "models_provider": "app_models_provider", "models_model": "app_models_model", "models_model_default": "app_models_model_default",
     "models_add": "app_models_add", "models_add_confirm": "app_models_add_confirm", "models_remove": "app_models_remove",
@@ -379,6 +378,7 @@ def page_view(data: dict[str, Any], locale: str) -> dict[str, Any]:
         for row in group["settings"]:
             row["name"] = _plain_text(i18n_t(f"set_{row['key']}", locale=locale))
             row["about"] = _plain_text(i18n_t(f"set_{row['key']}_about", locale=locale))
+            row["part_title"] = _plain_text(i18n_t(f"setpart_{row['part']}", locale=locale)) if row["part"] else ""
             # The words for the values, in the order of `choices`: the page shows these and posts the value.
             row["labels"] = [_value_label(table.BY_KEY[row["key"]], value, locale) for value in row["choices"]]
     data["texts"] = {name: _plain_text(i18n_t(key, locale=locale)) for name, key in PAGE_TEXTS.items()}

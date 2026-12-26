@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
@@ -67,6 +68,7 @@ import top.yukonga.miuix.kmp.glass.glassPopupAnchorValue
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import androidx.compose.foundation.layout.wrapContentSize
+import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -145,6 +147,28 @@ fun FactRow(title: String, summary: String?, value: String, under: String? = nul
         }
     }
     if (onClick == null) HeadRow(title, state = summary, actions = result) else ArrowRow(title, state = summary, actions = result, onClick = onClick)
+}
+
+/** The colors of the signs of IconRow, for the light and the dark theme (those of KeiHome, `Os4BadgePalette`). */
+enum class Tint(val light: Long, val dark: Long) {
+    Blue(0xFF0D5BD9, 0xFF56A8FF), Pink(0xFFB81D52, 0xFFF3749E), Gold(0xFFA86200, 0xFFDFBE66),
+    Teal(0xFF0B6B65, 0xFF42D4CA), Purple(0xFF5B38C8, 0xFFA68BFF), Green(0xFF16743B, 0xFF5AD882),
+}
+
+/** A row that opens a page of the tab Settings: a sign in a square of its color, the name, and a value before the
+ * arrow. The shape is that of `Os4NavigationRow` of KeiHome (Os4BadgeRow.kt, Apache-2.0). */
+@Composable
+fun IconRow(icon: VariableSymbol, tint: Tint, title: String, value: String = "", onClick: () -> Unit) {
+    val dark = namiDark()
+    val color = Color(if (dark) tint.dark else tint.light)
+    ArrowRow(
+        title = title, actions = if (value.isEmpty()) null else ({ Value(value) }), onClick = onClick,
+        start = {
+            Box(Modifier.size(36.dp).squircleBackground(color.copy(alpha = if (dark) 0.18f else 0.11f), 11.dp), contentAlignment = Alignment.Center) {
+                Icon(painter = rememberSymbolPainter(icon), contentDescription = null, modifier = Modifier.size(19.dp), tint = color)
+            }
+        },
+    )
 }
 
 /** One row with a name and a value at the right. */
@@ -287,11 +311,13 @@ fun ArrowRow(
     note: String? = null,
     state: String? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
+    start: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     BasicComponent(
-        insideMargin = RowMargin,
+        insideMargin = if (start == null) RowMargin else PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         onClick = onClick,
+        startAction = start,
         endActions = {
             if (actions != null) Row(Modifier.padding(end = 8.dp).align(Alignment.CenterVertically).weight(1f, fill = false)) { actions() }
             // The arrow of ArrowPreference of miuix-preference 0.9.5-rc04: the symbol Next, Light, drawn larger than its box.
