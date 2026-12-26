@@ -34,7 +34,7 @@ from ..media import choose_sticker, sticker_line
 from ..messages import actor_id
 from ..reply_parse import pick_auto_emotion, reply_units
 from ..tg_errors import TELEGRAM_ERRORS
-from ..tools import preview_options
+from ..tools import PageSources, preview_options
 from ..trace import text as trace_text
 from ..trace import trace
 from ..voice import VoiceNote, send_voice_note
@@ -117,6 +117,7 @@ class Streamer:
         interval: float = 0.8,
         on_first_sent: object | None = None,
         sent_marker: dict | None = None,
+        sources: PageSources | None = None,
     ) -> None:
         self._bot = bot
         self._message = message
@@ -128,7 +129,7 @@ class Streamer:
         self._chat_id = message.chat.id
         self._thread_id = getattr(message, "message_thread_id", None)
         self._shown = ""
-        self._sources: dict[str, str] | None = None
+        self._sources = sources
         self._page = ""
         self._sent_at = 0.0
         self._stopped = False
@@ -236,7 +237,7 @@ class Streamer:
         if self._quote and target.shown:
             quote = "" if is_synthetic_quote_label(self._quote) else self._quote
         payload = reply_kwargs(target.shown, quote, message_thread_id=self._thread_id)
-        payload["link_preview_options"] = preview_options(text)
+        payload["link_preview_options"] = preview_options(text, self._sources)
         try:
             sent = await self._bot.send_message(self._chat_id, text, **payload)
         except TELEGRAM_ERRORS as exc:
@@ -276,7 +277,7 @@ class Streamer:
     async def _edit(self, text: str) -> bool:
         try:
             await self._bot.edit_message_text(
-                text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text),
+                text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text, self._sources),
             )
         except TelegramBadRequest as exc:
             if "not modified" in str(exc).lower():
@@ -285,7 +286,7 @@ class Streamer:
                 log.warning("Stream edit entities refused chat=%s; plain text is tried", self._chat_id)
                 try:
                     await self._bot.edit_message_text(
-                        text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text),
+                        text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text, self._sources),
                     )
                     return True
                 except TELEGRAM_ERRORS:
@@ -361,7 +362,7 @@ class Streamer:
         )
         return ""
 
-    async def finish(self, text: str, *, sources: dict[str, str] | None = None, page: str = "") -> bool:
+    async def finish(self, text: str, *, page: str = "") -> bool:
         """Finalize the first segment into the edited message; returns whether bubble 1 is done.
 
         True: the streamed bubble is bubble 1, and the caller sends only the bubbles after it.
@@ -377,7 +378,7 @@ class Streamer:
         """
         if not self.message_id:
             return False
-        self._sources, self._page = sources, page
+        self._page = page
         final = (text or "").strip()
         missing = cut_by = ""
         if final and final != self._shown:
@@ -549,7 +550,7 @@ async def _send_bubble(
     anchor: int,
     failures: int,
     voice: VoiceNote | None = None,
-    sources: dict[str, str] | None = None,
+    sources: PageSources | None = None,
     page: str = "",
 ) -> tuple[Message | None, _BubbleStep, int]:
     """Send one bubble with its fallbacks: a refused quote, one second try after a transient
@@ -811,7 +812,7 @@ async def send_segments(
     arousal: float = 0.30,
     report: dict[str, Any] | None = None,
     voice: VoiceNote | None = None,
-    sources: dict[str, str] | None = None,
+    sources: PageSources | None = None,
     page: str = "",
 ) -> bool:
     """Deliver a multi-part reply the way a human types it. `voice` is the sound for the first bubble.

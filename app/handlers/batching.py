@@ -30,7 +30,7 @@ from ..media import (
     sticker_line,
     sticker_picture,
 )
-from ..messages import display_name
+from ..messages import actor_id, display_name
 from ..names import mask_muted
 from ..quotes import build_user_message, forward_label
 from ..sticker_note import StickerNow
@@ -45,6 +45,7 @@ from .reply_trace import note as note_decision
 if TYPE_CHECKING:
     from aiogram import Bot
 
+    from ..tools import PageSources
     from . import AppContext, PendingTurn
     from .core import ChatState
 
@@ -519,6 +520,7 @@ async def build_batch_lines(
     link_watch: dict[int, Watched],
     link_partial: dict[int, tuple[int, int]],
     link_running: dict[int, tuple[str, asyncio.Task]] | None = None,
+    sources: PageSources | None = None,
 ) -> list[str]:
     """The lines of the user turn for a batch, in the order of the prompt (part of the `prompt` stage).
 
@@ -539,6 +541,13 @@ async def build_batch_lines(
     numbered = len(turns) > 1
     for pos, turn in enumerate(turns, start=1):
         message = turn.message
+        if sources is not None:
+            sources.member(actor_id(message), turn.text)
+            # A rendered quote can also contain the words of an earlier speaker in the chain.
+            origin = getattr(message, "reply_to_message", None)
+            if turn.quote and not turn.quote.is_bot and origin:
+                selected = getattr(getattr(message, "quote", None), "text", "")
+                sources.member(actor_id(origin), selected or getattr(origin, "text", "") or getattr(origin, "caption", "") or "")
         note = ""
         if turn.media_kind and settings.vision_enabled:
             # Vision is the expensive step, so it only runs once we have
@@ -614,6 +623,8 @@ async def build_batch_lines(
                 ctx.store, turn.text, bilibili_titles=watch_links_on, tweet_text=settings.tweet_text_enabled,
                 tweet_fallback=settings.tweet_text_fallback_enabled,
             )
+            if sources is not None and url_note:
+                sources.member(actor_id(message), url_note)
             seen_link = link_watch.get(id(turn))
             running_now = (link_running or {}).get(id(turn))
             if seen_link is None and running_now is not None and running_now[1].done():

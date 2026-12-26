@@ -34,6 +34,7 @@ from .stream import Streamer, send_segments
 if TYPE_CHECKING:
     from aiogram import Bot
 
+    from ..tools import PageSources
     from . import AppContext, PendingTurn
     from .compose import ReplyPage
     from .core import ChatState
@@ -68,7 +69,7 @@ class Reply:
     early_read: bool
     voice: VoiceNote | None = None
     page: ReplyPage | None = None
-    sources: dict[str, str] | None = field(default=None, repr=False)
+    sources: PageSources | None = field(default=None, repr=False)
 
 
 async def send_reply(
@@ -138,6 +139,8 @@ async def send_reply(
                     log_event(log, "Reply link added chat=%s link=%s", chat_id, page.link_id)
                 trace("reply", "link kept", chat=chat_id, link=page.link_id, bubble=index + 1, of=len(texts))
         if delivered:
+            if reply.sources is not None:
+                reply.sources.delivered(texts, page.url if page and added and added in texts else "")
             after_delivery(texts)
 
     planned_bubbles = len(segments)
@@ -159,7 +162,7 @@ async def send_reply(
             if first != segments[0]:
                 added = first
         try:
-            first_done = await streamer.finish(first, sources=reply.sources, page=page.url if page and added else "")
+            first_done = await streamer.finish(first, page=page.url if page and added else "")
         except asyncio.CancelledError:
             # The bubble stays on the screen, so what it told applies. `_on_cancel_restore` books it.
             if streamer.shown:

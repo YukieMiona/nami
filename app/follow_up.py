@@ -22,6 +22,7 @@ from .llm_types import LLMError
 from .own_prompts import follow_up_task
 from .proactive import HUMAN_LOOKBACK, Delivery, OwnMessages, SendPause, SpeakOutcome
 from .reply_parse import is_pass, is_reasoning_leak, said_thought
+from .tools import PageSources
 from .trace import text as trace_text
 from .trace import trace
 from .watch import WATCH_THOUGHT_HEAD, watch_thought_waiting
@@ -239,8 +240,8 @@ class FollowUpWorker(OwnMessages):
             t for t in self._thoughts(chat_id, now, limit=self.store.thoughts.OPEN_MAX)
             if str(t.get("text") or "").startswith(WATCH_THOUGHT_HEAD)
         ][:1]
-        prompt = self._follow_up_prompt(chat_id, now - int(facts["last_bot_ts"]), loc, watched=watched)
-        delivery = Delivery()
+        delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
+        prompt = self._follow_up_prompt(chat_id, now - int(facts["last_bot_ts"]), loc, watched=watched, sources=delivery.sources)
         raw = await self._compose(chat_id, now, [], prompt=prompt, kind=FOLLOW_UP_KIND, delivery=delivery)
         trace(
             "proactive", "follow-up answer", chat=chat_id, since_her_reply=now - int(facts["last_bot_ts"]),
@@ -293,8 +294,9 @@ class FollowUpWorker(OwnMessages):
         outcome, _started = await self._send(chat_id, segments, delivery=delivery)
         return outcome
 
-    def _follow_up_prompt(self, chat_id: int, quiet: float, loc: str, watched: list[dict] | None = None) -> str:
+    def _follow_up_prompt(self, chat_id: int, quiet: float, loc: str, watched: list[dict] | None = None,
+                          sources: PageSources | None = None) -> str:
         """The prompt for a follow-up line: the lines of the chat, then `own_prompts.follow_up_task`."""
         # More and longer lines than a first message gets: she must see what she said.
-        lines = self._recent_lines(chat_id, FOLLOW_UP_LINES, FOLLOW_UP_LINE_CHARS)
+        lines = self._recent_lines(chat_id, FOLLOW_UP_LINES, FOLLOW_UP_LINE_CHARS, sources=sources)
         return follow_up_task(lines, quiet, loc, watched)

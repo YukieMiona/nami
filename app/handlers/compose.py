@@ -86,7 +86,7 @@ from ..textutil import (
     trim_roster,
     trim_rows,
 )
-from ..tools import answer_with_tools, given_addresses, message_texts, tool_specs, turn_texts
+from ..tools import PageSources, answer_with_tools, tool_specs, turn_texts
 from ..trace import text as trace_text
 from ..trace import trace, tracing
 from ..voice import VoiceBox, VoiceNote, for_first_bubble, voice_box
@@ -619,7 +619,6 @@ class Composed:
     # The sound for the first bubble, when she chose a voice message (app/voice.py).
     voice: VoiceNote | None = None
     page: ReplyPage | None = None
-    sources: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 async def _raise_if_plan(raw: str, direct: bool, settings: Any, chat_id: int, store: Any) -> None:
@@ -1385,7 +1384,6 @@ class ModelAnswer:
     raw: str
     model: str = ""
     fallback: bool = False
-    sources: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 async def _ask_model(
@@ -1398,6 +1396,7 @@ async def _ask_model(
     say: SaySender | None,
     voice: VoiceBox | None = None,
     direct: bool = False,
+    sources: PageSources,
 ) -> ModelAnswer:
     """The `model` stage: one call of the model, in the scope of the chat.
 
@@ -1417,7 +1416,6 @@ async def _ask_model(
     """
     settings = ctx.settings
     messages = list(prompt.messages)
-    sources = {} if prompt.tools else given_addresses(message_texts(messages))
     in_scope = direct or reply_model_for_all(settings)
     reply_scope = direct_reply() if in_scope else contextlib.nullcontext()
     # `route` records the provider that answers the calls of this task only.
@@ -1440,7 +1438,7 @@ async def _ask_model(
     note_decision(Decision("model", "go", "model_answer", "model answered", {
         "chars": len(raw or ""), "answer": trace_text(raw or ""), "via": via, "model": route.model or "",
     }), chat_id=chat_id)
-    return ModelAnswer(raw, route.model, route.fallback, sources)
+    return ModelAnswer(raw, route.model, route.fallback)
 
 
 async def _guard_answer(
@@ -1797,6 +1795,7 @@ async def compose_reply(
     topic_texts: Sequence[str] = (),
     own_lines: Sequence[dict[str, Any]] = (),
     shown: set[int],
+    sources: PageSources | None = None,
 ) -> Composed:
     """One reply from the model: the stages `context`, `prompt`, `model`, `guards` (the answer),
     `parse` and `guards` (the bubbles).
@@ -1835,6 +1834,11 @@ async def compose_reply(
         ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, incoming=incoming,
         user_line=user_line, self_title=self_title, say=say, voice=voice, members=tuple(topic_texts),
     )
+    if sources is None:
+        sources = PageSources.for_chat(ctx, chat_id)
+        sources.member(int(getattr(message.from_user, "id", 0) or 0), incoming)
+    for row in known.rows:
+        sources.member(int(row.get("user_id") or 0), str(row.get("text") or ""), str(row.get("link_note") or ""))
     began = time.monotonic()
     if took is not None:
         took["model_start"] = time.time()
@@ -1845,7 +1849,7 @@ async def compose_reply(
     try:
         answer = await _ask_model(
             ctx, prompt, chat_id=chat_id, on_text=on_text, note_owner=note_owner, say=say, voice=voice,
-            direct=direct,
+            direct=direct, sources=sources,
         )
     finally:
         if took is not None:
@@ -1911,7 +1915,6 @@ async def compose_reply(
         quiet=parsed.quiet,
         answered=answered,
         page=page,
-        sources=answer.sources,
         notes_shown=tuple(known.passed),
         voice=for_first_bubble(note, segments, chat_id),
     )

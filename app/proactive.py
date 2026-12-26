@@ -58,7 +58,7 @@ from .reply_parse import (
     said_thought,
     wake_hours,
 )
-from .tools import TOOLS_SECTION, ask_with_tools, given_addresses, preview_options
+from .tools import TOOLS_SECTION, PageSources, ask_with_tools, preview_options
 from .trace import forget_change, trace, trace_change
 from .trace import text as trace_text
 from .voice import (
@@ -217,7 +217,7 @@ class SendPause:
 class Delivery:
     """The preview sources for this turn and the words and page that Telegram accepted."""
 
-    sources: dict[str, str] = dataclasses.field(default_factory=dict, repr=False)
+    sources: PageSources = dataclasses.field(repr=False)
     added_page: str = dataclasses.field(default="", repr=False)
 
     texts: list[str] = dataclasses.field(default_factory=list)
@@ -488,7 +488,8 @@ class OwnMessages:
                 chat_id=chat_id,
                 bot_name=self.ctx.bot_name,
                 task=prompt or self._idle_prompt(
-                    chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did, where=state.where),
+                    chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did, where=state.where,
+                    sources=delivery.sources if delivery else None),
                 tool_note="" if voice is None else VOICE_NOTE,
                 chat_title=self._private_title(chat_id) if private else "",
                 tone=settings.persona_tone,
@@ -533,8 +534,6 @@ class OwnMessages:
                         system, user, max_tokens=settings.proactive_max_tokens, thinking=False, kind=call_kind,
                         request_id=request_id,
                     )
-            if delivery is not None:
-                delivery.sources = given_addresses((system, user))
             # The answer of the model, before the guards: it can be a pass, and it can be dropped.
             log_event(
                 self._log, "Proactive model answered chat=%s kind=%s model=%s fallback=%s chars=%d",
@@ -576,12 +575,13 @@ class OwnMessages:
 
     def _idle_prompt(
         self, chat_id: int, now: float, locale: str | None = None, thoughts: list[dict] | None = None,
-        did: str = "",
+        did: str = "", where: str = "", sources: PageSources | None = None,
     ) -> str:
         """The task of a first message (`ProactiveWorker`). A follow-up gives its own `prompt`."""
         raise NotImplementedError
 
-    def _recent_lines(self, chat_id: int, rows_max: int = _RECENT_LINES, chars: int = _RECENT_CHARS) -> list[str]:
+    def _recent_lines(self, chat_id: int, rows_max: int = _RECENT_LINES, chars: int = _RECENT_CHARS,
+                      *, sources: PageSources | None = None) -> list[str]:
         """最近几条对话，拼成提示词里的「近况」。
 
         Her own lines are marked "(you)", so she does not take her unanswered question
@@ -610,6 +610,8 @@ class OwnMessages:
             name = str(row.get("name") or NO_NAME)
             if bot_id and user_id == bot_id:
                 name = f"{name} (you)"
+            if sources is not None and mask_muted(text[:chars], muted) == text[:chars]:
+                sources.member(user_id, text[:chars])
             shown_names.add(mask_muted(name, muted))
             lines.append(mask_muted(f"{name}：{text[:chars]}", muted))
         return lines
@@ -744,6 +746,7 @@ class OwnMessages:
             )
             if delivery is not None:
                 delivery.texts.append(segment)
+                delivery.sources.delivered([segment], delivery.added_page)
             sent += 1
         if not sent:
             return (SpeakOutcome.SEND_FAILED if send_failed else SpeakOutcome.DISCARDED), started
@@ -915,7 +918,7 @@ class ProactiveWorker(OwnMessages):
         voice = voice_box(
             self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id), bot_name=self.ctx.bot_name,
         )
-        delivery = Delivery()
+        delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
         raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice, delivery=delivery)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.
@@ -1324,7 +1327,7 @@ class ProactiveWorker(OwnMessages):
 
     def _idle_prompt(
         self, chat_id: int, now: float, locale: str | None = None, thoughts: list[dict] | None = None,
-        did: str = "", where: str = "",
+        did: str = "", where: str = "", sources: PageSources | None = None,
     ) -> str:
         """给模型说清楚「现在是什么情况」：没人叫她，她可以说话，也可以不说。
 
@@ -1334,7 +1337,7 @@ class ProactiveWorker(OwnMessages):
         """
         loc = normalize_locale(locale) if locale else current_locale()
         silence = now - self._last_human_ts(chat_id)
-        lines = self._recent_lines(chat_id)
+        lines = self._recent_lines(chat_id, sources=sources)
         recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
@@ -1441,7 +1444,7 @@ class ProactiveWorker(OwnMessages):
                                chat_id, len(segments), max(room, 0))
                 return SpeakOutcome.DEFERRED
         if delivery is None:
-            delivery = Delivery()
+            delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
         if segments != words:
             delivery.added_page = url
         outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
