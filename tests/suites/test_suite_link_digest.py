@@ -142,6 +142,21 @@ def test_s5_cross_chat_digest_auth_guard() -> None:
             bot_name="小鲸",
         )
 
+        import dataclasses
+        store.summaries.add(-100999, 1, 2, "2026-12-01", "Tea with ZED", 2, 80)
+        store.messages._add(-100999, 102, "Zed", "hidden sample")
+        store.messages._add(-100999, 103, "Mio", "a" * 32 + " Zedric")
+        def card(muted):
+            ctx.settings = dataclasses.replace(ctx.settings, muted_names=muted)
+            user = MockUser(101)
+            msg = MockMessage(100, MockChat(-100999, title="Zed club"), user)
+            asyncio.run(handlers.on_hub_callback(MockCallbackQuery(user, "hub:digest:-100999", msg), ctx))
+            return msg.edits[0][0]
+        check("digest_clean_same", card(()) == card(("Fern",)))
+        shown = card(("Zedric", "Zed"))
+        check("digest_muted", "zed" not in shown.lower() and "hidden sample" not in shown and "Tea with ◯◯" in shown
+              and "◯◯ club" in shown and "Mio" in shown and "a" * 32 + " ◯◯" in shown, shown, raise_on_fail=False)
+
         # Scenario A: user in private chat attempts to view group digest preview via callback
         u_alice = MockUser(888, "Private User")
         private_chat = MockChat(888, ctype="private", title="")

@@ -7273,6 +7273,10 @@ def test_s36_the_context_filters() -> None:
         store.plans.put("chat_context_reset", str(hall), payload=json.dumps({"ts": time.time() - 800, "max_id": 1}))
         store.profiles.touch(hall, 555, "Zed", "")
         store.profiles.set_note(hall, 555, "爱吃辣 s36")
+        store.profiles.touch(hall, 556, "zed", "")
+        store.profiles.set_note(hall, 556, "likes cats")
+        store.messages._add(other, 557, "Alice", "ask zed", message_id=858, ts=time.time() - 62)
+        store.messages._add(other, 558, "zed", "see you tomorrow", message_id=859, ts=time.time() - 61)
         store.profiles.touch(hall, 222, "Mio", "")
         store.profiles.set_note(hall, 222, "爱爬山 s36")
         store.memories.add(hall, "Zed 喜欢猫咪 s36", weight=3)
@@ -7290,6 +7294,9 @@ def test_s36_the_context_filters() -> None:
     system, user = got.out.system, got.out.user
     check("s36_filter_roster_has_the_member", "爱爬山 s36" in system, system[-600:])
     check("s36_filter_roster_hides_a_muted_name", "爱吃辣 s36" not in system, system[-600:])
+    check("s36_muted_roster_edge", "likes cats" not in system, system[-600:])
+    check("s36_muted_text_edge", "ask zed" not in user, user[-600:])
+    check("s36_muted_speaker_edge", "see you tomorrow" not in user, user[-600:])
     check("s36_filter_memory_is_recalled", "喜欢猫咪和爬山 s36" in system, system[-600:])
     check("s36_filter_memory_hides_a_muted_name", "Zed 喜欢猫咪" not in system, system[-600:])
     check("s36_filter_rows_before_new_are_hidden", "重置之前的话 s36" not in user and "重置之后的话 s36" in user, user[-400:])
@@ -8111,6 +8118,61 @@ def test_s36_the_parse_resolves_each_quote_id() -> None:
     check("s36_reply_prefix_of_each_bubble",
           [tuple(p) for p in composed.reply_prefixes] == [("Mio", "周末去哪"), ("", "")]
           and composed.segments == ["西山不错 s36", "还有一句 s36"], f"{composed.segments} {composed.reply_prefixes}")
+
+
+def test_s36_muted_history_in_a_reply() -> None:
+    from contextlib import closing
+    from tests.doubles import replykit as kit
+
+    def prompt(chat, name, muted):
+        with closing(Store(":memory:")) as store:
+            store.profiles.touch(chat, 222, "Mio", "")
+            store.profiles.set_note(chat, 222, "plays chess", hidden_note=f"Avoid {name} at lunch")
+            store.profiles.touch(chat, 333, "Rin", "")
+            store.profiles.set_note(chat, 333, "plays cards", hidden_note="never show Clover")
+            store.profiles.touch(chat, 444, "Clover", "")
+            store.forgetme.set(444, True)
+            store.summaries.add(chat, 1, 2, "2026-12-01", f"Festival with {name} on Sunday", 2, 100)
+            store.summaries.add(chat, 3, 4, "2026-12-02", "never show Clover", 2, 100)
+            store.plans.set_slang(chat, "bluebird", f"song by {name}")
+            turn = kit.turn("bluebird for Zed today", 222, "Mio", message_id=88)
+            out = _stage_reply(chat, [turn], store=store, muted_names=muted, planner_enabled=False).out
+            parts = dict(out.llm.prompts[0][0]["content"].parts)
+            kept = store.summaries.latest(chat)[0]["text"], store.profiles.get(chat, 222)["hidden_note"]
+            return tuple(parts[k] for k in ("summaries", "roster", "memories")), out.user, kept
+
+    muted = ("Zed", "Clover")
+    blocks, user, kept = prompt(-100881, "Zed", muted)
+    summary, roster, glossary = blocks
+    check("s36_mask_summary", "Festival with ◯◯ on Sunday" in summary and "Zed" not in summary, summary)
+    check("s36_mask_hidden", "Avoid ◯◯ at lunch" in roster and "plays chess" in roster and "Zed" not in roster, roster)
+    check("s36_mask_glossary", "song by ◯◯" in glossary and "Zed" not in glossary, glossary)
+    check("s36_live_words_stay", "bluebird for Zed today" in user, user)
+    check("s36_forget_before_mask", "never show" not in summary + roster, blocks)
+    check("s36_original_rows_stay", kept == ("Festival with Zed on Sunday", "Avoid Zed at lunch"), kept)
+    clean = prompt(-100882, "Fern", ())[0]
+    check("s36_clean_blocks_unchanged", clean == prompt(-100883, "Fern", ("Zed",))[0], clean)
+    out = _stage_reply(-100884, [kit.turn("hi")], answer="晚安◯◯", muted_names=muted).out
+    check("mask_in_direct_reply_unchanged", out.bubbles == ["晚安◯◯"], out.bubbles)
+
+    from app.handlers import stream
+    from unittest.mock import patch
+    def pick(names):
+        with closing(Store(":memory:")) as store, patch.object(stream, "STICKER_PICK_SECONDS", (0, 0)):
+            for uid in ("cat", "dog"):
+                store.stickers.add(uid, uid, "", "pack", tags=uid + " tag", chat_id=hall)
+            store.stickers.set_note("cat", "Zed naps", user_id=222, chat_id=hall)
+            llm = kit.FakeLLM(complete_answer='{"emoji_index": 1}')
+            settings = kit.settings(sticker_enabled=True, sticker_pick_llm=True, muted_names=names)
+            asyncio.run(stream._send_sticker(kit.FakeBot(), kit.fake_message("hi", kit.chat(hall)), settings=settings,
+                store=store, llm=llm, bot_name="N", segments=["hi"], emotion="happy", anchor=0, cap=0, used=0,
+                arousal=0.0, sent_any=True, report=None))
+            return llm.completes[0][1]
+    hall = -100885
+    original = pick(())
+    check("sticker_clean_same", "Zed naps" in original and original == pick(("Fern",)), original)
+    shown = pick(muted)
+    check("sticker_muted_note", shown == original.replace("Zed naps", "cat tag"), shown)
 
 
 def test_s36_the_recall_hides_a_muted_name() -> None:
@@ -14307,6 +14369,150 @@ def _preview_row_sources(answer, cfg, chat, owner, page, read, search):
         check("preview_refusal_source", "member" in refused.text and "ask" in refused.text and "not in the chat" not in refused.text, refused.text)
 
 
+_OUT_PAGE = "https://known.example/harbor"
+_OUT_PICK = "https://news.example/race"
+
+
+def _outbound_records():
+    """Run the senders through aiogram. Stop at the session boundary, before any network request."""
+    import random
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram import Bot
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.types import LinkPreviewOptions
+    from app import follow_up, notes, proactive, tools, voice
+    from app.handlers import core, stream
+    from tests.doubles import replykit as kit
+
+    class WireBot(Bot):
+        async def __call__(self, method, request_timeout=None):
+            files = {}
+            fields = self.session.prepare_value(method.model_dump(warnings=False), self, files, _dumps_json=False)
+            uploads = {key: (file.filename, file.data.hex()) for key, file in files.items()}
+            self.calls.append((type(method).__name__, fields, uploads))
+            if type(method).__name__ != "SendChatAction":
+                error = self.errors.pop(0) if self.errors else None
+                if error:
+                    if isinstance(error, str):
+                        if error == "reply not found":
+                            self.sources.members.clear()
+                        raise TelegramBadRequest(method=method, message=error)
+                    raise error
+            return SimpleNamespace(message_id=700 + len(self.calls))
+
+    now = 1_800_000_000
+    default = DefaultBotProperties(parse_mode=None, link_preview=LinkPreviewOptions(is_disabled=True))
+
+    async def one(case, errors, store):
+        chat = 111 if case == "follow" else -100357
+        bot = WireBot(token=f"{kit.BOT_ID}:synthetic", default=default)
+        bot.calls, bot.errors = [], list(errors)
+        cfg = kit.settings(sticker_enabled=False, sticker_auto_chance=0.0, owner_ids=frozenset({111}),
+                           proactive_enabled=True, proactive_chat_ids=frozenset({chat}), allowed_chat_ids=frozenset({chat}),
+                           proactive_idle_seconds=600, proactive_stale_seconds=86400, proactive_max_segments=2,
+                           proactive_jev_gate=False, planner_enabled=False, hobby_enabled=True, jev_api_key="", cost_gate="off")
+        llm = kit.FakeLLM("ok")
+        ctx = core.AppContext(settings=cfg, store=store, llm=llm, memory=AsyncMock(), bot_id=bot.id, bot_name="Nami")
+        msg = kit.fake_message("Which pier?", kit.chat(chat), 222, message_id=41, message_thread_id=8)
+        sources = bot.sources = tools.PageSources.for_chat(ctx, chat)
+        sources.member(222, _OUT_PAGE)
+        try:
+            if case in ("stream", "lost", "flood", "suffix", "entities", "edit_retry"):
+                draft = stream.Streamer(bot, msg, store=store, bot_name="Nami", anchor=41, quote="Which pier?", sources=sources)
+                start = _S44_PART + (" " + _OUT_PAGE if case in ("lost", "entities") else "")
+                await draft._create(start)
+                if case in ("stream", "edit_retry"):
+                    await draft._edit(start + " " + _OUT_PAGE)
+                await draft.finish(start + " " + _OUT_PICK, page=_OUT_PICK)
+            elif case in ("own", "partial"):
+                worker = proactive.ProactiveWorker(store=store, llm=llm, settings=cfg, ctx=ctx, bot=bot)
+                store.messages._add(chat, 222, "Lin", "hello", message_id=41, ts=now - 3600)
+                activity = store.activities.add("news", "A race at the pier", source_url=_OUT_PICK, now=now - 7200)
+                note = notes.add(store, chat, "想问问周末的比赛", motivation=4, now=now - 3600)
+                answer = f"周末的比赛 [[thought:{note}]] [[link:a{activity}]]"
+                llm.complete = AsyncMock(return_value=("下雨啦|||" + answer if case == "partial" else answer + "|||你看了吗"))
+                await worker._tick_chat(chat, now)
+            elif case == "follow":
+                worker = follow_up.FollowUpWorker(store=store, llm=llm, settings=cfg, ctx=ctx, bot=bot, pause=proactive.SendPause())
+                await worker._speak(chat, "See " + _OUT_PAGE, delivery=proactive.Delivery(sources))
+            elif case == "across":
+                sources.web_result(_OUT_PICK)
+                chat = -100358
+                await core._say_elsewhere(ctx, bot, sources)(chat, _OUT_PICK)
+            elif case == "echo":
+                for uid in (201, 202, 203):
+                    await _instant(ctx, bot, ctx.state(chat), chat, uid, "冲冲冲", message_thread_id=8, is_topic_message=True)
+            else:
+                sound = voice.VoiceNote(b"OggS-test", "cute", asked=True) if case == "voice" else None
+                await stream.send_segments(bot, msg, settings=cfg, store=store, llm=llm, bot_name="Nami", emotion=None,
+                                           segments=[_OUT_PAGE], quote="Which pier?", sources=sources, voice=sound)
+            rows = [(r["message_id"], r["kind"], r["text"], r["reply_to_id"]) for r in store.messages.recent(chat, 10)
+                    if r["user_id"] == bot.id]
+            pages = sorted(url for _, url in ctx.state(chat).shared_pages.values())
+            opened = [(r["id"], r["passes"]) for r in store.thoughts.open(chat, now=now)]
+            return {"requests": bot.calls, "rows": rows, "pages": pages, "notes": opened}
+        finally:
+            await bot.session.close()
+
+    cases = {"plain": [], "stream": [], "lost": ["reply not found"], "entities": ["can't parse entities"],
+             "edit_retry": [None, "can't parse entities"],
+             "retry": [_s44_error("network")], "flood": [None, _s44_error("flood", 2)],
+             "voice": ["voice forbidden"], "suffix": [None, _s44_error("cannot")], "own": [], "follow": [],
+             "across": [], "partial": [None, TimeoutError()], "echo": []}
+    results, state = {}, random.getstate()
+    try:
+        for case, errors in cases.items():
+            random.seed(904)
+            with (contextlib.closing(Store(":memory:")) as store, patch("time.time", return_value=now),
+                  patch("secrets.token_urlsafe", return_value="upload"), patch.object(asyncio, "sleep", AsyncMock()),
+                  patch.dict(voice._SENT, clear=True), patch.dict(voice._SENDING, clear=True),
+                  patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False))):
+                results[case] = asyncio.run(one(case, errors, store))
+    finally:
+        random.setstate(state)
+    return results
+
+
+def test_outbound_requests() -> None:
+    records = _outbound_records()
+
+    def previews(case):
+        return [(name, fields.get("link_preview_options")) for name, fields, _ in records[case]["requests"]]
+
+    send, edit, typing = "SendMessage", "EditMessageText", ("SendChatAction", None)
+    off, known, picked = {"is_disabled": True}, {"url": _OUT_PAGE}, {"url": _OUT_PICK}
+    check("out_plain", previews("plain") == [(send, known)], records["plain"])
+    check("out_edits", previews("stream") == [(send, off), (edit, known), (edit, picked)], records["stream"])
+    calls = records["edit_retry"]["requests"]
+    check("out_edit_retry", previews("edit_retry") == [(send, off), (edit, known), (edit, known), (edit, picked)]
+          and calls[1] == calls[2], calls)
+    for case in ("lost", "entities"):
+        calls = records[case]["requests"]
+        check(f"out_create_{case}", previews(case) == [(send, known), (send, known), (edit, picked)]
+              and "reply_parameters" in calls[0][1] and ("reply_parameters" in calls[1][1]) == (case == "entities"), calls)
+    calls = records["retry"]["requests"]
+    check("out_retry", previews("retry") == [(send, known)] * 2 and calls[0] == calls[1], calls)
+    check("out_flood", previews("flood") == [(send, off), (edit, picked), (edit, picked)], records["flood"])
+    check("out_suffix", previews("suffix") == [(send, off), (edit, picked), (send, picked)]
+          and records["suffix"]["requests"][-1][1].get("disable_notification") is True
+          and [row[2] for row in records["suffix"]["rows"]] == [_S44_PART, _OUT_PICK], records["suffix"])
+    check("out_voice", previews("voice") == [("SendVoice", None), (send, known)]
+          and [r[:3] for r in records["voice"]["rows"]] == [(702, "text", _OUT_PAGE)], records["voice"])
+    check("out_own", previews("own") == [typing, (send, picked), typing, (send, off)]
+          and records["own"]["requests"][-1][1].get("disable_notification") is True
+          and records["own"]["pages"] == [_OUT_PICK] and not records["own"]["notes"], records["own"])
+    check("out_follow", previews("follow") == [typing, (send, known)], records["follow"])
+    check("out_across", previews("across") == [(send, picked)] and not records["across"]["pages"], records["across"])
+    partial = records["partial"]
+    check("out_partial", previews("partial") == [typing, (send, off), typing, (send, picked)]
+          and [r[:3] for r in partial["rows"]] == [(702, "text", "下雨啦")]
+          and not partial["pages"] and partial["notes"] == [(1, 0)], partial)
+    check("out_echo", previews("echo") == [(send, off)]
+          and records["echo"]["requests"][0][1].get("message_thread_id") == 8, records["echo"])
+
+
 def test_preview_sources_at_delivery() -> None:
     """Inspect the actual options on the text requests of a turn, including retries and edits."""
     from unittest.mock import AsyncMock, patch
@@ -14665,12 +14871,12 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           len(lines) == 1 and f"line=<{len(_S920_SAID)} chars>" in lines[0] and _S920_SAID not in lines[0], str(lines))
 
 
-async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: str) -> bool:
+async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: str, **fields: Any) -> bool:
     """A group line of member `uid` as `_handle` gives it to the instant answers: noted when it comes, then checked."""
     from app.handlers import core
     from tests.doubles import replykit as kit
 
-    message = kit.fake_message(text, kit.chat(chat), uid)
+    message = kit.fake_message(text, kit.chat(chat), uid, **fields)
     core._note_newest(state, message)
     return await core._check_instant_interceptors(
         bot, message, state, ctx, text=text, chat_id=chat, is_group=True, direct=False, user=message.from_user, now=time.time(),
@@ -16935,6 +17141,8 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
 
 
 def _check_focused_replies() -> None:
+    test_outbound_requests()
+    test_s36_muted_history_in_a_reply()
     test_preview_address_authors()
     test_preview_sources_at_delivery()
     test_focused_first_streamed_text_binding()

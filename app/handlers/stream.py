@@ -32,12 +32,13 @@ from ..i18n import calculate_text_relevance, current_locale
 from ..llm import LLMClient
 from ..media import choose_sticker, sticker_line
 from ..messages import actor_id
+from ..outbound import prepare_text
 from ..reply_parse import pick_auto_emotion, reply_units
 from ..tg_errors import TELEGRAM_ERRORS
-from ..tools import PageSources, preview_options
+from ..tools import PageSources
 from ..trace import text as trace_text
 from ..trace import trace
-from ..voice import VoiceNote, send_voice_note
+from ..voice import VoiceNote
 from .quoting import (
     QUOTE_LIMIT,
     clean_quote_snippet,
@@ -237,19 +238,16 @@ class Streamer:
         if self._quote and target.shown:
             quote = "" if is_synthetic_quote_label(self._quote) else self._quote
         payload = reply_kwargs(target.shown, quote, message_thread_id=self._thread_id)
-        payload["link_preview_options"] = preview_options(text, self._sources)
+        prepared = prepare_text(text, self._sources)
         try:
-            sent = await self._bot.send_message(self._chat_id, text, **payload)
+            sent = await prepared.send(self._bot, self._chat_id, **payload)
         except TELEGRAM_ERRORS as exc:
             err_text = str(exc).lower()
             if "not found" in err_text and ("replied" in err_text or "reply" in err_text):
                 try:
-                    retry_kw = {
-                        "message_thread_id": self._thread_id,
-                        "allow_sending_without_reply": True,
-                        "link_preview_options": payload["link_preview_options"],
-                    }
-                    sent = await self._bot.send_message(self._chat_id, text, **retry_kw)
+                    sent = await prepared.send(
+                        self._bot, self._chat_id, message_thread_id=self._thread_id, allow_sending_without_reply=True,
+                    )
                 except TELEGRAM_ERRORS as inner_exc:
                     log.warning("Stream first bubble not sent chat=%s after=retry_without_quote: %s", self._chat_id, inner_exc)
                     return False
@@ -258,7 +256,7 @@ class Streamer:
                 plain_payload = dict(payload)
                 plain_payload.pop("parse_mode", None)
                 try:
-                    sent = await self._bot.send_message(self._chat_id, text, **plain_payload)
+                    sent = await prepared.send(self._bot, self._chat_id, **plain_payload)
                 except TELEGRAM_ERRORS as inner_exc:
                     log.warning("Stream first bubble not sent chat=%s after=plain_text: %s", self._chat_id, inner_exc)
                     return False
@@ -276,18 +274,14 @@ class Streamer:
 
     async def _edit(self, text: str) -> bool:
         try:
-            await self._bot.edit_message_text(
-                text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text, self._sources),
-            )
+            await prepare_text(text, self._sources).edit(self._bot, self._chat_id, self.message_id)
         except TelegramBadRequest as exc:
             if "not modified" in str(exc).lower():
                 return True
             if "parse entities" in str(exc).lower() or "can't parse" in str(exc).lower():
                 log.warning("Stream edit entities refused chat=%s; plain text is tried", self._chat_id)
                 try:
-                    await self._bot.edit_message_text(
-                        text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text, self._sources),
-                    )
+                    await prepare_text(text, self._sources).edit(self._bot, self._chat_id, self.message_id)
                     return True
                 except TELEGRAM_ERRORS:
                     pass
@@ -319,10 +313,7 @@ class Streamer:
     async def _edit_error(self, text: str) -> Exception | None:
         """One edit of the streamed bubble to `text`, with no log line: None when the bubble shows `text`."""
         try:
-            await self._bot.edit_message_text(
-                text=text, chat_id=self._chat_id, message_id=self.message_id,
-                link_preview_options=preview_options(text, self._sources, self._page),
-            )
+            await prepare_text(text, self._sources, self._page).edit(self._bot, self._chat_id, self.message_id)
         except TELEGRAM_ERRORS as exc:
             if isinstance(exc, TelegramBadRequest) and "not modified" in str(exc).lower():
                 return None
@@ -350,9 +341,8 @@ class Streamer:
         """The part of bubble 1 that the cut bubble does not show, as a new message just after it, stored as her
         row. Returns "" when it went out, else the type of the error that Telegram gave."""
         try:
-            sent = await self._bot.send_message(
-                self._chat_id, missing, message_thread_id=self._thread_id, disable_notification=True,
-                link_preview_options=preview_options(missing, self._sources, self._page),
+            sent = await prepare_text(missing, self._sources, self._page).send(
+                self._bot, self._chat_id, message_thread_id=self._thread_id, disable_notification=True,
             )
         except TELEGRAM_ERRORS as exc:
             return type(exc).__name__
@@ -560,10 +550,7 @@ async def _send_bubble(
     sent_msg = None
 
     async def send(**kwargs: Any) -> Message:
-        kwargs["link_preview_options"] = preview_options(text, sources, page)
-        if voice is not None:
-            return await send_voice_note(bot, chat_id, voice, text, **kwargs)
-        return await bot.send_message(chat_id, text, **kwargs)
+        return await prepare_text(text, sources, page).send(bot, chat_id, voice=voice, **kwargs)
 
     try:
         try:
@@ -716,6 +703,7 @@ async def _send_sticker(
             locale=current_locale(),
             sets=settings.sticker_sets,
             chat_id=chat_id,
+            muted=settings.muted_names,
         )
         if sticker:
             if time.monotonic() - picking_from > STICKER_STATUS_REFRESH:

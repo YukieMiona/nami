@@ -3088,6 +3088,59 @@ def test_first_message_prefers_the_newer_wording() -> None:
             assert "repairs old radios" in prompt and "collects stamps" in prompt, ("other_facts", at)
 
 
+def test_s25_muted_history_in_her_own_message() -> None:
+    import asyncio
+    from contextlib import closing
+    from app.db import Store
+
+    def prompt(chat, name, muted, **options):
+        with closing(Store(":memory:")) as store:
+            worker = _private_rules_worker(store, muted_names=muted)
+            store.profiles.touch(chat, 444, "Clover", "")
+            store.forgetme.set(444, True)
+            store.summaries.add(chat, 1, 2, "2026-12-01", f"Festival with {name} on Sunday", 2, 100)
+            store.summaries.add(chat, 3, 4, "2026-12-02", "never show Clover", 2, 100)
+            store.messages.add_her(chat, 7, "N", f"Hello {name} again", message_id=55)
+            asyncio.run(worker._compose(chat, 1800000000, [], **options))
+            system, user = worker.llm.complete.await_args.args
+            return dict(system.parts)["memories"], user
+
+    muted = ("Zed", "Clover")
+    for chat in (-100884, 111):
+        summary, task = prompt(chat, "Zed", muted)
+        check(f"s25_mask_summary_{chat}", "Festival with ◯◯ on Sunday" in summary and "Zed" not in summary,
+              summary, raise_on_fail=False)
+        check(f"s25_mask_repeat_{chat}", "Hello ◯◯ again" in task and "Zed" not in task, task, raise_on_fail=False)
+        check(f"s25_clean_history_{chat}", prompt(chat, "Fern", ()) == prompt(chat, "Fern", muted))
+    summary, _ = prompt(111, "Zed", muted, prompt="follow up")
+    check("s25_mask_follow_up", "Festival with ◯◯ on Sunday" in summary, summary, raise_on_fail=False)
+    from unittest.mock import Mock
+    for limit in (40, 80, 400):
+        for name in ("Zedric", "王小明"):
+            with closing(Store(":memory:")) as store:
+                w = _private_rules_worker(store, muted_names=(name,))
+                prefix = "a" * (limit - 3) + " "
+                store.messages._add(111, 7, "N", prefix + name, kind="member_forward:text")
+                source = Mock()
+                line = w._idle_prompt(111, 1800000000) if limit == 40 else w._recent_lines(111, chars=limit, sources=source)[0]
+                wanted = ("" if limit == 40 else "[forwarded] ") + prefix + "◯◯"
+                check(f"masked_before_cut_{limit}_{name}", wanted in line and prefix + name[:2] not in line
+                      and not source.member.called, line[-90:], raise_on_fail=False)
+                def sample(names):
+                    clean = _private_rules_worker(store, muted_names=names)
+                    return clean._recent_bot_topics(111) if limit == 40 else clean._recent_lines(111, chars=limit)
+                check(f"cut_clean_same_{limit}_{name}", sample(()) == sample(("Fern",)))
+    for method in ("first", "worker"):
+        for names in ((), ("Zed",)):
+            with closing(Store(":memory:")) as store:
+                scene = _s22_story(store)
+                worker = getattr(scene, method)(muted_names=names)
+                store.messages.add_her(scene.owner, 7, "N", "晚安Zed", message_id=55)
+                asyncio.run(worker._speak(scene.owner, "晚安◯◯"))
+                check(f"copied_mask_{method}_{bool(names)}", scene.bot.send_message.await_count == int(not names),
+                      scene.bot.send_message.await_count, raise_on_fail=False)
+
+
 def test_s25_first_message_memories_match_the_reply() -> None:
     """The memories in the prompt of her first message (group, private chat and follow-up)
     pass the rule of the reply recall: live, privacy 'public', not from a /forgetme member,
@@ -5137,6 +5190,7 @@ def main() -> int:
     test_s21_hot_cocoa()
     test_s25_first_message_memories_match_the_reply()
     test_first_message_prefers_the_newer_wording()
+    test_s25_muted_history_in_her_own_message()
     test_s26_a_first_message_for_a_chat_that_moved_on()
     test_s27_notes_on_her_persona()
     test_s28_the_first_message_goes_through_the_prompt_builder()

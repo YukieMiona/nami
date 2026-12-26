@@ -45,6 +45,7 @@ from .llm_types import LLMError
 from .local_time import Zone
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
+from .outbound import prepare_text
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
 from .pacing import window_since
 from .planner import asleep_for_own_time
@@ -60,7 +61,7 @@ from .reply_parse import (
     said_thought,
     wake_hours,
 )
-from .tools import TOOLS_SECTION, PageSources, ask_with_tools, preview_options
+from .tools import TOOLS_SECTION, PageSources, ask_with_tools
 from .trace import forget_change, trace, trace_change
 from .trace import text as trace_text
 from .voice import (
@@ -70,7 +71,6 @@ from .voice import (
     VoiceNote,
     late_voice,
     own_message,
-    send_voice_note,
     send_voice_spec,
     voice_box,
 )
@@ -453,9 +453,12 @@ class OwnMessages:
             shown[:] = state.activity_ids
         self_state = state.now
         memories: list[str] = []
+        muted = settings.muted_names
         try:
             boundary = self.store.messages.context_reset_boundary(chat_id)
-            for row in self.store.summaries.latest(chat_id, 1, since_ts=boundary.ts, after_message_id=boundary.max_id):
+            for row in self.store.summaries.latest(
+                chat_id, 1, since_ts=boundary.ts, after_message_id=boundary.max_id, muted=muted,
+            ):
                 text = str(row.get("text") or "").strip()
                 if text:
                     memories.append(text)
@@ -465,7 +468,6 @@ class OwnMessages:
         # not from a /forgetme member, and no muted name (store.memories.newest). The store
         # resolves user placeholders to names, so muted names are checked again here, as in
         # handlers/compose.py; 9 rows are read so that 3 can be left after this check.
-        muted = settings.muted_names
         kept = 0
         try:
             for m_txt in self.store.memories.newest(chat_id, 9, exclude=muted):
@@ -573,7 +575,8 @@ class OwnMessages:
         if not bot_id:
             return []
         try:
-            return self.store.messages.recent_of_bot(chat_id, bot_id, limit=5, with_hidden=with_hidden)
+            return self.store.messages.recent_of_bot(chat_id, bot_id, limit=5, with_hidden=with_hidden,
+                                                     muted=() if with_hidden else self.settings.muted_names)
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive recent topics read unavailable chat=%s: %s", chat_id, exc)
             return []
@@ -615,10 +618,11 @@ class OwnMessages:
             name = str(row.get("name") or NO_NAME)
             if bot_id and user_id == bot_id:
                 name = f"{name} (you)"
-            if sources is not None and mask_muted(text[:chars], muted) == text[:chars]:
+            shown, speaker = mask_muted(text, muted), mask_muted(name, muted)
+            if sources is not None and shown == text and speaker == name:
                 sources.member(user_id, page_source_text(text, row.get("kind"))[:chars])
-            shown_names.add(mask_muted(name, muted))
-            lines.append(mask_muted(f"{name}：{forward_mark(row)}{text[:chars]}", muted))
+            shown_names.add(speaker)
+            lines.append(f"{speaker}：{forward_mark(row)}{shown[:chars]}")
         return lines
 
     def _max_bubbles(self, chat_id: int) -> int:
@@ -674,6 +678,9 @@ class OwnMessages:
         bubbles, _ = parse_reply_bubbles(raw, sticker_enabled=False, changes=(changes := []), link_id=link_id,
                                          **self._parse_options(chat_id))
         segments = [b.text for b in bubbles]
+        if self.settings.muted_names and any("◯◯" in text for text in segments):
+            self._log.info("Proactive line discarded chat=%s reason=copied_name_mask", chat_id)
+            return [], -1
         if changes:
             log_event(self._log, "Proactive line changed by the parse chat=%s changes=%s", chat_id, ",".join(changes))
         if not segments:
@@ -717,13 +724,9 @@ class OwnMessages:
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.info("Typing status unavailable chat=%s: %s", chat_id, type(exc).__name__)
             try:
-                options = preview_options(segment, delivery.sources, delivery.selected_page) if delivery else preview_options(segment)
-                if index == 0 and voice is not None:
-                    message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False,
-                                                    link_preview_options=options)
-                else:
-                    message = await self.bot.send_message(chat_id, segment, disable_notification=index > 0,
-                                                          link_preview_options=options)
+                prepared = prepare_text(segment, delivery.sources, delivery.selected_page) if delivery else prepare_text(segment)
+                message = await prepared.send(self.bot, chat_id, voice=voice if index == 0 else None,
+                                              disable_notification=index > 0)
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.warning("Proactive bubble not sent chat=%s bubble=%d: %s", chat_id, index + 1, exc)
                 trace("proactive", "bubble not sent", chat=chat_id, index=index, of=len(segments),
@@ -1343,11 +1346,11 @@ class ProactiveWorker(OwnMessages):
         loc = normalize_locale(locale) if locale else current_locale()
         silence = now - self._last_human_ts(chat_id)
         lines = self._recent_lines(chat_id, sources=sources)
+        muted = self.settings.muted_names
         recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
         did = "\n\n".join(f"({part})" for part in (did, where) if part)  # the one wrapper of each part
-        muted = self.settings.muted_names
         if is_private_chat(chat_id):
             return dm_task(lines, recent_bot, silence, loc, thoughts, f"\n\n{did}" if did else "", muted, recent)
         return group_task(lines, recent_bot, silence, loc, thoughts, did, muted, recent)

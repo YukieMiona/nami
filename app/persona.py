@@ -12,7 +12,7 @@ from .db.messages import forward_kind, is_bot_row, shared_text
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .local_time import Zone, zone_of
-from .names import name_to_show
+from .names import mask_muted, name_to_show
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_TONE, core_persona
 from .reply_parse import QUIET_MINUTES_MAX, QUIET_MINUTES_MIN
 from .system_prompt import SystemPrompt, join_system_prompt
@@ -506,7 +506,8 @@ def build_system_prompt(
             name = person.get("name") or i18n_t("persona_roster_someone", locale=active_loc)
             count = int(person.get("msg_count") or 0)
             note = (person.get("note") or "").strip()
-            hidden = (person.get("hidden_note") or "").strip()
+            # Keep the boundary in the note even when a name in it must stay out.
+            hidden = mask_muted(person.get("hidden_note") or "", muted).strip()
             aff = person.get("affinity")
             bond = ""
             if aff is not None:

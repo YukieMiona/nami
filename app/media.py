@@ -1404,6 +1404,7 @@ async def choose_sticker(
     locale: str | None = None,
     sets: tuple[str, ...] = (),
     chat_id: int = 0,
+    muted: tuple[str, ...] = (),
 ) -> dict | None:
     """Pick the sticker that fits this moment, one cheap text call at most.
 
@@ -1418,11 +1419,9 @@ async def choose_sticker(
     because the tags came from the vision pass that already ran at harvest time.
     """
     emojis = emotions_to_emoji(emotion) if emotion else []
+    candidates = store.stickers.candidates(emojis, max(1, limit), sets=sets, chat_id=chat_id, muted=muted)
     if sets:
-        candidates = store.stickers.candidates(emojis, max(1, limit), sets=sets, chat_id=chat_id)
         animations = 0
-    else:
-        candidates = store.stickers.candidates(emojis, max(1, limit), chat_id=chat_id)
     words = _context_keywords(" ".join([*emotion_words(emotion), context]))
     if animations > 0:
         known: set[int] = set()
