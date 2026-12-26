@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .. import chat_settings
+from ..db.messages import VISION_NOTE_MARK, authored_text
 from ..events import log_event
 from ..i18n import set_context_locale
 from ..i18n import t as i18n_t
@@ -547,7 +548,9 @@ async def build_batch_lines(
             origin = getattr(message, "reply_to_message", None)
             if turn.quote and not turn.quote.is_bot and origin:
                 selected = getattr(getattr(message, "quote", None), "text", "")
-                sources.member(actor_id(origin), selected or getattr(origin, "text", "") or getattr(origin, "caption", "") or "")
+                # Telegram supplies the original words, without the description in a stored media row.
+                raw = selected or getattr(origin, "text", "") or getattr(origin, "caption", "")
+                sources.member(actor_id(origin), authored_text(raw, "text"))
         note = ""
         if turn.media_kind and settings.vision_enabled:
             # Vision is the expensive step, so it only runs once we have
@@ -560,7 +563,7 @@ async def build_batch_lines(
                 # With no caption the saved tag ("[图]") stays in front. The closure
                 # check reads only the part before the mark: a description that
                 # stood alone went to Jev as the member's words.
-                merged = " ｜ ".join(p for p in (turn.text or turn.stored, note) if p)
+                merged = VISION_NOTE_MARK.join(p for p in (turn.text or turn.stored, note) if p)
                 ctx.store.messages.update_text(turn.row_id, merged or turn.stored)
         line = build_user_message(
             speaker=display_name(message),

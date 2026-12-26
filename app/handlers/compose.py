@@ -29,6 +29,7 @@ from .. import chat_settings
 from ..access import is_group_chat, is_private_chat
 from ..across_chats import other_chats_note
 from ..config import local_zone
+from ..db.messages import authored_text
 from ..dm_groups import dm_group_note
 from ..events import log_event
 from ..feelings import feel_reply, get_mood_tint_prompt, quiet_choice
@@ -1050,10 +1051,10 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     error leaves the rows without notes, with a WARN line."""
     settings = ctx.settings
     linked = [
-        row for row in rows
-        if "http" in str(row.get("text") or "").lower()
-        and int(row.get("user_id") or 0) != ctx.bot_id
+        (row, text) for row in rows
+        if int(row.get("user_id") or 0) != ctx.bot_id
         and now - float(row.get("ts") or 0) <= CONTEXT_LINK_SECONDS
+        and "http" in (text := authored_text(row.get("text"), row.get("kind"))).lower()
     ]
     if not linked:
         return
@@ -1062,9 +1063,9 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     # The URL that each row waits for, in the order of the rows; a URL once only.
     waits: dict[str, list[dict]] = {}
     try:
-        for row in linked:
+        for row, text in linked:
             got, url = await digest_without_request(
-                ctx.store, str(row["text"]), bilibili_titles=bilibili, tweet_text=settings.tweet_text_enabled,
+                ctx.store, text, bilibili_titles=bilibili, tweet_text=settings.tweet_text_enabled,
             )
             found[id(row)] = got
             if url:
@@ -1073,7 +1074,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
         fetch, skipped = urls[-CONTEXT_LINK_FETCHES:], urls[:-CONTEXT_LINK_FETCHES]
         fetched = await asyncio.gather(*(
             digest_urls_cached(
-                ctx.store, str(waits[url][-1]["text"]), bilibili_titles=bilibili,
+                ctx.store, url, bilibili_titles=bilibili,
                 tweet_text=settings.tweet_text_enabled, tweet_fallback=settings.tweet_text_fallback_enabled,
             )
             for url in fetch
@@ -1084,7 +1085,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     for url, got in zip(fetch, fetched, strict=True):
         for row in waits[url]:
             found[id(row)] = got
-    for row in linked:
+    for row, _ in linked:
         if found[id(row)]:
             row["link_note"] = digest_note(found[id(row)])
             row["link_digest"] = found[id(row)]
@@ -1092,7 +1093,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
         log.info("Context links not fetched chat=%s count=%s limit=%s", chat_id, len(skipped), CONTEXT_LINK_FETCHES)
     if tracing("reply"):
         trace("reply", "context links", chat=chat_id, links=len(linked), fetched=len(fetch), skipped=len(skipped),
-              no_digest=sum(1 for row in linked if not found[id(row)]))
+              no_digest=sum(1 for row, _ in linked if not found[id(row)]))
 
 
 async def read_context(
@@ -1838,7 +1839,7 @@ async def compose_reply(
         sources = PageSources.for_chat(ctx, chat_id)
         sources.member(int(getattr(message.from_user, "id", 0) or 0), incoming)
     for row in known.rows:
-        sources.member(int(row.get("user_id") or 0), str(row.get("text") or ""), str(row.get("link_note") or ""))
+        sources.member(int(row.get("user_id") or 0), authored_text(row.get("text"), row.get("kind")), str(row.get("link_note") or ""))
     began = time.monotonic()
     if took is not None:
         took["model_start"] = time.time()

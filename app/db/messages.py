@@ -25,6 +25,19 @@ from .profiles import Profiles
 from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
 
 
+VISION_NOTE_MARK = " ｜ "
+
+
+def authored_text(text: str | None, kind: str | None) -> str:
+    """Keep literal separators in plain text. A stored media caption can end with a generated description.
+
+    On media rows the first separator is the safe boundary: the store has no separate caption length.
+    Treat rows of unknown kind like media rows.
+    """
+    value = text or ""
+    return value if kind in ("text", "poll") else value.partition(VISION_NOTE_MARK)[0]
+
+
 class ContextResetBoundary(NamedTuple):
     ts: float = 0.0
     max_id: int = 0

@@ -16,6 +16,7 @@ from typing import Any
 
 from . import jev
 from .access import is_group_chat
+from .db.messages import authored_text
 from .prompt_files import with_output_language
 
 log = logging.getLogger("tgbot")
@@ -25,7 +26,6 @@ LINGER = "linger"
 CLOSE = "close"
 _LINES = 8
 _LINE_CHARS = 200
-_VISION_NOTE_MARK = " ｜ "
 # Low, so that an unsure case counts as an open question.
 _OPEN_QUESTION_MIN = 0.4
 _INSTRUCTIONS = (
@@ -97,7 +97,7 @@ def lines_for_hint(
         user_id = int(row.get("user_id") or 0)
         # One line per message, so a message cannot forge another speaker.
         # Saved text can end with a description of a photo, which is not chat text.
-        full = str(row.get("text") or "").split(_VISION_NOTE_MARK, 1)[0]
+        full = authored_text(row.get("text"), row.get("kind"))
         # The whole text (the store keeps 2000 characters): a cut before jev.scrub can take
         # the scheme off a long link or a part off a name, and the rest of it then goes to Jev.
         raw = " ".join(full.split())
