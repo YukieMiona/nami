@@ -584,6 +584,61 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     observed = subprocess.run([sys.executable, "-B", "-c", stdin_probe, dest], cwd=ops, env=env,
                               input="", capture_output=True, text=True, timeout=20)
     check("layout_null_stdin", observed.stdout.strip() == "True")
+    external = tmp / "external"
+    external.mkdir(mode=0o755)
+    custom = backup(external)
+    check("host_custom_destination", custom.returncode == 0 and str(external) in custom.stderr
+          and "data/backups" not in custom.stderr and any(external.glob("bot-*.db")))
+    dest.rename(home / "primary")
+    dest.symlink_to(external)
+    linked = backup()
+    check("host_backup_link", linked.returncode == 0 and str(external) in linked.stderr and "data/backups" not in linked.stderr)
+    dest.unlink()
+    dest.symlink_to("data/backups")
+    private = tmp / "private"
+    private.mkdir(mode=0o700)
+    os.chown(data / "backups", uid, gid)
+    as_bot = dict(cwd=data, env=env, user=uid, group=gid, extra_groups=[], check=True, timeout=20)
+    subprocess.run([sys.executable, "-c", "import os,sys; os.rename('backups','old'); os.symlink(sys.argv[1],'backups')", private], **as_bot)
+    denied = backup()
+    check("host_bot_link_stays_unprivileged", denied.returncode == 2 and not list(private.iterdir())
+          and "uid=0" not in denied.stderr and "data/backups" not in denied.stderr)
+    dest.unlink()
+    (home / "primary").rename(dest)
+    os.chown(dest, uid + 1, gid)
+    third = backup()
+    check("host_preserve_third_owner", third.returncode == 0 and dest.stat().st_uid == uid + 1 and str(dest) in third.stderr)
+    os.chown(dest, uid, gid)
+    data.rename(private / "disk")
+    data.symlink_to(private / "disk")
+    closed = backup()
+    check("host_data_parent", closed.returncode == 0 and owner().st_uid == 0 and str(private) in closed.stderr)
+    data.unlink()
+    (private / "disk").rename(data)
+    trash.parent.rename(tmp / "temp")
+    trash.parent.symlink_to(tmp / "temp")
+    linked = backup()
+    check("host_temp_link", linked.returncode == 0 and owner().st_uid == 0 and str(trash.parent) in linked.stderr)
+    trash.parent.unlink()
+    (tmp / "temp").rename(trash.parent)
+    for mode, group, expected in ((0o750, gid + 1, 0), (0o775, gid, 0), (0o755, gid, uid)):
+        home.chmod(mode)
+        os.chown(home, 0, group)
+        os.chown(data, uid, gid + 1)
+        before = backup().returncode, owner().st_uid
+        subprocess.run([sys.executable, "-c", "import os; os.chown('.', -1, os.getgid())"], **as_bot)
+        check(f"host_stable_group_{mode:o}", before == (0, expected) and backup().returncode == 0 and owner().st_uid == expected)
+    os.chown(home, 0, 0)
+    for n in range(1, 10):
+        (dest / f"bot-2019010{n}-0415.db").touch(mode=0o644)
+    for recent in dest.glob("bot-20[2-9]*.db"):
+        recent.unlink()
+    full = ("import backup_db,errno,shutil,sys; shutil.copyfileobj=lambda *a: "
+            "(_ for _ in ()).throw(OSError(errno.ENOSPC,'full')); sys.exit(backup_db.main())")
+    kept = subprocess.run([sys.executable, "-B", "-c", full, "--src", src, "--dest", dest, "--lock", lock,
+                           "--env-file", home / ".env"], cwd=ops, env=env, capture_output=True, text=True, timeout=20)
+    check("host_published_before_full", kept.returncode == 0 and "space" in kept.stderr
+          and (dest / "bot-20190101-0415.db").exists() and verify_backup(max(dest.glob("bot-*.db")))["ok"])
     module = ops / "backup_user.py"
     module.rename(ops / "held.py")
     partial = backup()
