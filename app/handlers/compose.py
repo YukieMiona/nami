@@ -29,7 +29,7 @@ from .. import chat_settings
 from ..access import is_group_chat, is_private_chat
 from ..across_chats import other_chats_note
 from ..config import local_zone
-from ..db.messages import authored_text
+from ..db.messages import page_source_text
 from ..dm_groups import GroupLine, dm_group_note
 from ..events import log_event
 from ..feelings import feel_reply, get_mood_tint_prompt, quiet_choice
@@ -1061,7 +1061,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
         (row, text) for row in rows
         if int(row.get("user_id") or 0) != ctx.bot_id
         and now - float(row.get("ts") or 0) <= CONTEXT_LINK_SECONDS
-        and "http" in (text := authored_text(row.get("text"), row.get("kind"))).lower()
+        and "http" in (text := page_source_text(row.get("text"), row.get("kind"))).lower()
     ]
     if not linked:
         return
@@ -1849,11 +1849,11 @@ async def compose_reply(
     if sources is None:
         sources = PageSources.for_chat(ctx, chat_id)
         raw = getattr(message, "text", "") or getattr(message, "caption", "")
-        sources.member(page_author(message), authored_text(raw, "text"))
+        sources.member(page_author(message), page_source_text(raw, "text"))
     for line in known.group_lines:
         sources.member(line.author, line.words)
     for row in known.rows:
-        sources.member(int(row.get("user_id") or 0), authored_text(row.get("text"), row.get("kind")), str(row.get("link_note") or ""))
+        sources.member(int(row.get("user_id") or 0), page_source_text(row.get("text"), row.get("kind")), str(row.get("link_note") or ""))
     began = time.monotonic()
     if took is not None:
         took["model_start"] = time.time()

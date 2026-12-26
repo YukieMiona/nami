@@ -47,7 +47,6 @@ FAIL = 0
 # Each check runs: a mutation of a guard shows all the checks that stop passing.
 _CHECK_RAISE_ON_FAIL = False
 _CHECK_PASS_MARKER = "  ok  "
-_CHECK_FAIL_MARKER = "  FAIL"
 try:
     from ._fixtures import check
 except (ImportError, ValueError):
