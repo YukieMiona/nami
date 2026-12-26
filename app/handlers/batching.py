@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
@@ -573,6 +574,7 @@ async def build_batch_lines(
     # then point at the one it is actually answering, and the Telegram reply
     # quotes that message instead of whichever arrived last.
     numbered = len(turns) > 1
+    batch_photos = frozenset(mid for t in turns if t.media_kind == "photo" and (mid := _mid_of(t)) > 0)
     for pos, turn in enumerate(turns, start=1):
         message = turn.message
         author = page_author(message)
@@ -596,7 +598,8 @@ async def build_batch_lines(
                 ctx.store.messages.update_text(turn.row_id, merged or turn.stored)
         line = build_user_message(
             speaker=display_name(message),
-            text=incoming_for(turn, note),
+            # The photo description has its own line below. Keep the sender's caption on this one.
+            text=incoming_for(turn, "" if turn.media_kind == "photo" else note),
             chat_title=mask_muted(
                 message.chat.title or display_name(message),
                 settings.muted_names,
@@ -623,8 +626,8 @@ async def build_batch_lines(
             else:
                 lines.append(i18n_t("prompt_image_note", note=note))
         if settings.vision_enabled and not turn.media_kind:
-            has_media_quote = quoted_media(message) is not None
-            if has_media_quote:
+            quoted = quoted_media(message)
+            if quoted and getattr(quoted[0], "message_id", 0) not in batch_photos:
                 quoted_note = await describe_quoted(
                     bot,
                     ctx.llm,
@@ -635,21 +638,27 @@ async def build_batch_lines(
                 )
                 if quoted_note:
                     lines.append(i18n_t("prompt_quoted_image_note", note=quoted_note))
-            elif getattr(state, "recent_photos", None) and (
-                # Set for each turn: inside the `or`, a photo question left it unset (11-09).
-                (own := _own_photos_just_before(state.recent_photos, message, turns))
-                or is_photo_inquiry(turn.text)
+            elif not quoted and getattr(state, "recent_photos", None) and (
+                (own := _own_photos_just_before(state.recent_photos, message, turns)) or is_photo_inquiry(turn.text)
             ):
+                # Keep an earlier photo for comparisons. Omit it only for a clear question about this picture.
+                photos = own or state.recent_photos
+                if any(p < mid for p in batch_photos) and re.fullmatch(
+                    r"(?:这张|這張)(?:图|圖|照片|相片)?(?:是什么|是什麼|好看吗|好看嗎|怎么样|怎麼樣)[?？。]*", turn.text.strip(),
+                ):
+                    photos = []
                 recent_note = await describe_recent_photo(
                     bot,
                     ctx.llm,
                     ctx.store,
-                    own or state.recent_photos,
+                    photos,
                     current_mid=mid,
+                    in_batch=batch_photos,
                     locale=chat_settings.effective_locale(ctx.store, chat_id),
                 )
-                if recent_note:
-                    lines.append(f"(Recent image in chat: {recent_note})")
+                recent_line = f"(Recent image in chat: {recent_note})"
+                if recent_note and recent_line not in lines:
+                    lines.append(recent_line)
         if turn.text and "http" in turn.text.lower() and author != getattr(ctx, "bot_id", None):
             url_note = await digest_urls_cached(
                 ctx.store, turn.text, bilibili_titles=watch_links_on, tweet_text=settings.tweet_text_enabled,

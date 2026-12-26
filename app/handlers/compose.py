@@ -931,8 +931,39 @@ def _price_hint(incoming: str, quote: Quote | None, user_line: str) -> str:
     return format_price_context(hw_matches) if hw_matches else ""
 
 
+async def _returns_in_batch(store: Store, chat_id: int, turns: Sequence[PendingTurn], muted: Sequence[str]) -> str:
+    """Give priority to the latest speakers. Measure each gap at that member's first stored row."""
+    speakers: dict[int, tuple[str, int]] = {}
+    for turn in reversed(turns):
+        sender = getattr(turn.message, "from_user", None)
+        if sender is None or not turn.row_id or is_anonymous_sender(turn.message):
+            continue
+        uid = int(sender.id)
+        if uid in speakers:
+            name, first = speakers[uid]
+            speakers[uid] = name, min(first, turn.row_id)
+        else:
+            speakers[uid] = display_name(turn.message), turn.row_id
+
+    notes = []
+    changes = store.forgetme.changes
+    for uid, (raw, first) in speakers.items():
+        name = " ".join(raw.split())
+        if mentions_muted(raw, muted) or (raw != name and mentions_muted(name, muted)):
+            continue
+        note = await absence_of(store, chat_id=chat_id, member=uid, name=name, first_id=first)
+        # A member already read can opt out while the next member's history is read.
+        if store.forgetme.changes != changes:
+            return ""
+        if note:
+            notes.append(note)
+            if len(notes) == 3:
+                break
+    return "\n".join(notes)
+
+
 async def _her_state(
-    ctx: AppContext, message: Message, *, bot_name: str, exclude_ids: tuple[int, ...], muted: Any
+    ctx: AppContext, message: Message, *, bot_name: str, turns: Sequence[PendingTurn], muted: Any
 ) -> tuple[ReplyState, bool, tuple[int, ...]]:
     """Her state for the reply (the `context` stage), whether she is asleep now, and the IDs of the notes shown.
 
@@ -974,20 +1005,9 @@ async def _her_state(
     # Her own open notes for this chat (see `her_state.build`). Each note shown and not told
     # counts a pass after the reply, so after Thoughts.MAX_PASSES replies it ends and is not repeated.
     passed = her.note_ids if her.notes else ()
-    # Whether the member she answers came back after days away. Not for a muted,
-    # opted-out or anonymous sender: an anonymous admin or a channel shares one ID.
     absence = ""
-    speaker = display_name(message)
-    batch = [int(i) for i in exclude_ids if i]
-    if (
-        is_group_chat(chat_id)
-        and settings.planner_enabled
-        and sender is not None
-        and batch
-        and not is_anonymous_sender(message)
-        and not mentions_muted(speaker, muted)
-    ):
-        absence = await absence_of(store, chat_id=chat_id, member=int(sender.id), name=speaker, first_id=min(batch))
+    if is_group_chat(chat_id) and settings.planner_enabled:
+        absence = await _returns_in_batch(store, chat_id, turns, muted)
     # 2026-11-10: she is closer, softer and more playful. Only in an owner's
     # private chat, and only the sender who is an owner. She stays a real someone, so
     # the note keeps her feelings and her voice.
@@ -1128,7 +1148,7 @@ async def read_context(
     bot_name: str,
     quote: Quote | None,
     incoming: str,
-    exclude_ids: tuple[int, ...],
+    turns: Sequence[PendingTurn],
 ) -> ReplyContext:
     """The reads of the `context` stage. It writes only the link cache, so `_flush` can start it during the typing pause.
 
@@ -1174,7 +1194,7 @@ async def read_context(
         roster = trim_roster(roster, settings.roster_chars)
         since = time.monotonic()
         state, asleep_now, passed = await _her_state(
-            ctx, message, bot_name=bot_name, exclude_ids=exclude_ids, muted=muted,
+            ctx, message, bot_name=bot_name, turns=turns, muted=muted,
         )
         lap("state", since)
         # Dynamic persona tone: chat-specific override takes precedence with 4am pin TTL eviction.
@@ -1201,7 +1221,7 @@ async def read_context(
         # Drop every row that belongs to this batch. Dropping only the newest one
         # left the rest of the batch in history, so the model read the same
         # sentence twice: once as a numbered line and once as an older turn.
-        skip = {int(i) for i in exclude_ids if i}
+        skip = {int(turn.row_id) for turn in turns if turn.row_id}
         rows = store.messages.recent(chat_id, settings.history_window)
         if skip:
             rows = [r for r in rows if int(r.get("id") or 0) not in skip]
@@ -1811,7 +1831,7 @@ async def compose_reply(
     direct: bool,
     quote: Quote | None = None,
     incoming: str,
-    exclude_ids: tuple[int, ...] = (),
+    turns: Sequence[PendingTurn] = (),
     user_line: str = "",
     line_count: int = 0,
     batch_mids: dict[int, int] | None = None,
@@ -1852,7 +1872,7 @@ async def compose_reply(
     chat_id = message.chat.id
     if read is None:
         read = await read_context(
-            ctx, message, bot_name=bot_name, quote=quote, incoming=incoming, exclude_ids=exclude_ids,
+            ctx, message, bot_name=bot_name, quote=quote, incoming=incoming, turns=turns,
         )
     known = _finish_context(ctx, message, read, quote=quote, incoming=incoming, user_line=user_line, shown=shown)
     if took is not None:
