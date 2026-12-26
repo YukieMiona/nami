@@ -1545,6 +1545,21 @@ def test_w24_truth_check_from_the_engine() -> None:
     _false_verb_visit()
 
 
+def test_w24_only_tell_what_happened() -> None:
+    did = "我看见了猫。"
+    for line, steps in (("我摸了摸猫。", [PET]), ("下次想给猫喂鱼。", []), ("猫不吃木头，我没喂成。", [])):
+        kept = wn.clean_note({"did": did, "tell": line}, _record(steps), done=wn.done_kinds(steps))
+        assert kept.tell == line, kept
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
+        llm = ScriptLLM([("", [call("look", {})])], note(did, "开心。", "我喂了猫。"))
+        visit = asyncio.run(worker(store, llm, on, [AFTERNOON]).visit(AFTERNOON))
+        assert [(r["observed"], r["felt"]) for r in world_rows(store)] == [(did, "开心。")]
+        assert visit.wish == "dropped:not_done", ("tell_without_feed", visit.note, visit.wish)
+        assert not visit.note.tell and not store.thoughts.open(OWNER, now=AFTERNOON)
+        assert not engine.load(on).told
+
+
 def _false_verb_visit() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder)
@@ -3483,6 +3498,7 @@ def main() -> int:
     test_w22_look_cut_and_numbers()
     test_w23_wishes_by_number()
     test_w24_truth_check_from_the_engine()
+    test_w24_only_tell_what_happened()
     test_w25_a_visit_that_repeats()
     test_w26_her_room_in_her_home()
     test_w27_review_of_the_room()

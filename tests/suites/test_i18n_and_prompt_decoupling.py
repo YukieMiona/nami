@@ -1395,6 +1395,26 @@ def test_section_23_celebrations_by_locale() -> None:
         check("cels_zh_today", any("今天正是：小明10月15日过生日" in c for c in cels_zh))
 
 
+def test_birthday_uses_the_memory_body() -> None:
+    from datetime import UTC, datetime
+
+    from app.persona import find_upcoming_celebrations
+    from app.textutil import dated_memory
+
+    recorded = datetime(2026, 4, 12, tzinfo=UTC)
+    days = (recorded, datetime(2026, 5, 5, tzinfo=UTC), datetime(2026, 5, 6, tzinfo=UTC))
+    wrong = []
+    for locale, body in (("zh", "阿蓝生日是5月6日"), ("zh-tw", "生日：5月6日"), ("ja", "誕生日：5月6日"),
+                         ("en", "Birthday: 05/06"), ("en", "Birthday on May 6")):
+        line = dated_memory({"ts": recorded.timestamp(), "content": body}, UTC)
+        prefixes = ("Tomorrow is: ", "Today is: ") if locale == "en" else ("明天即将到来：", "今天正是：")
+        for day, prefix in zip(days, ("", *prefixes), strict=True):
+            got = find_upcoming_celebrations([line], day, locale)
+            if not (len(got) == 1 and got[0].startswith(prefix + line) if prefix else not got):
+                wrong.append(f"birthday_{locale}_{day.date()}")
+    assert not wrong, wrong
+
+
 def test_section_23_price_hits_by_locale() -> None:
     from app.price_hook import match_hardware_benchmarks
 
@@ -2644,6 +2664,7 @@ def main() -> int:
     test_section_22_dialect_prompt_and_probe_report()
     test_section_23_human_span_and_idle_prompt()
     test_section_23_celebrations_by_locale()
+    test_birthday_uses_the_memory_body()
     test_section_23_price_hits_by_locale()
     test_section_23_celebration_date_formats()
     test_section_23_price_questions_in_english()

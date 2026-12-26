@@ -1795,6 +1795,29 @@ def test_s19_hobby_job() -> None:
         store.close()
 
 
+def test_s19_score_needs_a_pair_on_the_page() -> None:
+    from app.hobby import clean_record
+
+    wrong = []
+    for name, claim, page, keep in (
+        ("missing", "3 比 1", "Alpha won the final.", False),
+        ("reversed", "3-1", "Beta 1:3 Alpha", False),
+        ("scattered", "3：1", "3 teams, 1 winner", False),
+        ("substring", "3–1", "13-10", False),
+        ("maps", "3:1 (16-13, 11-14)", "3-1 (16:13, 14:11)", False),
+        ("date", "3比1", "The final was on 2026-3-1.", False),
+        ("english", "3 to 1", "The final ended 2 to 1.", False),
+        ("japanese", "3対1", "The score was 1–3.", False),
+        ("equivalent", "3 比 1 (16-13)", "Alpha 3–1 Beta, map one 16 : 13", True),
+        ("draw", "1:1", "The final score was 1-1.", True),
+        ("quantity", "2 teams", "Both teams reached the final.", True),
+    ):
+        record = clean_record({"observed": f"The final result: {claim}."}, page, now=1_800_000_000)
+        if (record is not None) != keep:
+            wrong.append(f"score_{name}")
+    assert not wrong, wrong
+
+
 def _s19_job(store):
     """The fakes of the hobby job on `store`: her clock, the search, the page, the model and a worker (section 19)."""
     import asyncio
@@ -4989,6 +5012,7 @@ def main() -> int:
     test_s24_rate_windows_only_in_a_group()
     test_her_first_message_fits_the_rate_windows()
     test_s19_hobby_job()
+    test_s19_score_needs_a_pair_on_the_page()
     test_s20_activities_in_prompts()
     test_s21_hot_cocoa()
     test_s25_first_message_memories_match_the_reply()
