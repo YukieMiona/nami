@@ -3554,6 +3554,37 @@ def test_member_repeats_the_latest_bot_wording() -> None:
         assert not failures, failures
 
 
+def test_memory_bridge_and_claim_weight() -> None:
+    from itertools import permutations
+    from unittest.mock import patch
+
+    bot, chat = 900, -100630
+    a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
+    b, bridge = a.replace("小林", "小陈").replace("早上", "晚上"), a.replace("小林", "小陈")
+    failures = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        m.add(chat, a, weight=3, source_user_id=101, bot_id=bot)
+        m.add(chat, bridge, source_user_id=bot, bot_id=bot)
+        m.add(chat, bridge, source_user_id=101, bot_id=bot)
+        if [r["weight"] for r in m.list_admin(chat)] != [4]:
+            failures.append("claim_weight")
+        for stored in (False, True):
+            for other in (102, 101, 0):
+                for order in permutations("ABC"):
+                    chat -= 1
+                    with patch("app.db.memories.near_duplicate", return_value=False) if stored else contextlib.nullcontext():
+                        for key in order:
+                            text, user = {"A": (a, 101), "B": (b, other), "C": (bridge, bot)}[key]
+                            m.add(chat, text, source_user_id=user, bot_id=bot)
+                    m.dedupe(chat_id=chat, apply=True, bot_id=bot)
+                    if set(m.texts(chat)) != ({a, b, bridge} if order[-1] == "C" else {a, b}):
+                        failures.append(f"bridge_{int(stored)}_{other}_{''.join(order)}")
+        if failures:
+            print("memory_bridge_and_claim_weight", failures, file=sys.stderr)
+        check("memory_bridge_and_claim_weight", not failures, failures, raise_on_fail=False)
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4394,10 +4425,35 @@ def test_b27_vector_scan_reads_without_the_store_lock() -> None:
             store.close()
 
 
-from hypothesis import example, given, settings as prop_settings
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import PROPS, property_result
+
+
+@seed(6111)
+@prop_settings(PROPS, max_examples=32)
+@example(steps=[0, 1, 2, 5])
+@given(steps=st.lists(st.integers(0, 5), min_size=1, max_size=15))
+def test_member_memory_has_a_near_successor(steps):
+    from app.db.search import near_duplicate
+
+    a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
+    c = a.replace("小林", "小陈")
+    b = c.replace("早上", "晚上")
+    inputs = [(a, 101), (b, 102), (c, 900), (a, 900), (b, 0)]
+    with contextlib.closing(Store(":memory:")) as store:
+        live = set()
+        for step in steps:
+            if step == len(inputs):
+                store.memories.dedupe(apply=True, bot_id=900)
+            else:
+                text, author = inputs[step]
+                store.memories.add(-100631, text, source_user_id=author, bot_id=900)
+            after = {r[0] for r in store._conn.execute("SELECT content FROM memories WHERE superseded=0 AND source_user_id!=900")}
+            for lost in live - after:
+                assert any(near_duplicate(lost, kept) for kept in after), (lost, after)
+            live = after
 
 
 def test_p2_vectors_are_finite_float32() -> None:
@@ -4546,6 +4602,8 @@ def main() -> None:
     test_shared_name_profiles()
     test_bot_rewording_keeps_the_original()
     test_member_repeats_the_latest_bot_wording()
+    test_memory_bridge_and_claim_weight()
+    test_member_memory_has_a_near_successor()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()
