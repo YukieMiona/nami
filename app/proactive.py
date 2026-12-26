@@ -44,6 +44,7 @@ from .llm_types import LLMError
 from .local_time import Zone
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
+from .outbound import prepare_text
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
 from .pacing import window_since
 from .planner import asleep_for_own_time
@@ -59,7 +60,7 @@ from .reply_parse import (
     said_thought,
     wake_hours,
 )
-from .tools import TOOLS_SECTION, PageSources, ask_with_tools, preview_options
+from .tools import TOOLS_SECTION, PageSources, ask_with_tools
 from .trace import forget_change, trace, trace_change
 from .trace import text as trace_text
 from .voice import (
@@ -69,7 +70,6 @@ from .voice import (
     VoiceNote,
     late_voice,
     own_message,
-    send_voice_note,
     send_voice_spec,
     voice_box,
 )
@@ -713,13 +713,9 @@ class OwnMessages:
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.info("Typing status unavailable chat=%s: %s", chat_id, type(exc).__name__)
             try:
-                options = preview_options(segment, delivery.sources, delivery.selected_page) if delivery else preview_options(segment)
-                if index == 0 and voice is not None:
-                    message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False,
-                                                    link_preview_options=options)
-                else:
-                    message = await self.bot.send_message(chat_id, segment, disable_notification=index > 0,
-                                                          link_preview_options=options)
+                prepared = prepare_text(segment, delivery.sources, delivery.selected_page) if delivery else prepare_text(segment)
+                message = await prepared.send(self.bot, chat_id, voice=voice if index == 0 else None,
+                                              disable_notification=index > 0)
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.warning("Proactive bubble not sent chat=%s bubble=%d: %s", chat_id, index + 1, exc)
                 trace("proactive", "bubble not sent", chat=chat_id, index=index, of=len(segments),
