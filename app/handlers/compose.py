@@ -925,12 +925,13 @@ async def _returns_in_batch(store: Store, chat_id: int, turns: Sequence[PendingT
             name, first = speakers[uid]
             speakers[uid] = name, min(first, turn.row_id)
         else:
-            speakers[uid] = " ".join(display_name(turn.message).split()), turn.row_id
+            speakers[uid] = display_name(turn.message), turn.row_id
 
     notes = []
     changes = store.forgetme.changes
-    for uid, (name, first) in speakers.items():
-        if mentions_muted(name, muted):
+    for uid, (raw, first) in speakers.items():
+        name = " ".join(raw.split())
+        if mentions_muted(raw, muted) or (raw != name and mentions_muted(name, muted)):
             continue
         note = await absence_of(store, chat_id=chat_id, member=uid, name=name, first_id=first)
         # A member already read can opt out while the next member's history is read.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
@@ -635,15 +636,19 @@ async def build_batch_lines(
                 if quoted_note:
                     lines.append(i18n_t("prompt_quoted_image_note", note=quoted_note))
             elif not quoted and getattr(state, "recent_photos", None) and (
-                # Include batch photos in the choice, then omit their second description.
-                (own := _own_photos_just_before(state.recent_photos, message))
-                or is_photo_inquiry(turn.text)
+                (own := _own_photos_just_before(state.recent_photos, message, turns)) or is_photo_inquiry(turn.text)
             ):
+                # Keep an earlier photo for comparisons. Omit it only for a clear question about this picture.
+                with_photo = any(p < mid for p in batch_photos)
+                if with_photo and re.fullmatch(
+                    r"(?:这张|這張)(?:图|圖|照片|相片)?(?:是什么|是什麼|好看吗|好看嗎|怎么样|怎麼樣)[?？。]*", turn.text.strip(),
+                ):
+                    own = []
                 recent_note = await describe_recent_photo(
                     bot,
                     ctx.llm,
                     ctx.store,
-                    own or state.recent_photos,
+                    own if with_photo else own or state.recent_photos,
                     current_mid=mid,
                     in_batch=batch_photos,
                     locale=chat_settings.effective_locale(ctx.store, chat_id),

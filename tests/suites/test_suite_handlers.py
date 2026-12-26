@@ -3643,7 +3643,8 @@ def _s18_photo_in_its_own_batch() -> None:
     from app import media
     from app.handlers import core
 
-    for index, case in enumerate(("recent", "quoted", "older", "uncached", "caption", "other")):
+    comparisons = ("pair", "cached", "previous", "two", "unseen")
+    for index, case in enumerate(("recent", "quoted", "older", "uncached", "caption", "other", "stranger", *comparisons)):
         k, chat_id = _s18_kit(), -1009710 - index
         try:
             k.ctx.settings = dataclasses.replace(k.settings, vision_enabled=True)
@@ -3659,17 +3660,34 @@ def _s18_photo_in_its_own_batch() -> None:
             question = kit.fake_message("这张图是什么", chat, 213 if case == "other" else 212, message_id=23,
                                         reply_to_message=photo if case == "quoted" else None)
             now = photo.date.timestamp()
-            if case == "older":
-                state.recent_photos.append((image(21), "photo", now - 20))
+            if case in comparisons or case == "stranger":
+                question.text = "上一张照片是什么" if case == "previous" else "这两张图哪张好看"
+            if case in comparisons or case in ("older", "stranger"):
+                earlier = image(20)
+                if case == "stranger":
+                    earlier.from_user.id = 214
+                if case == "cached":
+                    k.store.media.put_caption("picture20", "Starfish")
+                state.recent_photos.append((earlier, "photo", now - 60))
             state.recent_photos.append((photo, "photo", now))
             row = k.store.messages._add(chat_id, 212, "Mio", caption or "[Photo]", kind="photo", message_id=22)
             turns = [core.PendingTurn(photo, row, False, None, "photo", caption, caption or "[Photo]"),
                      core.PendingTurn(question, row + 1, True, None, "", question.text, question.text)]
-            with patch.object(media, "describe_photo", AsyncMock(return_value=("Bluefish", ""))) as vision:
+            if case == "two":
+                state.recent_photos.insert(1, (image(21), "photo", now - 5))
+                turns.insert(0, core.PendingTurn(image(21), 0, False, None, "photo", "", "[Photo]"))
+            def describe(bot, llm, msg, *args, case=case, **kwargs):
+                return {20: "Starfish", 21: "Crab", 22: "" if case == "unseen" else "Bluefish"}[msg.message_id], ""
+            with patch.object(media, "describe_photo", AsyncMock(side_effect=describe)) as vision:
                 lines = asyncio.run(batching.build_batch_lines(k.ctx, k.mock_bot, chat_id, state, turns, direct=True,
                                                                watch_links_on=False, link_watch={}, link_partial={}))
             prompt = "\n".join(lines)
             calls = [c.args[2].message_id for c in vision.await_args_list]
+            if case in comparisons:
+                expected = ([21] if case == "two" else []) + [22] + ([] if case == "cached" else [20])
+                check(f"batch_photo_{case}", calls == expected and prompt.count("Starfish") == 1
+                      and prompt.count("Crab") == (case == "two") and prompt.count("Bluefish") == (case != "unseen"), (calls, lines))
+                continue
             check(f"batch_photo_{case}", calls == [22] and prompt.count("Bluefish") == 1 and question.text in prompt
                   and caption in prompt and "Bluefish" in k.store.messages.recent(chat_id, 1)[0]["text"], (calls, lines))
         finally:
@@ -7285,7 +7303,7 @@ def _s36_returns_in_one_batch() -> None:
         turns = [kit.turn("back", uid, name, **({"sender_chat": kit.chat(chat, "Hall")} if uid == 218 else {}))
                  for uid, name in people]
         with patch.object(reading.EarlyRead, "result", return_value=None) if fresh else nullcontext():
-            result = _stage_reply(chat, turns, setup=setup, planner_enabled=True, muted_names=("Zed",))
+            result = _stage_reply(chat, turns, setup=setup, planner_enabled=True, muted_names=("Zed", "Red  Fox"))
         return re.findall(r"(\w+) came back after 5 days without writing here\.", result.out.system)
 
     members = [(211, "Mio"), (212, "Bo"), (213, "Ren"), (214, "Kai")]
@@ -7295,6 +7313,36 @@ def _s36_returns_in_one_batch() -> None:
     hidden = [(216, "Zed"), (217, "Lin"), (218, "Dan")]
     found = batch(-1009722, [*members, *hidden])
     check("batch_returns_limit", len(found) == 3 and set(found) == {"Bo", "Ren", "Kai"}, found)
+    from app.handlers import compose
+
+    settle, absence = reading.EarlyRead.settle, compose.absence_of
+    async def after_read(early, ctx, chat, group):
+        await early.task
+        ctx.store.forgetme.set(212, True)
+        await settle(early, ctx, chat, group)
+    with patch.object(reading.EarlyRead, "settle", after_read):
+        found = batch(-1009730, members[:2])
+        check("batch_returns_pause", found == ["Mio"], found)
+
+    async def during_read(store, **kw):
+        if kw["member"] == 211:
+            store.forgetme.set(212, True)
+        return await absence(store, **kw)
+    with patch.object(compose, "absence_of", during_read):
+        k = _s18_kit()
+        try:
+            chat = kit.chat(-1009731, "Hall")
+            turns = []
+            for uid, name in members[:2]:
+                k.store.messages._add(chat.id, uid, name, "before", ts=time.time() - 5 * 86400)
+                row = k.store.messages._add(chat.id, uid, name, "back")
+                turns.append(SimpleNamespace(message=kit.fake_message("back", chat, uid, name), row_id=row))
+            notes = asyncio.run(compose._returns_in_batch(k.store, chat.id, turns, ()))
+            check("batch_returns_read", notes == "" and k.store.forgetme.opted_out(212), notes)
+        finally:
+            k.store.close()
+    found = batch(-1009732, [(215, "Red  Fox")])
+    check("batch_returns_raw_name", not found, found)
 
 
 def test_s36_the_context_stage() -> None:

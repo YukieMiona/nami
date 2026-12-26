@@ -1382,7 +1382,7 @@ async def _prepare(run: ReplyRun) -> bool:
     if run.title_notice:
         run.user_line = f"{run.user_line}\n{run.title_notice}".strip()
     run.note_owner = _note_owner(turns)
-    run.read = run.early.result()
+    run.read = run.early.result(ctx)
     run.took = {}
     answering = run.answering
     if answering is not None:
