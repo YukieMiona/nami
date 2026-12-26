@@ -28,7 +28,9 @@ from .i18n import t as i18n_t
 from .llm_types import LLMError
 from .local_time import Zone, day_at, zone_of
 from .model_json import Refused, parse_object
+from .names import mask_muted, mentions_muted
 from .prompt_files import prompt_template, with_output_language
+from .trace import trace, trace_poll
 
 if TYPE_CHECKING:
     from .db import Store
@@ -785,6 +787,7 @@ def render_status(
     schedule_enabled: bool = True,
     mood_enabled: bool = True,
     visual: bool = False,
+    muted: tuple[str, ...] = (),
     locale: str | None = None,
 ) -> str:
     """The text of `/status` in a private chat and of the panel (`visual=True`: with HTML and a timeline).
@@ -808,6 +811,7 @@ def render_status(
     activity = str(
         (slot_data or {}).get("t") or (slot_data or {}).get("activity") or ""
     ).strip()
+    activity = mask_muted(activity, muted)
     is_quiet = _quiet_at(slots, slot_index) if slots else False
 
     mood_str = text("status_mood_off") if not mood_enabled else text("status_mood_missing")
@@ -969,6 +973,7 @@ class PlannerWorker:
         max_tokens: int = 1200,
         schedule: bool = True,
         mood: bool = True,
+        muted_names: tuple[str, ...] = (),
         log: Any = None,
     ) -> None:
         self.store = store
@@ -979,14 +984,17 @@ class PlannerWorker:
         self.max_tokens = int(max_tokens)
         self.schedule = bool(schedule)
         self.mood = bool(mood)
+        self.muted_names = muted_names
         self.log = log or _logger
         self._lock = asyncio.Lock()
 
     async def tick(self, now: datetime | None = None) -> None:
         """检查并按需惰性生成周骨架、当日细化日程与心情。"""
         if not self.enabled:
+            trace_poll("Planner gate", 0, "off")
             return
         if self._lock.locked():
+            trace_poll("Planner gate", 0, "busy")
             return
         async with self._lock:
             try:
@@ -995,10 +1003,12 @@ class PlannerWorker:
                 # Today's plan is built after the reset time (default 04:00); before that,
                 # plan_for_now keeps using the previous day's plan.
                 if local_now.hour < self.hour:
+                    trace_poll("Planner gate", 0, "before_reset", hour=local_now.hour, reset=self.hour)
                     return
 
                 # 1. Week skeleton: fill in the current week if missing; on Sunday after the
                 #    configured hour, also check next week.
+                trace_poll("Planner gate", 0, "ready", schedule=self.schedule, mood=self.mood)
                 if self.schedule:
                     await self._ensure_week(local_now)
                     # 2. Expand today's 24 hours (04:00 to 04:00 next day) into 48 slots.
@@ -1085,6 +1095,7 @@ class PlannerWorker:
             except (TimeoutError, ValueError, TypeError, KeyError, RuntimeError, LLMError) as exc:
                 last_exc = exc
                 if attempt < 2:
+                    trace("proactive", "Planner retries", attempt=attempt + 1, error=type(exc).__name__)
                     await asyncio.sleep(1.2 * (attempt + 1))
 
         if last_exc is not None:
@@ -1184,6 +1195,13 @@ class PlannerWorker:
         loc = normalize_locale(None)
         is_en = loc == "en"
         system_prompt = load_planner_prompt("planner_day")
+        # Filter the reference only. The local schedule still uses the original blocks.
+        shown = blocks
+        if self.muted_names and isinstance(blocks, list):
+            shown = [b for b in blocks if not mentions_muted(json.dumps(b, ensure_ascii=False), self.muted_names)]
+        reference = json.dumps(shown, ensure_ascii=False)
+        if not isinstance(shown, list) and mentions_muted(reference, self.muted_names):
+            reference = "[]"
         holiday_flag, holiday_label = is_holiday(day_obj, region=region)
         if is_en:
             holiday_lbl = "Holiday" if holiday_flag else "Workday"
@@ -1192,14 +1210,14 @@ class PlannerWorker:
                 if holiday_flag
                 else ""
             )
-            user_prompt = f"Date: {day_key} ({holiday_lbl}){holiday_hint}, weekly skeleton reference: {json.dumps(blocks, ensure_ascii=False)}"
+            user_prompt = f"Date: {day_key} ({holiday_lbl}){holiday_hint}, weekly skeleton reference: {reference}"
         else:
             holiday_hint = (
                 f"，今天处于【{holiday_label}】放假休息日，严禁安排上班/写代码/严肃打卡，尽情睡懒觉、玩游戏看番出游！"
                 if holiday_flag
                 else ""
             )
-            user_prompt = f"日期：{day_key}（{holiday_label}）{holiday_hint}，周骨架参考块：{json.dumps(blocks, ensure_ascii=False)}"
+            user_prompt = f"日期：{day_key}（{holiday_label}）{holiday_hint}，周骨架参考块：{reference}"
 
         def _validate_day(data: dict) -> list[dict]:
             slots = data.get("slots") if isinstance(data, dict) else None
@@ -1288,7 +1306,7 @@ class PlannerWorker:
                 pdata = json.loads(day_plan["payload"])
                 slots = pdata.get("slots") or []
                 acts = [f"{s.get('s', 0)*0.5:.1f}h: {s.get('t', '')}" for s in slots[::4]]
-                plan_desc = "; ".join(acts)
+                plan_desc = mask_muted("; ".join(acts), self.muted_names)
             except (json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError):
                 pass
 
