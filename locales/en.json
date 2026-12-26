@@ -691,6 +691,7 @@
     "app_notice_no_answer": "Something went wrong. Try again in a moment.",
     "app_retry": "Try again",
     "app_save": "Save",
+    "app_zone_unknown": "This time zone does not exist. Example: Europe/Berlin",
     "app_language": "Language",
     "app_tab_chats": "Chats",
     "app_chats_search": "Search a chat",

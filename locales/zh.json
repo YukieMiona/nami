@@ -691,6 +691,7 @@
     "app_notice_no_answer": "出了点问题。过一会儿再试。",
     "app_retry": "重试",
     "app_save": "保存",
+    "app_zone_unknown": "没有这个时区。例如：Asia/Shanghai",
     "app_language": "语言",
     "app_tab_chats": "聊天",
     "app_chats_search": "搜索聊天",

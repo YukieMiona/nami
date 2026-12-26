@@ -1435,6 +1435,10 @@ def test_s14_the_routes_of_the_api() -> None:
         check("s14_a_row_has_its_facts", rows.get("LLM_MAX_TOKENS", {}).get("live") is True and rows["LLM_MAX_TOKENS"]["kind"] == "int"
               and rows["LLM_MAX_TOKENS"]["low"] == 64 and rows["COCOA_ENABLED"]["value"] is False and rows["DEBUG_TOPICS"]["value"] == []
               and rows["PERSONA_TONE"]["choices"] == ["normal", "savage", "mild"], rows.get("LLM_MAX_TOKENS"))
+        # With no name of a time zone, the row shows the fixed clock that applies.
+        clocks = [table.fixed_clock(SimpleNamespace(tz_offset=hours)) for hours in (8.0, 0.0, -3.5, 5.75, -14.0, 0.25)]
+        check("s14_the_time_zone_shows_the_fixed_clock", clocks == ["UTC+8", "UTC", "UTC-3:30", "UTC+5:45", "UTC-14", "UTC+0:15"]
+              and str(rows["TZ_NAME"].get("fixed")).startswith("UTC") and rows["COCOA_ENABLED"].get("fixed") == "", (clocks, rows["TZ_NAME"]))
         unauthorized = (401, {"error": "unauthorized"})
         check("s14_no_header_gets_401_and_no_data", out["no_header"] == unauthorized, out["no_header"])
         check("s14_a_different_scheme_gets_401", out["other_scheme"] == unauthorized, out["other_scheme"])

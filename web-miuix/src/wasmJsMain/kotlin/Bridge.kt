@@ -41,6 +41,10 @@ external fun namiBlurWatch(onSlow: () -> Unit)
 @JsFun("(url) => window.namiOpen(url)")
 external fun namiOpen(url: String)
 
+/** The IANA name of the time zone of this device; "" when the browser does not tell it. */
+@JsFun("() => Intl.DateTimeFormat().resolvedOptions().timeZone || ''")
+external fun namiZone(): String
+
 /** True when the device asks for less motion. */
 @JsFun("() => window.matchMedia('(prefers-reduced-motion: reduce)').matches")
 external fun namiStill(): Boolean

@@ -187,7 +187,7 @@ PAGE_TEXTS = {
     "start_value": "app_start_value", "restart_ask": "panel_table_restart_ask",
     "needs_restart": "panel_table_needs_restart", "pending": "app_pending", "limits": "panel_table_limits",
     "changed": "toast_setting_changed", "stored_for_restart": "toast_setting_restart", "refused": "panel_table_refused",
-    "restarting": "toast_restarting", "save": "app_save", "language": "app_language",
+    "restarting": "toast_restarting", "save": "app_save", "zone_unknown": "app_zone_unknown", "language": "app_language",
     "tab_status": "app_tab_status", "tab_settings": "app_tab_settings", "sec_advanced": "app_sec_advanced",
     "row_restart": "app_row_restart", "row_about": "app_row_about", "about_text": "app_about_text",
     "status_since": "app_status_since", "status_revision": "app_status_revision",

@@ -971,6 +971,13 @@ def plain(value: Any) -> Any:
     return value
 
 
+def fixed_clock(settings: Any) -> str:
+    """TZ_OFFSET as a person reads it: UTC+8, UTC-3:30, UTC."""
+    minutes = round(float(settings.tz_offset) * 60)
+    hours, rest = divmod(abs(minutes), 60)
+    return "UTC" + (("+" if minutes > 0 else "-") + str(hours) + (f":{rest:02d}" if rest else "") if minutes else "")
+
+
 def describe(ctx: Any) -> dict[str, Any]:
     """The table with the values of now, as plain data for JSON: the groups in the order of
     `GROUPS`, each with its rows. A value of the table is a number, a switch, a zone name, a choice or a list of
@@ -995,6 +1002,8 @@ def describe(ctx: Any) -> dict[str, Any]:
                 # The model setting that gives the order now, so this row has no effect; "" for none.
                 "replaced_by": no_effect.get(row.key, ""),
                 "part": row.part, "under": row.under,
+                # What applies while the time zone has no name.
+                "fixed": fixed_clock(new or ctx.settings) if row.kind == "text" else "",
             })
         groups.append({"name": group, "settings": rows})
     return {"groups": groups, "waiting": sorted(waiting)}
