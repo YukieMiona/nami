@@ -16159,11 +16159,36 @@ def test_rate_at_delivery_and_at_the_window_edge() -> None:
     vclock.run(run())
 
 
-def test_rate_across_chats() -> None:
-    """A slow privacy check does not consume the gap. The target group owns the last place."""
+def test_rate_join_odds_after_a_reply_rolls_the_hour() -> None:
+    """Moving the same delivery across the hour must not lower the odds for the next two lines."""
     from unittest.mock import patch
 
-    from app import say_across
+    from app.decide import pass_probability, reply_necessity
+
+    def odds(delay):
+        with patch.object(time, "time", return_value=1_800_000_000) as clock:
+            pace = Pacing()
+            clock.return_value += 3599
+            for _ in range(3):
+                pace.note_member_line()
+            clock.return_value += delay
+            pace.note_reply(direct=True)
+            result = []
+            for _ in range(2):
+                pace.note_member_line()
+                score = reply_necessity(text="The park opens at nine", focus_active=True, self_ratio=pace.self_ratio())
+                result.append(pass_probability(score, threshold=20, soft_hi=80, base=0.15))
+            return result
+
+    before, after = odds(0), odds(1)
+    check("rate_join_odds_across_hour", after == before and min(before) > 0.15, (before, after))
+
+
+def test_rate_across_chats() -> None:
+    """An invited line counts in the target group. Only delivery changes the time of the last send."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import say_across, tools
     from app.handlers import core
     from tests.doubles import replykit as kit, vclock
 
@@ -16183,13 +16208,30 @@ def test_rate_across_chats() -> None:
                 patch.object(say_across, "time", clock), patch.object(say_across, "is_sensitive_note", slow):
             ctx = core.AppContext(settings, store, None, None, bot_id=bot_id)
             send = core._say_elsewhere(ctx, bot)
-            async with ctx.state(tea).busy:
-                check("rate_across_busy_target", not await send(tea, "wait"))
+            stamp = 10.0
+
+            async def ask(sender=send):
+                return await tools.run_tool(settings, owner, "say_in_chat", call.arguments,
+                                            store=store, user_id=owner, say=sender)
+
+            with patch.object(say_across, "is_sensitive_note", AsyncMock(return_value=False)):
+                async with ctx.state(tea).busy:
+                    busy = await ask()
+                failed = await ask(AsyncMock(return_value=False))
+            check("rate_across_busy_target", busy.refused and not bot.sends and tea not in say_across._LAST)
+            check("rate_across_busy_reason", failed.refused and busy.text != failed.text and busy.text ==
+                  "Not sent: a reply is in progress in that chat. Your line did not go out. Try again later.", busy.text)
             store.messages.add_her(hall, bot_id, "N", "other", message_id=41)
-            check("rate_across_full_target", not await send(hall, "full"))
+            sent = await send(hall, "full")
+            count = gates.window_counts(ctx, hall, settings, time.time())[0]
+            ctx.settings = dataclasses.replace(settings, reply_window_short_cap=2)
+            state = ctx.state(hall)
+            async with state.busy:
+                join = await gates.gate_batch(ctx, bot, hall, state, [], direct=False, requeue=lambda *_: None)
+            check("rate_across_full_target", sent is True and [s.text for s in bot.sends] == ["full"]
+                  and count == 2 and join.rule == "rate_window", (count, join.rule))
             ctx.settings = dataclasses.replace(settings, reply_window_short_cap=0)
             tool = SimpleNamespace(settings=ctx.settings, chat_id=owner, user_id=owner, store=store, say=send)
-            stamp = 10.0
             first = asyncio.create_task(say_across.say_in_chat(tool, call.arguments))
             await asyncio.wait_for(entered.wait(), 5)
             stamp += say_across.SAY_GAP_SECONDS
@@ -16200,6 +16242,15 @@ def test_rate_across_chats() -> None:
             check("rate_across_gap_after_delivery", not isinstance(await say_across.say_in_chat(tool, call.arguments), str))
             stamp += 1
             check("rate_across_gap_opens_on_time", isinstance(await say_across.say_in_chat(tool, call.arguments), str))
+            delivered = stamp
+            stamp += say_across.SAY_GAP_SECONDS
+            for reason, private in (("private", True), ("failed", False)):
+                with patch.dict(say_across._LAST), patch.object(say_across, "is_sensitive_note", AsyncMock(return_value=private)):
+                    sender = AsyncMock(return_value=False)
+                    refused = await ask(sender)
+                    check(f"rate_across_{reason}_keeps_delivery", refused.refused and sender.await_count == int(not private)
+                          and say_across._LAST.get(tea) == delivered, say_across._LAST.get(tea))
+            check("rate_across_retry_without_extra_gap", (await ask()).text.startswith("Sent."))
 
     vclock.run(run())
 
@@ -16296,6 +16347,7 @@ def test_rate_report_during_a_store_read() -> None:
 def _check_echo_voice_inline_and_forwards() -> None:
     test_rate_report_during_a_store_read()
     test_rate_at_delivery_and_at_the_window_edge()
+    test_rate_join_odds_after_a_reply_rolls_the_hour()
     test_rate_across_chats()
     test_rate_sound_already_offered()
     test_n62_an_echo_obeys_the_rate_window()
