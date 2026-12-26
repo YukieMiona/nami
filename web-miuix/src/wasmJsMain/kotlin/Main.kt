@@ -27,6 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeViewport
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontFamily
 import kotlinx.browser.document
 import kotlinx.browser.window
@@ -41,6 +45,7 @@ import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -134,18 +139,23 @@ private fun pageMotion(from: Pair<Int, String?>, to: Pair<Int, String?>): Conten
     return (enter togetherWith exit).apply { targetContentZIndex = if (deeper) 1f else -1f }
 }
 
-/** The big title takes at most two lines on a phone of 360 dp: the bar has no limit of its own, and the name of a
- * chat can have 128 characters. A letter of Chinese or Japanese is as wide as two Latin ones. */
-private const val TITLE_WIDTH = 34
-
-private fun shortTitle(name: String): String {
-    var width = 0
-    for ((index, letter) in name.withIndex()) {
-        width += if (letter.code < 0x2E80) 1 else 2
+/** The big title with at most two lines: the bar has no limit of its own, and the name of a chat can have 128
+ * characters. The font measures the lines, because a capital W is as wide as a Chinese letter. */
+@Composable
+private fun twoLines(title: String): String {
+    val measurer = rememberTextMeasurer()
+    val style = MiuixTheme.textStyles.title1
+    val width = LocalWindowInfo.current.containerSize.width - with(LocalDensity.current) { (TopAppBarDefaults.TitlePadding * 2).roundToPx() }
+    return remember(title, width, style, measurer) {
+        fun lines(text: String) = measurer.measure(text, style, constraints = Constraints(maxWidth = width.coerceAtLeast(1)))
+        val whole = lines(title)
+        if (whole.lineCount <= 2) return@remember title
         // Not in the middle of an emoji: its two halves stay together.
-        if (width > TITLE_WIDTH) return name.take(if (letter.isLowSurrogate()) index - 1 else index).trimEnd() + "…"
+        fun cut(end: Int) = title.take(if (title[end - 1].isHighSurrogate()) end - 1 else end).trimEnd() + "…"
+        var end = whole.getLineEnd(1)
+        while (end > 1 && lines(cut(end)).lineCount > 2) end -= 1
+        cut(end)
     }
-    return name
 }
 
 @Composable
@@ -240,7 +250,7 @@ fun App() {
         tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
         tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
         else -> null
-    }?.let(::shortTitle) ?: tabs[tab].first
+    } ?: tabs[tab].first
     // The big title collapses into the top bar when the page scrolls (miuix), so the list gets the screen.
     val scroll = MiuixScrollBehavior()
     // The recording of the page content, for the blur of the glass layers. The bars, the dialogs and the
@@ -253,6 +263,7 @@ fun App() {
             topBar = {
                 GlassTopAppBar(
                     title = title,
+                    largeTitle = twoLines(title),
                     backdrop = backdrop,
                     progressiveBlur = backdrop != null,
                     scrollBehavior = scroll,
