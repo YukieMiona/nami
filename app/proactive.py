@@ -117,7 +117,7 @@ _OPENING_KIND = "opening_rows"
 _OPENING_ROWS = 12
 _OPENING_AGE = 3 * 86400
 _OPENING_CHARS = 160
-_OPENING_CONTEXT = 300  # Lines read around her openings when a member used /forgetme.
+_OPENING_BEFORE = 20  # Lines read before an opening when a member used /forgetme.
 
 # Light life-oriented proactive conversation seeds:
 # Used as optional inspiration prompts for casual group chat revival.
@@ -1425,9 +1425,10 @@ class ProactiveWorker(OwnMessages):
             shown = {r["id"]: r for r in rows if not boundary.hides(r)}
             if shown and self.store.forgetme.names(shared=True):
                 # An opening can come from the words of a member who used /forgetme and name nobody. Only the read with
-                # `bot_id` sees that, from the lines around it. An opening older than these lines is left out.
-                near = messages.visible(chat_id, _OPENING_CONTEXT, read="opening", bot_id=bot_id)
-                shown = {i: shown[i] for i in shown.keys() & {r["id"] for r in near}}
+                # `bot_id` sees that, from the lines before the opening.
+                near = {r["id"] for _, group in entries
+                        for r in messages.visible(chat_id, _OPENING_BEFORE, read="opening", upto_id=max(group), bot_id=bot_id)}
+                shown = {i: shown[i] for i in shown.keys() & near}
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Opening history unavailable chat=%s error=%s", chat_id, type(exc).__name__)
             return []
