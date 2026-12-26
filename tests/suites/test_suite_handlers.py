@@ -11761,7 +11761,7 @@ def _forward_kit(*, forgotten: bool = True) -> SimpleNamespace:
 
 
 def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
-    """Bea forwards words of Mio. When Mio used /forgetme, no later read has them; else each read has them as before."""
+    """A visible forward stays in the chat but never becomes a fact or profile sample of the sender."""
     print("\n--- A forwarded message of a member who used /forgetme ---")
     words = "I start a new job at the harbor on Monday"
     plain = [f"my own line number {n} about bread with rye flour" for n in range(6)]
@@ -11774,7 +11774,8 @@ def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
                     k.handle(k.message(10 + n, FORWARDER, line))
                 k.handle(k.message(20, FORWARDER, words, forward_origin=origin))
                 for name, text in k.reads().items():
-                    check(f"forward_{kind}_{who}_{name}", ("harbor" in text) is not forgotten and "Mio" not in text
+                    visible = not forgotten and name not in ("memory", "profile")
+                    check(f"forward_{kind}_{who}_{name}", ("harbor" in text) == visible and "Mio" not in text
                           and (name == "search" or "rye flour" in text), text)
                 row = k.row(20)
                 check(f"forward_{kind}_{who}_row", row["text"] == (i18n_t("tag_forward_hidden") if forgotten else words)
@@ -11788,6 +11789,55 @@ def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
                       prompt[-600:])
             finally:
                 k.close()
+
+
+def test_member_words_and_shared_material() -> None:
+    from app import summaries, tools
+    from app.closure import lines_for_hint
+    from app.i18n import current_locale, set_context_locale
+    from app.persona import format_transcript
+
+    k, saved = _forward_kit(forgotten=False), current_locale()
+    try:
+        set_context_locale("en")
+        k.handle(k.message(10, FORWARDER, "I play cello at Harbor Pier", forward_origin=k.origin(NORMAL)))
+        def add(mid, kind, text):
+            k.store.messages._add(k.group, FORWARDER, "Bea", text, kind=kind, message_id=mid)
+
+        add(11, "photo", "Sat ｜ Bluefin wins")
+        add(12, "video", "[Video] ｜ Catwalk rehearsal")
+        card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
+        check("words_card", '"Sat"' in card and "Bluefin" not in card and "Catwalk" not in card and "cello" not in card
+              and "forwarded a message" in card and "sent a video" in card, card)
+        rows = k.store.messages.recent(k.group, 10)
+        history = str(format_transcript(rows, "Nami"))
+        check("words_history", "[forwarded] I play cello" in history and "Sat ｜ Bluefin wins" in history, history)
+        check("words_closure", "cello" not in str(lines_for_hint(k.store, k.group, 999)), history)
+        for term, label in (("Bluefin", "[photo shows: Bluefin wins]"), ("cello", "[forwarded] I play cello")):
+            found = tools.search_chat(k.store, k.ctx.settings, k.group, term)
+            check(f"words_search_{term}", label in found, found)
+        add(13, "animation", "[GIF] ｜ Foxglove parade")
+        add(14, "media", "[File Privatepaper]")
+        add(15, "text", "Coralbay ｜ Sunset is my favorite place for a long weekend by the ocean")
+        k.llm.complete_answer = json.dumps({"memories": [], "slangs": [
+            {"term": term, "meaning": "local name"} for term in ("Bluefin", "cello", "Coralbay")]})
+        reads = k.reads()
+        for name in ("memory", "profile"):
+            text = reads[name]
+            check(f"words_{name}", "Sat [photo shows: Bluefin wins]" in text and "[video shows: Catwalk rehearsal]" in text
+                  and "[animation shows: Foxglove parade]" in text and "Coralbay ｜ Sunset" in text
+                  and all(word not in text for word in ("cello", "Privatepaper", "[Video]")), text)
+        check("words_summary", "[forwarded] I play cello" in reads["summary"] and "Sat ｜ Bluefin wins" in reads["summary"], reads["summary"])
+        terms = k.store.plans.list_slangs(k.group)
+        check("words_terms", set(terms) == {"Coralbay"}, terms)
+        add(16, "photo", "[Photo] ｜ Cat naps")
+        add(17, "photo", "Rain ｜ Wind ｜ Clouds")
+        card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
+        check("words_literal_mark", '"Rain"' in card and "sent a photo" in card and "Cat naps" not in card
+              and "Wind" not in card and "Coralbay ｜ Sunset" in card, card)
+    finally:
+        set_context_locale(saved)
+        k.close()
 
 
 def test_what_a_forward_of_a_forgotten_member_does_not_change() -> None:
@@ -16982,6 +17032,7 @@ def _check_echo_voice_inline_and_forwards() -> None:
     test_sticker_each_word_in_a_line_can_be_taken_back()
     test_inline_search_is_for_an_owner_and_shows_public_memories()
     test_a_forward_of_a_forgotten_member_keeps_no_words()
+    test_member_words_and_shared_material()
     test_what_a_forward_of_a_forgotten_member_does_not_change()
     test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service()
     test_an_answer_to_the_words_of_a_forgotten_member()
