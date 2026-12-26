@@ -1123,6 +1123,7 @@ def test_s17_video_message_description_and_cache() -> None:
                 describe_image=AsyncMock(return_value="a blue screen video")
             )
             msg_real = SimpleNamespace(
+                chat=SimpleNamespace(id=-100101),
                 video=SimpleNamespace(file_id="vid_real", file_unique_id="uniq_v1", file_size=len(clip_bytes), duration=2)
             )
 
@@ -1188,11 +1189,14 @@ def test_s17_video_message_description_and_cache() -> None:
                 download=AsyncMock(side_effect=lambda fid: io.BytesIO(b"not a valid video container"))
             )
             msg_broken = SimpleNamespace(
+                chat=SimpleNamespace(id=-100101),
                 video=SimpleNamespace(file_id="vid_corrupt", file_unique_id="uniq_v_broken", file_size=200, duration=5, thumbnail=None)
             )
             desc_broken = asyncio.run(describe_cached(bot_broken, llm_broken, store, msg_broken, kind="video", locale="zh"))
             check("s17_broken_file_returns_empty", desc_broken == "")
-            check("s17_broken_file_stores_tombstone", store.media.caption("uniq_v_broken", retry_after=3600) == "")
+            bot_broken.download.reset_mock()
+            retry = asyncio.run(describe_cached(bot_broken, llm_broken, store, msg_broken, kind="video", locale="zh"))
+            check("s17_broken_file_stores_tombstone", retry == "" and bot_broken.download.await_count == 0)
         finally:
             store.close()
 
@@ -1225,7 +1229,7 @@ def test_s17b_video_sound_caption_and_point() -> None:
         llm = SimpleNamespace(describe_image=AsyncMock(return_value="蓝色画面"))
         item = SimpleNamespace(file_id="vid", file_unique_id=uid, file_size=len(data), duration=3, thumbnail=None)
         message = SimpleNamespace(
-            video=None if note else item, video_note=item if note else None, caption=caption,
+            chat=SimpleNamespace(id=-100101), video=None if note else item, video_note=item if note else None, caption=caption,
             reply_to_message=SimpleNamespace(text=answers, caption=None) if answers else None,
         )
         bot = SimpleNamespace(download=AsyncMock(side_effect=lambda fid: io.BytesIO(data)))
@@ -1284,10 +1288,11 @@ def test_s17b_video_sound_caption_and_point() -> None:
             check("s17b_service_down_keeps_the_frames", "你拿到的是10帧画面，声音没有听：蓝色画面）" in note, note)
             check("s17b_service_down_note_claims_no_silence", "没听到有人说话" not in note, note)
             check("s17b_service_down_prompt", "was not heard" in prompts[0] and "found no speech" not in prompts[0], prompts)
-            check("s17b_service_down_not_cached", store.media.caption("u_down", retry_after=3600) is None)
+            check("s17b_service_down_not_cached", store.media.size() == 0)
             note, prompts, calls = run(loud, "u_down", speech=AsyncMock(return_value="现在听到了 两个字"), store=store)
             check("s17b_service_back_listens_again", calls == 1 and "声音里说的是：现在听到了 两个字）" in note, note)
-            check("s17b_heard_note_is_cached", store.media.caption("u_down", retry_after=3600) == note)
+            saved, prompts, calls = run(loud, "u_down", speech=AsyncMock(return_value=""), store=store)
+            check("s17b_heard_note_is_cached", saved == note and not prompts and calls == 0)
         finally:
             store.close()
 
@@ -1321,7 +1326,7 @@ def test_s17b_video_sound_caption_and_point() -> None:
                     note, prompts, _ = run(loud, f"u_{name}", speech=speech, store=store)
                 check(f"s17b_{name}_failure_keeps_the_frames", "你拿到的是10帧画面，声音没有听：蓝色画面）" in note, note)
                 check(f"s17b_{name}_failure_prompt", len(prompts) == 1 and "was not heard" in prompts[0], prompts)
-                check(f"s17b_{name}_failure_not_cached", store.media.caption(f"u_{name}", retry_after=3600) is None)
+                check(f"s17b_{name}_failure_not_cached", store.media.size() == 0)
             finally:
                 store.close()
         note, _, calls = run(loud, "u_punct", speech=AsyncMock(return_value="。 。"))
@@ -1348,7 +1353,7 @@ def test_s17b_video_sound_caption_and_point() -> None:
             other, prompts_c, _ = run(loud, "u_cache", speech=AsyncMock(return_value=""), caption="配文二", store=store)
             check("s17b_same_caption_from_the_cache", again == first and prompts_b == [] and calls_b == 0, (prompts_b, calls_b))
             check("s17b_other_caption_described_again", len(prompts_c) == 1 and '"配文二"' in prompts_c[0], prompts_c)
-            check("s17b_caption_is_in_the_cache_key", len(prompts_a) == 1 and store.media.caption("u_cache") is None)
+            check("s17b_caption_is_in_the_cache_key", len(prompts_a) == 1 and store.media.size() == 2)
         finally:
             store.close()
 
@@ -1385,6 +1390,50 @@ def test_s17b_video_sound_caption_and_point() -> None:
             unheard = video_note(loc, "VIDEO", seconds=0, seen="SEEN", heard="", sound=state, captioned=False)
             check(f"s17b_note_{loc}_{state}_is_not_no_speech",
                   "{" not in unheard and "SEEN" in unheard and unheard not in (quiet, text), unheard)
+
+
+def test_s17_video_description_context() -> None:
+    from app.media import describe_cached
+
+    async def scenario(store):
+        failures = []
+        item = SimpleNamespace(file_unique_id="clip_one", duration=5)
+        calls = []
+
+        async def describe(label, chat=-100101, locale="en", answer="Which car?", caption="Watch"):
+            message = SimpleNamespace(chat=SimpleNamespace(id=chat), video=item, caption=caption,
+                                      reply_to_message=SimpleNamespace(text=answer))
+
+            async def vision(**kwargs):
+                calls.append(label)
+                return label
+
+            return await describe_cached(None, SimpleNamespace(describe_image=vision), store, message,
+                                         kind="video", locale=locale)
+
+        for mode in ("concurrent", "stored"):
+            requests = [describe("first"), describe("other_chat", chat=-100102), describe("other_lang", locale="ja"),
+                        describe("other_line", answer="Who waved?"), describe("repeat", answer=" Which\ncar? ")]
+            notes = await asyncio.gather(*requests)
+            for expected, result in zip(("first", "other_chat", "other_lang", "other_line", "first"), notes, strict=True):
+                if expected not in result:
+                    failures.append(f"clip_{mode}_{expected}")
+            if sorted(calls) != ["first", "other_chat", "other_lang", "other_line"]:
+                failures.append(f"clip_{mode}_calls")
+
+        item.file_unique_id = "clip_old"
+        for caption in ("", "Watch"):
+            old = "clip_old" + (":" + hashlib.sha256(caption.encode()).hexdigest()[:12] if caption else "")
+            store.media.put_caption(old, "old context")
+            if "fresh" not in await describe("fresh", caption=caption):
+                failures.append("clip_legacy_caption" if caption else "clip_legacy_bare")
+        if "second" not in await describe("second", chat=None) or "third" not in await describe("third", chat=None):
+            failures.append("clip_unknown_chat")
+        assert not failures, (failures, calls)
+
+    with contextlib.closing(Store(":memory:")) as store, patch("app.media.video_clip", AsyncMock(return_value=b"")), \
+            patch("app.media.video_image_data_url", AsyncMock(return_value=("data:image/png;base64,AAAA", "VIDEO"))):
+        asyncio.run(scenario(store))
 
 
 def test_s18_only_bilibili_is_asked_for_a_video() -> None:
@@ -2715,6 +2764,7 @@ def main() -> int:
     test_s16_clip_sheet_covers_the_whole_clip()
     test_s17_video_message_description_and_cache()
     test_s17b_video_sound_caption_and_point()
+    test_s17_video_description_context()
     test_s18_only_bilibili_is_asked_for_a_video()
     test_s18_a_video_page_that_leads_to_a_series()
     test_s18_a_server_that_wants_an_end()
