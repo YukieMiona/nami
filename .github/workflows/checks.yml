@@ -1,6 +1,6 @@
 name: Checks
 
-# The light job: 5 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
+# The light job: 6 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
 on:
   pull_request:
     branches: [ main ]
@@ -41,6 +41,9 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: python ops/check_cjk_comments.py --base "origin/$BASE_REF"
+
+      - name: The pages of the control app (ops/check_app_ui.py)
+        run: python ops/check_app_ui.py
 
       - name: PR title and body (ops/check_pr_body.py)
         # Dependabot writes its own body.
