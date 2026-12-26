@@ -13,6 +13,7 @@ on:
       - locales/**
       - tests/eval/app_page.py
       - tests/eval/app_page_check.mjs
+      - tests/eval/chrome.mjs
       - tests/eval/nami_cli.py
       - requirements/requirements.txt
       - requirements/requirements-lock.txt

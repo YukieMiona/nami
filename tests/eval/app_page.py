@@ -10,9 +10,8 @@ change is stored in the temporary folder. A restart request stops no process.
     # in the test image, with the port published to this host only:
     docker run --rm -p 127.0.0.1:18787:8787 -v "$PWD:/app" -w /app nami-dev:local \\
         python tests/eval/app_page.py serve --lang zh
-    # then, on the host, a picture of a tab or of the page of a group:
-    google-chrome --headless=new --no-sandbox --hide-scrollbars --window-size=412,915 \\
-        --virtual-time-budget=8000 --screenshot=/tmp/page.png "<address>"
+    # then, on the host, a picture of a tab or of the page of a group (/tmp/page-0.png):
+    node tests/eval/app_shots.mjs "<address>" /tmp/page
 
 The address can have `?tab=settings`, `?group=<name>`, `?page=activity` or `?chat=<ID>` (`-100123`, `-100456`
 or `111`) before the `#` part. The page Activity has 7 synthetic turns (`synthetic_turns`). Use synthetic data

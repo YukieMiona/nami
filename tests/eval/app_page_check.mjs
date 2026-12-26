@@ -33,10 +33,9 @@
 // Environment: CHROME (default google-chrome), PYTHON (default python3).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { firstPage, openChrome } from "./chrome.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
@@ -70,14 +69,13 @@ const steps = [];
 // The y of the first row of the page Activity at the size of the phone of the miuix steps (CSS pixels).
 const ACTIVITY_FIRST_ROW = 115;
 let server = null;
-let chrome = null;
-let profile = "";
+let closeChrome = () => {};
 
 function cleanUp() {
-  if (chrome) { chrome.kill("SIGKILL"); }
+  closeChrome();
   if (server) { server.kill("SIGKILL"); }
-  if (profile) { try { rmSync(profile, { recursive: true, force: true }); } catch { /* Chrome can hold a file for a moment */ } }
 }
+process.on("exit", cleanUp);
 
 // Start app_page.py serve and give the address that it prints.
 async function startServer() {
@@ -104,27 +102,12 @@ async function startServer() {
 }
 
 async function startChrome() {
-  profile = mkdtempSync(join(tmpdir(), "nami-page-check-"));
   // The app draws with WebGL2. A machine for checks has no GPU, and Chrome 159 uses the software WebGL only with
-  // --enable-unsafe-swiftshader. Without it the page has no canvas, and no tap has an effect.
-  chrome = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--enable-unsafe-swiftshader",
-    "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "--remote-debugging-port=0",
-    "--window-size=412,915", "about:blank"], { stdio: "ignore" });
-  const portFile = join(profile, "DevToolsActivePort");
-  // The first start on a busy machine for checks can take longer than 15 s.
-  for (let i = 0; i < 600; i++) {
-    if (existsSync(portFile)) {
-      const port = readFileSync(portFile, "utf8").split("\n")[0].trim();
-      if (port) {
-        const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-        const page = targets.find((target) => target.type === "page");
-        if (page) { return page.webSocketDebuggerUrl; }
-      }
-    }
-    if (chrome.exitCode !== null) { throw new Error(`Chrome stopped with exit code ${chrome.exitCode}`); }
-    await sleep(100);
-  }
-  throw new Error("Chrome did not start in 60 s");
+  // --enable-unsafe-swiftshader (openChrome gives it). Without it the page has no canvas, and no tap has an effect.
+  const browser = openChrome(["--disable-gpu", "--no-first-run", "--no-default-browser-check",
+    "--remote-debugging-port=0", "--window-size=412,915"]);
+  closeChrome = browser.close;
+  return firstPage(browser);
 }
 
 async function main() {
