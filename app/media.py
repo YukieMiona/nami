@@ -45,6 +45,7 @@ from .llm import LLMClient, PrimaryUnavailable, error_text
 from .llm_types import LLMError, Picture
 from .media_prompts import PICK_SYSTEM_EN, TAG_SYSTEM_EN, VISION_SYSTEM_EN, load_media_prompt
 from .model_json import Refused, parse_value
+from .names import mask_muted
 from .prompt_files import with_output_language
 from .reply_parse import emotion_words, emotions_to_emoji
 from .trace import text as trace_text
@@ -1224,10 +1225,10 @@ def _context_keywords(text: str, limit: int = 5) -> list[str]:
     return words[:limit]
 
 
-def _candidate_line(index: int, row: dict, locale: str | None = None) -> str:
-    emoji = (row.get("emoji") or "").strip()
-    tags = (row.get("tags") or "").strip()
-    set_name = (row.get("set_name") or "").strip()
+def _candidate_line(index: int, row: dict, *, muted: tuple[str, ...], locale: str | None = None) -> str:
+    emoji = mask_muted((row.get("emoji") or "").strip(), muted)
+    tags = mask_muted((row.get("tags") or "").strip(), muted)
+    set_name = mask_muted((row.get("set_name") or "").strip(), muted)
     is_en = normalize_locale(locale) == "en"
     # Animations have no emoji to show, and the model needs to know a GIF
     # is an option at all — otherwise it only ever reads "?".
@@ -1447,7 +1448,7 @@ async def choose_sticker(
         return candidates[0]
     is_en = normalize_locale(locale) == "en"
     options = "\n".join(
-        _candidate_line(i, row, locale=locale) for i, row in enumerate(candidates, start=1)
+        _candidate_line(i, row, muted=muted, locale=locale) for i, row in enumerate(candidates, start=1)
     )
     pick_prompt_tpl = _PICK_PROMPT_EN if is_en else _PICK_PROMPT
     ctx_fallback = "(No context)" if is_en else "（没什么上下文）"
