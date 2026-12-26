@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 
 from .access import her_groups
 from .config import local_zone
-from .db.messages import authored_text, forward_mark
+from .db.messages import forward_mark, page_source_text
 from .link_digest import GIVEN_ADDRESS_RE
 from .names import mask_muted, mentions_muted
 
@@ -74,7 +74,7 @@ class GroupLine(NamedTuple):
 def group_line(row: dict, prefix: str, muted: Iterable[str] = ()) -> GroupLine:
     text = " ".join(str(row.get("text") or "").split())
     shown = mask_muted(prefix + forward_mark(row) + text, muted)
-    words = " ".join(authored_text(row.get("text"), row.get("kind")).split())
+    words = " ".join(page_source_text(row.get("text"), row.get("kind")).split())
     return GroupLine(shown, int(row.get("user_id") or 0), words, len(shown) - len(text)).cut(LINE_CHARS)
 
 
