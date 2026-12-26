@@ -1291,6 +1291,12 @@ def test_one_parse_gives_text_ids_and_prefixes() -> None:
         got = [[b.quote_id for b in parse_reply_bubbles(raw, link_id=link)[0]] for link in ("", "a1")]
         check(f"quote_after_page_{name}", got == [ids, ids], got)
 
+    for name, raw, ids in (("code", "看看 a || [[reply:12]] b 这个代码\n好的", [12, 0]),
+                           ("tail", "提醒：带伞||[[reply:2]]", [2])):
+        bubbles = parse_reply_bubbles(raw, names=("Nami",))[0]
+        shown = reply_parse.stream_text(raw + "|||", names=("Nami",))
+        check(f"quote_literal_bars_{name}", [b.quote_id for b in bubbles] == ids and shown == bubbles[0].text, (bubbles, shown))
+
     none2 = [("", ""), ("", "")]
     # name, input, arguments, (texts, quote IDs, prefixes, emotion, changes)
     answers = (
@@ -2013,6 +2019,11 @@ and her laugh （草草 at an open bracket."""
         raw = left + "|||" + right
         got = parse_reply(raw)[0], stream_text(raw)
         check(f"p16_arguments_{left[0]}", got == ([left, right], left), got)
+
+    for left, right in (("f(x) 是函数", "f(x) 是函数。"), ("Check the file(s) first", "check the file(s) first!")):
+        raw = left + "|||" + right
+        got = parse_reply(raw)[0], stream_text(raw + "|||")
+        check(f"p16_same_argument_{left[0]}", got == ([left], left), got)
 
     check("p16_tilde_and_face_kept_392", *property_result(prop_tilde_face))
     check("p16_framed_asides_kept_328", *property_result(prop_framed))

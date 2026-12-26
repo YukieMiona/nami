@@ -4629,7 +4629,8 @@ def test_s921_her_first_message_links_the_page() -> None:
         ids = {"first": f"a{first}"}
         if two:
             ids["second"] = f"a{store.activities.add('tech_news', 'A new router has three antennas.', source_url=other_page, now=now - 3 * 3600)}"
-        notes.add(store, chat, "问问周末有没有人一起看比赛", motivation=4, now=now - 3600)
+        topic = "你的驾照考试考得怎么样了" if "驾照" in answer else "问问周末有没有人一起看比赛"
+        ids["note"] = notes.add(store, chat, topic, motivation=4, now=now - 3600)
         store.messages._add(chat, member, "Lin", "synthetic member line, an hour ago", message_id=9200, ts=int(now - 3600))
         worker.llm.complete = AsyncMock(return_value=answer.format(**ids))
         asyncio.run(worker._tick_chat(chat, now))
@@ -4660,12 +4661,15 @@ def test_s921_her_first_message_links_the_page() -> None:
     sent, _, _, _, store, _ = run("看呀|||刚读到这个比赛 [[link:{first}]]|||周末有没有空")
     store.close()
     check("s921_page_stays_with_merged_words", sent == ["看呀，刚读到这个比赛\n" + page, "周末有没有空"], sent, raise_on_fail=False)
-    attempts, _, _, _, store, now = run("下雨啦|||问问周末有没有人一起看比赛", partial=True)
-    try:
-        opened = store.thoughts.open(chat, now=now)
-        check("s921_unsent_topic_stays_open", len(attempts) == 2 and len(opened) == 1, (attempts, opened), raise_on_fail=False)
-    finally:
-        store.close()
+    for kind, answer in (("topic", "下雨啦|||问问周末有没有人一起看比赛"),
+                         ("tag", "周末有空吗|||你的驾照考试考得怎么样了 [[thought:{note}]]")):
+        attempts, _, ids, _, store, now = run(answer, partial=True)
+        try:
+            opened = [(t["id"], t["passes"]) for t in store.thoughts.open(chat, now=now)]
+            check(f"s921_unsent_{kind}_no_pass", len(attempts) == 2 and opened == [(ids["note"], 0)],
+                  (attempts, opened), raise_on_fail=False)
+        finally:
+            store.close()
 
     for index, answer in enumerate(("周末有空吗|||刚读到这个 [[link:{first}]]", "周末有空吗|||Team Alpha beat Team Beta 2-1 in the Autumn Cup final.")):
         attempts, _, ids, worker, store, _ = run(answer, partial=True)

@@ -13901,6 +13901,14 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
         got = _s37_direct(raw, setup=setup, hobby_enabled=True)
         want = [first, last if name == "alone" else last + "\n" + page]
         check(f"s930_page_position_{name}", got.out.bubbles == want, got.out.bubbles)
+    for name, raw, want in (("open", "今天降温了|||记得带伞哦\n[内心: 发链接 [[link:a1]]", ["今天降温了", "记得带伞哦"]),
+                            ("broken", "好的 [[reply:2|||这个新闻你看了吗|||【思考：[[link:a1]]】晚饭吃什么",
+                             ["好的", "这个新闻你看了吗", "晚饭吃什么"])):
+        got = _s37_direct(raw, setup=setup, hobby_enabled=True)
+        from app.reply_parse import stream_text
+        shown = stream_text(raw + "|||", names=("Nami",))
+        check(f"s930_note_page_{name}", got.out.bubbles == [*want[:-1], want[-1] + "\n" + page]
+              and shown in ("", want[0]), (got.out.bubbles, shown))
     lead = "对，就是那句。你要是想让我看，就把截图发过来，我认真看一遍再告诉你我的想法好不好呀。"
     raw = lead + "\n[[link:a1]][[reply:12]] 刚读到这个比赛"
     got = _s37_direct(raw, setup=setup, hobby_enabled=True, stream=True, llm=_s37_streams(lead, raw))
