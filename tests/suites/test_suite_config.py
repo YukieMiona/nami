@@ -1414,7 +1414,7 @@ def test_s14_the_routes_of_the_api() -> None:
         parts = {key: (row["part"], row["part_title"]) for key, row in rows.items()}
         check("s14_a_row_names_its_part_and_the_row_above_it", parts.get("DIARY_ENABLED") == ("days", "Her days")
               and parts.get("LOG_LEVEL") == ("", "") and rows["DIARY_EVENING_ENABLED"]["under"] == "DIARY_ENABLED"
-              and rows["DIARY_ENABLED"]["under"] == "" and not any(title.startswith("setpart_") for _, title in parts.values()), parts)
+              and rows["DIARY_ENABLED"]["under"] == "" and rows["PROACTIVE_OWNER_DM"]["under"] == "" and not any(title.startswith("setpart_") for _, title in parts.values()), parts)
         misplaced = []
         for group in body["groups"]:
             seen: dict[str, str] = {}

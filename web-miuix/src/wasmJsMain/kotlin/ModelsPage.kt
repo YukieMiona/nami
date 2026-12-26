@@ -123,6 +123,8 @@ fun ModelsPage(frame: Frame, name: String) {
                     },
                 )
                 loads += 1
+                // An order that is set here takes the effect from a setting of the reply model: its row tells it.
+                frame.reload()
                 done(answer.status)
             }
         },

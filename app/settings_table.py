@@ -116,8 +116,9 @@ TABLE: tuple[Setting, ...] = (
     Setting("PROACTIVE_DAILY_CAP", "int", "proactive", 0, 10, under="PROACTIVE_ENABLED"),
     Setting("PROACTIVE_IDLE_SECONDS", "int", "proactive", 600, 86400, under="PROACTIVE_ENABLED"),
     _b("PROACTIVE_JEV_GATE", "proactive", under="PROACTIVE_ENABLED"),
-    _b("PROACTIVE_OWNER_DM", "proactive", under="PROACTIVE_ENABLED"),
     _b("PROACTIVE_DM_FOLLOW_UP", "proactive", under="PROACTIVE_ENABLED"),
+    # Not under the row above: a visit to her world reads it too (`world_gates.can_tell`).
+    _b("PROACTIVE_OWNER_DM", "proactive"),
     # Stickers and reactions.
     _b("STICKER_ENABLED", "stickers"),
     Setting("STICKER_AUTO_CHANCE", "float", "stickers", 0.0, 1.0, under="STICKER_ENABLED"),
