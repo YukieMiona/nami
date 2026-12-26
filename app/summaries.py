@@ -182,7 +182,8 @@ def build_group_digest(
                 for template in template_variants("poll_line"):
                     prefix = template.partition("{question}")[0]
                     if r["text"].startswith(prefix):
-                        msg_txt = r["text"][len(prefix):].partition("]")[0]
+                        line = r["text"][len(prefix):]
+                        msg_txt = line.partition("] 1. ")[0] if "] 1. " in line else line.rpartition("]")[0]
                         break
             if not msg_txt:
                 action = "shared_forward" if forward_kind(kind) else {

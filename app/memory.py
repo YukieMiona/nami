@@ -40,7 +40,7 @@ def _samples(rows: list[dict], *, events: bool = False) -> list[dict]:
         if events and row.get("kind") == "event":
             samples.append(dict(row, text="", sample=row["text"]))
         elif words or scene:
-            sample = re.sub(r"\[([^\[\]]*?shows:[^\[\]]*)\]", r"\1", words, flags=re.I)
+            sample = re.sub(r"\[((?:photo|video|animation) shows:[^\[\]]*)\]", r"\1", words, flags=re.I)
             if scene:
                 sample = f"{sample} [{row['kind']} shows: {scene}]".strip()
             samples.append(dict(row, text=words, sample=sample))
