@@ -429,6 +429,88 @@ def test_restore_never_overwrites_a_target_created_mid_restore() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
+    """Exercise the installed commands with synthetic files, never the host configuration."""
+    import subprocess
+
+    home = tmp / "install"
+    ops, data, dest = home / "ops", home / "data", home / "backups"
+    trash, output = home / "000 temp/trashbin", home / "output"
+    for folder in (ops, data, data / "backups", trash, output):
+        folder.mkdir(parents=True, mode=0o700)
+    for script in (Path(ROOT) / "ops").glob("*.py"):
+        shutil.copyfile(script, ops / script.name)
+    env = dict(os.environ, TEST_TMPDIR="", BOT_TEST_TMP_ROOT="", PYTHONPATH="")
+
+    def cli(script, *args):
+        return subprocess.run([sys.executable, "-B", ops / script, *args], cwd=home, env=env,
+                              capture_output=True, text=True, timeout=20, umask=0o022)
+
+    src = make_sample_db(data / "bot.db")
+    dest.symlink_to("data/backups", target_is_directory=True)
+    lock = home / "run/backup.lock"
+
+    def backup():
+        return cli("backup_db.py", "--lock", lock, "--env-file", home / ".env", "--src", src, "--dest", dest)
+
+    if os.geteuid() != 0:
+        result = backup()
+        check("job_non_root_report", result.returncode == 0 and "uid=" in result.stderr, result.stderr)
+        return
+    original = backup()
+    check("job_root_data_report", original.returncode == 0 and "uid=0" in original.stderr, original.stderr)
+    for path in (src, data, data / "backups", output):
+        os.chown(path, uid, gid)
+    for n in range(1, 10):
+        old = dest / f"bot-2020010{n}-0415.db"
+        shutil.copyfile(src, old)
+        old.chmod(0o644)
+    old.chmod(0o600)
+    expired = trash / ("old.db.retired-" + "0" * 32)
+    expired.touch()
+    os.utime(expired, (1, 1))
+    result = backup()
+    saved = max(dest.glob("bot-*.db"))
+    check("job_linked_copy_as_data_user", result.returncode == 0 and saved.stat().st_uid == uid
+          and saved.stat().st_gid == gid and lock.stat().st_uid == 0 and verify_backup(saved)["ok"], result.stderr)
+    check("job_retire_root_files", trash.stat().st_uid == uid and not expired.exists()
+          and any(p.stat().st_uid == 0 for p in trash.glob("bot-*.retired-*")))
+    check("job_unreadable_old_copy_warning", old.exists() and "unreadable" in result.stderr, result.stderr)
+    target = output / "copy.db"
+    copy = cli("restore_db.py", "--backup", saved, "--target", target, "--no-compare")
+    check("job_restore_as_data_user", copy.returncode == 0 and target.stat().st_uid == uid
+          and verify_snapshot_match(saved, target)[0], copy.stderr)
+    check("job_verify_as_data_user", cli("backup_db.py", "--verify", old).returncode == 2)
+    os.chown(data / "backups", 0, 0)
+    refused = backup()
+    check("job_linked_root_folder_requires_action", refused.returncode == 2 and "data/backups" in refused.stderr
+          and (data / "backups").stat().st_uid == 0, refused.stderr)
+    dest.unlink()
+    dest.mkdir(mode=0o700)
+    real = backup()
+    check("job_real_backup_folder_migrates", real.returncode == 0 and dest.stat().st_uid == uid
+          and any(p.stat().st_uid == uid for p in dest.glob("bot-*.db")), real.stderr)
+    trash.rename(trash.with_name("retained"))
+    trash.symlink_to(home / "run", target_is_directory=True)
+    refused = backup()
+    check("job_trash_link_refused", refused.returncode == 2 and (home / "run").stat().st_uid == 0, refused.stderr)
+
+
+def test_backup_job_file_access() -> None:
+    if sys.platform != "linux":
+        return
+    import subprocess
+
+    if os.getuid() == 0:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        _installed_backup(Path(tmp), os.getuid(), os.getgid())
+        if os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+            run = subprocess.run(["sudo", "-n", sys.executable, "-B", __file__, "--mixed-owners", tmp],
+                                 capture_output=True, text=True, timeout=90)
+            check("job_mixed_owners", run.returncode == 0, run.stdout + run.stderr)
+
+
 def main() -> None:
     test_hot_backup_atomic_writing()
     test_backup_verification_and_self_contained()
@@ -436,6 +518,7 @@ def main() -> None:
     test_retention_lifecycle_and_disk_headroom()
     test_database_restore_integrity()
     test_restore_never_overwrites_a_target_created_mid_restore()
+    test_backup_job_file_access()
 
     print("\n==========================================")
     print(f"BACKUP DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
@@ -447,4 +530,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--mixed-owners"]:
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as root:
+            Path(root).chmod(0o711)
+            _installed_backup(Path(root), int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+        raise SystemExit(int(FAIL > 0))
     main()
