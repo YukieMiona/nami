@@ -13864,6 +13864,7 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
     DEBUG_TEXT off the text values are lengths. (Synthetic IDs, text and address.)"""
     print("\n--- Section 930: the reply logs its context, its repeat scores, its link and its typing ---")
     from app import notes
+    from app.reply_parse import stream_text
     from tests.doubles import replykit as kit
 
     hall = _S37_HALL
@@ -13905,10 +13906,9 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
                             ("broken", "好的 [[reply:2|||这个新闻你看了吗|||【思考：[[link:a1]]】晚饭吃什么",
                              ["好的", "这个新闻你看了吗", "晚饭吃什么"])):
         got = _s37_direct(raw, setup=setup, hobby_enabled=True)
-        from app.reply_parse import stream_text
         shown = stream_text(raw + "|||", names=("Nami",))
         check(f"s930_note_page_{name}", got.out.bubbles == [*want[:-1], want[-1] + "\n" + page]
-              and shown in ("", want[0]), (got.out.bubbles, shown))
+              and shown == want[0], (got.out.bubbles, shown))
     lead = "对，就是那句。你要是想让我看，就把截图发过来，我认真看一遍再告诉你我的想法好不好呀。"
     raw = lead + "\n[[link:a1]][[reply:12]] 刚读到这个比赛"
     got = _s37_direct(raw, setup=setup, hobby_enabled=True, stream=True, llm=_s37_streams(lead, raw))

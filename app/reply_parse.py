@@ -13,6 +13,7 @@ import random
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 from .i18n import template_variants
@@ -219,6 +220,7 @@ _NOTE_CLOSERS = {"[": "]", "【": "】", "（": "）"}
 _LINK_TARGET_RE = re.compile(r"\(https?://", re.IGNORECASE)
 # In the place of a note until the split: the separators next to it keep their meaning.
 _NOTE_SLOT = "\ue002"
+_LINK_NOTE_SLOT = "\ue004"
 
 
 def _bracket_ends(text: str) -> dict[int, int]:
@@ -262,7 +264,8 @@ def _strip_notes(text: str, slot: str = "", *, open_too: bool = False, link_id: 
         if closed:
             kept += text[last:start], slot
             if link_id and any(m[1].strip().lower() == link_id for m in LINK_DIRECTIVE_RE.finditer(text, start, end)):
-                kept.append(f"[[link:{link_id}]]")
+                # A reconstructed tag can close an earlier incomplete directive across several bubbles.
+                kept[-1] = _LINK_NOTE_SLOT
             last = end
         elif open_too and text[start] in "[【" and text[start - 1 : start] in ("", "\n"):
             return "".join((*kept, text[last:start], slot))
@@ -1068,9 +1071,6 @@ def _bigrams(text: str) -> set[str]:
     # not alike, while （气鼓鼓） and （气鼓鼓） still are.
     # A detail in brackets does not count: the bubble after it can say the same price. A time such as (12:30) is a face for
     # _FACE_RE and counts, as each face: two bubbles with other times are not alike.
-    # One changed argument can change the entire answer. Compare these expressions as complete units.
-    if re.search(_ARGUMENT, text):
-        return {"".join(text.split())}
     words = _put_for_details(text, lambda m: m.group() if _FACE_RE.fullmatch(m.group().strip()) else "")
     words = _ASIDE_RE.sub(lambda m: m.group(0)[1:-1], words)
     compact = re.sub(r"[\s，,。.！!？?、~·…「」“”\"']", "", words)
@@ -1089,7 +1089,7 @@ class _SeenPieces:
 
     def __init__(self) -> None:
         self.sizes: list[int] = []
-        self.positions: dict[str, list[int]] = {}
+        self.positions: dict[tuple[str, ...], dict[str, list[int]]] = {}
         self.marks: set[str] = set()
         self.addresses: set[str] = set()
 
@@ -1114,14 +1114,16 @@ class _SeenPieces:
                 return True
             self.marks.add(mark)
             return False
+        # Keep the usual overlap test inside each argument list. Different arguments change the answer.
+        positions = self.positions.setdefault(tuple(re.findall(_ARGUMENT, text)), {})
         counts: dict[int, int] = {}
         for gram in grams:
-            for i in self.positions.get(gram, ()):
+            for i in positions.get(gram, ()):
                 counts[i] = counts.get(i, 0) + 1
                 if 3 * counts[i] >= len(grams) + self.sizes[i]:
                     return True
         for gram in grams:
-            self.positions.setdefault(gram, []).append(len(self.sizes))
+            positions.setdefault(gram, []).append(len(self.sizes))
         self.sizes.append(len(grams))
         return False
 
@@ -1335,7 +1337,11 @@ def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int
         last = found.end()
         size += 1
     out.append(text[last:])
-    return "".join(out), marks, link_at
+    text = "".join(out)
+    hidden = text.find(_LINK_NOTE_SLOT)
+    if hidden >= 0 and (link_at is None or hidden < link_at):
+        link_at = hidden
+    return text.replace(_LINK_NOTE_SLOT, _NOTE_SLOT), marks, link_at
 
 
 def bubble_spans(text: str) -> list[tuple[int, int]]:
@@ -1364,7 +1370,7 @@ def _chunk_of_mark(text: str, spans: list[tuple[int, int]], pos: int, *, page: b
     a separator took its space, to the chunk before.
     """
     lead = text[text.rfind("\n", 0, pos) + 1:pos].rstrip()
-    at_start = not lead or lead.endswith("||")
+    at_start = not lead or any(left[1] < pos <= right[0] for left, right in pairwise(spans))
     if page and at_start:
         # A page on a line of its own goes with the preceding words.
         at_start = bool(text[pos:].partition("\n")[0].strip())
@@ -1604,7 +1610,7 @@ def _parse_bubbles(
     )
     # Strip dangling trailing directives before segment partitioning.
     text = _DANGLING_DIRECTIVE_RE.sub(" ", text)
-    text = _strip_notes(text, _NOTE_SLOT, open_too=True, link_id=link_id)
+    text = _strip_notes(text.replace(_LINK_NOTE_SLOT, ""), _NOTE_SLOT, open_too=True, link_id=link_id)
     text, marks, link_at = _take_bubble_tags(text, link_id)
 
     spans = bubble_spans(text)
@@ -1619,7 +1625,8 @@ def _parse_bubbles(
     bubbles: list[_Bubble] = []
     pending = 0
     for index, ((start, end), tagged) in enumerate(zip(spans, chunk_ids, strict=True)):
-        chunk = text[start:end]
+        # Removing a note can expose a broken tag at the end of this bubble.
+        chunk = _DANGLING_DIRECTIVE_RE.sub(" ", text[start:end])
         block = _is_standalone_bracket_block(chunk)
         chunk = chunk.replace(_NOTE_SLOT, "")
         limit = 0 if whole_first and not bubbles else max_sentences
@@ -1660,7 +1667,7 @@ def _parse_bubbles(
             # A tag with no words of its own, as on a line by itself, goes to the next bubble.
             pending = tagged
     if link_id and bubbles and not any(b.linked for b in bubbles):
-        bubbles[0].linked = True
+        bubbles[-1 if linked_chunk is None else 0].linked = True
     fitted, merged, left_out = _fit_bubbles(bubbles, max_segments)
     if changes is not None:
         if merged:

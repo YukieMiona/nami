@@ -217,6 +217,7 @@ class _Delivery:
 
     texts: list[str] = dataclasses.field(default_factory=list)
     linked: str = ""
+    partial: bool = False
 
 
 class OwnMessages:
@@ -734,6 +735,8 @@ class OwnMessages:
             sent += 1
         if not sent:
             return (SpeakOutcome.SEND_FAILED if send_failed else SpeakOutcome.DISCARDED), started
+        if delivery is not None:
+            delivery.partial = sent < len(segments)
         self.pause.outages = 0
         # Only "she just spoke": the hourly counts are for replies (`Pacing.note_own_line`).
         self.ctx.state(chat_id).pacing.note_own_line()
@@ -968,10 +971,10 @@ class ProactiveWorker(OwnMessages):
                 # sends after it counts on the new day, so that day has no extra message.
                 self._note(chat_id, "sent", time.time())
                 # Under the locks: the next turn of a group sees its note as said.
-                if how == "topic" and delivery.texts:
-                    # Never close a note outside the set whose home locks we took before the send.
+                if delivery.partial:
+                    # A draft tag can belong to a rejected bubble. Require a topic match inside the locked set.
                     heard = self._notes_told(" ".join(delivery.texts), thoughts)
-                    told = [note for note in told if note in heard]
+                    told, how = [note for note in told if note in heard], "topic"
                 await self._notes_said(told, how=how)
         if outcome in (SpeakOutcome.SENT, True):
             if voice is not None and voice.note is not None and voice.note.waking is not None:
@@ -983,7 +986,7 @@ class ProactiveWorker(OwnMessages):
                 )))
             # After the locks: it asks Jev, and no chat waits for that.
             await self._close_same_topic(told)
-            if not told:
+            if not told and not delivery.partial:
                 self._let_go(thoughts[0])
             await self.store.run(self._mark_activities_told, chat_id, " ".join(delivery.texts), now, delivery.linked, shown)
             return True
