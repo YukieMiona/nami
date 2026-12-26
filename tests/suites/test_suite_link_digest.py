@@ -3137,10 +3137,99 @@ def test_s21_links_in_the_context_lines() -> None:
         store.close()
 
 
-from hypothesis import example, given
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import PROPS, property_result
+
+
+@seed(6102)
+@prop_settings(PROPS, max_examples=36)
+@example(steps=["bot", "forward", "sticker", "description", "search", "member", "send", "turn"])
+@example(steps=["web", "send", "turn", "almost", "second", "turn", "public", "reset", "search"])
+@example(steps=["web", "turn", "send", "turn", "caption", "search", "reset", "search"])
+@example(steps=["member", "web", "send", "turn", "public", "turn", "reset"])
+@example(steps=["shared", "search", "turn", "reset", "forward", "search"])
+@given(steps=st.lists(st.sampled_from(["bot", "member", "web", "public", "send", "turn", "forward", "sticker", "shared",
+                                     "description", "caption", "search", "almost", "second", "reset"]), min_size=1, max_size=16))
+def test_order_sources(steps):
+    """A turn borrows a member's address. Only a delivered public page can survive it (#99)."""
+    from unittest.mock import patch
+
+    from app import tools
+    from app.handlers.core import ChatState
+    from app.handlers.topic import reset_topic
+
+    chat, now = -100612, 1_800_000_000
+    url = "https://example.org/story/41"
+    other = "https://example.org/story/42"
+    kinds = {"forward": "own_forward", "shared": "member_forward:text", "sticker": "sticker",
+             "description": "photo", "caption": "video", "bot": "text"}
+    with contextlib.closing(Store(":memory:")) as store, patch.object(tools, "time", SimpleNamespace(monotonic=lambda: now)):
+        state = ChatState()
+        ctx = SimpleNamespace(store=store, bot_id=900, state=lambda _: state)
+        sources = tools.PageSources.for_chat(ctx, chat)
+        stored = []
+        member = web = False
+        until = 0
+        for i, op in enumerate(steps):
+            if op in kinds:
+                text = "story ｜ " + url if op == "description" else url
+                store.messages.record(chat, 900 if op == "bot" else 101, "Oak", text, kind=kinds[op], ts=now, message_id=i + 1)
+                stored.append(op)
+            elif op == "search":
+                tools.search_chat(store, SimpleNamespace(tz_offset=0), chat, "story", now=now, found=sources)
+                member |= any(kind in ("caption", "shared") for kind in stored[-tools.SEARCH_CHAT_LINES:])
+            elif op == "member":
+                sources.member(101, url)
+                member = True
+            elif op == "web":
+                sources.web_result(url)
+                web = True
+            elif op in ("send", "public"):
+                sources.delivered([url], url if op == "public" else "")
+                if not member and (web or op == "public"):
+                    until = now + 86400
+            elif op in ("turn", "reset"):
+                if op == "reset":
+                    reset_topic(ctx, chat)
+                    stored.clear()
+                    until = 0
+                sources = tools.PageSources.for_chat(ctx, chat)
+                member = web = False
+            else:
+                now += 86399 if op == "almost" else 1
+            expected = url if member or web or now < until else None
+            assert tools.address_to_open(url, sources) == expected, ("open", i, expected)
+            assert tools.address_to_open(other, sources) is None, ("other", i)
+            preview = tools.preview_options(f"{other} {url}", sources)
+            assert preview.url == expected and (preview.is_disabled is True) == (expected is None), ("preview", i, preview)
+
+
+@seed(6105)
+@prop_settings(PROPS, max_examples=6)
+@example(kind="photo")
+@example(kind="text")
+@given(kind=st.sampled_from(["own_forward", "sticker", "video", "member_forward:text"]))
+def test_order_reply_sources(kind):
+    """A stored row reaches the reply context, then the real sender chooses the preview (#99)."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.handlers import compose
+    from tests.doubles import replykit as kit
+
+    url = "https://known.example/story/61"
+    allowed = kind in ("text", "member_forward:text")
+    text = "a picture ｜ " + url if kind in ("photo", "video") else url
+    cfg = kit.settings(owner_ids=frozenset({111}), allowed_chat_ids=frozenset({111}), sticker_enabled=False,
+                       stream_enabled=False, tools_enabled=False, reply_delay_enabled=False)
+    with contextlib.closing(Store(":memory:")) as store, patch.object(compose, "digest_without_request", AsyncMock(return_value=("", ""))):
+        store.messages.record(111, 111, "Oak", text, kind=kind, message_id=41)
+        result = kit.reply_once(cfg, kit.chat(111), [kit.turn("Which page?", 111, message_id=42)],
+                                llm=kit.FakeLLM(url), store=store)
+        assert result.bubbles == [url], (kind, result.bubbles)
+        preview = result.bot.sends[0].kwargs["link_preview_options"]
+        assert preview.url == (url if allowed else None) and (preview.is_disabled is True) != allowed, (kind, preview)
 
 
 def test_p12_page_charset_is_a_text_encoding() -> None:
@@ -3283,6 +3372,8 @@ def test_s22_a_deep_answer_leaves_room_for_the_collector() -> None:
 
 def main() -> int:
     test_p12_page_charset_is_a_text_encoding()
+    check("order_sources", *property_result(test_order_sources), raise_on_fail=False)
+    check("order_reply_sources", *property_result(test_order_reply_sources), raise_on_fail=False)
     print("=== Domain Test Suite: Link Digest (test_suite_link_digest.py) ===")
     test_s1_url_extraction_and_limits()
     test_s2_anti_ssrf_validation()

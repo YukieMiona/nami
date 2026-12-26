@@ -3146,7 +3146,7 @@ def test_s878_a_record_with_no_status_has_none() -> None:
         store.close()
 
 
-from hypothesis import example, given, settings as prop_settings
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import CJK, PROPS, property_result
@@ -3154,6 +3154,66 @@ from tests.suites._properties import CJK, PROPS, property_result
 
 STATE_PROPS = prop_settings(PROPS, max_examples=40)
 CHAT = -100123
+
+
+@seed(6104)
+@STATE_PROPS
+@example(steps=[("post", 4), ("post", 1), ("edit", 1), ("late", 4), ("post", 1)])
+@example(steps=[("post", 1), ("edit", 1), ("post", 1), ("reset", 1), ("post", 2), ("late", 1), ("post", 1)])
+@example(steps=[("post", 1), ("post", 2), ("forget", 1), ("late", 1), ("edit", 2), ("post", 3)])
+@example(steps=[("reset", 1), ("post", 1), ("post", 3), ("forget", 1), ("post", 2)])
+@given(steps=st.lists(st.tuples(st.sampled_from(["post", "edit", "late", "forget", "reset", "tick"]),
+                                st.integers(1, 4)), min_size=1, max_size=16))
+def test_order_messages(steps):
+    """A backlog replay cannot resurrect a message after an edit, a reset or an opt-out (#66)."""
+    now = 1_800_000_000
+    rows, texts = {}, {}
+    forgotten, old = set(), set()
+    with contextlib.closing(Store(":memory:")) as store:
+        store.clock.set(lambda: now)
+        messages = store.messages
+        other = [(mid, f"other marker {mid}") for mid in range(1, 5)]
+        for mid, line in other:
+            messages.record(CHAT - 1, 222, "Elm", line, message_id=mid, once=True)
+        for i, (op, mid) in enumerate(steps):
+            user = 100 + mid
+            text = f"marker {op} {i}"
+            if op == "post":
+                row = messages.record(CHAT, user, f"Member{mid}", text, message_id=mid, once=True,
+                                      reply_to_id=1 if mid == 3 and 1 in rows else 0)
+                if mid not in rows:
+                    rows[mid], texts[mid] = row, text
+                else:
+                    assert row == 0, ("replay", i, row)
+            elif op == "edit":
+                changed = messages.update_by_message_id(CHAT, mid, text)
+                assert changed == int(mid in rows), ("edit", i)
+                if mid in rows:
+                    texts[mid] = text
+            elif op == "late" and mid in rows:
+                texts[mid] += " ｜ " + text
+                messages.update_text(rows[mid], texts[mid])
+            elif op == "forget":
+                store.forgetme.set(user, True)
+                forgotten.add(mid)
+            elif op == "reset":
+                messages.mark_context_reset(CHAT, now)
+                old = set(rows)
+            elif op == "tick":
+                now += 1
+            raw = messages.recent(CHAT, 20)
+            assert [(r["message_id"], r["text"]) for r in raw] == list(texts.items()), ("ledger", i, raw)
+            visible = messages.visible(CHAT, 20, read="test")
+            boundary = messages.context_reset_boundary(CHAT)
+            expected = [mid for mid in rows if mid not in forgotten and not (
+                mid == 3 and 1 in forgotten and 1 in rows and rows[1] < rows[3])]
+            assert [r["message_id"] for r in visible] == expected, ("forgotten", i, visible)
+            assert [r["message_id"] for r in visible if not boundary.hides(r)] == [m for m in expected if m not in old], ("reset", i)
+            hits = messages.search(CHAT, "marker", since_ts=0, after_id=boundary.max_id)
+            assert [r["message_id"] for r in hits] == [m for m in reversed(expected) if m not in old], ("search", i, hits)
+            untouched = messages.visible(CHAT - 1, 20, read="test")
+            assert [(r["message_id"], r["text"]) for r in untouched] == other, ("other_chat", i)
+            assert not any(messages.context_reset_boundary(CHAT - 1).hides(r) for r in untouched), ("other_reset", i)
 
 
 @contextlib.contextmanager
@@ -3586,6 +3646,7 @@ def main() -> None:
     test_p20_a_caught_inner_error_rolls_back_only_its_frame()
     test_p21_leaderboard_counts_outlive_the_message_window()
     test_p22_a_reset_hides_exactly_the_older_messages()
+    check("order_messages", *property_result(test_order_messages), raise_on_fail=False)
     test_p23_retired_memories_leave_no_gram_rows()
     test_sqlite_pragmas_and_connection()
     test_plan_dedupe_clusters_pure_data()
