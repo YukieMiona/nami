@@ -71,9 +71,9 @@ NOTE = (
 )
 
 
-def quoted(name: Any) -> str:
+def quoted(name: Any, muted: Iterable[str] = ()) -> str:
     """A name or a title from a chat, in double quotes on one line."""
-    clean = " ".join(str(name or "").replace('"', "'").split())[:NAME_CHARS]
+    clean = " ".join(mask_muted(str(name or ""), muted).replace('"', "'").split())[:NAME_CHARS]
     return f'"{clean or "?"}"'
 
 
@@ -84,12 +84,12 @@ def _line(row: dict, tz: tzinfo, own: bool) -> GroupLine:
     return group_line(row, f"{when:%H:%M} {who}: ")
 
 
-def _label(chat_id: int, rows: list[dict], titles: dict[int, str], bot_id: int, untitled: int) -> str:
+def _label(chat_id: int, rows: list[dict], titles: dict[int, str], bot_id: int, untitled: int, muted: Iterable[str]) -> str:
     if is_group_chat(chat_id):
-        return f"group {quoted(titles[chat_id])}" if chat_id in titles else f"group {untitled} with no known name"
+        return f"group {quoted(titles[chat_id], muted)}" if chat_id in titles else f"group {untitled} with no known name"
     for row in reversed(rows):
         if int(row.get("user_id") or 0) != bot_id and str(row.get("name") or "").strip():
-            return f"your private chat with {quoted(row['name'])}"
+            return f"your private chat with {quoted(row['name'], muted)}"
     return "your private chat with the owner"
 
 
@@ -168,7 +168,7 @@ def _chats_shown(
             continue
         if is_group_chat(other) and other not in titles:
             untitled += 1
-        head = f"[{mask_muted(_label(other, rows or earlier, titles, bot_id, untitled), muted)}]"
+        head = f"[{_label(other, rows or earlier, titles, bot_id, untitled, muted)}]"
         chats_shown.append((other, head, before, newest))
         if len(chats_shown) >= MAX_CHATS:
             break
