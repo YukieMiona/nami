@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .db.stickers import STICKER_ALL_CHATS
 from .events import log_event
 from .media import sticker_line
+from .names import FoldedMutedNames
 from .refusal import Refusal
 from .trace import text as trace_text
 from .trace import trace
@@ -118,7 +119,7 @@ async def remember_sticker(ctx: ToolContext, args: dict[str, Any]) -> str | Refu
         return Refusal(f"{NOT_KEPT}: write in `shows` what the picture shows.")
     if len(text) > NOTE_CHARS:
         return Refusal(f"{NOT_KEPT}: `shows` is longer than {NOTE_CHARS} characters.")
-    if any(str(name).casefold() in text.casefold() for name in getattr(ctx.settings, "muted_names", ()) or () if name):
+    if FoldedMutedNames(ctx.settings).matches(text):
         return Refusal(f"{NOT_KEPT}: it has a name that you do not say.")
     if not ctx.user_id:
         # /forgetme could not find the note.

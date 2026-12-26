@@ -152,6 +152,19 @@ def mentions_muted(text: str, names: Iterable[str]) -> bool:
     return any(name and name in body for name in names)
 
 
+class FoldedMutedNames:
+    """Snapshot the names once for a search or a send, including a caption that arrives later."""
+
+    def __init__(self, settings: object) -> None:
+        self._names = tuple(str(n).casefold() for n in getattr(settings, "muted_names", ()) or () if n)
+
+    def __bool__(self) -> bool:
+        return bool(self._names)
+
+    def matches(self, text: str) -> bool:
+        return mentions_muted(text.casefold(), self._names)
+
+
 def mask_muted(text: str, names: Iterable[str]) -> str:
     """将自由文本中的禁提名称替换为占位符，防止敏感词随场景行注入提示词。"""
     body = text or ""

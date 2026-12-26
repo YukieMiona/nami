@@ -87,6 +87,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("app.holidays", "settings"),
     ("app.names", "settings"),
     ("app.near_text", "settings"),
+    ("app.page_url", "settings"),
     ("app.persona_text", "settings"),
     # storage: the Store and its table groups (app/db/store.py is split into modules; each new module
     # in app/db/ is storage by this pattern).

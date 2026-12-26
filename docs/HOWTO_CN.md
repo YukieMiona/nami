@@ -26,7 +26,11 @@
 
 常用的设置可以在 Telegram 里用 `/panel` 修改，不需要文件。在 `/panel` 或控制应用里改过的设置优先于 `.env`，它保存在 `data/env_override.json` 里。如果再运行一次安装程序并给出新的回答，以新的回答为准。
 
-要移除一个群或一个主人，从 `ALLOWED_CHAT_IDS` 或 `OWNER_IDS` 里删除对应的 ID。Telegram 把群升级为超级群时，群的 ID 会改变：她在新的群里继续工作，`.env` 保留旧 ID。要移除这样的群，删除旧 ID。
+主人可以用自己的 Telegram 账号把她加进群。请先关闭“保持匿名”。新超级群会等 2 秒，确认是否有群升级通知。要取消许可，把她移出群。如果启动时 `OWNER_IDS` 不再包含这位主人，许可也会失效。临时使用 `*` 会保留已有许可，不会新增许可。
+
+如果设置了 `PROACTIVE_CHAT_IDS`，其中至少一个群必须在 `ALLOWED_CHAT_IDS` 里。启动时会先检查这两个名单，再读取自动授权。
+
+要移除 `ALLOWED_CHAT_IDS` 里的一个群，或者一个主人，从设置里删除对应的 ID。Telegram 把群升级为超级群时，群的 ID 会改变：她在新的群里继续工作，`.env` 保留旧 ID。要移除这样的群，删除旧 ID。
 
 数字无效时，她使用默认值，日志里有 `Setting ignored name=<NAME>` 一行。
 
@@ -265,5 +269,5 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 | `Privacy mode: still enabled` | 她只看得到叫她的消息 |
 | `Configuration error: ...` | 改正这个设置之前，她不会启动 |
 | `TG_BOT_TOKEN was refused by Telegram` | 机器人的代码不对 |
-| `Ignoring group <id>`、`Ignoring private chat <id>` | 这个 ID 不在 `ALLOWED_CHAT_IDS` 或 `OWNER_IDS` 里 |
+| `Ignoring group <id>`、`Ignoring private chat <id>` | 群聊没有主人授权，也不在 `ALLOWED_CHAT_IDS` 里。私聊账号必须在 `OWNER_IDS` 里。 |
 | `Batch taken chat=<id> ... direct=True` | 她读了消息，其中有一条在叫她 |

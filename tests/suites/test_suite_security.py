@@ -1105,7 +1105,7 @@ def _group_update(chat_id: int, message_id: int, *, edited: bool = False, **fiel
 
     kind = "supergroup" if chat_id < -(10**12) else "group" if chat_id < 0 else "private"
     message = Message(
-        message_id=message_id, date=datetime.now(UTC), chat=Chat(id=chat_id, type=kind, title="Synthetic"),
+        message_id=message_id, date=fields.pop("date", datetime.now(UTC)), chat=Chat(id=chat_id, type=kind, title="Synthetic"),
         from_user=User(id=111, is_bot=False, first_name="Mio"), **fields,
     )
     return Update(update_id=message_id, **{"edited_message" if edited else "message": message})
@@ -1331,6 +1331,449 @@ def test_s8_a_group_change_gives_no_other_access() -> None:
     check("s8_the_real_change_works_after_them", results["control"] == [_NEW_GROUP], results["control"])
 
 
+def _place_update(chat_id: int, number: int, by: int, before: str, after: str, *, kind: str | None = None,
+                  actor_bot: bool = False, target: int = 4242, second: int = 0) -> object:
+    """An update as Telegram sends it when the user `by` changes her place in a chat (`my_chat_member`)."""
+    from datetime import UTC, datetime
+
+    from aiogram import types
+
+    def status(name: str) -> object:
+        her = types.User(id=target, is_bot=True, first_name="Nami")
+        if name == "restricted":
+            rights = {f: False for f, info in types.ChatMemberRestricted.model_fields.items()
+                      if info.is_required() and f not in ("user", "is_member", "until_date")}
+            return types.ChatMemberRestricted(user=her, is_member=True, until_date=0, **rights)
+        if name == "administrator":
+            rights = {f: False for f, info in types.ChatMemberAdministrator.model_fields.items() if info.is_required() and f != "user"}
+            return types.ChatMemberAdministrator(user=her, **rights)
+        return {"left": types.ChatMemberLeft, "member": types.ChatMemberMember}[name](user=her)
+
+    kind = kind or ("supergroup" if chat_id < -(10**12) else "group")
+    change = types.ChatMemberUpdated(
+        chat=types.Chat(id=chat_id, type=kind, title="Tea club"), from_user=types.User(id=by, is_bot=actor_bot, first_name="Mio"),
+        date=datetime.fromtimestamp(1577836800 + second, UTC), old_chat_member=status(before), new_chat_member=status(after),
+    )
+    return types.Update(update_id=number, my_chat_member=change)
+
+
+def test_s8_an_owner_adds_her_to_a_group() -> None:
+    """An owner who adds her to a group in Telegram gives the permission: she talks there at once and after a restart.
+    Any other user gives none, and the permission ends when another user brings her back."""
+    print("--- Section 8: An owner adds her to a group ---")
+    import tempfile
+    from unittest.mock import AsyncMock
+
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+
+    from app.access import her_groups
+    from tests.suites._fixtures import run_main_until_polling
+
+    owner, other = 777, 111
+    club, silent, others, channel = -1002000000888, -1002000000777, -1002000000666, -1002000000444
+    got: dict = {}
+    numbers = iter(range(10, 10_000))
+
+    async def lines(dispatcher, bot, passed, *chats) -> list[int]:
+        passed.clear()
+        for chat in chats:
+            await dispatcher.feed_update(bot, _group_update(chat, next(numbers), text="hello"))
+        return list(passed)
+
+    async def place(dispatcher, bot, ctx, chat, by, before, after, **kind) -> None:
+        await dispatcher.feed_update(bot, _place_update(chat, next(numbers), by, before, after, **kind), ctx=ctx)
+
+    async def first(dispatcher, bot, ctx) -> None:
+        passed = _probe(dispatcher)
+        bot.send_message = AsyncMock()
+        everywhere = (club, others, channel, _OLD_GROUP)
+        got["before"] = await lines(dispatcher, bot, passed, *everywhere)
+        await place(dispatcher, bot, ctx, club, owner, "left", "member")
+        await place(dispatcher, bot, ctx, others, other, "left", "member")
+        await place(dispatcher, bot, ctx, others, owner, "member", "administrator")
+        await place(dispatcher, bot, ctx, channel, owner, "left", "administrator", kind="channel")
+        await place(dispatcher, bot, ctx, _OLD_GROUP, owner, "left", "member")
+        got["after"] = await lines(dispatcher, bot, passed, *everywhere)
+        got["told"] = [(c.args[0], "Tea club" in c.args[1]) for c in bot.send_message.await_args_list]
+        got["worker"] = ctx.proactive.chat_ids()
+        bot.send_message = AsyncMock(side_effect=TelegramForbiddenError(method=SendMessage(chat_id=owner, text="x"), message="synthetic"))
+        await place(dispatcher, bot, ctx, silent, owner, "left", "member")
+        got["with_no_private_chat"] = await lines(dispatcher, bot, passed, silent)
+
+    async def second(dispatcher, bot, ctx) -> None:
+        passed = _probe(dispatcher)
+        got["restart"] = await lines(dispatcher, bot, passed, club, silent, others)
+        for chat in (club, silent, _OLD_GROUP):
+            await place(dispatcher, bot, ctx, chat, other, "member", "left")
+        got["worker_when_she_left"] = ctx.proactive.chat_ids()
+        await place(dispatcher, bot, ctx, club, other, "left", "member")
+        await place(dispatcher, bot, ctx, silent, owner, "left", "member")
+        await place(dispatcher, bot, ctx, _OLD_GROUP, other, "left", "member")
+        got["back"] = await lines(dispatcher, bot, passed, club, silent, _OLD_GROUP)
+        got["worker_after"] = ctx.proactive.chat_ids()
+
+    async def third(dispatcher, bot, ctx) -> None:
+        passed = _probe(dispatcher)
+        got["back_restart"] = await lines(dispatcher, bot, passed, club, silent, _OLD_GROUP)
+        await place(dispatcher, bot, ctx, silent, other, "administrator", "member")
+        got["another_right"] = await lines(dispatcher, bot, passed, silent)
+
+    async def with_another_owner(dispatcher, bot, ctx) -> None:
+        got["with_another_owner"] = await lines(dispatcher, bot, _probe(dispatcher), silent, _OLD_GROUP)
+
+    async def fourth(dispatcher, bot, ctx) -> None:
+        passed = _probe(dispatcher)
+        got["owner_is_back"] = await lines(dispatcher, bot, passed, silent)
+        # She was off when a member removed her, and Telegram keeps an update for 24 hours only.
+        await place(dispatcher, bot, ctx, silent, other, "left", "member")
+        got["back_with_no_word_that_she_left"] = await lines(dispatcher, bot, passed, silent)
+
+    async def each_group(dispatcher, bot, ctx) -> None:
+        bot.send_message = AsyncMock()
+        await place(dispatcher, bot, ctx, club, owner, "left", "member")
+        got["each_group"] = (bot.send_message.await_count, her_groups(ctx.settings))
+
+    async def then_a_list(dispatcher, bot, ctx) -> None:
+        got["then_a_list"] = await lines(dispatcher, bot, _probe(dispatcher), club, others)
+
+    env = {"OWNER_IDS": str(owner), "PROACTIVE_ENABLED": "true"}
+    with tempfile.TemporaryDirectory() as folder:
+        for during in (first, second, third, with_another_owner, fourth):
+            settings = {**env, "OWNER_IDS": "888"} if during is with_another_owner else env
+            run = run_main_until_polling(_OLD_GROUP, during=during, folder=folder, virtual=True, env=settings)
+    with tempfile.TemporaryDirectory() as folder:
+        run_main_until_polling(during=each_group, folder=folder, virtual=True, env={**env, "ALLOWED_CHAT_IDS": "*"})
+        run_main_until_polling(_OLD_GROUP, during=then_a_list, folder=folder, virtual=True, env=env)
+    # Telegram sends only the kinds of updates that the polling asks for.
+    missing = (set(run.dispatcher.resolve_used_update_types()) | {"my_chat_member"}) - set(run.asked)
+    check("s8_the_polling_asks_for_each_kind_with_a_handler", missing == set(), missing, raise_on_fail=False)
+    wanted = {
+        "before": [_OLD_GROUP], "after": [club, _OLD_GROUP], "told": [(owner, True)], "worker": sorted([club, _OLD_GROUP]),
+        "with_no_private_chat": [silent], "restart": [club, silent], "back": [silent, _OLD_GROUP],
+        "worker_when_she_left": [_OLD_GROUP], "worker_after": sorted([silent, _OLD_GROUP]), "back_restart": [silent, _OLD_GROUP],
+        "another_right": [silent], "with_another_owner": [_OLD_GROUP], "owner_is_back": [], "back_with_no_word_that_she_left": [],
+        "each_group": (0, set()), "then_a_list": [],
+    }
+    for name, value in wanted.items():
+        check(f"s8_owner_adds_her_{name}", got.get(name) == value, got.get(name), raise_on_fail=False)
+
+
+def test_s8_latest_membership_wins() -> None:
+    """Queued changes use Telegram time and update ID, including across a restart and a change of settings."""
+    import tempfile
+    from unittest.mock import AsyncMock
+
+    from app.messages import ANONYMOUS_BOT_ID
+    from tests.suites._fixtures import run_main_until_polling
+
+    results = {}
+    env = {"OWNER_IDS": f"777,888,{ANONYMOUS_BOT_ID}"}
+
+    async def start(dispatcher, bot, ctx):
+        bot.send_message = AsyncMock()
+        for change in (
+            _place_update(-3, 10, 777, "left", "member", target=1234),
+            _place_update(-4, 11, ANONYMOUS_BOT_ID, "left", "member"),
+            _place_update(-5, 12, 888, "left", "member", actor_bot=True),
+            _place_update(777, 13, 777, "left", "member", kind="private"),
+            _place_update(-6, 15, 111, "member", "left"),
+            _place_update(-6, 14, 777, "left", "member"),
+            _place_update(-7, 16, 888, "left", "administrator"),
+            _place_update(-7, 16, 888, "left", "administrator"),
+            _place_update(-8, 20, 777, "left", "member"),
+            _place_update(-8, 21, 777, "member", "left"),
+            _place_update(-9, 30, 111, "left", "member"),
+            _place_update(-9, 1, 777, "left", "member", second=1),
+        ):
+            await dispatcher.feed_update(bot, change, ctx=ctx)
+        results["access"] = sorted(ctx.settings.allowed_chat_ids)
+        results["notes"] = [c.args[0] for c in bot.send_message.await_args_list]
+
+    async def after(dispatcher, bot, ctx):
+        await dispatcher.feed_update(bot, _place_update(-8, 20, 777, "left", "member"), ctx=ctx)
+        results["restart"] = sorted(ctx.settings.allowed_chat_ids)
+
+    with tempfile.TemporaryDirectory() as folder:
+        run_main_until_polling(_OLD_GROUP, during=start, folder=folder, virtual=True, env=env)
+        run_main_until_polling(-7, folder=folder, virtual=True, env=env)
+        run_main_until_polling(_OLD_GROUP, during=after, folder=folder, virtual=True, env=env)
+    check("s8_latest_membership_and_explicit_takeover", results == {
+        "access": [_OLD_GROUP, -9, -7], "notes": [888, 777, 777], "restart": [_OLD_GROUP, -9],
+    }, results, raise_on_fail=False)
+
+
+def test_s8_a_group_of_an_owner_becomes_a_supergroup() -> None:
+    """Keep access through the events of one migration. A separate removal ends it."""
+    print("--- Section 8: A group that an owner added her to becomes a supergroup ---")
+    import itertools
+    import tempfile
+
+    from tests.suites._fixtures import run_main_until_polling
+
+    owner, other = 777, 111
+    steps = {
+        "told": lambda: _group_update(_ELSEWHERE, 50, date=1577836800, migrate_to_chat_id=_ELSEWHERE_NEW),
+        "late_move": lambda: _group_update(_ELSEWHERE, 55, date=1577836861, migrate_to_chat_id=_ELSEWHERE_NEW),
+        "late_join": lambda: _place_update(_ELSEWHERE_NEW, 56, other, "left", "member", second=61),
+        "left": lambda: _place_update(_ELSEWHERE, 51, other, "member", "left"),
+        "came_by_other": lambda: _place_update(_ELSEWHERE_NEW, 52, other, "left", "member"),
+        "came_by_owner": lambda: _place_update(_ELSEWHERE_NEW, 53, owner, "left", "member"),
+        "new_left": lambda: _place_update(_ELSEWHERE_NEW, 54, owner, "member", "left"),
+        "old_replay": lambda: _place_update(_ELSEWHERE, 40, owner, "left", "member"),
+    }
+    results, expected = {}, {}
+    pairs = {"old_replay": ("told", "old_replay"), "late_move": ("left", "late_move"), "late_join": ("told", "late_join")}
+    for came, from_env in itertools.product(("came_by_other", "came_by_owner", "new_left", *pairs), (False, True)):
+        orders = [pairs[came]] if came in pairs else itertools.permutations(("told", "left", came))
+        for order in orders:
+            async def live(dispatcher, bot, ctx, order=order, from_env=from_env) -> None:
+                passed = _probe(dispatcher)
+                if not from_env:
+                    await dispatcher.feed_update(bot, _place_update(_ELSEWHERE, 40, owner, "left", "member"), ctx=ctx)
+                ctx.store.memories.add(_ELSEWHERE, "a fact of the group", weight=3)
+                for step in order:
+                    await dispatcher.feed_update(bot, steps[step](), ctx=ctx)
+                await dispatcher.feed_update(bot, _group_update(_ELSEWHERE_NEW, 60, text="hello"))
+                if came == "old_replay":
+                    await dispatcher.feed_update(bot, _group_update(_ELSEWHERE, 62, text="hello"))
+                results[key] = [list(passed), _rows_of(ctx.store, _ELSEWHERE_NEW)["memories"]]
+                # Later, she leaves the supergroup and another user brings her back.
+                passed.clear()
+                for number, (before, after) in enumerate((("member", "left"), ("left", "member")), start=70):
+                    await dispatcher.feed_update(bot, _place_update(_ELSEWHERE_NEW, number, other, before, after), ctx=ctx)
+                await dispatcher.feed_update(bot, _group_update(_ELSEWHERE_NEW, 72, text="and now?"))
+                results[key].append(list(passed))
+
+            async def restarted(dispatcher, bot, ctx) -> None:
+                passed = _probe(dispatcher)
+                await dispatcher.feed_update(bot, _group_update(_ELSEWHERE_NEW, 61, text="hello again"))
+                results[key].append(list(passed))
+
+            key = f"{'setting' if from_env else 'owner'}_{'_'.join(order)}"
+            allowed = _ELSEWHERE if from_env else _OLD_GROUP
+            moved = from_env or came != "late_move"
+            active = from_env or came in ("came_by_owner", "came_by_other", "old_replay")
+            expected[key] = [[_ELSEWHERE_NEW] if active else [], int(moved), *([[_ELSEWHERE_NEW]] * 2 if from_env else [[], []])]
+            with tempfile.TemporaryDirectory() as folder:
+                run_main_until_polling(allowed, during=live, folder=folder, virtual=True, env={"OWNER_IDS": str(owner)})
+                run_main_until_polling(allowed, during=restarted, folder=folder, virtual=True, env={"OWNER_IDS": str(owner)})
+    # The permission of the setting stays when another user brings her back. The one of an owner ends.
+    wrong = {k: v for k, v in results.items() if v != expected[k]}
+    check("s8_each_order_keeps_the_group", len(results) == 42 and wrong == {}, wrong, raise_on_fail=False)
+
+
+def test_s8_an_upgrade_never_opens_a_closed_group() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from app.group_moves import move
+    from tests.suites._fixtures import run_main_until_polling
+
+    results = {}
+
+    async def live(dispatcher, bot, ctx):
+        bot.send_message = AsyncMock()
+        for i, (allowed, first, refusal) in enumerate(itertools.product((False, True), repeat=3)):
+            old, new = _ELSEWHERE - i, _ELSEWHERE_NEW - i
+            async def send(change):
+                await dispatcher.feed_update(bot, change, ctx=ctx)
+            await send(_place_update(old, 10, 777 if allowed else 111, "left", "member"))
+            bot.send_message.reset_mock()
+            for action in (("arrival", "move") if first else ("move", "arrival")):
+                if action == "arrival":
+                    await send(_place_update(new, 12, 777 if not allowed else 111, "left", "member"))
+                    await send(_place_update(new, 13, 777, "member", "administrator"))
+                elif refusal:
+                    move(ctx, old, new)
+                else:
+                    await send(_group_update(old, 11, date=1577836800, migrate_to_chat_id=new))
+            await asyncio.sleep(3)
+            results[allowed, first, refusal] = new in ctx.settings.allowed_chat_ids, bot.send_message.await_count
+        old, new = -990, _ELSEWHERE_NEW - 20
+        await send(_place_update(old, 35, 111, "left", "member"))
+        await send(_place_update(new, 36, 777, "left", "member"))
+        await asyncio.sleep(3)
+        before = new in ctx.settings.allowed_chat_ids
+        await send(_group_update(old, 37, date=1577836800, migrate_to_chat_id=new))
+        results["late"] = before, new in ctx.settings.allowed_chat_ids
+
+    run_main_until_polling(_OLD_GROUP, during=live, env={"OWNER_IDS": "777"}, virtual=True)
+    check("s8_late_upgrade_withdraws_only_the_arrival", results.pop("late") == (True, False), raise_on_fail=False)
+    for key, got in results.items():
+        check(f"s8_upgrade_{key}", got == (key[0], 0), got, raise_on_fail=False)
+
+
+def test_s8_grant_lifetime_and_private_note() -> None:
+    import asyncio
+    import tempfile
+    from unittest.mock import AsyncMock, patch
+
+    from aiogram.types import Message
+    from app.handlers.hub import on_help
+    from app.messages import ANONYMOUS_BOT_ID
+    from tests.suites._fixtures import run_main_until_polling
+
+    got = {}
+    async def live(dispatcher, bot, ctx):
+        bot.send_message = AsyncMock()
+        ctx.can_read_all_group_messages = False
+        passed = _probe(dispatcher)
+        start = asyncio.get_running_loop().time()
+        await dispatcher.feed_update(bot, _place_update(_ELSEWHERE_NEW, 1, 777, "left", "member"), ctx=ctx)
+        await dispatcher.feed_update(bot, _place_update(-11, 2, 777, "left", "member"), ctx=ctx)
+        await dispatcher.feed_update(bot, _place_update(-12, 3, 777, "left", "member"), ctx=ctx)
+        await dispatcher.feed_update(bot, _place_update(-13, 4, ANONYMOUS_BOT_ID, "left", "member"), ctx=ctx)
+        for chat in (-11, _OLD_GROUP, 777):
+            await dispatcher.feed_update(bot, _group_update(chat, 5, text="Hi"))
+        got["immediate"] = passed == [-11, _OLD_GROUP, 777] and _ELSEWHERE_NEW not in ctx.settings.allowed_chat_ids
+        first = bot.send_message.await_args_list[0]
+        preview = first.kwargs.get("link_preview_options")
+        got["note"] = ("Tea" not in first.args[1], "privacy" in first.args[1].lower(), bool(preview and preview.is_disabled))
+        with patch.object(Message, "reply", new=AsyncMock()) as reply:
+            counts = []
+            for cmd in ("/start@nami_test_bot sample", "/start", "/help"):
+                await on_help(_group_update(-11, 6, text=cmd).message, ctx)
+                counts.append(reply.await_count)
+        got["commands"] = counts
+        await asyncio.sleep(1)
+        got["waiting"] = _ELSEWHERE_NEW not in ctx.settings.allowed_chat_ids
+        await dispatcher.feed_update(bot, _group_update(_ELSEWHERE_NEW, 7, text="Hi"))
+        got["next_message"] = passed[-1] == _ELSEWHERE_NEW and 2 <= asyncio.get_running_loop().time() - start < 2.5
+        await dispatcher.feed_update(bot, _place_update(_NEW_GROUP, 8, 777, "left", "member"), ctx=ctx)
+
+    async def restarted(dispatcher, bot, ctx):
+        got["cancelled"] = _NEW_GROUP not in ctx.settings.allowed_chat_ids
+
+    async def wildcard(dispatcher, bot, ctx):
+        for change in (_place_update(-11, 9, 777, "member", "administrator"),
+                       _place_update(-12, 10, 111, "member", "left"), _place_update(-14, 11, 777, "left", "member")):
+            await dispatcher.feed_update(bot, change, ctx=ctx)
+
+    async def after(dispatcher, bot, ctx):
+        got["wildcard"] = sorted(ctx.settings.added_groups)
+
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"OWNER_IDS": "777", "BOT_LOCALE": "en", "MUTED_NAMES": "Tea"}
+        def run(fn, **extra):
+            return run_main_until_polling(_OLD_GROUP, during=fn, env={**env, **extra}, folder=folder, virtual=True)
+        first = run(live)
+        run(restarted)
+        middle = run(wildcard, ALLOWED_CHAT_IDS="*")
+        run(after)
+        got["logs"] = (any("reason=anonymous" in r.getMessage() for r in first.records),
+                       any("Group permission ended chat=-12" in r.getMessage() for r in middle.records))
+    for name, want in {"immediate": True, "waiting": True, "next_message": True, "cancelled": True, "note": (True, True, True),
+                       "commands": [0, 1, 2], "wildcard": [_ELSEWHERE_NEW, -11], "logs": (True, True)}.items():
+        check(f"s8_grant_{name}", got[name] == want, got[name], raise_on_fail=False)
+
+
+def test_s8_upgrade_preserves_the_original_authority() -> None:
+    import asyncio
+    import tempfile
+    from unittest.mock import AsyncMock
+
+    from tests.suites._fixtures import run_main_until_polling
+
+    async def grant(dispatcher, bot, ctx):
+        for i in range(3):
+            await dispatcher.feed_update(bot, _place_update(-20 - i, i + 1, 777, "left", "member"), ctx=ctx)
+
+    got = []
+    async def upgrade(dispatcher, bot, ctx):
+        bot.send_message = AsyncMock()
+        for i in range(3):
+            old, new = -20 - i, _ELSEWHERE_NEW - i
+            await dispatcher.feed_update(bot, _place_update(new, i + 11, 888, "left", "member"), ctx=ctx)
+            await dispatcher.feed_update(bot, _group_update(old, i + 20, date=1577836800, migrate_to_chat_id=new))
+        await asyncio.sleep(3)
+        got.append((sorted(ctx.settings.allowed_chat_ids), bot.send_message.await_count))
+    async def back(dispatcher, bot, ctx):
+        got.append(sorted(ctx.settings.allowed_chat_ids))
+
+    with tempfile.TemporaryDirectory() as folder:
+        def run(allowed, owners, fn=None):
+            run_main_until_polling(allowed, folder=folder, during=fn, virtual=True, env={"OWNER_IDS": owners})
+        run(_OLD_GROUP, "777,888", grant)
+        run(-20, "777,888")  # The setting replaces this grant, then the group leaves the setting.
+        run(_OLD_GROUP, "777,888", upgrade)
+        run(_OLD_GROUP, "888", back)  # The original owner keeps authority through an upgrade by another admin.
+    check("s8_upgrade_inherits_only_original_grants", got == [([_ELSEWHERE_NEW - 2, _ELSEWHERE_NEW - 1, _OLD_GROUP], 0),
+          [_OLD_GROUP]], got, raise_on_fail=False)
+
+
+def test_s8_role_before_migration() -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.suites._fixtures import run_main_until_polling
+
+    results = {}
+    async def live(dispatcher, bot, ctx):
+        bot.send_message = AsyncMock()
+        passed = _probe(dispatcher)
+        roles = (("member", "administrator"), ("restricted", "member"))
+        for i, (allowed, order, role) in enumerate(itertools.product((False, True), ("BCD", "BACD", "ABC"), roles)):
+            old, new = _ELSEWHERE - i, _ELSEWHERE_NEW - i
+            await dispatcher.feed_update(bot, _place_update(old, 10, 777 if allowed else 111, "left", "member"), ctx=ctx)
+            bot.send_message.reset_mock()
+            steps = {"A": _place_update(old, 11, 111, "member", "left"), "B": _place_update(new, 12, 777, *role),
+                     "C": _group_update(old, 13, date=1577836800, migrate_to_chat_id=new),
+                     "D": _group_update(new, 14, date=1577836800, migrate_from_chat_id=old)}
+            for step in order:
+                await dispatcher.feed_update(bot, steps[step], ctx=ctx)
+            await dispatcher.feed_update(bot, _group_update(new, 15, text="hello"))
+            results[allowed, order, role[0]] = new in passed, bot.send_message.await_count
+        ctx.can_read_all_group_messages = False
+        for i, status in enumerate(("member", "administrator")):
+            await dispatcher.feed_update(bot, _place_update(-90 - i, 20 + i, 777, "left", status), ctx=ctx)
+            results[status] = bot.send_message.await_args.args[1].lower()
+
+    run_main_until_polling(_OLD_GROUP, during=live, env={"OWNER_IDS": "777", "BOT_LOCALE": "en"}, virtual=True)
+    member, admin = results.pop("member"), results.pop("administrator")
+    for key, got in results.items():
+        check(f"s8_role_{key}", got == (key[0], 0), got, raise_on_fail=False)
+    check("s8_privacy_admin", "privacy" not in admin, admin, raise_on_fail=False)
+    check("s8_privacy_member", "privacy" in member and "administrator" in member, member, raise_on_fail=False)
+
+
+def test_s8_polling_checks_membership_once() -> None:
+    import asyncio
+    import tempfile
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError
+    from aiogram.methods import GetChatMember, GetUpdates
+    from tests.suites._fixtures import run_main_until_polling
+
+    groups = [-10, -11, -12, -13, -14]
+    got = {}
+    async def grant(dispatcher, bot, ctx):
+        for i, chat in enumerate(groups):
+            await dispatcher.feed_update(bot, _place_update(chat, i, 777, "left", "member"), ctx=ctx)
+
+    async def startup(dispatcher, bot, ctx):
+        seen = []
+        async def membership(chat_id, user_id):
+            seen.append(chat_id)
+            if chat_id in (-12, -13):
+                exc = TelegramForbiddenError if chat_id == -12 else TelegramNetworkError
+                raise exc(method=GetChatMember(chat_id=chat_id, user_id=user_id), message="synthetic")
+            return SimpleNamespace(status={-10: "left", -11: "kicked", -14: "member"}[chat_id])
+        bot.get_chat_member = membership
+        for _ in range(2):
+            await bot.middlewares[0](AsyncMock(return_value=[]), bot, GetUpdates())
+        got["before"] = list(seen)
+        await asyncio.sleep(0.1)
+        got["after"] = sorted(seen), sorted(ctx.settings.added_groups)
+
+    with tempfile.TemporaryDirectory() as folder:
+        for fn in (grant, startup):
+            run_main_until_polling(_OLD_GROUP, during=fn, env={"OWNER_IDS": "777"}, folder=folder, virtual=True)
+    check("s8_polling_checks_membership_once", got == {"before": [], "after": (sorted(groups), [-14, -13])},
+          got, raise_on_fail=False)
+
+
 def test_s8_a_refused_message_tells_the_new_chat() -> None:
     """She got no service message, because she was off for too long. Telegram refuses her next message to the old chat
     and names the new one: she goes on there. A refusal for another chat moves nothing."""
@@ -1440,6 +1883,15 @@ def main() -> int:
     test_s8_a_group_change_gives_no_other_access()
     test_s8_a_refused_message_tells_the_new_chat()
     test_s8_a_failed_move_changes_nothing()
+    with contextlib.redirect_stdout(sys.stderr):
+        test_s8_an_owner_adds_her_to_a_group()
+        test_s8_latest_membership_wins()
+        test_s8_a_group_of_an_owner_becomes_a_supergroup()
+        test_s8_an_upgrade_never_opens_a_closed_group()
+        test_s8_grant_lifetime_and_private_note()
+        test_s8_polling_checks_membership_once()
+        test_s8_upgrade_preserves_the_original_authority()
+        test_s8_role_before_migration()
 
     print(f"\nSECURITY DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
