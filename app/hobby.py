@@ -72,6 +72,9 @@ PAGES_PER_RUN = 2
 # Pages that gave nothing, kept in memory so the next try goes to another result.
 TRIED_MAX = 500
 _NUMBER_RE = re.compile(r"\d{2,}")
+# A date such as 2026-3-1 cannot support a score of 3-1.
+_CALENDAR_DAY_RE = re.compile(r"(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)")
+_SCORE_RE = re.compile(r"(?<!\d)(\d+)\s*(?:[-‐‑–—−－:：∶比対對对]|to)\s*(\d+)(?!\d)", re.I)
 # No betting sites (2026-11-10): a search result is not opened when its site name,
 # its title or its snippet says betting. The first real run read a betting-tips site.
 # A host label (the parts between "." and "-") that is a betting word: bet, bets, betting,
@@ -199,14 +202,19 @@ def _is_old(date: Any, now: float) -> bool:
     return now - day.timestamp() > PAGE_MAX_DAYS * 86400
 
 
+def _scores(text: str) -> set[tuple[str, str]]:
+    """Keep the order of the two sides, independent of the separator."""
+    return set(_SCORE_RE.findall(_CALENDAR_DAY_RE.sub(" ", text)))
+
+
 def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | None:
     """(observed, felt) from the model's JSON, or None when there is nothing to keep.
 
     Model output is untrusted (rule 4), and it was written from web text: a value
     that is not text, is too short, or has instruction text is dropped. With `page`,
-    each number of two or more digits in `observed` must be in the page text, so a
-    score or a date that the page does not have is not kept as something she saw.
-    An old page is dropped (`_is_old`): she would tell its news as new.
+    the page must contain each number of two or more digits in `observed`.
+    The page must also give each score as a pair, even for single digits.
+    Drop an old page (`_is_old`) to keep old news out.
     """
     if not isinstance(data, dict) or _is_old(data.get("date"), now):
         return None
@@ -216,8 +224,12 @@ def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | 
     if len(observed) < OBSERVED_MIN_CHARS or is_injection_memory(observed) or is_injection_memory(felt):
         return None
     observed = observed[:OBSERVED_CHARS]
-    if page and any(number not in page for number in _NUMBER_RE.findall(observed)):
-        return None
+    if page:
+        if any(number not in page for number in _NUMBER_RE.findall(observed)):
+            return None
+        scores = _scores(observed)
+        if scores and not scores.issubset(_scores(page)):
+            return None
     return observed, felt[:FELT_CHARS]
 
 

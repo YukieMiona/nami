@@ -226,9 +226,8 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
     `next` drops only that line. `next` is about later, so it has no truth check. `names` are the names
     of her places and animals (not things). `wishes` is how many wishes the note prompt showed:
     `next_replaces` and `done_wishes` are numbers of those wishes, and a bad number is left out.
-    `done` are the kinds of action that the record has as done (done_kinds); a `did` that says that she
-    did another kind (said_done: fed, petted, planted, placed, dug, crafted, named) is not kept
-    (`not_done`). None: no verb check.
+    `done` gives the action kinds that the visit completed. Check `did` and `tell` against the same set.
+    A false claim in `tell` drops only that line. None skips the verb check.
     """
     if not isinstance(data, dict):
         return Note(reason="unparsed")
@@ -251,16 +250,19 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
         return Note(reason="lines", **wish_part)
     if len(did) > DID_CHARS or len(felt) > FELT_CHARS:
         return Note(reason="too_long", **wish_part)
-    reason = _blocked(f"{did} {felt}", muted, record, names)
-    if not reason and done is not None and said_done(did, names) - set(done):
-        reason = "not_done"
+    completed = set(done) if done is not None else None
+
+    def action_reason(line: str) -> str:
+        return "not_done" if completed is not None and said_done(line, names) - completed else ""
+
+    reason = _blocked(f"{did} {felt}", muted, record, names) or action_reason(did)
     if reason:
         return Note(reason=reason, **wish_part)
     tell_reason = ""
     if tell:
         tell_reason = _line_reason(tell_lines, TELL_CHARS) or (
             "blocked" if thought_text_blocked(tell) else _blocked(tell, muted, record, names)
-        )
+        ) or action_reason(tell)
         if tell_reason:
             tell = ""
     return Note(did=did, felt=felt, tell=tell, tell_reason=tell_reason, **wish_part)
