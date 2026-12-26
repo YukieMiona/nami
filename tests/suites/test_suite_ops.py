@@ -5195,6 +5195,106 @@ def test_s31_the_cli_gives_the_lines_of_one_turn() -> None:
         check("s31_no_folder_gives_the_next_step", code == 2 and "--dir" in shown.get("next", ""), shown)
 
 
+def test_s23_time_for_the_next_model() -> None:
+    """A reply has a second model but no usable fallback. Count attempts and observe who answers."""
+    import httpx
+
+    from app.llm import LLMClient, direct_reply
+    from app.llm_types import LLMError, UsePlan
+    from tests.doubles import vclock
+
+    messages = [{"role": "user", "content": "Hello"}]
+
+    class Writer:
+        model = "writer"
+
+        def __init__(self, *, delay=0, fail_once=False):
+            self.delay, self.fail_once, self.count = delay, fail_once, 0
+
+        async def answer_with_tools(self, messages, tools, *, limit, **kwargs):
+            self.count += 1
+            if self.fail_once and self.count == 1:
+                raise LLMError("No answer")
+            if self.delay > limit:
+                raise LLMError("Not enough time for the answer")
+            await asyncio.sleep(self.delay)
+            return "writer answer", [], {}
+
+    def make(handler, *, backup=False):
+        more = dict(fallback_base_url="https://unused.invalid", fallback_model="backup", fallback_api_key="fk") if backup else {}
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="primary", timeout=12, total_timeout=16,
+                           primary_wait=3, **more)
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(handler))
+        return client
+
+    async def exercise(mode, stream=False):
+        calls = []
+
+        async def primary(req):
+            calls.append("primary")
+            if mode == "timeout":
+                raise httpx.ReadTimeout("No answer", request=req)
+            if mode == "connect":
+                # Only a connection timeout shorter than the connection delay stops this request.
+                connect = req.extensions["timeout"]["connect"]
+                await asyncio.sleep(min(connect, 5))
+                if connect < 5:
+                    raise httpx.ConnectTimeout("No connection", request=req)
+            elif mode == "slow":
+                await asyncio.sleep(5)
+            else:
+                return httpx.Response(mode, json={"error": {"message": "busy"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}}]})
+
+        client = make(primary, backup=mode == 400)
+        writer = Writer(delay=10 if mode == 400 else 0)
+        client.set_plans({"reply": UsePlan(second=(writer,), fallback=False)})
+        try:
+            with direct_reply():
+                if stream:
+                    answer = await client.stream(messages, thinking=False)
+                else:
+                    answer = await client.chat(messages, thinking=False)
+        except LLMError:
+            answer = "no answer"
+        finally:
+            await client.aclose()
+        return answer, len(calls), writer.count
+
+    async def child_failure():
+        def primary(req):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}}]})
+
+        client = make(primary)
+        writer = Writer(fail_once=True)
+        client.set_reply_model(writer, orders={"reply": "first"})
+        try:
+            with direct_reply():
+                child = await asyncio.create_task(client.chat(messages))
+                with direct_reply():
+                    nested = await client.chat(messages)
+                parent = await client.chat(messages)
+            with direct_reply():
+                fresh = await client.chat(messages)
+        finally:
+            await client.aclose()
+        return child, nested, parent, fresh, writer.count
+
+    with patch("logging.Logger.warning"), patch("logging.Logger.info"):
+        expected = ("writer answer", 1, 1)
+        for path in ("chat", "stream"):
+            for mode in ("timeout", 429, 503, 504):
+                got = vclock.run(exercise(mode, stream=path == "stream"))
+                check(f"s23_{path}_next_after_{mode}", got == expected, got, raise_on_fail=False)
+        answers = [vclock.run(exercise(mode)) for mode in ("connect", "slow")]
+        check("s23_connect_wait_keeps_slow_answer", answers == [expected, ("primary answer", 1, 0)], answers, raise_on_fail=False)
+        got = vclock.run(exercise(400))
+        check("s23_no_reserve_for_excluded_fallback", got == expected, got, raise_on_fail=False)
+        scope = vclock.run(child_failure())
+        check("s23_child_failure_stays_in_one_reply",
+              scope == ("primary answer", "writer answer", "primary answer", "writer answer", 3), scope, raise_on_fail=False)
+
+
 def test_a_cooldown_needs_only_one_other_model() -> None:
     """The primary is down. With the fallback or a second model it gets a cooldown; with neither,
     each request asks it."""
@@ -10568,6 +10668,7 @@ def main() -> int:
     test_s58g_a_wrong_answer_does_not_stay()
     test_s58h_the_model_gets_the_request_of_a_reply()
     test_s58i_a_new_answer_wins_over_the_panel()
+    test_s23_time_for_the_next_model()
 
     print(f"\nOPS DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
