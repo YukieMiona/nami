@@ -139,9 +139,10 @@ async def handle_instant_game_move(
         or clean_lower in ("rock", "scissors", "paper", "rps")
     )
     # A private line is always direct, and `布` or `paper` can be the answer to a question of hers.
-    if gesture and not is_group and "猜拳" not in clean_text:
-        if not _rps_open(ctx, chat_id, int(getattr(message, "message_id", 0) or 0), now):
-            return False
+    if gesture and not is_group and "猜拳" not in clean_text and not _rps_open(
+        ctx, chat_id, int(getattr(message, "message_id", 0) or 0), now
+    ):
+        return False
     if gesture and (direct or is_explicit_rps):
         loc = current_locale()
         rps_result = play_rock_paper_scissors(gesture, locale=loc)
