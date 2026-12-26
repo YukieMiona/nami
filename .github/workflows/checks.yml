@@ -37,21 +37,22 @@ jobs:
           python -m pip install --quiet "$(grep -i '^ruff==' requirements/requirements-dev.txt)"
           ruff check .
 
+      # A failed step must not skip a later one, most of all a search for private data: `!cancelled()` runs each step.
       - name: CJK text in comments and log text (ops/check_cjk_comments.py)
+        if: ${{ !cancelled() }}
         env:
           BASE_REF: ${{ github.base_ref }}
         run: python ops/check_cjk_comments.py --base "origin/$BASE_REF"
 
       - name: PR title and body (ops/check_pr_body.py)
         # Dependabot writes its own body.
-        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        if: ${{ !cancelled() && github.event.pull_request.user.login != 'dependabot[bot]' }}
         env:
           # The texts go through the environment, never into the script text.
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python ops/check_pr_body.py
 
-      # A finding of a step above must not skip the search for private data: `!cancelled()` runs it after a failure.
       - name: Open-source audit (ops/verify_open_source_clean.py)
         if: ${{ !cancelled() }}
         env:
