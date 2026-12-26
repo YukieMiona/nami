@@ -16,6 +16,7 @@ from .db.messages import forward_kind, member_parts, shared_text
 from .i18n import normalize_locale, t, template_variants
 from .llm import LLMClient, error_text
 from .llm_types import LLMError
+from .names import mask_muted, mentions_muted
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -132,13 +133,14 @@ def build_group_digest(
     chat_id: int,
     chat_title: str = "",
     locale: str | None = None,
+    *, muted: tuple[str, ...] = (),
 ) -> str:
     """Build recent topic trace card from local summaries and active sliding window."""
     import html
     from collections import Counter
 
     fallback_title = t("digest_group_fallback", locale=locale, chat_id=chat_id)
-    title_str = html.escape(chat_title or fallback_title)
+    title_str = html.escape(mask_muted(chat_title, muted) or fallback_title)
     card_title = t("summary_trace_title", locale=locale, title=title_str)
     lines = [
         card_title,
@@ -146,7 +148,7 @@ def build_group_digest(
     ]
 
     # 1. Recent historical summaries (Top 3)
-    sum_rows = store.summaries.latest(chat_id, limit=3)
+    sum_rows = store.summaries.latest(chat_id, limit=3, muted=muted)
     history_header = t("summary_trace_history", locale=locale)
     if sum_rows:
         lines.append(history_header)
@@ -162,7 +164,8 @@ def build_group_digest(
         lines.append(f"{history_header}\n<i>{bracket_open}{empty_note}{bracket_close}</i>")
 
     # 2. Live sliding window recent focus
-    recent = store.messages.visible(chat_id, 30, read="digest")
+    recent = [r for r in store.messages.visible(chat_id, 30, read="digest")
+              if not mentions_muted(r.get("name") or "", muted)]
     if recent:
         is_en = normalize_locale(locale) == "en"
         speakers = Counter(
@@ -194,6 +197,7 @@ def build_group_digest(
                     gap = "" if normalize_locale(locale) == "ja" else " "
                     actions.setdefault(r.get("user_id"), f"• {html.escape(sender_name)}{gap}{t(action, locale=locale)}")
             elif (len(msg_txt) >= 4 or kind in ("photo", "video", "animation", "poll")) and not msg_txt.startswith("/"):
+                msg_txt = mask_muted(msg_txt, muted)
                 snippet = msg_txt[:36] + ("…" if len(msg_txt) > 36 else "")
                 if is_en:
                     latest_sample.append(f'• {html.escape(sender_name)}: "{html.escape(snippet)}"')

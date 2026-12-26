@@ -10,6 +10,7 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
+from ..names import mentions_muted
 from .forgetme import Forgetme
 from .plans import Plans
 from .schema import STICKER_TAG_MAX_TRIES
@@ -119,9 +120,9 @@ class Stickers(TableGroup):
         """What she knows of a sticker or GIF in `chat_id`: what she was told, else its keywords ("" for none)."""
         return self.notes(chat_id).get(unique_id) or str((self.by_unique(unique_id) or {}).get("tags") or "").strip()
 
-    def _with_notes(self, rows: Iterable[sqlite3.Row], chat_id: int) -> list[dict]:
+    def _with_notes(self, rows: Iterable[sqlite3.Row], chat_id: int, muted: tuple[str, ...]) -> list[dict]:
         """`rows` as dicts, with what she was told about a sticker in place of its keywords."""
-        told = self.notes(chat_id)
+        told = {k: v for k, v in self.notes(chat_id).items() if not mentions_muted(v, muted)}
         return [{**dict(row), "tags": told.get(row["unique_id"]) or row["tags"]} for row in rows]
 
     def delete_of_members(self, member_match: str, params: tuple[Any, ...]) -> int:
@@ -209,7 +210,7 @@ class Stickers(TableGroup):
         return f" AND set_name COLLATE NOCASE IN ({', '.join('?' for _ in names)})", names
 
     def candidates(
-        self, emojis: list[str], limit: int, sets: Iterable[str] = (), *, chat_id: int = 0
+        self, emojis: list[str], limit: int, sets: Iterable[str] = (), *, chat_id: int = 0, muted: tuple[str, ...] = ()
     ) -> list[dict]:
         """Emoji matches first, then the least-used leftovers, capped at `limit`.
 
@@ -244,7 +245,7 @@ class Stickers(TableGroup):
                         continue
                     seen.add(int(row["id"]))
                     rows.append(row)
-        return self._with_notes(rows, chat_id)
+        return self._with_notes(rows, chat_id, muted)
 
     def animation_candidates(self, keywords: list[str], limit: int, *, chat_id: int = 0) -> list[dict]:
         """Group GIFs that `chat_id` can use whose cached tags mention a keyword, least-used first.

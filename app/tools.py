@@ -39,7 +39,7 @@ from .link_digest import GIVEN_ADDRESS_RE, is_safe_public_url
 from .llm import tool_messages
 from .llm_types import LLMError
 from .model_json import whole_text
-from .names import FoldedMutedNames
+from .names import FoldedMutedNames, mask_muted
 from .refusal import Refusal
 from .reminders import NOT_SAVED, SENSITIVE_REFUSAL, SET_REMINDER, check_reminder, save_reminder
 from .report_bug import REPORT_BUG, report_bug
@@ -213,10 +213,7 @@ def public_query(query: Any, muted_names: Any = ()) -> str:
     and muted names. The query leaves the host (SearXNG sends it to public search engines),
     and the model can copy a member's details into it."""
     # The whole text first, then the cut: a cut before it can leave a part of a detail.
-    text = one_line(query, 4000)
-    for name in muted_names or ():
-        if name:
-            text = re.sub(re.escape(str(name)), " ", text, flags=re.IGNORECASE)
+    text = mask_muted(one_line(query, 4000), muted_names, query=True)
     for pattern in (_QUERY_EMAIL_RE, _QUERY_HANDLE_RE, _QUERY_NUMBER_RE):
         text = pattern.sub(" ", text)
     return one_line(text, QUERY_CHARS)

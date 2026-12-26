@@ -7273,6 +7273,10 @@ def test_s36_the_context_filters() -> None:
         store.plans.put("chat_context_reset", str(hall), payload=json.dumps({"ts": time.time() - 800, "max_id": 1}))
         store.profiles.touch(hall, 555, "Zed", "")
         store.profiles.set_note(hall, 555, "爱吃辣 s36")
+        store.profiles.touch(hall, 556, "zed", "")
+        store.profiles.set_note(hall, 556, "likes cats")
+        store.messages._add(other, 557, "Alice", "ask zed", message_id=858, ts=time.time() - 62)
+        store.messages._add(other, 558, "zed", "see you tomorrow", message_id=859, ts=time.time() - 61)
         store.profiles.touch(hall, 222, "Mio", "")
         store.profiles.set_note(hall, 222, "爱爬山 s36")
         store.memories.add(hall, "Zed 喜欢猫咪 s36", weight=3)
@@ -7290,6 +7294,9 @@ def test_s36_the_context_filters() -> None:
     system, user = got.out.system, got.out.user
     check("s36_filter_roster_has_the_member", "爱爬山 s36" in system, system[-600:])
     check("s36_filter_roster_hides_a_muted_name", "爱吃辣 s36" not in system, system[-600:])
+    check("s36_muted_roster_edge", "likes cats" not in system, system[-600:])
+    check("s36_muted_text_edge", "ask zed" not in user, user[-600:])
+    check("s36_muted_speaker_edge", "see you tomorrow" not in user, user[-600:])
     check("s36_filter_memory_is_recalled", "喜欢猫咪和爬山 s36" in system, system[-600:])
     check("s36_filter_memory_hides_a_muted_name", "Zed 喜欢猫咪" not in system, system[-600:])
     check("s36_filter_rows_before_new_are_hidden", "重置之前的话 s36" not in user and "重置之后的话 s36" in user, user[-400:])
@@ -8111,6 +8118,61 @@ def test_s36_the_parse_resolves_each_quote_id() -> None:
     check("s36_reply_prefix_of_each_bubble",
           [tuple(p) for p in composed.reply_prefixes] == [("Mio", "周末去哪"), ("", "")]
           and composed.segments == ["西山不错 s36", "还有一句 s36"], f"{composed.segments} {composed.reply_prefixes}")
+
+
+def test_s36_muted_history_in_a_reply() -> None:
+    from contextlib import closing
+    from tests.doubles import replykit as kit
+
+    def prompt(chat, name, muted):
+        with closing(Store(":memory:")) as store:
+            store.profiles.touch(chat, 222, "Mio", "")
+            store.profiles.set_note(chat, 222, "plays chess", hidden_note=f"Avoid {name} at lunch")
+            store.profiles.touch(chat, 333, "Rin", "")
+            store.profiles.set_note(chat, 333, "plays cards", hidden_note="never show Clover")
+            store.profiles.touch(chat, 444, "Clover", "")
+            store.forgetme.set(444, True)
+            store.summaries.add(chat, 1, 2, "2026-12-01", f"Festival with {name} on Sunday", 2, 100)
+            store.summaries.add(chat, 3, 4, "2026-12-02", "never show Clover", 2, 100)
+            store.plans.set_slang(chat, "bluebird", f"song by {name}")
+            turn = kit.turn("bluebird for Zed today", 222, "Mio", message_id=88)
+            out = _stage_reply(chat, [turn], store=store, muted_names=muted, planner_enabled=False).out
+            parts = dict(out.llm.prompts[0][0]["content"].parts)
+            kept = store.summaries.latest(chat)[0]["text"], store.profiles.get(chat, 222)["hidden_note"]
+            return tuple(parts[k] for k in ("summaries", "roster", "memories")), out.user, kept
+
+    muted = ("Zed", "Clover")
+    blocks, user, kept = prompt(-100881, "Zed", muted)
+    summary, roster, glossary = blocks
+    check("s36_mask_summary", "Festival with ◯◯ on Sunday" in summary and "Zed" not in summary, summary)
+    check("s36_mask_hidden", "Avoid ◯◯ at lunch" in roster and "plays chess" in roster and "Zed" not in roster, roster)
+    check("s36_mask_glossary", "song by ◯◯" in glossary and "Zed" not in glossary, glossary)
+    check("s36_live_words_stay", "bluebird for Zed today" in user, user)
+    check("s36_forget_before_mask", "never show" not in summary + roster, blocks)
+    check("s36_original_rows_stay", kept == ("Festival with Zed on Sunday", "Avoid Zed at lunch"), kept)
+    clean = prompt(-100882, "Fern", ())[0]
+    check("s36_clean_blocks_unchanged", clean == prompt(-100883, "Fern", ("Zed",))[0], clean)
+    out = _stage_reply(-100884, [kit.turn("hi")], answer="晚安◯◯", muted_names=muted).out
+    check("mask_in_direct_reply_unchanged", out.bubbles == ["晚安◯◯"], out.bubbles)
+
+    from app.handlers import stream
+    from unittest.mock import patch
+    def pick(names):
+        with closing(Store(":memory:")) as store, patch.object(stream, "STICKER_PICK_SECONDS", (0, 0)):
+            for uid in ("cat", "dog"):
+                store.stickers.add(uid, uid, "", "pack", tags=uid + " tag", chat_id=hall)
+            store.stickers.set_note("cat", "Zed naps", user_id=222, chat_id=hall)
+            llm = kit.FakeLLM(complete_answer='{"emoji_index": 1}')
+            settings = kit.settings(sticker_enabled=True, sticker_pick_llm=True, muted_names=names)
+            asyncio.run(stream._send_sticker(kit.FakeBot(), kit.fake_message("hi", kit.chat(hall)), settings=settings,
+                store=store, llm=llm, bot_name="N", segments=["hi"], emotion="happy", anchor=0, cap=0, used=0,
+                arousal=0.0, sent_any=True, report=None))
+            return llm.completes[0][1]
+    hall = -100885
+    original = pick(())
+    check("sticker_clean_same", "Zed naps" in original and original == pick(("Fern",)), original)
+    shown = pick(muted)
+    check("sticker_muted_note", shown == original.replace("Zed naps", "cat tag"), shown)
 
 
 def test_s36_the_recall_hides_a_muted_name() -> None:
@@ -16935,6 +16997,7 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
 
 
 def _check_focused_replies() -> None:
+    test_s36_muted_history_in_a_reply()
     test_preview_address_authors()
     test_preview_sources_at_delivery()
     test_focused_first_streamed_text_binding()

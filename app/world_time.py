@@ -69,6 +69,7 @@ from .llm import tool_messages
 from .llm_types import LLMError
 from .local_time import Zone
 from .model_json import parse_object
+from .names import mentions_muted
 from .own_view import OwnState, own_view
 from .trace import text as trace_text
 from .trace import trace
@@ -284,6 +285,10 @@ class WorldWorker:
         notes = await self._notes(now)
         locale = normalize_locale()
         muted = getattr(settings, "muted_names", ()) or ()
+        look = "\n".join(line for line in look.split("\n") if not mentions_muted(line, muted))
+        notes = [line for line in notes if not mentions_muted(line, muted)]
+        # Keep the original numbers and times for the done_wish action.
+        wishes = ["" if mentions_muted(w, muted) else w for w in world.wishes]
         # Her own view: her clock, her mood and her last other activities. No chat text.
         try:
             own = await self._on_store(own_view, self.store, settings, now=now)
@@ -295,7 +300,8 @@ class WorldWorker:
         day = world_clock(now, tz).day - world_clock(world.created, tz).day + 1
         try:
             system = visit_prompt(
-                name=self._name(), changed=changed, look=look, goal=world.goal, wishes=list(world.wishes),
+                name=self._name(), changed=changed, look=look, wishes=wishes,
+                goal="" if mentions_muted(world.goal, muted) else world.goal,
                 notes=notes, steps=limit, locale=locale, wished=engine.wish_times(world), now=now,
                 visit_no=world.visit_count, day=max(1, day), acts=list(world.acts),
                 room=await asyncio.to_thread(engine.room_fact, world, door),
@@ -422,6 +428,8 @@ class WorldWorker:
                 visit.end = "stuck"
                 result = f"{result} {STUCK_LINE}"
                 log.info("World visit stuck action=%s count=%d", name, visit.tried[tried])
+        if muted := getattr(self.settings, "muted_names", ()):
+            result = "\n".join(line for line in result.split("\n") if not mentions_muted(line, muted))
         visit.steps.append(Step(name, args, result))
         record.append(f"{len(visit.steps)}. {name} {_args_text(args)}:\n{result[:RESULT_CHARS]}")
         trace("world", "action", step=len(visit.steps), action=name, refused=refused, args=trace_text(args),
@@ -436,7 +444,7 @@ class WorldWorker:
         if left <= 0:
             return
         why_not = can_tell(self.settings, world.told, now)
-        shown = list(world.wishes)
+        shown = [w for w in world.wishes if not mentions_muted(w, muted)]
         system = note_prompt(name=self._name(), can_tell=not why_not, locale=locale, wishes=shown, own=own)
         try:
             raw = await asyncio.wait_for(
