@@ -43,15 +43,17 @@ class EarlyRead:
     task: asyncio.Task
     turns: tuple[int, ...]
     rows: tuple[tuple[int, str], ...]
+    consent: int
     stale: bool = False
 
     @classmethod
     def start(cls, ctx: AppContext, chat_id: int, batch: batching.Batch) -> EarlyRead:
         primary = batch.primary
+        consent = ctx.store.forgetme.changes
         rows = _rows_mark(ctx, chat_id)
         task = asyncio.create_task(read_context(
             ctx, primary.message, bot_name=ctx.bot_name, quote=primary.quote,
-            incoming=batching.incoming_for(primary, ""), exclude_ids=tuple(t.row_id for t in batch.turns),
+            incoming=batching.incoming_for(primary, ""), turns=tuple(batch.turns),
         ))
 
         def note_error(done: asyncio.Task) -> None:
@@ -61,7 +63,7 @@ class EarlyRead:
                             chat_id, type(done.exception()).__name__)
 
         task.add_done_callback(note_error)
-        return cls(task, tuple(id(t) for t in batch.turns), rows)
+        return cls(task, tuple(id(t) for t in batch.turns), rows, consent)
 
     async def settle(self, ctx: AppContext, chat_id: int, batch: batching.Batch) -> None:
         """Just after the merge (no await before the check): wait for the read if it is for this batch and the
@@ -72,8 +74,10 @@ class EarlyRead:
             self.task.cancel()
         await asyncio.wait({self.task})
 
-    def result(self) -> ReplyContext | None:
-        """The result of the read, if `settle` found it current and it ended with no error; else None."""
+    def result(self, ctx: AppContext) -> ReplyContext | None:
+        """Check consent at reuse: a member can opt out during the pause or the media reads after it."""
+        if self.consent != ctx.store.forgetme.changes:
+            return None
         if self.stale or not self.task.done() or self.task.cancelled() or self.task.exception() is not None:
             return None
         return self.task.result()

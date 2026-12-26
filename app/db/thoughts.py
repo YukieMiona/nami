@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..trace import trace
 from .tables import Shared, TableGroup, not_opted_out
 
 
@@ -53,8 +54,11 @@ class Thoughts(TableGroup):
             # `same` looks back one day, so an ended thought does not return at once. A note
             # that is still open, or still waits for its time (up to 7 days), is also a repeat.
             if row["same"] or row["total"] >= self.OPEN_MAX:
+                reason = "duplicate" if row["same"] else "open_limit"
+                trace("proactive", "Note refused", chat=chat_id, reason=reason, count=row["total"])
                 return 0
             if due and row["waiting"] >= self.WAITING_MAX:
+                trace("proactive", "Note refused", chat=chat_id, reason="waiting_limit", waiting=row["waiting"])
                 return 0
             cur = self._conn.execute(
                 "INSERT INTO thoughts (chat_id, text, motivation, source_user_id, created_at, expires_at, due_at)"
