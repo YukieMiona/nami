@@ -83,6 +83,7 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
+    page_author,
     topic_of,
     without_forgotten_answered,
     without_forgotten_forward,
@@ -108,7 +109,7 @@ from ..speech import ja_style, synthesize_ja, synthesize_speech, transcribe_voic
 from ..sticker_note import StickerNow, talking_about
 from ..textutil import emoji_of, first_pause
 from ..tg_errors import TELEGRAM_ERRORS
-from ..tools import TOOLS_RAN
+from ..tools import TOOLS_RAN, PageSources, preview_options
 from ..trace import in_turn, trace
 from ..trace import text as trace_text
 from ..voice import VoiceNote, caption_of
@@ -302,6 +303,7 @@ class ChatState:
     topic_gen: int = 0
     # Link -> the time a prompt of this chat last carried it as watched (`_mark_watched_link`).
     watched_links: dict[str, float] = field(default_factory=dict)
+    shared_pages: dict[str, tuple[float, str]] = field(default_factory=dict, repr=False)
     # Set while a flush is in its typing pause, until its merge (`_merge_after_pause`) takes
     # the turns that arrived. Another flush of the chat waits for it before it takes a batch.
     merge_open: asyncio.Event | None = None
@@ -469,7 +471,7 @@ class AppContext:
         return tuple(dict.fromkeys(n for n in names if n))
 
 
-def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
+def _say_elsewhere(ctx: AppContext, bot: Bot, sources: PageSources | None = None) -> SaySender:
     """The sender for `say_in_chat` (app/say_across.py): her line goes to another chat and into its history."""
 
     async def say(chat_id: int, text: str) -> bool | Refusal:
@@ -484,7 +486,7 @@ def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
 
     async def send(chat_id: int, text: str) -> bool:
         try:
-            sent = await bot.send_message(chat_id, text)
+            sent = await bot.send_message(chat_id, text, link_preview_options=preview_options(text, sources))
         except TELEGRAM_ERRORS as exc:
             log.warning("Line for another chat not sent chat=%s: %s", chat_id, type(exc).__name__)
             return False
@@ -1100,6 +1102,7 @@ class ReplyRun:
     answering: _Answering | None = None
     # `_prepare`: the prompt lines of the batch and the streamer of the reply.
     lines: list[str] = field(init=False)
+    sources: PageSources = field(init=False, repr=False)
     batch_mids: dict[int, int] = field(init=False)
     start: Anchor = field(init=False)
     streamer: Streamer | None = None
@@ -1339,8 +1342,9 @@ async def _prepare(run: ReplyRun) -> bool:
     turns, direct = run.turns, run.direct
     run.pictures = batching.look_at_stickers(ctx, run.bot, chat_id, turns, state.recent_stickers, direct=direct)
     run.sticker = batching.sticker_in_talk(turns, state.recent_stickers, time.time())
+    run.sources = PageSources.for_chat(ctx, chat_id)
     run.lines = await batching.build_batch_lines(
-        ctx, run.bot, chat_id, state, turns, direct=direct, watch_links_on=run.watch_links_on,
+        ctx, run.bot, chat_id, state, turns, direct=direct, watch_links_on=run.watch_links_on, sources=run.sources,
         link_watch=run.link_watch, link_partial=run.link_partial, link_running=run.link_running,
     )
     numbered, primary = run.numbered, run.primary
@@ -1360,6 +1364,7 @@ async def _prepare(run: ReplyRun) -> bool:
         quote=run.start.quote,
         interval=settings.stream_interval,
         on_first_sent=run.on_first_sent,
+        sources=run.sources,
         sent_marker=run.sent_marker,
     )
     # Single direct messages stream immediately; aggregated batches wait for completion.
@@ -1421,11 +1426,12 @@ async def _ask_model(run: ReplyRun) -> Answer | None:
             batch_mids=run.batch_mids,
             self_title=state.self_title,
             on_text=run.on_text,
+            sources=run.sources,
             note_owner=note_owner,
             # The feeling of a numbered batch goes to its member only when each line is to her.
             one_member=bool(note_owner) and all(t.direct for t in turns),
             # Only when an owner spoke to her: not when she joins a talk on her own.
-            say=_say_elsewhere(ctx, bot) if direct and note_owner in ctx.settings.owner_ids else None,
+            say=_say_elsewhere(ctx, bot, run.sources) if direct and note_owner in ctx.settings.owner_ids else None,
             # The echo guard of the `guards` stage reads each member message of the batch. It calls
             # this after the model call, and not when the first bubble is on screen.
             said=lambda: [batching.incoming_for(turn, "") for turn in turns],
@@ -1604,6 +1610,7 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
             answered_by=answer.answered_by, by_fallback=answer.by_fallback, taken_at=run.taken_at, took=run.took,
             early_read=run.read is not None, voice=answer.voice,
             page=run.composed.page if run.composed is not None else None,
+            sources=run.sources if run.composed is not None else None,
         ),
         sent_marker=run.sent_marker, after_delivery=run.after_delivery,
     )
@@ -1879,6 +1886,7 @@ async def _check_instant_interceptors(
                     sent_echo = await bot.send_message(
                         chat_id,
                         echo_text,
+                        link_preview_options=preview_options(echo_text),
                         message_thread_id=getattr(message, "message_thread_id", None),
                     )
                 except TELEGRAM_ERRORS as exc:
@@ -2641,7 +2649,8 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         display,
         stored,
         username=username,
-        kind=kind,
+        # A later turn has no forward metadata. Keep sticker rows available to the sticker cleanup.
+        kind="own_forward" if kind != "sticker" and ctx.bot_id and page_author(message) == ctx.bot_id else kind,
         profile=not is_anon,
         **msg_kwargs,
     )

@@ -29,6 +29,7 @@ from aiogram.types import (
     BotCommandScopeAllGroupChats,
     BotCommandScopeAllPrivateChats,
     BotCommandScopeDefault,
+    LinkPreviewOptions,
     MenuButtonCommands,
     MenuButtonDefault,
     MenuButtonWebApp,
@@ -978,7 +979,8 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         bot = Bot(
             token=settings.tg_bot_token,
             session=EnvProxySession(),
-            default=DefaultBotProperties(parse_mode=None),
+            # Set the object only. The legacy flag also applies inside an explicit preview with a URL.
+            default=DefaultBotProperties(parse_mode=None, link_preview=LinkPreviewOptions(is_disabled=True)),
         )
         stack.push_async_callback(bot.session.close)
         bot.session.middleware(_polling_readiness(ctx))
