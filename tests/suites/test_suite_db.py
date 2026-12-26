@@ -2409,7 +2409,14 @@ def test_s924_one_topic_is_one_note() -> None:
             end = store._conn.execute("SELECT expires_at FROM thoughts WHERE id = ?", (first,)).fetchone()[0]
         check("s924_said_note_ends_at_the_said_time", end == int(said_at), end)
 
-        # Without Jev: no close and no refusal (the real Jev check, no key).
+        # The creation window ended, but she said this note less than a day ago.
+        text, at = "不知道后来那三局打完没", base + 86400
+        refusals = [run(notes.topic_said(store, None, room, text, uid, now=when, due_at=due))
+                    for room, uid, when, due in ((chat, ann, at, 0), (chat, bob, at, 0), (other_chat, ann, at, 0),
+                                                 (chat, ann, at, int(at + 60)), (chat, ann, said_at + 86400, 0))]
+        check("s924_exact_note_since_said", refusals == [True, False, False, False, False], refusals)
+
+        # Without Jev a paraphrase stays open.
         chat = -100130
         a = notes.add(store, chat, "不知道小明的面试后来怎么样了", motivation=3, source_user_id=ann, now=base)
         b = notes.add(store, chat, "想问问小明面试结果出来没", motivation=3, source_user_id=ann, now=base)

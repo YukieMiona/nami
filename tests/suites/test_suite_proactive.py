@@ -2081,6 +2081,14 @@ def _s19_her_day_and_the_record(j) -> None:
     check("s19_store_cuts_to_600", len(row["observed"]) + len(row["felt"]) == 600, len(row["observed"]) + len(row["felt"]))
     check("s19_seen", store.activities.seen("https://www.hltv.org/news/t/final", since=0) and not store.activities.seen("https://www.hltv.org/news/t/nope", since=0)
           and not store.activities.seen("https://www.hltv.org/news/t/final", since=clock[0]))
+    # An old row keeps the original tracking key. A new result has a different one.
+    page_url = "https://news.example/story?id=1&v=2&p=3#part"
+    since = clock[0] - hobby.SEEN_DAYS * 86400
+    store.activities.add("tech_news", "old page", source_url=page_url.replace("?", "?utm_source=feed&"), now=since)
+    changed = [page_url.replace(key, key + "9") for key in ("id=", "v=", "p=", "#")]
+    seen = [store.activities.seen(url, since=since) for url in [page_url, page_url.replace("?", "?gclid=x&"), *changed]]
+    check("s19_seen_without_tracking", seen == [True, True, False, False, False, False]
+          and not store.activities.seen(page_url, since=since + 1), seen)
     before = len(rows())
     purged = store.activities.purge_old(now=afternoon + 36 * 3600 + 7 * 86400 + 60)
     check("s19_purge_after_7_days", purged >= 1 and len(rows()) == before - purged and purged < before, f"{purged} of {before}")
