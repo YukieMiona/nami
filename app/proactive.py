@@ -28,7 +28,7 @@ from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
-from .db.messages import forward_mark, member_parts, page_source_text
+from .db.messages import forward_mark, page_source_text
 from .db.search import near_duplicate
 from .events import log_event
 from .her_record import activities_on, take
@@ -117,6 +117,7 @@ _OPENING_KIND = "opening_rows"
 _OPENING_ROWS = 12
 _OPENING_AGE = 3 * 86400
 _OPENING_CHARS = 160
+_OPENING_CONTEXT = 300  # Lines read around her openings when a member used /forgetme.
 
 # Light life-oriented proactive conversation seeds:
 # Used as optional inspiration prompts for casual group chat revival.
@@ -1422,14 +1423,11 @@ class ProactiveWorker(OwnMessages):
             ids = tuple(i for _, group in entries for i in group)
             rows = messages.visible(chat_id, len(ids), read="opening", sender=bot_id, row_ids=ids)
             shown = {r["id"]: r for r in rows if not boundary.hides(r)}
-            if not shown:
-                return []
-            answers = [
-                (r["id"], r["reply_to_id"], member_parts(r)[0])
-                for r in messages.visible(chat_id, _MEMBER_COUNT_ROWS, read="opening_answers")
-                if r["id"] > min(ids) and r["user_id"] != bot_id and not boundary.hides(r)
-                and not mentions_muted(r["text"], self.settings.muted_names)
-            ]
+            if shown and self.store.forgetme.names(shared=True):
+                # An opening can come from the words of a member who used /forgetme and name nobody. Only the read with
+                # `bot_id` sees that, from the lines around it. An opening older than these lines is left out.
+                near = messages.visible(chat_id, _OPENING_CONTEXT, read="opening", bot_id=bot_id)
+                shown = {i: shown[i] for i in shown.keys() & {r["id"] for r in near}}
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Opening history unavailable chat=%s error=%s", chat_id, type(exc).__name__)
             return []
@@ -1437,11 +1435,10 @@ class ProactiveWorker(OwnMessages):
         for stamp, group in entries:
             if not all(i in shown for i in group):
                 continue
-            mids = {shown[i]["message_id"] for i in group} - {0}
             text = " ".join(" ".join(shown[i]["text"] for i in group).split())
             text = mask_muted(text, self.settings.muted_names)
             text = re.sub(r"https?://\S+", "", text, flags=re.I).strip()[:_OPENING_CHARS]
-            if not text or any(i > group[0] and (reply in mids or repeats_topic(words, text)) for i, reply, words in answers):
+            if not text:
                 continue
             day = datetime.fromtimestamp(stamp, local_zone(self.settings)).date()
             lines.append(f"- {day}: {text}")
