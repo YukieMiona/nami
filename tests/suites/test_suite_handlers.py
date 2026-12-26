@@ -13894,6 +13894,23 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           any("typing shown" in line and "site=keep" in line for line in typing)
           and any("typing stopped" in line and "site=keep" in line and "actions=" in line for line in typing), str(typing))
 
+    for name, raw, first, last in (("line", "周末有空吗\n[[link:a1]] 刚读到这个比赛", "周末有空吗", "刚读到这个比赛"),
+                                    ("pipes", "好||[[link:a1]]这个", "好", "这个"),
+                                    ("alone", "周末有空吗\n[[link:a1]]\n刚读到这个比赛", "周末有空吗\n" + page, "刚读到这个比赛"),
+                                    ("aside", "周末有空吗|||刚读到这个比赛【思考：[[link:a1]]秘密】", "周末有空吗", "刚读到这个比赛")):
+        got = _s37_direct(raw, setup=setup, hobby_enabled=True)
+        want = [first, last if name == "alone" else last + "\n" + page]
+        check(f"s930_page_position_{name}", got.out.bubbles == want, got.out.bubbles)
+    lead = "对，就是那句。你要是想让我看，就把截图发过来，我认真看一遍再告诉你我的想法好不好呀。"
+    raw = lead + "\n[[link:a1]][[reply:12]] 刚读到这个比赛"
+    got = _s37_direct(raw, setup=setup, hobby_enabled=True, stream=True, llm=_s37_streams(lead, raw))
+    check("s930_stream_page_on_second_line", _her_rows(got, _S37_OWNER) == [lead, "刚读到这个比赛\n" + page]
+          and any(" streamed=True " in line for line in got.info), _her_rows(got, _S37_OWNER))
+    got = _s37_direct("【思考：[[link:a1]]秘密】", setup=setup, hobby_enabled=True)
+    check("s930_no_page_bubble_logged", any("link lost" in line for line in got.lines) and page not in str(got.out.bubbles), got.info)
+    got = _s37_direct(f"看这里 {page} [[link:a1]]", setup=setup, hobby_enabled=True)
+    check("s930_own_page_not_added", got.out.bubbles == [f"看这里 {page}"] and not any(line.startswith("Reply link added") for line in got.info), got.info)
+
     got = _s37_join(f"{_S37_SAID} [[link a1]]|||最后一局真刺激", setup=setup, hobby_enabled=True)
     check("s930_link_does_not_hide_an_echo", got.out.bubbles == ["最后一局真刺激\n" + page], got.out.bubbles)
 

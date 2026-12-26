@@ -1286,6 +1286,11 @@ def test_one_parse_gives_text_ids_and_prefixes() -> None:
     from app import reply_parse
     from app.reply_parse import parse_reply_bubbles
 
+    for name, raw, ids in (("line", "周末去爬山吗\n[[link:a1]][[reply:12]] 刚读到这个比赛", [0, 12]),
+                           ("both", "[[reply:1]] 好的呀知道了\n[[link:a1]] [[reply:2]] 这个新闻你看了吗", [1, 2])):
+        got = [[b.quote_id for b in parse_reply_bubbles(raw, link_id=link)[0]] for link in ("", "a1")]
+        check(f"quote_after_page_{name}", got == [ids, ids], got)
+
     none2 = [("", ""), ("", "")]
     # name, input, arguments, (texts, quote IDs, prefixes, emotion, changes)
     answers = (
@@ -2003,6 +2008,11 @@ and her laugh （草草 at an open bracket."""
         sent = parse_reply(raw, names=("Nami",))[0]
         shown = stream_text(raw, names=("Nami",))
         check(f"p16_{name}_without_name_or_action", (sent, shown) == ([words, "好"], words), (sent, shown), raise_on_fail=False)
+
+    for left, right in (("f(x) = 0", "f(y) = 0"), ("P(A) 是多少", "P(B) 是多少")):
+        raw = left + "|||" + right
+        got = parse_reply(raw)[0], stream_text(raw)
+        check(f"p16_arguments_{left[0]}", got == ([left, right], left), got)
 
     check("p16_tilde_and_face_kept_392", *property_result(prop_tilde_face))
     check("p16_framed_asides_kept_328", *property_result(prop_framed))

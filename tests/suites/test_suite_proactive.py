@@ -65,6 +65,7 @@ async def _run_inline(fn, *args, **kwargs):
 
 PASS = 0
 FAIL = 0
+FAILURES: list[str] = []
 
 
 _CHECK_RAISE_ON_FAIL = True
@@ -4619,6 +4620,7 @@ def test_s921_her_first_message_links_the_page() -> None:
             store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=1800,
             proactive_stale_seconds=86400, proactive_daily_cap=5, proactive_think_cap=20, muted_names=muted,
         )
+        worker.settings = dataclasses.replace(worker.settings, proactive_max_segments=2)
         replies = [SimpleNamespace(message_id=9210 + i) for i in range(4)]
         worker.bot.send_message = AsyncMock(side_effect=[replies[0], TimeoutError()] if partial else replies)
         worker.bot.send_chat_action = AsyncMock(return_value=True)
@@ -4646,6 +4648,22 @@ def test_s921_her_first_message_links_the_page() -> None:
         asyncio.run(later_worker._compose(chat, now + 3600))
         later = later_worker.llm.complete.call_args.args[1]
         check("s921_linked_activity_is_told", "Team Alpha beat" not in later, later[-400:])
+    finally:
+        store.close()
+
+    from unittest.mock import patch
+    with patch("app.proactive.log_event") as events:
+        sent, _, _, _, store, _ = run("看这里 " + page + " [[link:{first}]]")
+    store.close()
+    check("s921_own_page_not_added", sent == ["看这里 " + page] and "Proactive link added" not in str(events.call_args_list),
+          (sent, events.call_args_list), raise_on_fail=False)
+    sent, _, _, _, store, _ = run("看呀|||刚读到这个比赛 [[link:{first}]]|||周末有没有空")
+    store.close()
+    check("s921_page_stays_with_merged_words", sent == ["看呀，刚读到这个比赛\n" + page, "周末有没有空"], sent, raise_on_fail=False)
+    attempts, _, _, _, store, now = run("下雨啦|||问问周末有没有人一起看比赛", partial=True)
+    try:
+        opened = store.thoughts.open(chat, now=now)
+        check("s921_unsent_topic_stays_open", len(attempts) == 2 and len(opened) == 1, (attempts, opened), raise_on_fail=False)
     finally:
         store.close()
 
@@ -4977,6 +4995,8 @@ def main() -> int:
     test_s930_a_proactive_turn_logs_why()
     test_n62_the_day_cap_holds_on_the_day_of_the_send()
 
+    for failure in FAILURES:
+        print(f"  [FAIL] {failure}", file=sys.stderr)
     print(f"\nPROACTIVE DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 
