@@ -429,13 +429,19 @@ class Memories(TableGroup):
                         dup_id,
                     ),
                 )
-                # Only a transfer from the bot to a member can join two previously separate wordings.
+                # A member can also restate a lasting fact after a temporary change.
                 transferred = bot_id and dup["source_user_id"] == bot_id and source_user_id != bot_id and self._conn.execute(
                     "SELECT 1 FROM memories WHERE id=? AND source_user_id!=?", (dup_id, bot_id)
                 ).fetchone()
-                if not transferred or not reweight or (invalid_at and invalid_at <= now):
+                restated = (
+                    not old_inv and not invalid_at and source_user_id > 0 and source_user_id != bot_id
+                    and not self._forgetme.opted_out(source_user_id)
+                )
+                if not (transferred or restated) or not reweight or (invalid_at and invalid_at <= now):
                     self._commit()
                     return
+                if restated:
+                    self._conn.execute("UPDATE memories SET valid_from=MAX(COALESCE(NULLIF(valid_from,0),ts),?) WHERE id=?", (seen, dup_id))
 
             # A statement whose own window already closed (a slow pass over old
             # messages) must neither resurrect a row nor retire live ones.
@@ -460,14 +466,14 @@ class Memories(TableGroup):
                 if len(head_grams) >= 2:
                     hits = " + ".join("(content LIKE ?)" for _ in head_grams)
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id, invalid_at FROM memories"
+                        "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from,0),ts) AS seen FROM memories"
                         f" WHERE chat_id = ? AND superseded = 0 AND (({hits}) >= 2)",
                         (chat_id, *[f"%{g}%" for g in sorted(head_grams)]),
                     ).fetchall()
                 else:
                     # Fallback to 8-character prefix exact matching for short strings under two bigrams.
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id, invalid_at FROM memories"
+                        "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from,0),ts) AS seen FROM memories"
                         " WHERE chat_id = ? AND superseded = 0 AND substr(content, 1, 8) = ?",
                         (chat_id, content[:8]),
                     ).fetchall()
@@ -475,6 +481,8 @@ class Memories(TableGroup):
                     if not new_live:
                         break
                     if dup is not None and int(row["id"]) == int(dup["id"]):
+                        continue
+                    if dup_live and restated and (row["seen"] > seen or (not transferred and not row["invalid_at"])):
                         continue
                     if near_duplicate(str(row["content"]), content):
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
