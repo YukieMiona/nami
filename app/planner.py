@@ -28,7 +28,7 @@ from .i18n import t as i18n_t
 from .llm_types import LLMError
 from .local_time import Zone, day_at, zone_of
 from .model_json import Refused, parse_object
-from .names import mask_muted
+from .names import mask_muted, mentions_muted
 from .prompt_files import prompt_template, with_output_language
 
 if TYPE_CHECKING:
@@ -972,6 +972,7 @@ class PlannerWorker:
         max_tokens: int = 1200,
         schedule: bool = True,
         mood: bool = True,
+        muted_names: tuple[str, ...] = (),
         log: Any = None,
     ) -> None:
         self.store = store
@@ -982,6 +983,7 @@ class PlannerWorker:
         self.max_tokens = int(max_tokens)
         self.schedule = bool(schedule)
         self.mood = bool(mood)
+        self.muted_names = muted_names
         self.log = log or _logger
         self._lock = asyncio.Lock()
 
@@ -1187,6 +1189,10 @@ class PlannerWorker:
         loc = normalize_locale(None)
         is_en = loc == "en"
         system_prompt = load_planner_prompt("planner_day")
+        # Leave the plan for the local schedule intact. Omit a reference with a muted name.
+        reference = json.dumps(blocks, ensure_ascii=False)
+        if mentions_muted(reference, self.muted_names):
+            reference = "[]"
         holiday_flag, holiday_label = is_holiday(day_obj, region=region)
         if is_en:
             holiday_lbl = "Holiday" if holiday_flag else "Workday"
@@ -1195,14 +1201,14 @@ class PlannerWorker:
                 if holiday_flag
                 else ""
             )
-            user_prompt = f"Date: {day_key} ({holiday_lbl}){holiday_hint}, weekly skeleton reference: {json.dumps(blocks, ensure_ascii=False)}"
+            user_prompt = f"Date: {day_key} ({holiday_lbl}){holiday_hint}, weekly skeleton reference: {reference}"
         else:
             holiday_hint = (
                 f"，今天处于【{holiday_label}】放假休息日，严禁安排上班/写代码/严肃打卡，尽情睡懒觉、玩游戏看番出游！"
                 if holiday_flag
                 else ""
             )
-            user_prompt = f"日期：{day_key}（{holiday_label}）{holiday_hint}，周骨架参考块：{json.dumps(blocks, ensure_ascii=False)}"
+            user_prompt = f"日期：{day_key}（{holiday_label}）{holiday_hint}，周骨架参考块：{reference}"
 
         def _validate_day(data: dict) -> list[dict]:
             slots = data.get("slots") if isinstance(data, dict) else None
@@ -1291,7 +1297,7 @@ class PlannerWorker:
                 pdata = json.loads(day_plan["payload"])
                 slots = pdata.get("slots") or []
                 acts = [f"{s.get('s', 0)*0.5:.1f}h: {s.get('t', '')}" for s in slots[::4]]
-                plan_desc = "; ".join(acts)
+                plan_desc = mask_muted("; ".join(acts), self.muted_names)
             except (json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError):
                 pass
 

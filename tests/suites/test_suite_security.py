@@ -2100,11 +2100,11 @@ async def _muted_jobs(ctx, seen, now):
         await writer._refresh_from_rows(_GROUP, 222, "Mio", rows, kind=kind)
     date = datetime.fromisoformat(day).date()
     week = date.strftime("%G-W%V")
-    plan = planner.PlannerWorker(store=db, llm=seen, tz=0)
+    plan = planner.PlannerWorker(store=db, llm=seen, tz=0, muted_names=s.muted_names)
     seen.plan = "week"
     seen.answer = json.dumps({"days": {str(date + timedelta(days=i)): {} for i in range(-6, 7)}})
     await plan._generate_week(week, date, is_current=True)
-    db.plans.put("week", week, payload=json.dumps({"days": {day: {"blocks": [{"t": _MARK}]}}}))
+    db.plans.put("week", week, payload=json.dumps({"days": {day: {"blocks": [["00:00", "08:00", "Asleep"], ["08:00", "24:00", _MARK]]}}}))
     seen.plan = "day"
     slots = [{"s": i, "t": "Asleep" if i < 16 else "Awake"} for i in range(48)]
     seen.answer = json.dumps({"slots": slots})
