@@ -21,7 +21,7 @@ import httpx
 
 from .access import is_group_chat
 from .events import log_refused_key
-from .names import name_spans, whole_name
+from .names import muted_spans, name_spans, whole_name
 from .prompt_files import with_output_language
 from .reply_parse import parse_reply
 
@@ -102,7 +102,7 @@ def scrub(text: str, muted_names: Any, forgotten: Iterable[str], names: Iterable
     `ask` does this for each text; a caller does it only before a cut of its own.
     """
     # Each name is found in the text as she or a member wrote it: after a mask, a name next to it can look different.
-    muted = [found.span() for name in muted_names if name for found in re.finditer(re.escape(name), text)]
+    muted = muted_spans(text, muted_names)
     text = _mask(text, name_spans(text, forgotten), [*name_spans(text, names), *muted])
     text = _HANDLE_RE.sub("@someone", _URL_RE.sub("[link]", _EMAIL_RE.sub("[email]", text)))
     text = text.replace(_MASKED, "◯").strip()[:limit]

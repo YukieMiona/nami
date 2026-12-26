@@ -5,15 +5,16 @@ one of them (AGENTS.md rule 1), and a bug report of her `report_bug` tool with o
 posted. This module has no import from the app, so the Store does not import the persona text.
 `name_spans` is the same matcher for a text that can leave without the name (`jev.scrub`).
 
-`mentions_muted` and `mask_muted` are the plain checks of a prompt line (a substring, with case): the
-memory, her state, her own time and the reply read them here, below each of these layers.
+`muted_spans` keeps exact substrings and finds case variants at Latin word edges for prompts and actions.
+These names come from settings and do not follow the consent rules above.
 """
 
 from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Iterable, Iterator
 
 ANONYMOUS_BOT_ID = 1087968824
 TELEGRAM_SERVICE_USER_IDS = frozenset({777000, 136817688})
@@ -144,16 +145,59 @@ def name_spans(text: str, names: Iterable[str], *, cut: bool = False) -> list[tu
     return [(folded[start][1], folded[end - 1][2]) for start, end in spans]
 
 
+def _latin(char: str) -> bool:
+    return char.isalpha() and "LATIN" in unicodedata.name(char, "")
+
+
+def muted_spans(text: str, names: Iterable[str], *, query: bool = False) -> Iterator[tuple[int, int]]:
+    """Find muted names in original coordinates. Exact substrings always count, even inside a word.
+
+    A Latin edge cannot touch another Latin letter for a case variant: Al does not match talk.
+    Public queries also keep every match of the original case-insensitive regex.
+    """
+    if not text or not names:
+        return
+    folded = text.casefold()
+    offsets = None
+    for name in names:
+        if not name:
+            continue
+        if query:
+            for hit in re.finditer(re.escape(name), text, re.IGNORECASE):
+                yield hit.span()
+        key = name.casefold()
+        at = folded.find(key)
+        # Keep the non-overlapping replacements of a repeated caseless name.
+        step = len(key) if at >= 0 and name.lower() == name.upper() else 1
+        while at >= 0:
+            start, end = at, at + len(key)
+            at = folded.find(key, at + step)
+            if len(folded) != len(text):
+                # Map only character boundaries: half of a folded sharp s is not a match.
+                if offsets is None:
+                    offsets = {0: 0}
+                    pos = 0
+                    for index, char in enumerate(text, 1):
+                        pos += len(char.casefold())
+                        offsets[pos] = index
+                if start not in offsets or end not in offsets:
+                    continue
+                start, end = offsets[start], offsets[end]
+            if text[start:end] != name and (
+                (start and _latin(name[0]) and _latin(text[start - 1]))
+                or (end < len(text) and _latin(name[-1]) and _latin(text[end]))
+            ):
+                continue
+            yield start, end
+
+
 def mentions_muted(text: str, names: Iterable[str]) -> bool:
     """True when a stored line is about somebody the bot must not bring up."""
-    body = text or ""
-    if not body:
-        return False
-    return any(name and name in body for name in names)
+    return any(muted_spans(text, names))
 
 
 class FoldedMutedNames:
-    """Snapshot the names once for a search or a send, including a caption that arrives later."""
+    """Sends and writes keep the stricter folded substring check even inside Latin words."""
 
     def __init__(self, settings: object) -> None:
         self._names = tuple(str(n).casefold() for n in getattr(settings, "muted_names", ()) or () if n)
@@ -162,13 +206,16 @@ class FoldedMutedNames:
         return bool(self._names)
 
     def matches(self, text: str) -> bool:
-        return mentions_muted(text.casefold(), self._names)
+        folded = text.casefold()
+        return any(name in folded for name in self._names)
 
 
-def mask_muted(text: str, names: Iterable[str]) -> str:
-    """将自由文本中的禁提名称替换为占位符，防止敏感词随场景行注入提示词。"""
-    body = text or ""
-    for name in names:
-        if name:
-            body = body.replace(name, "◯◯")
-    return body
+def mask_muted(text: str, names: Iterable[str], *, query: bool = False) -> str:
+    """Replace overlapping names as one span. Keep adjacent names separate."""
+    parts = []
+    done = 0
+    for start, end in sorted(muted_spans(text, names, query=query)):
+        if start >= done:
+            parts.extend((text[done:start], " " if query else "◯◯"))
+        done = max(done, end)
+    return "".join(parts) + text[done:] if parts else text or ""

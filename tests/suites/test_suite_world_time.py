@@ -3460,6 +3460,56 @@ def test_t3_another_thing_starts_during_a_gate() -> None:
             store.close()
 
 
+def test_muted_case_in_prompts_and_actions() -> None:
+    from unittest.mock import AsyncMock
+
+    from app import diary_evening, dm_groups, jev, names, tools, world_chat
+
+    muted = ("Zed", "Straße", "Al")
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, muted_names=muted, jev_api_key="synthetic")
+        for token in ("zed", "ZED", "Zed", "STRASSE"):
+            text = f"{token} field"
+            with patch.object(jev, "_post", AsyncMock(return_value={})) as post:
+                asyncio.run(jev.ask([("A: ", text)], {}, s, store, "join"))
+            world = engine.new_world(1234, AFTERNOON - 3600)
+            engine.note_visit(world, AFTERNOON - 600)
+            engine.add_wish(world, text, AFTERNOON - 600)
+            engine.add_wish(world, "visit the lake", AFTERNOON - 600)
+            engine.save(s, world)
+            note = dict(observed=text, felt="", started_at=AFTERNOON - 600)
+            seen = world_chat.look_text(s, [note], AFTERNOON)
+            visible = world_chat.look_text(settings(folder), [note], AFTERNOON)
+            results = {
+                "jev": post.await_args.args[0] == "A: ◯◯ field",
+                "note": wn.clean_note(dict(did=text), text, muted).reason == "muted_name",
+                "words": bool(wn.words_check(muted)(text)),
+                "look": text in visible and text not in seen and "1. visit the lake" in seen,
+                "diary": diary_evening.parse_answer(dict(moved=10, text=text), muted).outcome == "muted_name",
+                "group": dm_groups.group_line(dict(text=text), "A: ", muted).shown == "A: ◯◯ field",
+                "query": tools.public_query(text, muted) == "field",
+            }
+            check(f"muted_callers_{token}", all(results.values()), [k for k, ok in results.items() if not ok])
+
+    strict = names.FoldedMutedNames(s)
+    for token in ("all", "talk", "goal", "optimized", "xzedx", "ézed", "zedÅ"):
+        check(f"muted_inside_{token}", not wn.words_check(muted)(token) and names.mask_muted(token, muted) == token
+              and strict.matches(token), token)
+    for text, hidden in (("xZedx", "x◯◯x"), ("zed_1 @zed 2zed3 zed-", "◯◯_1 @◯◯ 2◯◯3 ◯◯-"),
+                         ("问zed吧 ゼzedん", "问◯◯吧 ゼ◯◯ん"), ("İ ß STRASSE!", "İ ß ◯◯!")):
+        check("muted_edges", names.mentions_muted(text, muted) and names.mask_muted(text, muted) == hidden, text)
+    for text, keys, hidden in (("a猫zed! zed猫b", ("猫Zed", "Zed猫"), "a◯◯! ◯◯b"),
+                               ("ß:aß! İ!", ("SS", "İ"), "◯◯:aß! ◯◯!"), ("i\u0307!", ("İ",), "◯◯!"),
+                               ("猫と猫", ("猫",), "◯◯と◯◯"), ("Straße.", ("STRASSE",), "◯◯.")):
+        check("muted_offsets", names.mask_muted(text, keys) == hidden, (text, hidden))
+    for pair in (("Zed", "Zed-1"), ("Zed-1", "Zed")):
+        check("muted_overlap", names.mask_muted("zed-1! Zed-1!", pair) == "◯◯! ◯◯!", pair)
+    check("muted_query_legacy", tools.public_query("xzedx İ ı STRASSE", (*muted, "i")) == "x x")
+    check("muted_exact_and_variant", names.mask_muted("xZedx xzedx al Al", muted) == "x◯◯x xzedx ◯◯ ◯◯")
+    check("muted_jev_offsets", jev.scrub("İ: Straße / ß!", ("STRASSE", "SS"), ()) == "İ: ◯◯ / ◯!")
+    check("muted_no_hit", names.mask_muted("  naïve\tß!\n", ("S", "", "Al")) == "  naïve\tß!\n")
+
+
 def main() -> int:
     print("=== Domain Suite: her own time in her world (test_suite_world_time.py) ===")
     test_w1_happy_path()
@@ -3518,6 +3568,7 @@ def main() -> int:
     test_t2_a_fault_does_not_leave_her_busy()
     test_t3_another_thing_starts_during_a_gate()
     test_room_words_follow_the_source_chat()
+    test_muted_case_in_prompts_and_actions()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 
