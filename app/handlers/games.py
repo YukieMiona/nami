@@ -24,6 +24,7 @@ from ..game import (
 )
 from ..messages import actor_id
 from ..quotes import user_name
+from .cards import card_html, card_names
 
 if TYPE_CHECKING:
     from ..handlers import AppContext
@@ -97,7 +98,7 @@ async def on_game_command(
     if args in ("stop", "end", "quit", "结束", "退出"):
         sess = mgr.get_session(chat_id)
         if sess:
-            summary = sess.finalize_summary()
+            summary = sess.finalize_summary(muted=card_names(ctx))
             mgr.stop_game(chat_id)
             await message.reply(summary, parse_mode="HTML")
         else:
@@ -105,7 +106,7 @@ async def on_game_command(
         return
 
     if args in ("rank", "top", "board", "排行", "排行榜", "积分"):
-        leaders = mgr.get_leaderboard(chat_id)
+        leaders = mgr.get_leaderboard(chat_id, muted=card_names(ctx))
         if not leaders:
             await message.reply(i18n.t("game_idiom_no_scores"))
             return
@@ -293,7 +294,7 @@ async def on_fortune_command(message: Message, ctx: AppContext) -> None:
     caller_name = user_name(message.from_user) or i18n.t("game_fortune_default_user")
 
     lines = [
-        i18n.t("game_fortune_title", name=html.escape(caller_name), date=date_str),
+        i18n.t("game_fortune_title", name=card_html(ctx, caller_name), date=date_str),
         _DIVIDER,
         i18n.t("game_fortune_tier_score", tier=html.escape(str(fortune["tier"])), score=fortune["score"]),
         i18n.t("game_fortune_desc", desc=html.escape(str(fortune["desc"]))),

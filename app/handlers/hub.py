@@ -30,6 +30,7 @@ from ..i18n import (
 )
 from ..messages import actor_id, chat_type_of
 from ..summaries import build_group_digest
+from .cards import card_html, card_names
 from .commands import Command
 from .games import build_fun_hub_content, get_daily_fortune, localize_fortune
 from .panel import build_panel_content
@@ -48,7 +49,7 @@ def _build_lexicon_content(
     ctx: AppContext, chat_id: int, chat_title: str = ""
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Construct chat-specific slang lexicon and taboo topics card."""
-    title_str = html.escape(chat_title or i18n_t("label_group_id", chat_id=chat_id))
+    title_str = card_html(ctx, chat_title or i18n_t("label_group_id", chat_id=chat_id))
     slangs = ctx.store.plans.list_slangs(chat_id)
     taboos = ctx.store.plans.list_taboos(chat_id)
 
@@ -59,7 +60,7 @@ def _build_lexicon_content(
     ]
     if slangs:
         for k, v in list(slangs.items())[:15]:
-            lines.append(f"• <code>{html.escape(k)}</code>：{html.escape(v)}")
+            lines.append(f"• <code>{card_html(ctx, k)}</code>：{card_html(ctx, v)}")
     else:
         lines.append(i18n_t("lexicon_slangs_empty"))
 
@@ -71,7 +72,7 @@ def _build_lexicon_content(
     )
     if taboos:
         for k, v in list(taboos.items())[:10]:
-            lines.append(f"• <code>{html.escape(k)}</code>：{html.escape(v)}")
+            lines.append(f"• <code>{card_html(ctx, k)}</code>：{card_html(ctx, v)}")
     else:
         lines.append(i18n_t("lexicon_taboos_empty"))
 
@@ -496,7 +497,7 @@ async def on_hub_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | None
         return
     elif action == "game_rank":
         mgr = get_wordplay_manager()
-        leaders = mgr.get_leaderboard(chat_id)
+        leaders = mgr.get_leaderboard(chat_id, muted=card_names(ctx))
         if not leaders:
             await query.answer(i18n_t("toast_idiom_no_scores"), show_alert=True)
             return

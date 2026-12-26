@@ -13,6 +13,7 @@ import re
 import time
 
 from .i18n import t
+from .names import mask_muted
 
 # Common Chinese idioms for game initialisation and candidate selection
 _IDIOMS: tuple[str, ...] = (
@@ -211,7 +212,7 @@ class IdiomGameSession:
             return False, ""
         return self.accept(word, player_name=player_name)
 
-    def finalize_summary(self) -> str:
+    def finalize_summary(self, *, muted: tuple[str, ...] = ()) -> str:
         """Generate summary report for the completed idiom solitaire game."""
         import html
 
@@ -227,7 +228,7 @@ class IdiomGameSession:
             t("game_idiom_summary_result", total_words=total_words, streak=self.streak),
         ]
         if mvp_name:
-            lines.append(t("game_idiom_summary_mvp", mvp_name=html.escape(mvp_name), mvp_count=mvp_count))
+            lines.append(t("game_idiom_summary_mvp", mvp_name=html.escape(mask_muted(mvp_name, muted)), mvp_count=mvp_count))
         return "\n".join(lines)
 
     def _find_bot_response(self, char: str) -> str | None:
@@ -282,11 +283,11 @@ class WordplayManager:
         board[user_id] = (name or old_name, new_pts)
         return new_pts
 
-    def get_leaderboard(self, chat_id: int, limit: int = 5) -> list[dict[str, str | int]]:
+    def get_leaderboard(self, chat_id: int, limit: int = 5, *, muted: tuple[str, ...] = ()) -> list[dict[str, str | int]]:
         board = self._scores.get(chat_id, {})
         ranked = sorted(board.items(), key=lambda item: item[1][1], reverse=True)[:limit]
         return [
-            {"user_id": uid, "name": info[0], "score": info[1]}
+            {"user_id": uid, "name": mask_muted(info[0], muted), "score": info[1]}
             for uid, info in ranked
         ]
 

@@ -44,6 +44,7 @@ from ..messages import actor_id
 from ..planner import render_status
 from ..proactive import daily_outcome_counters
 from . import panel_table
+from .cards import card_html, card_names
 from .commands import Command
 from .topic import reset_topic
 
@@ -199,7 +200,7 @@ def _build_feelings_page(
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Owner view of how members have made her feel, with a per-member undo."""
     # The same read as the page of the app: chat_settings.feelings (with its /forgetme filter).
-    felt = chat_settings.feelings(ctx.store, chat_id)
+    felt = chat_settings.feelings(ctx.store, chat_id, muted=card_names(ctx))
     lines = [i18n_t("panel_title_feelings", title=title_str, locale=loc), ""]
     if felt["events"]:
         lines.append(i18n_t("panel_feelings_recent", locale=loc))
@@ -277,7 +278,7 @@ def _build_status_page(
                             vibe_badge = localized_name
                         break
     title_tag = (
-        i18n_t("panel_group_title", title=html.escape(self_title), locale=loc)
+        i18n_t("panel_group_title", title=card_html(ctx, self_title), locale=loc)
         if self_title
         else i18n_t("panel_no_group_title", locale=loc)
     )
@@ -290,6 +291,7 @@ def _build_status_page(
         schedule_enabled=settings.planner_schedule,
         mood_enabled=settings.planner_mood,
         visual=True,
+        muted=card_names(ctx),
         locale=loc,
     )
     text_lines = [
@@ -337,10 +339,10 @@ def _build_status_page(
             text_lines.append(i18n_t("panel_roster_empty"))
         else:
             for person in roster:
-                name = html.escape(person.get("name") or i18n_t("quote_someone"))
+                name = card_html(ctx, person.get("name") or i18n_t("quote_someone"))
                 cnt = int(person.get("msg_count") or 0)
                 p_note = (person.get("note") or "").strip()
-                desc = html.escape(p_note) if p_note else i18n_t("panel_roster_no_note")
+                desc = card_html(ctx, p_note) if p_note else i18n_t("panel_roster_no_note")
                 text_lines.append(i18n_t("panel_roster_item", name=name, count=cnt, desc=desc))
 
     text = "\n".join(text_lines)
@@ -803,7 +805,7 @@ def build_panel_content(
     else:
         level_name = i18n_t("pacing_level_normal", locale=loc)
 
-    title_str = html.escape(chat_title or str(chat_id))
+    title_str = card_html(ctx, chat_title or str(chat_id))
 
     if page == "feelings":
         return _build_feelings_page(ctx, chat_id, title_str, loc)

@@ -124,6 +124,7 @@ from .bg import (
     spawn_memory,
     spawn_sticker_tag,
 )
+from .cards import card_html
 from .commands import Command
 from .compose import (
     ChoseSilence,
@@ -2937,7 +2938,7 @@ async def on_taboo(message: Message, ctx: AppContext) -> None:
             return
         lines = [i18n_t("taboo_list_header"), _DIVIDER]
         for idx, (t, r) in enumerate(taboos.items(), start=1):
-            lines.append(f"{idx}. <b>「{html.escape(t)}」</b>：{html.escape(r)}")
+            lines.append(f"{idx}. <b>「{card_html(ctx, t)}」</b>：{card_html(ctx, r)}")
         lines.extend(
             [
                 _DIVIDER,

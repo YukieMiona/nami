@@ -32,6 +32,7 @@ from .events import log_event
 from .i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, current_locale, resolve_locale, stored_locale
 from .i18n import t as i18n_t
 from .local_time import Zone, day_at, start_on, zone_of
+from .names import mask_muted
 from .persona_text import TONES
 
 if TYPE_CHECKING:
@@ -253,18 +254,17 @@ def ago(minutes: int, locale: str) -> str:
     return i18n_t("ago_days", n=minutes // 1440, locale=locale)
 
 
-def member_name(row: dict | None, user_id: int) -> str:
-    """The display name of a member (or the username), one line, at most 24 characters; the ID
-    when the store has no name. It goes to an authenticated owner only, never to a log line."""
+def member_name(row: dict | None, user_id: int, muted: tuple[str, ...] = ()) -> str:
+    """Show a name on one line. Mask it before the 24-character cut. Use the ID for a missing name."""
     row = row or {}
     for value in (row.get("name"), row.get("username")):
-        clean = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).split())[:24]
+        clean = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).split())
         if clean:
-            return clean
+            return mask_muted(clean, muted)[:24]
     return str(int(user_id))
 
 
-def feelings(store: Any, chat_id: int, *, now: float | None = None) -> dict[str, Any]:
+def feelings(store: Any, chat_id: int, *, now: float | None = None, muted: tuple[str, ...] = ()) -> dict[str, Any]:
     """How the members of a chat made her feel: the newest `FELT_EVENTS` events and the
     members she is cool toward (affinity below 50). A member who used /forgetme is left out of
     both (rule 1 of AGENTS.md). An error of the database goes to the caller."""
@@ -284,11 +284,11 @@ def feelings(store: Any, chat_id: int, *, now: float | None = None) -> dict[str,
         events.append({
             "felt": felt if felt in FELT else "other", "delta": delta, "affinity": affinity,
             "minutes": max(0, int((now - ts) // 60)), "user_id": user_id,
-            "name": member_name(store.profiles.get(chat_id, user_id), user_id),
+            "name": member_name(store.profiles.get(chat_id, user_id), user_id, muted),
         })
         if len(events) >= FELT_EVENTS:
             break
-    cool = [{"user_id": int(row["user_id"]), "name": member_name(row, int(row["user_id"])), "affinity": int(row["affinity"])}
+    cool = [{"user_id": int(row["user_id"]), "name": member_name(row, int(row["user_id"]), muted), "affinity": int(row["affinity"])}
             for row in store.profiles.cool_members(chat_id, limit=COOL_MEMBERS)]
     return {"events": events, "cool": cool}
 

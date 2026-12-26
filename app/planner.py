@@ -28,6 +28,7 @@ from .i18n import t as i18n_t
 from .llm_types import LLMError
 from .local_time import Zone, day_at, zone_of
 from .model_json import Refused, parse_object
+from .names import mask_muted
 from .prompt_files import prompt_template, with_output_language
 
 if TYPE_CHECKING:
@@ -785,6 +786,7 @@ def render_status(
     schedule_enabled: bool = True,
     mood_enabled: bool = True,
     visual: bool = False,
+    muted: tuple[str, ...] = (),
     locale: str | None = None,
 ) -> str:
     """The text of `/status` in a private chat and of the panel (`visual=True`: with HTML and a timeline).
@@ -808,6 +810,7 @@ def render_status(
     activity = str(
         (slot_data or {}).get("t") or (slot_data or {}).get("activity") or ""
     ).strip()
+    activity = mask_muted(activity, muted)
     is_quiet = _quiet_at(slots, slot_index) if slots else False
 
     mood_str = text("status_mood_off") if not mood_enabled else text("status_mood_missing")
