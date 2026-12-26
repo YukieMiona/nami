@@ -11,7 +11,7 @@ import logging
 import math
 import threading
 from collections.abc import Callable
-from datetime import timezone
+from datetime import datetime, tzinfo
 from typing import Any
 
 from ..local_time import Zone
@@ -359,11 +359,12 @@ def pit_line(steps: list[Step]) -> str:
 
 
 def _check_time(now: Any, tz_offset: Any) -> None:
-    if isinstance(tz_offset, timezone):
-        tz_offset = tz_offset.utcoffset(None).total_seconds() / 3600
-    for value in (now, tz_offset):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError("now and tz_offset must be finite numbers")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise ValueError("now must be a finite number")
+    if isinstance(tz_offset, tzinfo):
+        tz_offset = datetime.fromtimestamp(now, tz_offset).utcoffset().total_seconds() / 3600
+    elif isinstance(tz_offset, bool) or not isinstance(tz_offset, (int, float)) or not math.isfinite(tz_offset):
+        raise ValueError("tz_offset must be a zone or a finite number")
     if not -14.0 <= tz_offset <= 14.0 or now < 0:
         raise ValueError("now must not be negative and tz_offset is from -14 to 14 hours")
 

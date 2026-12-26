@@ -31,6 +31,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -49,6 +50,7 @@ from .config import (
 )
 from .i18n import t
 from .llm import LLMClient
+from .local_time import named_zone
 
 TELEGRAM = "https://api.telegram.org"
 GUIDE = "https://github.com/YukieMiona/nami"
@@ -575,10 +577,21 @@ class Setup:
 
     def clock(self) -> None:
         self.step("clock_title")
-        if self.keep("TZ_OFFSET"):
+        current = self.env.get("TZ_NAME", "")
+        if current:
+            if named_zone(current) is not None and self.keep("TZ_NAME"):
+                return
+        elif self.keep("TZ_OFFSET"):
             return
         while True:
-            answer = self.ask("clock_ask")
+            answer = self.ask("clock_ask").strip()
+            named = named_zone(answer)
+            if named is not None:
+                there = datetime.fromtimestamp(self.now(), named).strftime("%H:%M")
+                if self.yes("clock_ok", clock=there, zone=answer):
+                    self.save(TZ_NAME=answer)
+                    return
+                continue
             if not re.fullmatch(r"([01]?\d|2[0-3])\D+[0-5]\d", answer):
                 self.say("clock_shape")
                 continue
@@ -589,7 +602,10 @@ class Setup:
             zone = next(iter(zones.values()))
             there = time.strftime("%H:%M", time.gmtime(self.now() + zone * 3600))
             if self.yes("clock_ok", clock=there, zone=f"UTC{zone:+g}"):
-                self.save(TZ_OFFSET=f"{zone:g}")
+                values = {"TZ_OFFSET": f"{zone:g}"}
+                if "TZ_NAME" in self.env:
+                    values["TZ_NAME"] = ""
+                self.save(**values)
                 return
 
     def finish(self, me: dict[str, Any], group: str) -> None:

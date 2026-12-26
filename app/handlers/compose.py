@@ -1196,7 +1196,9 @@ async def read_context(
 
         # Dialogue history bounded by character budget including structural overheads.
         # Truncate leading message with ellipsis if budget is exceeded.
-        trimmed = trim_rows(rows, settings.history_chars)
+        # Keep the historical character budget for fixed offsets. A named zone follows the transcript clock.
+        budget_zone = local_zone(settings) if getattr(settings, "tz_name", "") else 8.0
+        trimmed = trim_rows(rows, settings.history_chars, tz=budget_zone)
         since = time.monotonic()
         await _context_link_notes(ctx, chat_id, trimmed, now=time.time())
         lap("links", since)

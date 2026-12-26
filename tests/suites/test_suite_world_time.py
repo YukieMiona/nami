@@ -1699,12 +1699,13 @@ def test_w26_her_room_in_her_home() -> None:
             rows = world_rows(store)
             check("w26_note_kept", len(rows) == 1 and rows[0]["observed"] == "我回家放了一盏雨灯。", rows)
 
-            # world_look and room_look in a reply: the same room, with her words, except after /forgetme.
+            # The old things have no source chat. Only the lamp has a known origin.
             now = AFTERNOON + 600
             text = world_chat.look_text(s, [], now, room.opted_out_check(store))
             same = world_room.room_for_reply(s, room.opted_out_check(store), now)
             check("w26_world_look_is_room_look", "You are inside your home, in your room.\n" + same in text, text[:900])
-            check("w26_reply_shows_her_words", '#1 desk "老王送的桌子"' in text and '#3 lamp "雨灯", yellow' in text
+            check("w26_unknown_chat_shows_only_kind", not any(w in text for w in CHAT_WORDS)
+                  and '#1 desk "desk"' in text and '#3 lamp "雨灯", yellow' in text
                   and "Through the window: Day 1 in your world, 16:10" in text, text[:900])
             reply_room = asyncio.run(tools.run_tool(s, GROUP, "room_look", {}, store=store)).text
             check("w26_room_look_has_the_window", "Through the window: Day " in reply_room
@@ -1755,8 +1756,8 @@ def test_w26_her_room_in_her_home() -> None:
 # A desk of member 505, a cup on it (no member), a shelf that she named in a reply (no member),
 # and a bench from her bag in her world.
 REVIEW_ROOM = {"version": 1, "next": 5, "things": [
-    *OLD_ROOM["things"],
-    {"id": 3, "kind": "shelf", "name": "小明的架子", "x": 5.5, "y": 3.75, "turn": 0, "on": "floor", "colour": "wood",
+    *({**thing, "chat_id": GROUP} for thing in OLD_ROOM["things"]),
+    {"id": 3, "chat_id": GROUP, "kind": "shelf", "name": "小明的架子", "x": 5.5, "y": 3.75, "turn": 0, "on": "floor", "colour": "wood",
      "note": "群里送的", "added": 1, "by": 0},
     {"id": 4, "kind": "chair", "name": "我做的长椅", "x": 3.0, "y": 3.0, "turn": 0, "on": "floor", "colour": "wood",
      "note": "", "added": 1, "by": 0, "from": "world", "item": "bench"},
@@ -1843,6 +1844,104 @@ def _w27_one_rule_for_words() -> None:
             check("w27_room_look_hides_a_muted_name", "小明" not in seen and '#3 shelf "shelf"' in seen, seen)
         finally:
             store.close()
+
+
+def test_room_words_follow_the_source_chat() -> None:
+    """Exercise both chat tools, the world, the owner view and a group move on one shared room."""
+    from app import control_api, group_moves, room, tools, world_room
+    from app.config import Settings
+
+    failures = []
+
+    def expect(name, ok):
+        check(name, ok)
+        if not ok:
+            failures.append(name)
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = dataclasses.replace(Settings.load(), data_dir=folder, room_enabled=True, room_dir="",
+                                world_enabled=True, world_dir=os.path.join(folder, "world"), muted_names=frozenset(),
+                                allowed_chat_ids=frozenset({GROUP}), allow_any_chat=False)
+        ctx = SimpleNamespace(store=store, settings=s, proactive=None, follow_up=None)
+        other, member, moved = -100321, 505, -1000000000123
+        world = engine.new_world(1234, AFTERNOON)
+        world.inside = True
+        engine.note_visit(world, AFTERNOON)
+        engine.save(s, world)
+
+        async def tool(chat, name, args=None, user=0):
+            return (await tools.run_tool(ctx.settings, chat, name, args or {}, store=store, user_id=user)).text
+
+        def change(chat, user=0, **args):
+            return asyncio.run(tool(chat, "room_change", args, user))
+
+        def look(chat, name="room_look"):
+            return asyncio.run(tool(chat, name))
+
+        def picture():
+            return control_api.room_view(ctx, now=AFTERNOON)["things"]
+
+        private = ("AmberDesk", "AmberNote", "AmberShelf", "AmberCup", "CupNote")
+        change(GROUP, member, action="place", kind="desk", x=1, y=1, name=private[0], note=private[1],
+               chat_id=other, **{"from": "world"})
+        change(GROUP, action="place", kind="shelf", x=5, y=3, name=private[2])
+        change(GROUP, member, action="place", kind="cup", name=private[3], note=private[4], on=1)
+        placed = change(OWNER, action="place", kind="book", name="IndigoBook", note="IndigoNote", on=1)
+        expect("room_place_hides_support", "on #1 (desk)" in placed and private[0] not in placed)
+        door = world_room.RoomDoor(s)
+        door.change("place", {"kind": "lamp", "name": "VisitLamp", "x": 4, "y": 1}, item="lantern", now=1, check=None)
+        for name in ("room_look", "world_look"):
+            own, away, dm = (look(chat, name) for chat in (GROUP, other, OWNER))
+            expect(name + "_source_only", all(w in own and w not in away and w not in dm for w in private))
+            expect(name + "_dm_only", all(w in dm and w not in own and w not in away for w in ("IndigoBook", "IndigoNote")))
+            expect(name + "_shared", all("VisitLamp" in text and "5 of at most" in text for text in (own, away, dm)))
+        expect("room_owner_sees_all_origins", all(w in str(picture()) for w in (*private, "IndigoBook", "VisitLamp"))
+               and all("chat_id" not in thing and "by" not in thing for thing in picture()))
+        before = room.load(s)[2]
+        result = change(other, 606, action="move", id=3, on=2, name="Replacement", note="Changed", chat_id=other)
+        expect("room_move_hides_support", "on #2 (shelf)" in result and not any(w in result for w in private))
+        expect("room_move_keeps_origin", room.load(s)[2] == {**before, "on": 2} and private[3] in look(GROUP)
+               and private[3] not in look(other) and 'on #2 (shelf)' in look(other))
+        refused = change(other, action="place", kind="lamp", x=1, y=1)
+        expect("room_collision_has_no_words", refused.startswith(room.NOT_CHANGED) and not any(w in refused for w in private))
+        expect("room_visit_sees_no_chat_words", all(w not in door.look("") for w in (*private, "IndigoBook")))
+        found = door.find(1)
+        expect("room_visit_find_has_no_chat_words", found["name"] == "desk" and found["note"] == "" and "by" not in found)
+        text, cup = door.change("move", {"id": 3, "on": 1}, item="", now=2, check=None)
+        expect("room_visit_move_has_no_source", cup["name"] == "cup" and not cup["note"] and "by" not in cup
+               and "chat_id" not in cup and "on #1 (desk)" in text and private[3] in look(GROUP))
+        lamp = room.load(s)[4]
+        change(other, 606, action="move", id=5, x=3, name="Replacement", note="Changed", item="bed")
+        expect("room_move_keeps_visit_origin", room.load(s)[4] == {**lamp, "x": 3} and "VisitLamp" in door.look(""))
+        saved = room.load(s)
+        with patch.object(room.os, "replace", side_effect=PermissionError("test")):
+            failed = change(other, action="move", id=3, on=2)
+        expect("room_failed_move_atomic", failed.startswith(room.NOT_CHANGED) and room.load(s) == saved)
+        store.forgetme.set(member, True)
+        expect("room_source_forgetme", private[0] not in look(GROUP) and private[4] not in look(GROUP, "world_look")
+               and private[0] not in str(picture()) and private[2] in look(GROUP))
+        store.forgetme.set(member, False)
+        expect("room_group_moved", group_moves.move(ctx, GROUP, moved))
+        ctx.settings = group_moves.with_moves(s, store.group_moves())
+        expect("room_words_move_once", private[3] in look(moved) and private[3] not in look(GROUP)
+               and private[3] not in look(other) and private[3] in look(moved, "world_look"))
+
+        async def together():
+            return await asyncio.gather(*(tool(chat, "room_change", {"action": "place", "kind": "book", "on": 1,
+                                                                      "name": word}) for chat, word in pairs))
+
+        pairs = [(other, "PineBook"), (OWNER, "CedarBook")]
+        results = asyncio.run(together())
+        expect("room_concurrent_origins", all(result.startswith("Done") for result in results)
+               and all((word in look(chat)) == (source == chat) for chat, _ in pairs for source, word in pairs))
+        _write_room(folder, OLD_ROOM)
+        expect("room_legacy_owner_only", all(w not in look(GROUP) and w in str(picture()) for w in CHAT_WORDS))
+        for value in (None, True, 1.0, "1", [], {}, 0):
+            desk = {**OLD_ROOM["things"][0], "chat_id": value}
+            _write_room(folder, {"version": 1, "things": [desk]})
+            expect("room_unknown_" + type(value).__name__, desk["name"] not in look(1) and desk["note"] not in look(0)
+                   and picture()[0]["name"] == desk["name"])
+    assert not failures, failures
 
 
 def _w27_each_write_names_its_writer() -> None:
@@ -3414,6 +3513,7 @@ def main() -> int:
     test_t1_she_does_one_thing_at_a_time()
     test_t2_a_fault_does_not_leave_her_busy()
     test_t3_another_thing_starts_during_a_gate()
+    test_room_words_follow_the_source_chat()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
 

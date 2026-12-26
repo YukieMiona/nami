@@ -613,17 +613,17 @@ async def _run_read_diary(ctx: ToolContext, args: dict[str, Any]) -> str:
 
 async def _run_room_look(ctx: ToolContext, args: dict[str, Any]) -> str:
     # The room with the window of her world (the hour and the weather there, app/world_room.py).
-    return await asyncio.to_thread(room_for_reply, ctx.settings, opted_out_check(ctx.store))
+    return await asyncio.to_thread(room_for_reply, ctx.settings, opted_out_check(ctx.store), chat_id=ctx.chat_id)
 
 
 async def _run_room_change(ctx: ToolContext, args: dict[str, Any]) -> str:
     # The words of the result follow the rule of room_look (/forgetme: rule 1).
-    return await asyncio.to_thread(room_change, ctx.settings, args, user_id=ctx.user_id,
+    return await asyncio.to_thread(room_change, ctx.settings, args, chat_id=ctx.chat_id, user_id=ctx.user_id,
                                    hidden=opted_out_check(ctx.store))
 
 
 async def _run_world_look(ctx: ToolContext, args: dict[str, Any]) -> str:
-    return await look_for_reply(ctx.settings, ctx.store)
+    return await look_for_reply(ctx.settings, ctx.store, chat_id=ctx.chat_id)
 
 
 async def _run_set_reminder(ctx: ToolContext, args: dict[str, Any]) -> str | Refusal:
@@ -691,7 +691,8 @@ TOOLS: tuple[Tool, ...] = (
     # Only in a turn about her room: their specs and note are about 1,800 characters.
     Tool(ROOM_LOOK, _setting("room_enabled"), _run_room_look, note=ROOM_NOTE, topic=mentions_room),
     Tool(ROOM_CHANGE, _setting("room_enabled"), _run_room_change, action=True, told=True, topic=mentions_room),
-    # Read-only, in each chat as room_look: the world has no chat text (app/world_chat.py).
+    # Read-only, in each chat as room_look: the text has no words of a chat, except her room words of this chat
+    # when she is inside her home (app/world_chat.py).
     Tool(WORLD_LOOK, _setting("world_enabled"), _run_world_look, note=WORLD_NOTE),
     # Not an action: it sends nothing. The answer carries the sound to the send step (app/voice.py).
     Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE,

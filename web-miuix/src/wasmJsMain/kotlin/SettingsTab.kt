@@ -155,15 +155,13 @@ fun GroupPage(frame: Frame, group: JsonElement?) {
 }
 
 private fun send(frame: Frame, key: String, body: String) {
-    call("POST", "/api/settings/$key", body) { answer ->
-        frame.tell(
-            when {
-                answer.status == 200 && answer.body.flag("waits") -> frame.texts["stored_for_restart"]
-                else -> result(frame.texts, answer)
-            },
-        )
-        frame.reload()
-    }
+    call("POST", "/api/settings/$key", body) { answer -> told(frame, answer) }
+}
+
+/** Tell the result of a change, and load the settings again. */
+private fun told(frame: Frame, answer: Answer) {
+    frame.tell(if (answer.status == 200 && answer.body.flag("waits")) frame.texts["stored_for_restart"] else result(frame.texts, answer))
+    frame.reload()
 }
 
 fun result(texts: Texts, answer: Answer): String = when (answer.status) {
@@ -221,6 +219,25 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
             } else {
                 val json = if (kind == "int") JsonPrimitive(value.toLong()) else JsonPrimitive(value)
                 send(frame, key, buildJsonObject { put("value", json) }.toString())
+            }
+        }
+        // The time zone, the one text of the table: with none, the row shows the fixed clock that she uses (`fixed`), and the
+        // field starts with the zone of this device.
+        "text" -> TextRow(
+            frame = frame,
+            title = title,
+            stored = setting.text("stored"),
+            shown = setting.text("stored").ifEmpty { setting.text("fixed") },
+            start = namiZone(),
+            note = note, state = state,
+            actions = { if (changed) IconAction(MiuixIcons.Symbol.Reset, onClick = reset) },
+        ) { typed, done ->
+            call("POST", "/api/settings/$key", buildJsonObject { put("value", typed) }.toString()) { answer ->
+                when (answer.status) {
+                    200 -> { done(null); told(frame, answer) }
+                    400, 422 -> done(texts["zone_unknown"])
+                    else -> done(failure(answer.status))
+                }
             }
         }
         "topics" -> {

@@ -69,7 +69,7 @@ import sqlite3
 import time
 from collections import Counter
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any, NamedTuple
 
 from .access import her_chats, is_group_chat
@@ -92,6 +92,7 @@ from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .input_checks import is_injection_memory
 from .llm_types import LLMError
+from .local_time import wall_times
 from .model_json import parse_object
 from .names import mask_muted, mentions_muted
 from .own_view import OwnState, own_head, own_view
@@ -295,13 +296,13 @@ def _day_rows(rows: list[dict]) -> list[dict]:
     return list(reversed(kept))
 
 
-def _clock(at: float, tz: timezone, day: date) -> str:
+def _clock(at: float, tz: tzinfo, day: date) -> str:
     """`23:05`, with the weekday in front when the date is not `day`, the date of her day."""
     when = datetime.fromtimestamp(at, tz)
     return f"{when:%H:%M}" if when.date() == day else f"{when:%A %H:%M}"
 
 
-def _activity_lines(rows: list[dict], tz: timezone, day: date, muted: Any) -> list[str]:
+def _activity_lines(rows: list[dict], tz: tzinfo, day: date, muted: Any) -> list[str]:
     lines = []
     for row in _day_rows(rows):
         when = _clock(int(row.get("started_at") or 0), tz, day)
@@ -338,7 +339,7 @@ def _feeling_counts(store: Any, chats: set[int], since: int, until: int) -> Coun
 
 
 def _own_lines(
-    store: Any, chats: set[int], since: int, until: int, bot_id: int, tz: timezone, day: date, muted: Any
+    store: Any, chats: set[int], since: int, until: int, bot_id: int, tz: tzinfo, day: date, muted: Any
 ) -> list[str]:
     """A few of her own lines from `since` to before `until`, the newest chats first. Never a member's words."""
     if not bot_id or not chats:
@@ -440,12 +441,13 @@ class DiaryEvening:
         The plan is read at each look, so a plan that comes late or changes in the evening moves the moment.
         """
         hour = int(getattr(settings, "planner_hour", 4))
-        day_key, day_start = her_day(now, settings)
+        day_key, _ = her_day(now, settings)
         night = _night_from(_day_slots(self.store, settings, day_key), hour)
-        if night is None:
-            due = now >= day_start + (LATE_HOUR - hour) % 24 * 3600
-        else:
-            due = 0 < day_start + night * 1800 - now <= SOON_MINUTES * 60
+        # Count slots from the nominal start, even when the clock skips that hour.
+        start = datetime.fromisoformat(day_key).replace(hour=hour, tzinfo=local_zone(settings))
+        slots = (LATE_HOUR - hour) % 24 * 2 if night is None else night
+        target = wall_times(start + timedelta(minutes=slots * 30))[0]
+        due = now >= target if night is None else 0 < target - now <= SOON_MINUTES * 60
         return due and not asleep_state(
             self.store,
             now=datetime.fromtimestamp(now, UTC),

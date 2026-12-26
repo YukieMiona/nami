@@ -26,7 +26,7 @@ from .holidays import calendar_entry, is_holiday
 from .i18n import get_chat_locale, normalize_locale
 from .i18n import t as i18n_t
 from .llm_types import LLMError
-from .local_time import Zone, zone_of
+from .local_time import Zone, day_at, zone_of
 from .model_json import Refused, parse_object
 from .prompt_files import prompt_template, with_output_language
 
@@ -609,13 +609,8 @@ def asleep_for_own_time(store: Store, settings: Any, now: float, *, job: str, lo
 
 def her_day(now: float, settings: Any) -> tuple[str, float]:
     """(her day as YYYY-MM-DD, its start). Her day starts at PLANNER_HOUR, as her plan does."""
-    tz = local_zone(settings)
-    local = datetime.fromtimestamp(now, tz)
-    hour = int(getattr(settings, "planner_hour", 4))
-    start = local.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if local < start:
-        start -= timedelta(days=1)
-    return f"{start:%Y-%m-%d}", start.timestamp()
+    day, start = day_at(now, local_zone(settings), int(getattr(settings, "planner_hour", 4)))
+    return day.isoformat(), start
 
 
 def asleep_state(store: Store, *, now: datetime, tz: Zone, hour: int = 4, schedule: bool = True) -> bool:

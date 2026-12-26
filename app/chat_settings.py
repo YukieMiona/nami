@@ -22,7 +22,7 @@ import os
 import re
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from . import dm_groups
@@ -31,7 +31,7 @@ from .config import local_zone
 from .events import log_event
 from .i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, current_locale, resolve_locale, stored_locale
 from .i18n import t as i18n_t
-from .local_time import Zone, zone_of
+from .local_time import Zone, day_at, start_on, zone_of
 from .persona_text import TONES
 
 if TYPE_CHECKING:
@@ -58,11 +58,9 @@ _seen: dict[str, Any] = {"at": None, "ids": frozenset()}
 
 def next_4am(tz_offset: Zone, *, now: float | None = None) -> int:
     """The time of the next 04:00 in the time zone of the bot, in seconds: a tone lasts until then."""
-    local = datetime.fromtimestamp(time.time() if now is None else now, zone_of(tz_offset))
-    target = local.replace(hour=4, minute=0, second=0, microsecond=0)
-    if local >= target:
-        target += timedelta(days=1)
-    return int(target.timestamp())
+    zone = zone_of(tz_offset)
+    day, _ = day_at(time.time() if now is None else now, zone, 4)
+    return int(start_on(day + timedelta(days=1), zone, 4))
 
 
 def _payload(store: Any, kind: str, chat_id: int) -> str:

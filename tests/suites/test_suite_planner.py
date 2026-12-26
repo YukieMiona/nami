@@ -770,6 +770,52 @@ def _diary_files(tmp: str) -> dict[str, str]:
     return {name: open(os.path.join(folder, name), encoding="utf-8").read() for name in sorted(os.listdir(folder))}
 
 
+def test_s22_clock_change_diary() -> None:
+    """A saved plan names local slots even when a day has more or fewer elapsed hours."""
+    import asyncio
+    import json
+    import tempfile
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.diary import read_day, write_entry, wrote_between
+    from app.diary_evening import DiaryEvening
+
+    failed = []
+    for month, day, length in ((3, 29, 23), (10, 25, 25)):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, llm, _, (logger, grab) = _diary_evening_kit(
+                tmp, planner_schedule=True, planner_hour=0, tz_name="Europe/Berlin", tz_offset=0,
+            )
+            logger.removeHandler(grab)
+            store = Store(":memory:")
+            try:
+                start = datetime(2026, month, day, tzinfo=ZoneInfo(settings.tz_name))
+                clock = [(start + timedelta(hours=23, minutes=10)).timestamp()]
+                worker = DiaryEvening(store, llm, SimpleNamespace(settings=settings), clock=lambda: clock[0])
+                if not worker._evening(clock[0], settings):
+                    failed.append(f"late_{length}")
+                slots = [{"s": i, "t": "Asleep" if i >= 44 else "Awake", "i": i < 44} for i in range(48)]
+                store.plans.put("day", str(start.date()), status="done", payload=json.dumps({"slots": slots}))
+                clock[0] = (start + timedelta(hours=21, minutes=10)).timestamp()
+                if not worker._evening(clock[0], settings):
+                    failed.append(f"slots_{length}")
+                first = asyncio.run(worker.tick())
+                # A restart removes the in-memory wait. The saved day key must prevent a second entry.
+                restarted = DiaryEvening(store, llm, SimpleNamespace(settings=settings), clock=lambda: clock[0])
+                again = asyncio.run(restarted.tick())
+                if (first, again, llm.complete.await_count) != ("written", "done", 1):
+                    failed.append(f"once_{length}:{first}/{again}/{llm.complete.await_count}")
+                when = (start + timedelta(hours=3 if month == 3 else 2, minutes=30)).replace(fold=1)
+                write_entry(settings, "a walk", now=when)
+                entry = read_day(settings, start.date())
+                if f"- {when:%H:%M} a walk" not in entry or not wrote_between(settings, when.timestamp() - 5, when.timestamp() + 5):
+                    failed.append(f"entry_{length}")
+            finally:
+                store.close()
+    check("s22_clock_change_diary", not failed, failed)
+
+
 def test_s22_diary_evening_writes_once_a_day() -> None:
     """One time each evening she can write her day's entry, through the tool's writer."""
     print("\n--- Section 22: her evening diary moment ---")
@@ -2386,6 +2432,7 @@ def main() -> int:
     test_holidays_package_base()
     test_s21_holidays_reach_her_state()
     test_s22_diary_evening_writes_once_a_day()
+    test_s22_clock_change_diary()
     test_s23_diary_evening_declines_and_invalid()
     test_s24_diary_evening_errors()
     test_s25_diary_evening_view_and_privacy()

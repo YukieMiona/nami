@@ -197,7 +197,7 @@ def base_settings(**over: Any):
     values = {
         "owner_ids": frozenset({OWNER}), "allowed_chat_ids": frozenset({HALL, OTHER, OWNER, 222}),
         "allow_any_chat": False, "segment_delay_min": 0.0, "segment_delay_max": 0.0, "sticker_enabled": False,
-        "stream_enabled": False, "reply_delay_enabled": False, "tz_offset": 8, "memory_vector_enabled": False,
+        "stream_enabled": False, "reply_delay_enabled": False, "tz_name": "", "tz_offset": 8, "memory_vector_enabled": False,
     }
     values.update(over)
     return kit.settings(**values)
@@ -446,7 +446,7 @@ def first_message_records() -> dict[str, Any]:
 def _world_settings(folder: str, **over: Any) -> SimpleNamespace:
     base = {
         "world_enabled": True, "world_dir": os.path.join(folder, "world"), "data_dir": folder,
-        "world_gap_minutes": 45, "world_visits_per_day": 12, "world_steps_per_visit": 8, "tz_offset": 8.0,
+        "world_gap_minutes": 45, "world_visits_per_day": 12, "world_steps_per_visit": 8, "tz_name": "", "tz_offset": 8.0,
         "planner_hour": 4, "planner_schedule": False, "muted_names": (), "proactive_owner_dm": False,
         "owner_ids": frozenset(), "cost_gate": "off", "cost_budget_daily": 0.0, "cost_prices": {},
         "hobby_enabled": False, "persona_tone": "",

@@ -12,7 +12,7 @@ Decision: her room is the inside of her home in her world.
   a place name). The words check of the visit (muted names, instruction text) and the check of the room
   both run. Numbers are checked by app/room.py (finite, in the room).
 - A visit reads no chat text: a thing that she put in during a reply shows only its kind in a visit
-  (`room.world_words_only`). In a reply the room shows her words, except for a member who used /forgetme
+  (`room.shown`). A reply also shows words from that chat, except for a member who used /forgetme
   (rule 1; `room.opted_out_check`).
 - The window of her room shows the hour and the weather of her world, also in `room_look`.
 """
@@ -83,7 +83,7 @@ class RoomDoor:
 
     def _things(self) -> list[dict] | None:
         try:
-            return room.read_locked(self.settings)
+            return room.shown(room.read_locked(self.settings), self.settings)
         except (room.RoomUnreadable, OSError) as exc:
             log.warning("Room unavailable for her world type=%s", type(exc).__name__)
             return None
@@ -92,7 +92,7 @@ class RoomDoor:
         things = self._things()
         if things is None:
             return room.UNAVAILABLE
-        return room.describe(room.shown(things, self.settings, visit=True), window)
+        return room.describe(things, window)
 
     def count(self) -> int | None:
         things = self._things()
@@ -113,11 +113,11 @@ class RoomDoor:
                 return refuse(reason), None
         extra = {"from": room.FROM_WORLD, **({"item": item} if item else {})}
         # The one rule for her words in each text of a visit (room.shown): the look, and each result and refusal.
-        text, thing = room.change_thing(self.settings, {**args, "action": action}, writer=room.WRITER_VISIT, now=now, extra=extra,
-                                        view=lambda things: room.shown(things, self.settings, visit=True), bag=True)
+        text, thing = room.change_thing(self.settings, {**args, "action": action}, writer=room.WRITER_VISIT, now=now,
+                                        extra=extra, bag=True)
         if action == "remove" and thing is not None and thing.get("item"):
             self.taken.append(thing)
-        return _as_world(text), thing
+        return _as_world(text), room.shown([thing], self.settings)[0] if thing is not None else None
 
     def put_back(self) -> int:
         """The things with `item` that this visit took out, back in her room: the save of her world failed,
@@ -186,10 +186,10 @@ def window_line(settings: Any, now: float) -> str:
 
 
 def room_for_reply(settings: Any, hidden: Callable[[int], bool], now: float | None = None,
-                   window: str | None = None) -> str:
+                   window: str | None = None, *, chat_id: int = 0) -> str:
     """`room_look` in a reply, and the room in `world_look`: the same text. Never raises.
 
     `window` is the line of the window when the caller has the world already; None reads it.
     """
     now = time.time() if now is None else now
-    return room.look(settings, hidden, window_line(settings, now) if window is None else window)
+    return room.look(settings, hidden, window_line(settings, now) if window is None else window, chat_id=chat_id)
