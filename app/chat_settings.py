@@ -288,8 +288,19 @@ def feelings(store: Any, chat_id: int, *, now: float | None = None, muted: tuple
         })
         if len(events) >= FELT_EVENTS:
             break
-    cool = [{"user_id": int(row["user_id"]), "name": member_name(row, int(row["user_id"]), muted), "affinity": int(row["affinity"])}
-            for row in store.profiles.cool_members(chat_id, limit=COOL_MEMBERS)]
+    cool = []
+    masked: dict[str, list[dict]] = {}
+    for row in store.profiles.cool_members(chat_id, limit=COOL_MEMBERS):
+        uid = int(row["user_id"])
+        name = member_name(row, uid, muted)
+        member = {"user_id": uid, "name": name, "affinity": int(row["affinity"])}
+        cool.append(member)
+        if muted and name != member_name(row, uid):
+            masked.setdefault(name, []).append(member)
+    for name, matches in masked.items():
+        if len(matches) > 1:
+            for index, member in enumerate(matches, 1):
+                member["name"] = f"{name} ({index})"
     return {"events": events, "cool": cool}
 
 
