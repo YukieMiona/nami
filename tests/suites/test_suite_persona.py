@@ -1286,6 +1286,17 @@ def test_one_parse_gives_text_ids_and_prefixes() -> None:
     from app import reply_parse
     from app.reply_parse import parse_reply_bubbles
 
+    for name, raw, ids in (("line", "周末去爬山吗\n[[link:a1]][[reply:12]] 刚读到这个比赛", [0, 12]),
+                           ("both", "[[reply:1]] 好的呀知道了\n[[link:a1]] [[reply:2]] 这个新闻你看了吗", [1, 2])):
+        got = [[b.quote_id for b in parse_reply_bubbles(raw, link_id=link)[0]] for link in ("", "a1")]
+        check(f"quote_after_page_{name}", got == [ids, ids], got)
+
+    for name, raw, ids in (("code", "看看 a || [[reply:12]] b 这个代码\n好的", [12, 0]),
+                           ("tail", "提醒：带伞||[[reply:2]]", [2])):
+        bubbles = parse_reply_bubbles(raw, names=("Nami",))[0]
+        shown = reply_parse.stream_text(raw + "|||", names=("Nami",))
+        check(f"quote_literal_bars_{name}", [b.quote_id for b in bubbles] == ids and shown == bubbles[0].text, (bubbles, shown))
+
     none2 = [("", ""), ("", "")]
     # name, input, arguments, (texts, quote IDs, prefixes, emotion, changes)
     answers = (
@@ -1996,6 +2007,24 @@ and her laugh （草草 at an open bracket."""
         raw = body + "（" + "草" * n
         assert "".join(parse_reply(raw)[0]).endswith("（" + "草" * n), (raw, parse_reply(raw))
 
+    from app.reply_parse import stream_text
+
+    for name, words in (("function", "f(x) 是函数"), ("laugh", "笑死（草草这也行")):
+        raw = f"Nami：{words}（她慢慢低下头）|||好"
+        sent = parse_reply(raw, names=("Nami",))[0]
+        shown = stream_text(raw, names=("Nami",))
+        check(f"p16_{name}_without_name_or_action", (sent, shown) == ([words, "好"], words), (sent, shown), raise_on_fail=False)
+
+    for left, right in (("f(x) = 0", "f(y) = 0"), ("P(A) 是多少", "P(B) 是多少")):
+        raw = left + "|||" + right
+        got = parse_reply(raw)[0], stream_text(raw)
+        check(f"p16_arguments_{left[0]}", got == ([left, right], left), got)
+
+    for left, right in (("f(x) 是函数", "f(x) 是函数。"), ("Check the file(s) first", "check the file(s) first!")):
+        raw = left + "|||" + right
+        got = parse_reply(raw)[0], stream_text(raw + "|||")
+        check(f"p16_same_argument_{left[0]}", got == ([left], left), got)
+
     check("p16_tilde_and_face_kept_392", *property_result(prop_tilde_face))
     check("p16_framed_asides_kept_328", *property_result(prop_framed))
     check("p16_open_laugh_kept_669", *property_result(prop_laugh))
@@ -2010,6 +2039,12 @@ def test_p17_no_bubble_edge_debris() -> None:
     from app.reply_parse import _TABLE_PREFIX_RE, parse_reply, parse_quote_ref, parse_reply_bubbles
 
     print("--- P17: no bubble starts with a pipe or ends with a colon or a dash ---")
+    from app.reply_parse import stream_text
+
+    rows = ["| a | b |", "| b | a |"]
+    raw = "|||".join(rows)
+    got = parse_reply(raw)[0], stream_text(raw)
+    check("p17_adjacent_table_rows_keep_their_edges", got == (rows, rows[0]), got, raise_on_fail=False)
 
     @PROPS
     @given(body=cjk_text, lead=st.sampled_from(["|", " | ", "||", "|| ", "[[reply:3]]|", "[[reply:3]] |", "[[reply:3]]||"]),

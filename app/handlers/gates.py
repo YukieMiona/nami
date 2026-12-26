@@ -35,6 +35,7 @@ from ..decide import (
 )
 from ..events import log_event
 from ..i18n import t as i18n_t
+from ..pacing import window_since
 from ..tg_errors import TELEGRAM_ERRORS
 from .batching import Requeue
 from .bg import GOOD_NIGHT_NOTE, JOIN_OFFER_NOTE, STOP_OFFER_NOTE
@@ -90,13 +91,11 @@ def window_counts(
     if not ctx.bot_id:
         return 0, 0
     if settings.reply_window_short > 0:
-        short = len(
-            ctx.store.messages.bot_message_times(chat_id, ctx.bot_id, int(now - settings.reply_window_short))
-        )
+        since = window_since(now, settings.reply_window_short)
+        short = len(ctx.store.messages.bot_message_times(chat_id, ctx.bot_id, since))
     if settings.reply_window_long > 0:
-        long = len(
-            ctx.store.messages.bot_message_times(chat_id, ctx.bot_id, int(now - settings.reply_window_long))
-        )
+        since = window_since(now, settings.reply_window_long)
+        long = len(ctx.store.messages.bot_message_times(chat_id, ctx.bot_id, since))
     return short, long
 
 
@@ -435,7 +434,7 @@ async def gate_batch(
 
     Exits, each with one debug `Decision` of the stage `gate`:
     - `wait` (direct) or `drop` (not direct), rule `cooldown`: her last reply is less than
-      `DIRECT_COOLDOWN` or `INTERJECT_COOLDOWN` seconds old.
+      `DIRECT_COOLDOWN` or the current join cooldown (base and streak) seconds old.
     - `wait`, rule `hourly_limit`: direct, and `DIRECT_HOURLY_CAP` direct replies in this hour.
     - `drop`, rule `hourly_limit`: not direct, and `INTERJECT_HOURLY_CAP` replies in this hour.
     - `drop`, rule `rate_window`: not direct, and her messages in the short or the long
@@ -444,7 +443,8 @@ async def gate_batch(
       `COST_GATE=on`. The background spend counts only up to the budget less `COST_REPLY_RESERVE`
       (`cost.DaySpend.for_replies`). In shadow mode the spend gives a WARN line and the batch goes on.
     - `drop`, rule `silence`: not direct, and she chose silence (`silence_until`).
-    - `go`: rule `rate_window`, direct in a group with a full window: 1 bubble;
+    - `go`: rule `rate_window`, invited in a group with a full window: 1 bubble, or a join with fewer
+      places left than `INTERJECT_SEGMENTS_MAX`: the places left;
       rule `interject_bubble_limit`, not direct: `INTERJECT_SEGMENTS_MAX` bubbles;
       rule `bubble_limit`, else: `REPLY_SEGMENTS_HARD_MAX` bubbles.
 
@@ -456,7 +456,9 @@ async def gate_batch(
 
     # Pacing is re-checked here because the window lasts seconds and another
     # flush may already have spoken in the meantime.
-    cooldown = settings.direct_cooldown if invited else settings.interject_cooldown
+    cooldown = settings.direct_cooldown if invited else state.pacing.interject_cooldown(
+        settings.interject_cooldown, settings.interject_decay_step
+    )
     if time.time() - state.last_reply < cooldown:
         note_decision(Decision("gate", "wait" if invited else "drop", "cooldown", "gate: cooldown", {
             "direct": direct, "good_night": good_night, "cooldown": cooldown,
@@ -496,9 +498,16 @@ async def gate_batch(
     reply_cap = 1 if over_window and is_group_chat(chat_id) else settings.reply_segments_hard_max
     cap_rule = "rate_window" if over_window and is_group_chat(chat_id) else "bubble_limit"
     if not over_window and not direct:
-        # Interjection budget clamped to single segment for lightweight remarks.
         reply_cap = settings.interject_segments_max
         cap_rule = "interject_bubble_limit"
+        # A join can use only the places left in both windows. A good night is invited.
+        if not invited:
+            if settings.reply_window_short and settings.reply_window_short_cap:
+                reply_cap = min(reply_cap, settings.reply_window_short_cap - window_short)
+            if settings.reply_window_long and settings.reply_window_long_cap:
+                reply_cap = min(reply_cap, settings.reply_window_long_cap - window_long)
+            if reply_cap < settings.interject_segments_max:
+                cap_rule = "rate_window"
 
     # Cost gate accounting; logs warning without blocking in shadow mode. The background spend counts only
     # up to the budget less COST_REPLY_RESERVE, so background jobs cannot use the part of replies.

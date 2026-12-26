@@ -6782,6 +6782,12 @@ def test_s34_the_anchor_from_bubble_1() -> None:
     check("s34_history_match_reply_sent_line", " anchor=570 source=history_match:" in got.sent, got.sent)
     check("s34_history_match_bubble_quotes_it", got.shown == [570], str(got.shown))
 
+    # A message number that equals her user ID is not a reply to her.
+    other = SimpleNamespace(message_id=999, text="今天降温", from_user=SimpleNamespace(id=708, is_bot=False, full_name="Lin"))
+    got = _anchor_reply(hall, [kit.turn("周末呢", 222, "Mio", message_id=571, reply_to_message=other)], answer,
+                        earlier=older)
+    check("s34_message_id_is_not_a_user_id", got.shown == [570], str(got.anchor))
+
     # The newest turn replies to the older message: she answers the newest turn.
     origin = SimpleNamespace(message_id=570, text="周末去哪里爬山比较好",
                              from_user=SimpleNamespace(id=707, is_bot=False, full_name="Ren"))
@@ -8614,7 +8620,7 @@ def test_s37_guards_echo_kept_direct() -> None:
 
 def test_s37_guards_echo_dropped() -> None:
     """Exit `echo_dropped`. The bubble that repeats a line of the batch is dropped, the other
-    is sent. The quote mark of the dropped bubble stays the anchor of the reply. (Synthetic IDs and text.)"""
+    is sent. The dropped bubble cannot set the anchor of the reply. (Synthetic IDs and text.)"""
     print("\n--- Section 37: one echo bubble of two ---")
     from tests.doubles import replykit as kit
 
@@ -8625,9 +8631,9 @@ def test_s37_guards_echo_dropped() -> None:
     got = _stage_reply(_S37_HALL, turns, answer="[[reply:#40]] 周末去哪里爬山比较好……|||我觉得西山不错 s37", earlier=earlier)
     check("s37_echo_dropped_rest_is_sent", got.out.bubbles == ["我觉得西山不错 s37"], str(got.out.bubbles))
     check("s37_echo_dropped_log_line", f"Echo bubble dropped chat={_S37_HALL} bubbles=1" in got.info, str(got.info))
-    # known defect; a later change turns this check around: the bubble quotes the line of the echo.
-    check("s37_today_echo_dropped_quotes_the_echo_line", _quoted_ids(got.out.bot.sends) == [40],
-          str(_quoted_ids(got.out.bot.sends)))
+    # The remaining answer names a mountain. The batch match selects the hike, independently of the discarded tag.
+    check("s37_echo_dropped_uses_batch_match", _quoted_ids(got.out.bot.sends) == [40]
+          and any(" anchor=40 source=batch_match " in line for line in got.info), str(got.info))
     check("s37_echo_dropped_decision",
           _guard_decision(got, "the bubbles", "change", "echo_dropped", "bubbles=2 ", "echoes=[0]"), str(got.stage("guards")))
     # The quote mark of each kept bubble goes with it: the quote IDs are dropped with their bubble. (The
@@ -8748,7 +8754,8 @@ def test_s920_repeat_bubble_dropped() -> None:
         f"{_S37_SAID}……|||{_S920_AGAIN}|||{old}，下次还去", jev_api_key="k", earlier=[_s920_her(_S920_SAID, 30)]))
     check("s920_echo_and_repeat_dropped", got.out.bubbles == [f"{old}，下次还去"], str(got.out.bubbles))
     check("s920_echo_and_repeat_decision",
-          _guard_decision(got, "the bubbles", "change", "repeat_dropped", "echoes=[0]", "repeats=[1]"),
+          all(_stage_decision(got.stage("guards"), "guards", "change", rule, "echoes=[0]", "repeats=[1]")
+              for rule in ("repeat_dropped", "echo_dropped")),
           str(got.stage("guards")))
 
 
@@ -13857,6 +13864,7 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
     DEBUG_TEXT off the text values are lengths. (Synthetic IDs, text and address.)"""
     print("\n--- Section 930: the reply logs its context, its repeat scores, its link and its typing ---")
     from app import notes
+    from app.reply_parse import stream_text
     from tests.doubles import replykit as kit
 
     hall = _S37_HALL
@@ -13887,7 +13895,60 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           any("typing shown" in line and "site=keep" in line for line in typing)
           and any("typing stopped" in line and "site=keep" in line and "actions=" in line for line in typing), str(typing))
 
-    # A bubble that repeats her line of 10 s before carries the link: the guard drops it, and the link is lost.
+    for name, raw, first, last in (("line", "周末有空吗\n[[link:a1]] 刚读到这个比赛", "周末有空吗", "刚读到这个比赛"),
+                                    ("pipes", "好||[[link:a1]]这个", "好", "这个"),
+                                    ("alone", "周末有空吗\n[[link:a1]]\n刚读到这个比赛", "周末有空吗\n" + page, "刚读到这个比赛"),
+                                    ("aside", "周末有空吗|||刚读到这个比赛【思考：[[link:a1]]秘密】", "周末有空吗", "刚读到这个比赛")):
+        got = _s37_direct(raw, setup=setup, hobby_enabled=True)
+        want = [first, last if name == "alone" else last + "\n" + page]
+        check(f"s930_page_position_{name}", got.out.bubbles == want, got.out.bubbles)
+    for name, raw, want in (("open", "今天降温了|||记得带伞哦\n[内心: 发链接 [[link:a1]]", ["今天降温了", "记得带伞哦"]),
+                            ("broken", "好的 [[reply:2|||这个新闻你看了吗|||【思考：[[link:a1]]】晚饭吃什么",
+                             ["好的", "这个新闻你看了吗", "晚饭吃什么"])):
+        got = _s37_direct(raw, setup=setup, hobby_enabled=True)
+        shown = stream_text(raw + "|||", names=("Nami",))
+        check(f"s930_note_page_{name}", got.out.bubbles == [*want[:-1], want[-1] + "\n" + page]
+              and shown == want[0], (got.out.bubbles, shown))
+    lead = "对，就是那句。你要是想让我看，就把截图发过来，我认真看一遍再告诉你我的想法好不好呀。"
+    raw = lead + "\n[[link:a1]][[reply:12]] 刚读到这个比赛"
+    got = _s37_direct(raw, setup=setup, hobby_enabled=True, stream=True, llm=_s37_streams(lead, raw))
+    check("s930_stream_page_on_second_line", _her_rows(got, _S37_OWNER) == [lead, "刚读到这个比赛\n" + page]
+          and any(" streamed=True " in line for line in got.info), _her_rows(got, _S37_OWNER))
+    got = _s37_direct("【思考：[[link:a1]]秘密】", setup=setup, hobby_enabled=True)
+    check("s930_no_page_bubble_logged", any("link lost" in line for line in got.lines) and page not in str(got.out.bubbles), got.info)
+    got = _s37_direct(f"看这里 {page} [[link:a1]]", setup=setup, hobby_enabled=True)
+    check("s930_own_page_not_added", got.out.bubbles == [f"看这里 {page}"] and not any(line.startswith("Reply link added") for line in got.info), got.info)
+
+    got = _s37_join(f"{_S37_SAID} [[link a1]]|||最后一局真刺激", setup=setup, hobby_enabled=True)
+    check("s930_link_does_not_hide_an_echo", got.out.bubbles == ["最后一局真刺激\n" + page], got.out.bubbles)
+
+    # A bare label is not a name. Removing it in a second parse made the next word a repeat.
+    got = _s37_direct("提醒：好|||好 [[link:a1]]", setup=setup, hobby_enabled=True)
+    check("s930_link_follows_the_real_parse", got.out.bubbles == ["提醒：好", "好\n" + page], got.out.bubbles)
+
+    first, last = "长" * 96 + "。", "短" * 89 + "。"
+    got = _s37_join(f"{first} [[link:a1]]|||{last}", setup=setup, hobby_enabled=True, interject_segments_max=1)
+    check("s930_link_after_merge", got.out.bubbles == [first + last + "\n" + page], got.out.bubbles)
+    earlier = [kit.Row(999, "Nami", f"an earlier line {i}", message_id=780 + i, ago=50 - i) for i in range(5)]
+    got = _stage_reply(hall, turns, llm=_s37_streams(first, f"{first}|||{last} [[link:a1]]"), stream=True,
+                       setup=setup, hobby_enabled=True, earlier=earlier, reply_window_short=60, reply_window_short_cap=2,
+                       reply_window_long=600, reply_window_long_cap=4)
+    check("s930_link_after_stream_merge", _her_rows(got, hall)[-1:] == [first + last + "\n" + page]
+          and any(" streamed=True " in line for line in got.info), _her_rows(got, hall))
+    store = Store(":memory:")
+    try:
+        setup(store)
+        lost = _anchor_reply(hall, turns, "刚刚看到|||最后一局真刺激 [[link:a1]]", store=store, hobby_enabled=True,
+                             bot=kit.FakeBot(bot_id=999, fail_from=2))
+        check("s930_unsent_page_not_logged", lost.out.bubbles == ["刚刚看到"]
+              and not any(line.startswith("Reply link added") for line in lost.out.log), lost.out.log)
+    finally:
+        store.close()
+    first = "长" * 140 + "。"
+    got = _s37_join(f"{first}|||{last} [[link:a1]]", setup=setup, hobby_enabled=True, interject_segments_max=1)
+    check("s930_link_survives_cut", got.out.bubbles == [first + "\n" + page], got.out.bubbles)
+
+    # A bubble that repeats her line of 10 s before carries the link. Only the page moves to the kept bubble.
     her = kit.Row(999, "Nami", _S920_SAID, message_id=9301, ago=10)
     got, _states = _s920_with(0.9, lambda: _s37_join(
         f"{_S920_AGAIN} [[link:a1]]|||那家店的抹茶蛋糕下次还去", jev_api_key="k", earlier=[her], hobby_enabled=True,
@@ -13897,9 +13958,9 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           len(candidate) == 1 and "index=0 " in candidate[0] and "score=0.9 " in candidate[0] and "matched=9301 " in candidate[0]
           and "age_seconds=10 " in candidate[0] and "verdict=repeat" in candidate[0] and _S920_SAID in candidate[0],
           str(candidate))
-    check("s930_link_lost_with_its_bubble",
-          any("link lost" in line and "reason=guard_dropped_its_bubble" in line for line in got.lines)
-          and not any(x.startswith("Reply link added") for x in got.info), "\n".join(got.lines) + str(got.info))
+    check("s930_link_survives_repeat",
+          got.out.bubbles == ["那家店的抹茶蛋糕下次还去\n" + page]
+          and any(x.startswith("Reply link added") for x in got.info), str(got.out.bubbles) + str(got.info))
 
     # DEBUG_TEXT off: the same candidate line with the lengths only.
     got, _states = _s920_with(0.9, lambda: _s37_join(_S920_AGAIN, jev_api_key="k", earlier=[her]))
@@ -16105,7 +16166,262 @@ def _check_lines_during_a_reply() -> None:
     test_s46_a_failed_first_bubble_is_not_started()
 
 
+def test_rate_at_delivery_and_at_the_window_edge() -> None:
+    """The time of delivery decides the hour. Only live rows take bubble places."""
+    from unittest.mock import patch
+
+    from app.handlers import core, record, topic
+    from tests.doubles import replykit as kit, vclock
+
+    async def run():
+        chat, start = -100124, 1_800_000_000
+        settings = kit.settings(direct_cooldown=0, interject_cooldown=10, interject_decay_step=20,
+                                direct_hourly_cap=1, interject_hourly_cap=1, cost_budget_daily=0,
+                                reply_window_short=60, reply_window_short_cap=2, reply_window_long=600,
+                                reply_window_long_cap=3, interject_segments_max=2)
+        bot = kit.FakeBot()
+        with contextlib.closing(Store(":memory:")) as store, patch.object(time, "time", return_value=start) as now:
+            ctx = core.AppContext(settings, store, None, None, bot_id=bot.id)
+            state = ctx.state(chat)
+
+            async def admit(direct=False):
+                return await gates.gate_batch(ctx, bot, chat, state, [], direct=direct, requeue=lambda *_: None)
+
+            async with state.busy:
+                now.return_value += 3599
+                check("rate_direct_before_roll", (await admit(True)).allowed)
+                now.return_value += 1
+                record.record_reply(state, chat, record.ReplyExit.SENT, direct=True, planned=2, kept=2, delivered=1)
+            topic.reset_topic(ctx, chat)
+            async with state.busy:
+                check("rate_direct_charged_to_delivery_hour", (await admit(True)).rule == "hourly_limit")
+                now.return_value += 10
+                check("rate_join_counts_direct_in_delivery_hour", (await admit()).rule == "hourly_limit")
+                now.return_value += 3590
+                check("rate_direct_opens_after_one_hour", (await admit(True)).allowed)
+                ctx.settings = dataclasses.replace(settings, interject_hourly_cap=0)
+                state.pacing.note_reply(direct=False)
+                now.return_value += 10
+                check("rate_queued_join_rechecks_streak", (await admit()).rule == "cooldown")
+                now.return_value += 20
+                check("rate_join_opens_after_streak", (await admit()).allowed)
+                store.messages.add_her(chat, bot.id, "N", "one", message_id=71)
+                check("rate_join_last_short_place", (await admit()).reply_cap == 1)
+                now.return_value += 60
+                check("rate_short_expires_on_time", gates.window_counts(ctx, chat, ctx.settings, time.time()) == (0, 1))
+                store.messages.add_her(chat, bot.id, "N", "two", kind="sticker", message_id=72)
+                now.return_value += 61
+                check("rate_join_last_long_place", (await admit()).reply_cap == 1)
+                now.return_value += 479
+                check("rate_long_expires_on_time", gates.window_counts(ctx, chat, ctx.settings, time.time()) == (0, 1))
+                ctx.settings = dataclasses.replace(ctx.settings, reply_window_long=0, reply_window_short_cap=0)
+                check("rate_disabled_windows_do_not_cut", (await admit()).reply_cap == 2)
+
+    vclock.run(run())
+
+
+def test_rate_join_odds_after_a_reply_rolls_the_hour() -> None:
+    """Moving the same delivery across the hour must not lower the odds for the next two lines."""
+    from unittest.mock import patch
+
+    from app.decide import pass_probability, reply_necessity
+
+    def odds(delay):
+        with patch.object(time, "time", return_value=1_800_000_000) as clock:
+            pace = Pacing()
+            clock.return_value += 3599
+            for _ in range(3):
+                pace.note_member_line()
+            clock.return_value += delay
+            pace.note_reply(direct=True)
+            result = []
+            for _ in range(2):
+                pace.note_member_line()
+                score = reply_necessity(text="The park opens at nine", focus_active=True, self_ratio=pace.self_ratio())
+                result.append(pass_probability(score, threshold=20, soft_hi=80, base=0.15))
+            return result
+
+    before, after = odds(0), odds(1)
+    check("rate_join_odds_across_hour", after == before and min(before) > 0.15, (before, after))
+
+    with patch.object(time, "time", return_value=1_800_000_000) as clock:
+        pace = Pacing()
+        for _ in range(200):
+            pace.note_member_line()
+        pace.note_reply(direct=True)
+        for _ in range(3):
+            pace.note_member_line()
+        clock.return_value += 3600
+        pace.note_reply(direct=True)
+        check("rate_old_hour_does_not_hide_her_share", pace.self_ratio() == 1 / 4, pace.self_ratio())
+
+
+def test_rate_across_chats() -> None:
+    """An invited line counts in the target group. Only delivery changes the time of the last send."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import say_across, tools
+    from app.handlers import core
+    from tests.doubles import replykit as kit, vclock
+
+    async def run():
+        owner, bot_id, _, tea, hall, yard, _, settings, call = _s27_setup()
+        settings = dataclasses.replace(settings, reply_window_short_cap=1, reply_window_long_cap=0)
+        bot, entered, resume = kit.FakeBot(bot_id=bot_id), asyncio.Event(), asyncio.Event()
+        clock = SimpleNamespace(monotonic=lambda: stamp)
+
+        async def slow(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                await resume.wait()
+            return False
+
+        with contextlib.closing(_s27_store(tea, hall, yard)) as store, patch.object(say_across, "_LAST", {}), \
+                patch.object(say_across, "time", clock), patch.object(say_across, "is_sensitive_note", slow):
+            ctx = core.AppContext(settings, store, None, None, bot_id=bot_id)
+            send = core._say_elsewhere(ctx, bot)
+            stamp = 10.0
+
+            async def ask(sender=send):
+                return await tools.run_tool(settings, owner, "say_in_chat", call.arguments,
+                                            store=store, user_id=owner, say=sender)
+
+            with patch.object(say_across, "is_sensitive_note", AsyncMock(return_value=False)):
+                async with ctx.state(tea).busy:
+                    busy = await ask()
+                failed = await ask(AsyncMock(return_value=False))
+            check("rate_across_busy_target", busy.refused and not bot.sends and tea not in say_across._LAST)
+            check("rate_across_busy_reason", failed.refused and busy.text != failed.text and busy.text ==
+                  "Not sent: a reply is in progress in that chat. Your line did not go out. Try again later.", busy.text)
+            store.messages.add_her(hall, bot_id, "N", "other", message_id=41)
+            sent = await send(hall, "full")
+            count = gates.window_counts(ctx, hall, settings, time.time())[0]
+            ctx.settings = dataclasses.replace(settings, reply_window_short_cap=2)
+            state = ctx.state(hall)
+            async with state.busy:
+                join = await gates.gate_batch(ctx, bot, hall, state, [], direct=False, requeue=lambda *_: None)
+            check("rate_across_full_target", sent is True and [s.text for s in bot.sends] == ["full"]
+                  and count == 2 and not join.allowed and join.rule == "rate_window", (count, join.allowed, join.rule))
+            ctx.settings = dataclasses.replace(settings, reply_window_short_cap=0)
+            tool = SimpleNamespace(settings=ctx.settings, chat_id=owner, user_id=owner, store=store, say=send)
+            first = asyncio.create_task(say_across.say_in_chat(tool, call.arguments))
+            await asyncio.wait_for(entered.wait(), 5)
+            stamp += say_across.SAY_GAP_SECONDS
+            second = await say_across.say_in_chat(tool, call.arguments)
+            resume.set()
+            check("rate_across_slow_first_send", isinstance(await first, str) and not isinstance(second, str))
+            stamp += say_across.SAY_GAP_SECONDS - 1
+            check("rate_across_gap_after_delivery", not isinstance(await say_across.say_in_chat(tool, call.arguments), str))
+            stamp += 1
+            check("rate_across_gap_opens_on_time", isinstance(await say_across.say_in_chat(tool, call.arguments), str))
+            delivered = stamp
+            stamp += say_across.SAY_GAP_SECONDS
+            for reason, private in (("private", True), ("failed", False)):
+                with patch.dict(say_across._LAST), patch.object(say_across, "is_sensitive_note", AsyncMock(return_value=private)):
+                    sender = AsyncMock(return_value=False)
+                    refused = await ask(sender)
+                    check(f"rate_across_{reason}_keeps_delivery", refused.refused and sender.await_count == int(not private)
+                          and say_across._LAST.get(tea) == delivered, say_across._LAST.get(tea))
+            check("rate_across_retry_without_extra_gap", (await ask()).text.startswith("Sent."))
+
+    vclock.run(run())
+
+
+def test_rate_sound_already_offered() -> None:
+    """The late sound takes the last place while a new answer already has an offer of voice."""
+    from unittest.mock import AsyncMock, patch
+
+    from app import voice
+    from app.handlers import core
+    from tests.doubles import replykit as kit, vclock
+
+    async def run(asked, finished):
+        chat, bot = -100125, kit.FakeBot()
+        settings = kit.settings(voice_reply_enabled=True, tts_ja_base_url="https://voice.invalid")
+        upload, release = asyncio.Event(), asyncio.Event()
+        real_send = bot.send_voice
+
+        async def slow(*args, **kwargs):
+            if not upload.is_set():
+                upload.set()
+                await release.wait()
+            return await real_send(*args, **kwargs)
+
+        with contextlib.closing(Store(":memory:")) as store, patch.dict(voice._SENT, {}, clear=True), \
+                patch.dict(voice._SENDING, {}, clear=True), patch.dict(voice._ENGINE_REST, until=0., failed=0), \
+                patch.object(voice, "synthesize_ja", AsyncMock(return_value=b"new")):
+            await voice.send_voice_note(bot, chat, voice.VoiceNote(b"first", "cute"), "first")
+            box = voice.voice_box(settings, chat, ["voice" if asked else "hello"])
+            await box.speak({"text": "おはよう", "caption": "hello", "style": "cute"})
+            waking = voice.Waking("またね", 1, time.monotonic(), True, text_id=72, sent_before=voice._SENT[chat])
+            note = voice.VoiceNote(b"late", "cute", waking=waking)
+            bot.send_voice = slow
+            task = asyncio.create_task(voice.late_voice(bot, store, settings, core.ChatState(), chat, note,
+                                                       allowed=lambda: True, quiet_until=0))
+            await asyncio.wait_for(upload.wait(), 5)
+            if finished:
+                release.set()
+                await task
+            await voice.send_voice_note(bot, chat, box.note, "hello")
+            release.set()
+            await task
+            check(f"rate_voice_asked_{asked}_finished_{finished}", len(bot.voices) == 2 + int(asked)
+                  and [s.text for s in bot.sends] == ([] if asked else ["hello"]), (bot.voices, bot.sends))
+
+    for asked in (False, True):
+        for finished in (False, True):
+            vclock.run(run(asked, finished))
+
+
+def test_rate_report_during_a_store_read() -> None:
+    """A report completes in another chat while this chat reads the names for a report."""
+    from unittest.mock import patch
+
+    from app import report_bug as rb, tools
+    from tests.doubles import replykit as kit, vclock
+
+    async def race(*, saving):
+        bot = kit.FakeBot()
+        settings = kit.settings(report_bug_enabled=True, owner_ids=frozenset({111}))
+        entered, resume = asyncio.Event(), asyncio.Event()
+        with contextlib.closing(Store(":memory:")) as store, patch.object(rb, "_SENDER", rb.bot_sender(bot)), \
+                patch.object(rb, "_PENDING", []), patch.object(time, "time", return_value=1_800_000_000):
+            run = store.run
+
+            async def pause(fn, *args, **kwargs):
+                result = await run(fn, *args, **kwargs)
+                if fn == (rb._save if saving else store.forgetme.names) and not entered.is_set():
+                    entered.set()
+                    await resume.wait()
+                return result
+
+            async def report(chat_id, what):
+                return await tools.run_tool(settings, chat_id, "report_bug", {
+                    "place": "world", "what": what, "expected": "A lamp lights up.",
+                }, store=store, user_id=333)
+
+            await report(-100126, "The switch is gone.")
+            if not saving:
+                await report(-100126, "The lamp is dark.")
+            with patch.object(store, "run", pause):
+                first = asyncio.create_task(report(-100126, "The lamp is red."))
+                await asyncio.wait_for(entered.wait(), 5)
+                other = await report(-100127, "The lamp is blue.")
+                resume.set()
+                result = await first
+            name = "rate_report_counted_twice" if saving else "rate_report_stale_read"
+            check(name, result.refused == (not saving) and not other.refused and len(bot.sends) == 3, len(bot.sends))
+
+    vclock.run(race(saving=False))
+    vclock.run(race(saving=True))
+
+
 def _check_echo_voice_inline_and_forwards() -> None:
+    test_rate_report_during_a_store_read()
+    test_rate_at_delivery_and_at_the_window_edge()
+    test_rate_join_odds_after_a_reply_rolls_the_hour()
+    test_rate_across_chats()
+    test_rate_sound_already_offered()
     test_n62_an_echo_obeys_the_rate_window()
     test_n62_an_echo_rechecks_after_the_pause()
     test_n62_echo_reset_and_storage_errors()
@@ -16325,9 +16641,9 @@ def main() -> int:
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
-        print("FAILURES:")
+        print("FAILURES:", file=sys.stderr)
         for f in FAILURES:
-            print(f"  - {f}")
+            print(f"  [FAIL] {f}", file=sys.stderr)
         return 1
     return 0
 
