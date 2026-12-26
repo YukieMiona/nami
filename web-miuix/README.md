@@ -12,13 +12,49 @@ This folder is the control app of Nami written with the [miuix](https://github.c
 
 The pages follow the example app of miuix (https://github.com/compose-miuix-ui/miuix, tag `v0.9.5-rc02`, folders `example/shared` and `example/web`; Copyright 2025, compose-miuix-ui contributors; Apache-2.0). Each file that has code or a pattern from the example names its source in a comment. `LICENSE-Apache-2.0.txt` in this folder is the text of the Apache-2.0 license. `build.sh` and `build.ps1` copy it into the bundle.
 
-- A row has one line: the name at the left, the value or the control at the right. A row has no text that tells about it.
+- A row has the name at the left, and the value or the control at the right. A second line holds a fact of the row (a time, a count). It holds no text that tells about the row.
 - A row with a note has an (i) button beside its name. A note of 200 characters or less opens as a popup that grows from the button (a Chinese or Japanese character counts 2). A longer note opens as a sheet. The page Models has its note behind the (i) button of the top bar.
 - Some states decide if a row can change, or if a change has an effect. Such a state stays on the page as the second line of the row. There are 3 such states. Her own messages are off for the bot or for the chat. The page Models replaces a model setting. The key test of a provider after a change in its sheet tells if its key works.
-- A provider of the control app opens a sheet (`Providers.kt`). The sheet that adds a provider has two steps. Step one has a grid of the presets and one row for each request format. Step two has the key, the name and the connect button. The format, the base URL and the headers are under "Advanced". The base URL follows the format until the owner edits it. A choice in a sheet is a `WindowSpinnerPreference`: its list is in a window-level dialog, above the sheet. A list in the popup host is drawn under the sheet. The sheet keeps the content of its first composition, so a value that arrives later reaches it through a state (`rememberUpdatedState`). In the content of the sheet, a step is a branch of `if`/`else`. With an early `return@Column` there, the preset grid stayed empty after the presets arrived (the cause was not examined).
-- A number opens a dialog with a field (`component/ArrowSection.kt` of the example). A change that cannot be undone asks in a dialog, and its button has the error color.
+- A provider of the control app opens a sheet (`Providers.kt`). The sheet that adds a provider has two steps. Step one has a grid of the presets and one row for each request format. Step two has the key, the name and the connect button (a saved provider has the button Save). The format, the base URL and the headers are under "Advanced". The base URL follows the format until the owner edits it. A choice in a sheet is a `WindowSpinnerPreference`: its list is in a window-level dialog, above the sheet. A list in the popup host is drawn under the sheet. The sheet keeps the content of its first composition, so a value that arrives later reaches it through a state (`rememberUpdatedState`). In the content of the sheet, a step is a branch of `if`/`else`. With an early `return@Column` there, the preset grid stayed empty after the presets arrived (the cause was not examined).
+- The row "Add a model" of a use card on the page Models opens a sheet with the provider, the model and one button.
+- A number opens a dialog with a field (`component/ArrowSection.kt` of the example). A restart and a change that takes something away ask in a dialog. The button has the error color only for the second: delete a memory, reset a feeling, remove a key or a provider.
 - A page scrolls under the top bar, moves its big title, and has the spring of miuix at its two ends (`utils/PageUtils.kt`, `pageScrollModifiers`).
 - `loading.js` and the `.wait` styles of `app.css` are the loading screen of `example/web` (`index.html`, `styles.css`): a bar that fills with the downloaded bytes of the wasm. `bridge.js` ends it in `namiStarted()`; the start check of `bridge.js` does not use it.
+
+### Rules of a page
+
+`python ops/check_app_ui.py` checks these rules. CI and the pre-commit hook run it. Each rule is one entry of its `RULES`, with the exempt names and their reasons.
+
+- Give each fact its own line, or the right side of its row. Put no "·", "|" or "・" between facts.
+- Name the action on a button. Do not use OK, Submit, Confirm, Yes or Done.
+- Write no word in capitals, apart from a known acronym.
+- Say what a thing does. Do not say what it is not.
+- Put no emoji in a text of the app. A key that a Telegram button also uses gets an `app_` key of its own.
+- Use one word for one thing in each language (stickers, own messages, cost).
+- Keep the name of a setting, a group, a tab or a value at 40 columns or less (a Chinese or Japanese character counts 2).
+- Delete a served text or an `app_` key that nothing reads.
+- Use no gradient (the light of the lamp in her room is exempt), no border stroke, no badge, no monospace font, no sparkle icon, and no heavier font for the chosen item.
+
+These rules need judgment:
+
+- Delete text first.
+- Say one fact one time.
+- Put a note behind (i).
+- Put a control beside the thing that it changes.
+- Give each view one filled button. The check sees only two in one function.
+- Give each row that opens something the arrow of `ArrowRow`.
+- While a page loads, show `Waiting()`: the sign, or the status of the request that failed.
+- Hide what does not apply: a row with a count of 0, a card with no row.
+- Use color only for meaning.
+- Look at a picture of the page (`tests/eval/app_shots.mjs`), then delete more.
+
+Some rules for web pages do not apply here:
+
+- The fold of a laptop screen: the app runs in Telegram on a phone, and its pages scroll.
+- Tabs in the address: Telegram shows no address bar. The app reads `?tab=` and `?page=` only when a link opens it.
+- Brand logos: the pages show no other product. The About text names the licenses.
+- Charts: the pages have no values over time. A count is a number.
+- Skeletons: a page asks one server for a small answer. The sign of `Waiting()` is sufficient.
 
 ### The glass layers
 
