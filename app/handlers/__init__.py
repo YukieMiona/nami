@@ -25,6 +25,9 @@ from .hub import (  # noqa: F401
     on_help,
     on_hub_callback,
 )
+from .joins import (  # noqa: F401
+    on_her_place,
+)
 from .memory import (  # noqa: F401
     on_forget_id,
     on_memories,

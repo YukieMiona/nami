@@ -56,6 +56,9 @@ from .thoughts import Thoughts
 log = logging.getLogger("tgbot")
 #: The kind of the `plans` rows of `Store.move_group`: the key is the old chat ID, the payload the new one.
 GROUP_MOVED = "group_moved"
+# One membership event per group. updated_at and payload hold the Telegram timestamp and update ID.
+# Only status "in" gives access. Source is the owner ID, or 0 for a record that only prevents a replay.
+OWNER_GROUP = "owner_group"
 _T = TypeVar("_T")
 
 
@@ -643,6 +646,24 @@ class Store:
             rows = self._conn.execute("SELECT key, payload FROM plans WHERE kind = ?", (GROUP_MOVED,)).fetchall()
         return {int(row["key"]): int(row["payload"]) for row in rows}
 
+    def owner_groups(self, *, named: frozenset[int] = frozenset(), owners: frozenset[int] | None = None) -> dict[int, int]:
+        """Keep the event watermark when a named group or a former owner loses a grant. A wildcard names no group."""
+        active = {}
+        with self.transaction():
+            rows = self._conn.execute(
+                "SELECT key, source, status FROM plans WHERE kind = ? AND source <> '0'", (OWNER_GROUP,)
+            ).fetchall()
+            for row in rows:
+                chat, owner = int(row["key"]), int(row["source"])
+                if chat in named or (owners is not None and owner not in owners):
+                    self._conn.execute("UPDATE plans SET status = 'off', source = '0' WHERE kind = ? AND key = ?",
+                                       (OWNER_GROUP, str(chat)))
+                    if row["status"] == "in":
+                        log.info("Group permission ended chat=%s reason=settings", chat)
+                elif row["status"] == "in":
+                    active[chat] = owner
+        return active
+
     def move_group(self, old: int, new: int) -> int | None:
         """Give each row of the group `old` the chat ID `new`, and record the move, in one transaction. Returns the
         number of the moved rows, or None with no change when `new` has rows or one of the two is in a move: two
@@ -669,7 +690,7 @@ class Store:
                 {old, new} & {*moves, *moves.values()}
                 or any(self._conn.execute(f"{sql} LIMIT 1", (new,)).fetchone() for sql in used)
                 or self._conn.execute(
-                    f"SELECT 1 FROM plans WHERE {by_key} LIMIT 1", (str(new), len(f"{new}:"), f"{new}:")
+                    f"SELECT 1 FROM plans WHERE {by_key} AND kind <> ? LIMIT 1", (str(new), len(f"{new}:"), f"{new}:", OWNER_GROUP)
                 ).fetchone()
             ):
                 return None
@@ -679,6 +700,8 @@ class Store:
                 count += self._conn.execute(
                     f"UPDATE {table} SET chat_id = ?{''.join(ids)} WHERE chat_id = ?", (new, old)
                 ).rowcount
+            # group_moves.move resolves the grant separately: the two IDs have independent event watermarks.
+            self._conn.execute("DELETE FROM plans WHERE kind = ? AND key = ?", (OWNER_GROUP, str(old)))
             count += self._conn.execute(
                 f"UPDATE plans SET key = ? || substr(key, ?) WHERE {by_key}",
                 (str(new), len(str(old)) + 1, str(old), len(f"{old}:"), f"{old}:"),

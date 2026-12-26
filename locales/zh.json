@@ -500,6 +500,8 @@
     "prompt_sent_photo": "[发了一张图]",
     "health_fallback_missing": "未配置（主供应商失败即报错）",
     "health_alert": "模型故障告警：已连续失败 {failures} 次。\n最近错误：{err}\n备用供应商：{fallback}",
+    "owner_added_her": "我进了“{group}”，以后在那里也会说话。不想让我待在那里的话，把我移出群就好。",
+    "owner_added_privacy": "隐私模式开着，我只能看到部分群消息。把我设为管理员，我就能看到全部群消息了。",
     "health_recovered": "模型恢复通知：模型调用已恢复正常（此前连续失败 {failures} 次，故障持续约 {minutes} 分钟）。",
     "health_no_money": "模型故障告警：模型 {model} 的账号里没钱了，她现在没法回复。给这个账号充值，充值以后她会接着回复。",
     "stats_no_money": "模型账号里没钱了",

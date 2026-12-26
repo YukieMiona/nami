@@ -418,6 +418,7 @@ class AppContext:
     bot_name: str = "机器人"
     bot_username: str = ""
     can_read_all_group_messages: bool = True
+    pending_joins: dict[int, asyncio.Task] = field(default_factory=dict)
     states: dict[int, ChatState] = field(default_factory=dict)
     # An idle state can still belong to a caller across an await. Keep its identity while it lives.
     # After appending a turn, the caller hands it back to the cache through _schedule_flush or
