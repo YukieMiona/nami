@@ -166,3 +166,60 @@ def get_list(data: Any, key: str) -> list[Any] | None:
     """`data[key]` when `data` is an object and the value is a list, else None."""
     value = data.get(key) if isinstance(data, dict) else None
     return value if isinstance(value, list) else None
+
+
+@dataclass(frozen=True)
+class Extraction:
+    memories: list[str | dict]
+    slangs: list[tuple[str, str]]
+    thoughts: list[dict]
+    dropped: int
+    restricted: int
+
+
+def memory_text(item: dict) -> str:
+    text = item.get("text") or item.get("fact") or item.get("memory") or item.get("content")
+    return text if isinstance(text, str) else ""
+
+
+def _restrict(item: dict) -> bool:
+    """Make a label that is not one of the known words `avoid`, and tell if it was changed. No label means public."""
+    privacy = item.get("privacy")
+    if privacy is None or privacy == "":
+        return False
+    if isinstance(privacy, str) and privacy.strip().lower() in ("public", "avoid", "private"):
+        return False
+    item["privacy"] = "avoid"
+    return True
+
+
+def parse_extraction(raw: Any) -> Extraction | Refused:
+    """The facts, terms and thoughts of one answer. A bare list is the older format for facts.
+
+    One bad item, or one bad field beside a good one, is dropped and counted: a refused answer is asked again, and after
+    three of them the lines are skipped, so a hard check here loses the good facts.
+    """
+    # A number that is not finite refuses the answer: as null, a label would mean public.
+    data = parse_value(raw)
+    if isinstance(data, Refused):
+        return data
+    if isinstance(data, list):
+        data = {"memories": data}
+    fields = ("memories", "slangs", "thoughts")
+    if not isinstance(data, dict) or (data and not any(k in data for k in fields)):
+        return Refused("extraction")
+    if data and not any(isinstance(data.get(k), list) for k in fields):
+        return Refused("expected_list")
+    facts, terms, notes = (get_list(data, k) or [] for k in fields)
+    dropped = sum(1 for k in fields if data.get(k) and not isinstance(data[k], list))
+    memories = [item for item in facts if (item.strip() if isinstance(item, str) else isinstance(item, dict) and memory_text(item).strip())]
+    thoughts = [item for item in notes if isinstance(item, dict) and memory_text(item).strip()]
+    # A term can be a number: 666.
+    slangs = [(str(t["term"]).strip(), str(t["meaning"]).strip()) for t in terms
+              if isinstance(t, dict) and all(isinstance(t.get(k), str) or type(t.get(k)) is int for k in ("term", "meaning"))]
+    if any(facts) and not (memories or slangs or thoughts):
+        return Refused("no_usable_facts")
+    # A list or an unknown word as the label was stored as public before.
+    restricted = sum(_restrict(item) for item in (*memories, *thoughts) if isinstance(item, dict))
+    dropped += len(facts) + len(notes) + len(terms) - len(memories) - len(thoughts) - len(slangs)
+    return Extraction(memories, slangs, thoughts, dropped, restricted)
