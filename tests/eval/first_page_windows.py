@@ -108,8 +108,8 @@ def setup_console():
     def result():
         text = screen()
         # Record signals only, never the console contents or the synthetic credentials.
-        target.with_suffix(".screen").write_text(json.dumps(["你好" in text, "停下了" in text,
-                                                            "都好了" in text, len(page.asked)]))
+        signals = ["你好" in text, "停下了。你的回答" in text, "都好了" in text, len(page.asked)]
+        target.with_suffix(".screen").write_text(json.dumps(signals))
 
 
 def docker(args):
@@ -168,8 +168,6 @@ if ((Convert-Path ~) -ne $env:USERPROFILE) { throw 'Unexpected home' }
     calls = [json.loads(row) for row in record.read_text(encoding="utf-8").splitlines()]
     require(len(calls) == 2 and all(Path(c[1]).samefile(folder) and Path(c[2]).samefile(home) and c[3] == mode for c in calls),
             f"calls, folders or environment: {len(calls)}")
-    if calls[0][1] != str(folder):
-        print(f"Same folder: {calls[0][1]!a} and {str(folder)!a}", flush=True)
     require(calls[0][0][0] == "run" and calls[1][0] == ["compose", "up", "-d"], "command order")
     require(calls[1][4] == (not stopped) and result.returncode == int(stopped), "Compose readiness and exit")
     require(record.with_suffix(".exit").read_text() == ("130" if stopped else "0"), "setup exit")
