@@ -33,7 +33,8 @@ If a number is not valid, she uses the default, and the log has a line `Setting 
 ## Follow summer time
 
 At the clock question in setup, enter an IANA time zone such as `Europe/Berlin` instead of the current time.
-For an existing installation, set `TZ_NAME=Europe/Berlin` in `.env` and restart the bot.
+For an existing installation, open the control app and select Settings, Abilities, Time zone. The field starts with the zone of your phone.
+Without the control app, set `TZ_NAME=Europe/Berlin` in `.env`. Then restart the bot.
 To keep a fixed offset, leave `TZ_NAME` empty. The log clock is separate.
 
 Saved reminders keep their original instants. If the clock skips a new reminder time, the reminder uses the first valid time after the jump.
