@@ -429,13 +429,19 @@ class Memories(TableGroup):
                         dup_id,
                     ),
                 )
-                # Only a transfer from the bot to a member can join two previously separate wordings.
+                # A member can also restate a lasting fact after a temporary change.
                 transferred = bot_id and dup["source_user_id"] == bot_id and source_user_id != bot_id and self._conn.execute(
                     "SELECT 1 FROM memories WHERE id=? AND source_user_id!=?", (dup_id, bot_id)
                 ).fetchone()
-                if not transferred or not reweight or (invalid_at and invalid_at <= now):
+                restated = (
+                    not old_inv and not invalid_at and source_user_id > 0 and source_user_id != bot_id
+                    and not self._forgetme.opted_out(source_user_id)
+                )
+                if not (transferred or restated) or not reweight or (invalid_at and invalid_at <= now):
                     self._commit()
                     return
+                if restated:
+                    self._conn.execute("UPDATE memories SET valid_from=MAX(COALESCE(NULLIF(valid_from,0),ts),?) WHERE id=?", (seen, dup_id))
 
             # A statement whose own window already closed (a slow pass over old
             # messages) must neither resurrect a row nor retire live ones.
@@ -447,6 +453,9 @@ class Memories(TableGroup):
 
             # An anonymous repeat keeps the stored author when it revives a row.
             author = source_user_id or (dup["source_user_id"] if dup is not None else 0)
+            # Use the stored lifetime on an exact repeat. A temporary wording cannot retire a permanent fact.
+            ends = new_inv if dup_live else invalid_at
+            protected: list[int] = []
             stale: list[int] = []
             stale_avoid = False
             if len(content) >= 8:
@@ -457,14 +466,14 @@ class Memories(TableGroup):
                 if len(head_grams) >= 2:
                     hits = " + ".join("(content LIKE ?)" for _ in head_grams)
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id, invalid_at FROM memories"
+                        "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from,0),ts) AS seen FROM memories"
                         f" WHERE chat_id = ? AND superseded = 0 AND (({hits}) >= 2)",
                         (chat_id, *[f"%{g}%" for g in sorted(head_grams)]),
                     ).fetchall()
                 else:
                     # Fallback to 8-character prefix exact matching for short strings under two bigrams.
                     rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id, invalid_at FROM memories"
+                        "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from,0),ts) AS seen FROM memories"
                         " WHERE chat_id = ? AND superseded = 0 AND substr(content, 1, 8) = ?",
                         (chat_id, content[:8]),
                     ).fetchall()
@@ -473,19 +482,20 @@ class Memories(TableGroup):
                         break
                     if dup is not None and int(row["id"]) == int(dup["id"]):
                         continue
+                    if dup_live and restated and (row["seen"] > seen or (not transferred and not row["invalid_at"])):
+                        continue
                     if near_duplicate(str(row["content"]), content):
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
-                        if (bot_id and author == bot_id and row["source_user_id"] != bot_id) or (
-                            dup_live and new_inv and not row["invalid_at"]
-                        ):
-                            if privacy == "avoid" or (dup_live and dup["privacy"] == "avoid"):
-                                self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (row["id"],))
-                            continue
-                        stale.append(int(row["id"]))
+                        if (bot_id and author == bot_id and row["source_user_id"] != bot_id) or (ends and not row["invalid_at"]):
+                            protected.append(int(row["id"]))
+                        else:
+                            stale.append(int(row["id"]))
 
             # A rewording of an avoid row must not make that fact public.
             if stale_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
                 privacy = "avoid"
+            if protected and privacy == "avoid":
+                self._conn.executemany("UPDATE memories SET privacy='avoid' WHERE id=?", [(i,) for i in protected])
 
             if dup_live:
                 new_id = dup_id
