@@ -61,10 +61,11 @@ class GroupLine(NamedTuple):
         room = max(0, limit - self.prefix)
         words = self.words
         if room < len(words):
-            # A Chinese sentence can continue without a space after the address.
             for address in GIVEN_ADDRESS_RE.finditer(words):
                 if address.start() < room < address.end():
-                    room = address.start()
+                    # Keep a complete ASCII address before adjacent Chinese text, never a cut path.
+                    start = address.start()
+                    room = next((i for i in range(start, room + 1) if not words[i].isascii()), start)
                     break
             words = words[:room]
         return self._replace(shown=self.shown[:limit], words=words)

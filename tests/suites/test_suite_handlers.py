@@ -14023,7 +14023,8 @@ def _preview_row_sources(answer, cfg, chat, owner, page, read, search):
     from app.dm_groups import group_line
     from app.quotes import Quote
 
-    for name, body, expected in (("whole", page + "，" + "看" * 220, [page]), ("partial", page + "x" * 220, [])):
+    for name, body, expected in (("whole", page + "，" + "看" * 220, [page]), ("partial", page + "x" * 220, []),
+                                 ("no_space", page + "看" * 220, [page]), ("path_before_text", page + "x" * 220 + "看", [])):
         line = group_line({"text": body, "kind": "text", "user_id": owner}, "Lin: ")
         sources = tools.PageSources(kit.BOT_ID)
         sources.member(line.author, line.words)
