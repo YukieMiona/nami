@@ -105,22 +105,46 @@ fun PageCard(content: @Composable ColumnScope.() -> Unit) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), content = content)
 }
 
-/** The small title over a card, with the (i) button of the note of the card beside it. */
+/** The small title over a card, with the (i) button of the note of the card beside it, and `action` after it
+ * (a control of the whole card). */
 @Composable
-fun NotedTitle(title: String, note: String) {
+fun NotedTitle(title: String, note: String, action: (@Composable () -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallTitle(title, insideMargin = PaddingValues(start = 28.dp, top = 8.dp, end = 0.dp, bottom = 8.dp))
         InfoButton(title, note)
+        action?.invoke()
+    }
+}
+
+/** A sign beside the title of a card, in the size of the (i) button. */
+@Composable
+fun TitleAction(icon: VariableSymbol, onClick: () -> Unit) {
+    IconButton(onClick = onClick, minWidth = 30.dp, minHeight = 28.dp) {
+        Icon(painter = rememberSymbolPainter(icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
 
 /** The value at the right of a row, in the color and the size that miuix gives the text beside an arrow. */
 @Composable
-fun Value(text: String) {
+fun Value(text: String, alert: Boolean = false) {
     Text(
-        text, color = MiuixTheme.colorScheme.onSurfaceVariantActions, fontSize = MiuixTheme.textStyles.body2.fontSize,
+        text, color = if (alert) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions, fontSize = MiuixTheme.textStyles.body2.fontSize,
         textAlign = TextAlign.End,
     )
+}
+
+/** One row of a list of events: what it is at the left (a name, and one fact under it), and what came of it at the
+ * right (the result, and one fact under it). `alert`: the line at the right that tells of a failure, in the error
+ * color (1: the result, 2: the fact under it). With `onClick` the row has the arrow of ArrowRow. */
+@Composable
+fun FactRow(title: String, summary: String?, value: String, under: String? = null, alert: Int = 0, onClick: (() -> Unit)? = null) {
+    val result: @Composable RowScope.() -> Unit = {
+        Column(Modifier.align(Alignment.CenterVertically), horizontalAlignment = Alignment.End) {
+            Value(value, alert == 1)
+            if (!under.isNullOrEmpty()) Value(under, alert == 2)
+        }
+    }
+    if (onClick == null) HeadRow(title, state = summary, actions = result) else ArrowRow(title, state = summary, actions = result, onClick = onClick)
 }
 
 /** One row with a name and a value at the right. */
@@ -332,15 +356,19 @@ fun NumberRow(
             keyboardActions = KeyboardActions(onDone = { set() }),
             singleLine = true,
         )
-        DialogButtons(frame.texts["back"], frame.texts["set"], onBack = { show = false }, onDone = set)
+        DialogButtons(frame.texts["back"], frame.texts["save"], onBack = { show = false }, onDone = set)
     }
 }
 
 /** A page with no data yet: the sign that it waits, or `problem`, the status of the answer that failed (0: no answer came). */
 @Composable
 fun Waiting(problem: Int?) {
-    if (problem == null) Loading() else PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
+    if (problem == null) Loading() else PageColumn { Problem(problem) }
 }
+
+/** The status of the answer that failed, in place of the card that it was for. */
+@Composable
+fun Problem(status: Int) = PageCard { Text("($status)", Modifier.padding(16.dp)) }
 
 /** The sign of a page that waits for its data. */
 @Composable

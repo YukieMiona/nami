@@ -1,6 +1,6 @@
 name: Checks
 
-# The light job: 5 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
+# The light job: 6 checks with no model and no suite, about 6 s of work. ci.yml runs all suites.
 on:
   pull_request:
     branches: [ main ]
@@ -77,3 +77,7 @@ jobs:
             echo "The deny list of real IDs is not set (repository secrets): the base audit runs (files, key and token patterns)."
             python ops/verify_open_source_clean.py --commits "origin/$BASE_REF..HEAD"
           fi
+
+      # After the audits: a finding here must not skip the search for private data.
+      - name: The pages of the control app (ops/check_app_ui.py)
+        run: python ops/check_app_ui.py

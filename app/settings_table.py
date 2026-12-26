@@ -159,6 +159,17 @@ MODEL_BY_KEY: dict[str, Setting] = {row.key: row for row in MODEL_SETTINGS}
 #: "no topic" needs a word; `trace.parse_topics` reads a word that is not a topic as no topic.
 NO_TOPICS = "none"
 BY_KEY: dict[str, Setting] = {row.key: row for row in TABLE}
+#: A `choice` row whose values are the words that the log lines have: a panel shows each value as it is.
+#: (DEBUG_TOPICS is a `topics` row: its names are those words too.)
+LITERAL_CHOICES = frozenset({"LOG_LEVEL"})
+
+
+def choice_key(row: Setting, value: str) -> str:
+    """The catalog key of the label of `value` of a `choice` row, or "" when a panel shows the value itself:
+    a word of the logs, or a value of .env that is not one of the choices."""
+    if row.kind != "choice" or row.key in LITERAL_CHOICES or value not in row.choices:
+        return ""
+    return f"choice_{row.key}_{value}"
 
 
 @dataclass(frozen=True)

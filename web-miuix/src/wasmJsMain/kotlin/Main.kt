@@ -25,6 +25,7 @@ import androidx.compose.ui.window.ComposeViewport
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.font.FontFamily
 import kotlinx.browser.document
+import kotlinx.browser.window
 import nami.app.res.Res
 import nami.app.res.misans_regular
 import nami.app.res.nami_emoji
@@ -47,9 +48,9 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Messages
-import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
@@ -63,16 +64,34 @@ fun main() {
     }
 }
 
+/** How long the loading screen waits for the font, and the time after the load of the page when this wait ends
+ * in each case: the start check of bridge.js reports a failed start at 60 s, and a slow line can use most of it
+ * for the wasm. */
+private const val FONT_WAIT_MS = 20_000L
+private const val FONT_END_MS = 50_000L
+
 /** The theme of miuix with the font MiSans for each text style. The canvas of Compose has no font of
- * the device, so the text of the catalogs (Chinese, Japanese) needs this font. Until it is loaded, the
- * text uses the font of Compose. */
+ * the device, so the text of the catalogs (Chinese, Japanese) needs this font: without it, each letter is a box.
+ * The canvas covers the loading screen as soon as it draws, so it draws nothing until the font is there, for at
+ * most FONT_WAIT_MS and not after FONT_END_MS. */
 @OptIn(ExperimentalResourceApi::class)
 @Composable
 fun Themed(content: @Composable () -> Unit) {
     val font by preloadFont(Res.font.misans_regular)
     val family = font?.let { FontFamily(it) }
     val resolver = LocalFontFamilyResolver.current
-    LaunchedEffect(family) { family?.let { resolver.preload(it) } }
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(family) {
+        if (family != null) {
+            resolver.preload(family)
+            ready = true
+        }
+    }
+    // The font did not come: a page with boxes is better than none.
+    LaunchedEffect(Unit) {
+        delay(minOf(FONT_WAIT_MS, FONT_END_MS - window.performance.now().toLong()))
+        ready = true
+    }
     // The emoji font (Fluent UI Emoji): a preloaded font is a fallback for each glyph that MiSans has not.
     val emoji by preloadFont(Res.font.nami_emoji)
     LaunchedEffect(emoji) {
@@ -91,7 +110,8 @@ fun Themed(content: @Composable () -> Unit) {
         title1 = base.title1.copy(fontFamily = family), title2 = base.title2.copy(fontFamily = family),
         title3 = base.title3.copy(fontFamily = family), title4 = base.title4.copy(fontFamily = family),
     )
-    // After the first composition is applied: the start check of bridge.js stops.
+    if (!ready) return
+    // After the first composition is applied: the loading screen and the start check of bridge.js end.
     LaunchedEffect(Unit) { namiStarted() }
     MiuixTheme(colors = if (namiDark()) darkColorScheme() else lightColorScheme(), textStyles = styles, content = content)
 }
@@ -99,7 +119,7 @@ fun Themed(content: @Composable () -> Unit) {
 @Composable
 fun App() {
     var settings by remember { mutableStateOf<JsonElement?>(null) }
-    var problem by remember { mutableStateOf(0) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     // A link can open a tab or a page: ?tab=chats, ?chat=-100123, ?group=models, ?page=models;
     // ?page=models&provider=new opens the sheet of a provider (Providers.kt); ?page=activity opens the page
     // Activity of the tab Discover, ?page=room her room.
@@ -132,8 +152,8 @@ fun App() {
     var chatName by remember { mutableStateOf("") }
     // True when Telegram shows its back button; else the top bar has one.
     var telegramBack by remember { mutableStateOf(true) }
-    // The open dialog with a question: its text, the text of its button, and what the button does.
-    var question by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+    // The question of the open dialog.
+    var question by remember { mutableStateOf<Question?>(null) }
     var asking by remember { mutableStateOf(false) }
     var pageNote by remember { mutableStateOf(false) }
     LaunchedEffect(loads) {
@@ -141,7 +161,7 @@ fun App() {
             when {
                 answer.status == 200 -> {
                     settings = answer.body
-                    problem = 0
+                    problem = null
                 }
                 // A reload after a change failed: the data that is on the page stays.
                 settings != null -> message = "(${answer.status})"
@@ -159,15 +179,20 @@ fun App() {
             message = ""
         }
     }
-    val texts = Texts(settings.obj("texts"))
+    // The names of the tabs come with the settings: no bar before them.
+    if (settings == null) {
+        Waiting(problem)
+        return
+    }
+    val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
     val frame = Frame(
         settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { chatName = it },
-        ask = { text, button, action -> question = Triple(text, button, action); asking = true },
+        ask = { asked -> question = asked; asking = true },
     )
     val tabs = listOf(
         texts["tab_status"] to MiuixIcons.Symbol.Info,
         texts["tab_chats"] to MiuixIcons.Symbol.Messages,
-        texts["tab_discover"] to MiuixIcons.Symbol.Search,
+        texts["tab_discover"] to MiuixIcons.Symbol.DigitalStatistics,
         texts["tab_settings"] to MiuixIcons.Symbol.Settings,
     )
     val title = when {
@@ -229,8 +254,6 @@ fun App() {
                             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
                         ) { (shownTab, shownPage) ->
                             when {
-                                problem != 0 -> PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
-                                settings == null -> Loading()
                                 shownTab == 0 -> StatusTab(texts)
                                 shownTab == 1 -> ChatsTab(frame, shownPage)
                                 shownTab == 2 -> DiscoverTab(frame, shownPage)
@@ -242,13 +265,13 @@ fun App() {
                 // The result of a change: a card over the top of the page.
                 if (message.isNotEmpty()) Column(Modifier.padding(padding)) { PageCard { Text(message, Modifier.padding(16.dp)) } }
                 TextSheet(pageNote, title, texts["models_about"]) { pageNote = false }
-                // A question before a change that cannot be undone: a glass dialog, with its action in the error color.
-                PageDialog(show = asking, title = question?.first, onDismiss = { asking = false }) {
+                // A question before a change: a glass dialog.
+                PageDialog(show = asking, title = question?.text, onDismiss = { asking = false }) {
                     DialogButtons(
-                        texts["back"], question?.second ?: "", risk = true, onBack = { asking = false },
+                        texts["back"], question?.button ?: "", risk = question?.destroys == true, onBack = { asking = false },
                         onDone = {
                             asking = false
-                            question?.third?.invoke()
+                            question?.action?.invoke()
                         },
                     )
                 }

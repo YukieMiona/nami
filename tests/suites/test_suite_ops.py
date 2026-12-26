@@ -10104,6 +10104,127 @@ def test_s48_cjk_text_in_comments_and_log_text() -> None:
     check("s48_a_locale_file_is_skipped", cjk.check(cjk.added_lines(locale), {"locales/zh.json": "// 注释"}.get) == [])
 
 
+def test_app_ui_check_finds_each_mistake() -> None:
+    """`ops/check_app_ui.py` finds each mistake of its table in a small app and passes the same
+    thing made well; a comment and an exempt name pass."""
+    print("\n--- The checks of the control app (ops/check_app_ui.py) ---")
+    import json
+
+    from ops import check_app_ui as ui
+
+    def files(code: str = "", texts: dict | None = None, page: dict | None = None,
+              file: str = "App.kt", python: str = "") -> dict[str, str]:
+        catalogs: dict[str, dict[str, str]] = {lang: {} for lang in ui.LANGUAGES}
+        for key, value in (texts or {}).items():
+            for lang in ui.LANGUAGES:
+                catalogs[lang][key] = value.get(lang, "x") if isinstance(value, dict) else value
+        out = {ui.KOTLIN + file: code, "app/other.py": python,
+               "app/control_api.py": f"PAGE_TEXTS: dict[str, str] = {page or {}!r}\nPAGE_NOTICES = {{'n': 'notice_x'}}\n"}
+        out.update({f"locales/{lang}.json": json.dumps(catalogs[lang], ensure_ascii=False) for lang in ui.LANGUAGES})
+        return out
+
+    def found(rule: str, sample: dict) -> list[str]:
+        tree = files(**sample)
+        return [line for line in ui.check(ui.Tree(tree, tree.__getitem__)) if f"[{rule}]" in line]
+
+    def button(name: str, zh: str) -> dict:
+        return {"code": f'fun A() {{ TextButton(text = texts["{name}"], onClick = {{}}) }}',
+                "page": {name: f"app_{name}"}, "texts": {f"app_{name}": {"zh": zh}}}
+
+    # For each rule: an app with the mistake, and the same thing made well.
+    cases = {
+        "separator": ({"code": 'fun A() { Text(a + " · " + b) }'},
+                      {"code": 'fun A() { Text(a + "\\n····" + "${b.text("x")}") }  // 12:00 · a comment'}),
+        "vague-button": (button("ok", "确定"), button("add", "添加")),
+        "all-caps": ({"texts": {"app_x": "Press NOW"}},
+                     {"texts": {"app_x": "The URL of the API (LOG_FILE)", "set_LOG_LEVEL_about": "ERROR, WARN"}}),
+        "x-not-y": ({"texts": {"app_x": "A note, not a reply."}}, {"texts": {"app_x": "She writes a note."}}),
+        "emoji": ({"texts": {"app_x": "🔄 Restart her"}}, {"texts": {"app_x": "Restart her"}}),
+        "gradient": ({"code": "fun A() { val b = Brush.linearGradient(colors) }"},
+                     {"code": "fun A() { val b = Brush.radialGradient(colors) }", "file": "RoomPage.kt"}),
+        "border": ({"code": "fun A() { Box(Modifier.border(1.dp, c)) }"}, {"code": "fun A() { Box(Modifier.padding(1.dp)) }"}),
+        "badge": ({"code": 'fun A() { Badge("new") }'}, {"code": 'fun A() { Value("new") }'}),
+        "monospace": ({"code": "fun A() { Text(t, fontFamily = FontFamily.Monospace) }"}, {"code": "fun A() { Text(t) }"}),
+        "weight-by-selection": ({"code": "fun A() { Text(t, fontWeight = if (on) FontWeight.Bold else null) }"},
+                                {"code": "fun A() { Text(t, fontWeight = FontWeight.Medium) }"}),
+        "sparkle-icon": ({"code": "fun A() { Icon(MiuixIcons.Symbol.MagicClone) }"},
+                         {"code": "fun A() { Icon(MiuixIcons.Symbol.Settings) }"}),
+        "unread-page-text": (
+            {"code": 'fun A() { Text(row.text("title")) }', "page": {"title": "app_title"}},
+            {"code": 'fun A() { Text(texts["title"] + texts["felt_" + kind]) }',
+             "page": {"title": "app_title", "felt_warm": "app_felt_warm"}}),
+        "unread-catalog-key": ({"texts": {"app_gone": "Old"}},
+                               {"texts": {"app_feature_x": "X"}, "python": 'key = f"app_feature_{name}"'}),
+        "long-label": ({"texts": {"set_X": "The most messages that she sends in one day to a chat"}},
+                       {"texts": {"set_X": "Messages in a day", "set_X_about": "A long note. " * 10}}),
+        "one-term": ({"texts": {"panel_x": {"zh": "贴纸"}}},
+                     {"texts": {"panel_x": {"zh": "表情包", "en": "{spent} proactively"}, "persona_x": {"zh": "贴纸"},
+                                "set_DEBUG_TOPICS_about": {"en": "proactive"}}}),
+    }
+    def kotlin(code: str) -> dict:
+        return {"code": "fun A() { " + code + " }"}
+
+    # Other forms of a mistake that a rule also finds.
+    more_bad = {
+        "separator": [kotlin('Text(a + " | " + b)'), kotlin('Text("$a ・ $b")'), kotlin('val c = """x""""; Text("a · b")'),
+                      kotlin('/* a /* b */ " */ val c = \'"\'; Text("${f("x")} · ")'), {"texts": {"notice_x": "a · b"}}],
+        "vague-button": [kotlin('Question(asked, "OK") { }'), kotlin('DialogButtons("Back", done = "Yes", onBack = f)')],
+        "all-caps": [kotlin("Text(name.uppercase())"), {"texts": {"setgroup_x": "MODELS"}}, {"texts": {"choice_x_y": "ON"}},
+                     {"texts": {"stats_kind_x": "REPLY"}}],
+        "emoji": [kotlin('Text("\\uD83D\\uDD04")')],
+        "weight-by-selection": [kotlin("Text(t, fontWeight = when { on -> a else -> b })")],
+        "unread-page-text": [{"code": 'fun A() { when (x) { "title" -> f("($n)") } }', "page": {"title": "app_title"}},
+                             {"code": 'fun A() { Text("$a") }', "page": {"title": "app_title"}}],
+        "unread-catalog-key": [{"texts": {"app_gone": "Old"}, "python": 'key = f"app_{a}_title"'}],
+    }
+    # Correct code that looks like a mistake.
+    more_good = {
+        "separator": [kotlin('s.split("|", ",") + Regex("[,;|]")'), {"texts": {"app_x": {"ja": "ジョン・スミス"}}}],
+        "vague-button": [kotlin('TextButton(text = if (state == "done") a else b)'), kotlin('TextButton(text = when (s) { "ok" -> a else -> b })')],
+        "all-caps": [kotlin("name.replaceFirstChar { it.uppercase() }")],
+        "unread-page-text": [
+            {"code": 'fun A() { val key = "felt_$kind"; Text(texts[key]) }', "page": {"felt_warm": "app_felt_warm"}},
+            {"code": 'fun A() { Text(texts["felt_$kind-title"]) }', "page": {"felt_warm-title": "app_felt_warm"}},
+            {"code": 'fun A() { Text(texts["use_${u}_title"]) }', "page": {"use_reply_title": "app_use"}}],
+        "unread-catalog-key": [{"texts": {"app_feature_x": "X"}, "python": 'key = "app_feature_" + name'},
+                               {"texts": {"app_use_reply_title": "X"}, "python": 'key = f"app_use_{use}_title"'}],
+        "one-term": [{"texts": {"panel_x": {"en": "She spent the evening at home"}}}],
+    }
+    missed = [(rule, sample) for rule, samples in more_bad.items() for sample in samples if not found(rule, sample)]
+    check("app_ui_other_forms_of_a_mistake_are_found", not missed, missed)
+    wrong = [hits for rule, samples in more_good.items() for sample in samples if (hits := found(rule, sample))]
+    check("app_ui_correct_code_passes", not wrong, wrong)
+    check("app_ui_each_rule_has_a_sample", set(cases) == {rule.name for rule in ui.RULES},
+          set(cases) ^ {rule.name for rule in ui.RULES})
+    for rule, (bad, good) in cases.items():
+        hits, passed = found(rule, bad), found(rule, good)
+        check(f"app_ui_{rule}_is_found", bool(hits) and not passed, (hits, passed))
+
+    # The program: one line for each finding with its place and its fix, and the exit status.
+    # A tree that it cannot read ends with 2 and the name of the file, not with a pass.
+    outcomes = []
+    good = files(**cases["separator"][1])
+    trees = [files(**cases["separator"][0]), good, {**good, "locales/zh.json": "{"},
+             {**good, "app/control_api.py": "PAGE_TEXTS = {}\n"}, {**good, "app/control_api.py": "PAGE_TEXTS = f()\n"},
+             {**good, "locales/ja.json": b"\xff"}, {}]
+    for tree in trees:
+        with tempfile.TemporaryDirectory() as root:
+            for path, text in tree.items():
+                Path(root, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, path).write_bytes(text if isinstance(text, bytes) else text.encode())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = ui.main(["--root", root])
+            outcomes.append((status, out.getvalue()))
+    check("app_ui_a_finding_gives_its_line_and_status_1", outcomes[0][0] == 1
+          and f"{ui.KOTLIN}App.kt:1: [separator] · -> give each fact" in outcomes[0][1], outcomes[0])
+    check("app_ui_no_finding_gives_status_0", outcomes[1][0] == 0 and "no finding" in outcomes[1][1], outcomes[1])
+    names = ("locales/zh.json", "app/control_api.py: no table PAGE_NOTICES", "app/control_api.py: PAGE_TEXTS",
+             "locales/ja.json", "no file in web-miuix/")
+    check("app_ui_an_unreadable_tree_gives_status_2_and_its_file",
+          all(status == 2 and name in out for (status, out), name in zip(outcomes[2:], names, strict=True)), outcomes[2:])
+
+
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -10417,6 +10538,7 @@ def main() -> int:
     test_s47d_the_copied_session_matches_aiogram()
     test_s47e_a_start_with_an_env_file_that_is_not_utf8()
     test_s48_cjk_text_in_comments_and_log_text()
+    test_app_ui_check_finds_each_mistake()
     test_s49_watchdog_state_lock_and_delivery()
     test_s50_watchdog_backup_validation()
     test_s51_watchdog_default_roots()

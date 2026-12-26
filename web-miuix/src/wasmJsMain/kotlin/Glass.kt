@@ -177,8 +177,8 @@ fun PageDialog(show: Boolean, title: String?, summary: String? = null, onDismiss
     GlassDialog(onDismissRequest = onDismiss, show = show, backdrop = LocalBackdrop.current, title = title, summary = summary, content = content)
 }
 
-/** The two buttons of a dialog: back, and the action in the color of its role (`risk`: a change that cannot
- * be undone, in the error color). */
+/** The two buttons of a dialog: back, and the action in the color of its role (`risk`: a change that takes
+ * something away for good, in the error color). */
 @Composable
 fun DialogButtons(back: String, done: String, risk: Boolean = false, onBack: () -> Unit, onDone: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -20,23 +20,19 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 fun StatusTab(texts: Texts) {
     var status by remember { mutableStateOf<JsonElement?>(null) }
-    var problem by remember { mutableStateOf(0) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(Unit) {
         call("GET", "/api/status") { answer -> if (answer.status == 200) status = answer.body else problem = answer.status }
     }
-    if (problem != 0) {
-        PageColumn { PageCard { Text("($problem)", Modifier.padding(16.dp)) } }
-        return
-    }
     val now = status
     if (now == null) {
-        Loading()
+        Waiting(problem)
         return
     }
     val models = now.obj("models")
     PageColumn {
         PageCard {
-            ValueRow(texts["status_since"], clock(now.long("started_at")))
+            ValueRow(texts["status_since"], clock(texts.language, now.long("started_at")))
             if (now.text("revision").isNotEmpty()) ValueRow(texts["status_revision"], now.text("revision"))
         }
         SmallTitle(texts["status_models"])
@@ -46,10 +42,9 @@ fun StatusTab(texts: Texts) {
             if (models.text("backup").isNotEmpty()) ValueRow(texts["status_backup"], models.text("backup"))
             if (models.text("primary_in_cooldown").isNotEmpty()) ValueRow(texts["status_cooldown"], models.text("primary_in_cooldown"))
         }
-        for ((key, list) in listOf("status_features_on" to "features_on", "status_features_off" to "features_off")) {
-            val names = now.list(list).map { it.text("name") }
-            if (names.isEmpty()) continue
-            SmallTitle(texts[key])
+        val names = now.list("features_on").map { it.text("name") }
+        if (names.isNotEmpty()) {
+            SmallTitle(texts["status_features_on"])
             // One text for each feature: a line breaks only between two features (a name that
             // was cut in two, and a "·" at the start of a line, were seen on a phone, 2026-11-21).
             PageCard {
@@ -67,7 +62,8 @@ fun StatusTab(texts: Texts) {
     }
 }
 
-@JsFun("(seconds) => new Date(seconds * 1000).toLocaleString()")
-private external fun clockOf(seconds: Double): String
+@JsFun("(language, seconds) => new Date(seconds * 1000).toLocaleString(language, {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})")
+private external fun clockOf(language: String, seconds: Double): String
 
-fun clock(seconds: Long): String = if (seconds > 0) clockOf(seconds.toDouble()) else "—"
+/** The date and the time of the day, in the language of the app and the time zone of the device. */
+fun clock(language: String, seconds: Long): String = if (seconds > 0) clockOf(language, seconds.toDouble()) else "—"

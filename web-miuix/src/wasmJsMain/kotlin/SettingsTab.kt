@@ -21,6 +21,10 @@ import top.yukonga.miuix.kmp.icon.symbol.Reset
 /** The name of the page About in the frame (no group of the settings table has this name). */
 const val ABOUT_PAGE = "about_page"
 
+/** A question before a change: its text, the text of the button that does it, and `destroys`: the change
+ * takes something away for good (the button is then in the error color). */
+class Question(val text: String, val button: String, val destroys: Boolean, val action: () -> Unit)
+
 /** What the frame gives a tab: the data of GET /api/settings, its texts,
  * and the calls of the frame (`name`: the name of the open chat, for the top bar). */
 class Frame(
@@ -30,17 +34,21 @@ class Frame(
     val tell: (String) -> Unit,
     val open: (String?) -> Unit,
     val name: (String) -> Unit,
-    /** A dialog with a question: the text of its button, and what a tap on that button does. */
-    val ask: (String, String, () -> Unit) -> Unit,
+    /** A dialog with a question, the text of its button and what a tap on it does. */
+    val ask: (Question) -> Unit,
 )
 
 @Composable
 fun SettingsTab(frame: Frame, page: String?) {
     val groups = frame.settings.list("groups")
     val group = groups.firstOrNull { it.text("name") == page }
+    // The page Models has its own column: it waits for its data first.
+    if (page == MODELS_PAGE) {
+        ModelsPage(frame)
+        return
+    }
     PageColumn {
         when {
-            page == MODELS_PAGE -> ModelsPage(frame)
             // The About text names the fonts of the app (their licenses ask for it).
             page == ABOUT_PAGE -> PageCard { Text(frame.texts["about_text"], Modifier.padding(16.dp)) }
             group != null -> GroupPage(frame, group)
@@ -55,18 +63,9 @@ private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
     Pending(frame)
     SmallTitle(texts["sec_behavior"])
     PageCard {
-        // The models of each use: its own page, as the first row.
+        // The models of each use: its own page, as the first row. The group of the reply model is the next one.
         ArrowRow(title = texts["models_row"], onClick = { frame.open(MODELS_PAGE) })
-        for (group in groups) {
-            val settings = group.list("settings")
-            val changed = settings.count { it.flag("overridden") }
-            // The number of settings with a value that is not the start value, when there is one.
-            ArrowRow(
-                title = group.text("title"),
-                actions = if (changed > 0) ({ Value(changed.toString()) }) else null,
-                onClick = { frame.open(group.text("name")) },
-            )
-        }
+        for (group in groups.sortedByDescending { it.text("name") == "models" }) ArrowRow(title = group.text("title"), onClick = { frame.open(group.text("name")) })
     }
     SmallTitle(texts["sec_application"])
     PageCard {
@@ -82,7 +81,6 @@ private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
         }
         ArrowRow(title = texts["row_restart"], onClick = { askRestart(frame) })
     }
-    SmallTitle(texts["sec_information"])
     PageCard {
         ArrowRow(title = texts["row_about"], onClick = { frame.open(ABOUT_PAGE) })
     }
@@ -99,14 +97,14 @@ fun Pending(frame: Frame) {
             frame.texts.fill("pending", "count" to waiting.size, "names" to waiting.joinToString(", ") { names[it] ?: it }),
             Modifier.padding(16.dp),
         )
-        TextButton(text = frame.texts["restart"], onClick = { askRestart(frame) }, modifier = Modifier.padding(16.dp))
+        TextButton(text = frame.texts["row_restart"], onClick = { askRestart(frame) }, modifier = Modifier.padding(16.dp))
     }
 }
 
 private fun askRestart(frame: Frame) {
-    frame.ask(frame.texts["restart_ask"], frame.texts["restart"]) {
+    frame.ask(Question(frame.texts["restart_ask"], frame.texts["row_restart"], destroys = false) {
         call("POST", "/api/restart") { answer -> frame.tell(if (answer.status == 200) frame.texts["restarting"] else "(${answer.status})") }
-    }
+    })
 }
 
 @Composable
@@ -143,7 +141,7 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
     // limits of a number are in its dialog.
     val note = listOf(setting.text("about"), if (setting.flag("live")) "" else texts["needs_restart"]).filter { it.isNotEmpty() }.joinToString("\n")
     // A model setting that has no effect now (the page Models gives the order): this stays on the page.
-    val state = setting.text("replaced_by").let { if (it.isEmpty()) null else texts.fill("replaced", "by" to it) }
+    val state = if (setting.text("replaced_by").isEmpty()) null else texts["replaced"]
     val changed = setting.flag("overridden")
     val reset = { send(frame, key, """{"reset": true}""") }
     val resetAction: (@Composable RowScope.() -> Unit)? = if (changed) ({ IconAction(MiuixIcons.Symbol.Reset, onClick = reset) }) else null
@@ -154,9 +152,11 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
         "choice" -> {
             // A value that is not the start value: the list has the start value as its last entry.
             val choices = setting.list("choices").map { (it as? JsonPrimitive)?.content ?: "" }
+            // The words of the values, in the same order: the row shows these and posts the value.
+            val labels = setting.list("labels").map { plain((it as? JsonPrimitive)?.content ?: "") }
             ChoiceRow(
                 title = setting.text("name"),
-                items = if (changed) choices + texts["start_value"] else choices,
+                items = if (changed) labels + texts["start_value"] else labels,
                 selected = choices.indexOfFirst { it.equals(setting.text("stored"), ignoreCase = true) }.coerceAtLeast(0),
                 note = note, state = state,
             ) { index ->

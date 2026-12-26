@@ -96,6 +96,9 @@ fun hostOf(baseUrl: String, format: String): String {
     return baseUrl.trim().substringAfter("://").substringBefore('/').substringBefore('?').substringAfterLast('@').substringBefore(':').lowercase()
 }
 
+/** The label of a key field: the word for "key", with the last characters of a stored key after a mask. */
+private fun keyLabel(texts: Texts, stored: Boolean, end: String): String = if (stored) texts["models_key"] + " ····" + end else texts["models_key"]
+
 /** The short word of the key test of a change (`test` of the answer), or "" when no test ran. */
 private fun testWord(texts: Texts, test: String): String = when {
     test.isEmpty() || test == "not_tested" -> ""
@@ -176,7 +179,7 @@ internal fun ProvidersCard(page: ModelsFrame) {
                 }
             }
             val note = if (item.text("source") == "app") null else facts(texts, item)
-            ArrowRow(title = name, note = note, state = testWord(texts, tests[name] ?: ""), actions = end) {
+            ArrowRow(title = page.label(name), note = note, state = testWord(texts, tests[name] ?: ""), actions = end) {
                 sheet = SheetState(item)
                 shown = true
             }
@@ -248,7 +251,7 @@ private fun KeySheet(page: ModelsFrame, show: Boolean, provider: JsonElement, on
         }
     }
     GlassBottomSheet(
-        onDismissRequest = onClose, show = show, backdrop = LocalBackdrop.current, title = name, insideMargin = DpSize(12.dp, 0.dp),
+        onDismissRequest = onClose, show = show, backdrop = LocalBackdrop.current, title = page.label(name), insideMargin = DpSize(12.dp, 0.dp),
         startAction = {
             GlassIconButton(onClick = onClose, modifier = Modifier.padding(start = 12.dp)) {
                 Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1), contentDescription = texts["back"], tint = MiuixTheme.colorScheme.onSurface)
@@ -260,14 +263,14 @@ private fun KeySheet(page: ModelsFrame, show: Boolean, provider: JsonElement, on
                 Text(problem, color = MiuixTheme.colorScheme.error, fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.padding(horizontal = 16.dp))
             }
             GlassCard(Modifier.fillMaxWidth()) {
-                SheetField(key, label = if (now.flag("key_set")) "····" + now.text("key_end") else texts["models_key"], keyboard = KeyboardType.Password, secret = true) {
+                SheetField(key, label = keyLabel(texts, now.flag("key_set"), now.text("key_end")), keyboard = KeyboardType.Password, secret = true) {
                     key = it.take(512)
                     problem = ""
                     test = ""
                 }
             }
             TextButton(
-                text = texts["models_connect"], enabled = !busy && key.isNotEmpty(),
+                text = texts["save"], enabled = !busy && key.isNotEmpty(),
                 onClick = { send("POST", buildJsonObject { put("key", key) }.toString()) },
                 colors = ButtonDefaults.textButtonColorsPrimary(), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             )
@@ -482,7 +485,7 @@ private fun ProviderSheet(
                     // empty field keeps the key.
                     SheetField(
                         key,
-                        label = if (keyStored) "····$keyEnd" else texts["models_key"],
+                        label = keyLabel(texts, keyStored, keyEnd),
                         keyboard = KeyboardType.Password,
                         secret = true,
                         trailing = if (keysUrl.startsWith("https://")) ({ IconAction(MiuixIcons.Symbol.Link) { namiOpen(keysUrl) } }) else null,
@@ -508,7 +511,8 @@ private fun ProviderSheet(
                 }
                 val ready = !busy && (!adding || shownName().isNotEmpty()) && (baseUrl.isNotBlank() || format == "anthropic-messages")
                 TextButton(
-                    text = texts["models_connect"], enabled = ready, onClick = { save() },
+                    // A provider that is saved (also a new one after its first save): the button saves the change.
+                    text = if (saved.isEmpty()) texts["models_connect"] else texts["save"], enabled = ready, onClick = { save() },
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 )

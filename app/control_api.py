@@ -182,30 +182,25 @@ PAGE_HEADERS = {
 MIUIX_HEADERS = PAGE_HEADERS
 #: The texts of the page: the name in the answer, and the key of the locale catalogs.
 PAGE_TEXTS = {
-    "title": "panel_table_title", "on": "btn_value_on", "off": "btn_value_off", "start_value": "btn_reset_setting",
-    "restart": "btn_restart_her", "restart_ask": "panel_table_restart_ask",
-    "live": "panel_table_live", "needs_restart": "panel_table_needs_restart", "overridden": "panel_table_overridden",
-    "pending": "panel_table_pending", "stored": "panel_table_value_stored", "limits": "panel_table_limits",
+    "start_value": "app_start_value", "restart_ask": "panel_table_restart_ask",
+    "needs_restart": "panel_table_needs_restart", "pending": "app_pending", "limits": "panel_table_limits",
     "changed": "toast_setting_changed", "stored_for_restart": "toast_setting_restart", "refused": "panel_table_refused",
-    "reset_done": "toast_setting_reset", "restarting": "toast_restarting", "set": "app_btn_set", "language": "app_language",
+    "restarting": "toast_restarting", "save": "app_save", "language": "app_language",
     "tab_status": "app_tab_status", "tab_settings": "app_tab_settings", "sec_behavior": "app_sec_behavior",
-    "sec_application": "app_sec_application", "sec_advanced": "app_sec_advanced", "sec_information": "app_sec_information",
+    "sec_application": "app_sec_application", "sec_advanced": "app_sec_advanced",
     "row_restart": "app_row_restart", "row_about": "app_row_about", "about_text": "app_about_text",
-    "changed_count": "app_changed_count", "count": "app_count", "status_since": "app_status_since", "status_revision": "app_status_revision",
+    "status_since": "app_status_since", "status_revision": "app_status_revision",
     "status_writer": "app_status_writer", "status_second": "app_status_second", "status_backup": "app_status_backup",
     "status_cooldown": "app_status_cooldown", "status_features_on": "app_status_features_on",
-    "status_features_off": "app_status_features_off", "status_waiting": "app_status_waiting",
-    "status_nothing_waits": "app_status_nothing_waits", "status_models": "app_status_models", "none": "app_none",
-    "owner": "app_owner", "back": "app_back",
-    "models_row": "app_models_row", "models_row_about": "app_models_row_about", "models_about": "app_models_about",
+    "status_models": "app_status_models", "none": "app_none", "back": "app_back",
+    "models_row": "app_models_row", "models_about": "app_models_about",
     "models_from_old": "app_models_from_old", "models_own": "app_models_own", "models_providers": "app_models_providers",
     "models_provider": "app_models_provider", "models_model": "app_models_model", "models_model_default": "app_models_model_default",
-    "models_model_typed": "app_models_model_typed", "models_add": "app_models_add", "models_remove": "app_models_remove",
-    "models_up": "app_models_up", "models_down": "app_models_down", "models_load_names": "app_models_load_names",
+    "models_add": "app_models_add", "models_add_confirm": "app_models_add_confirm", "models_remove": "app_models_remove",
     "models_names_failed": "app_models_names_failed", "models_key_set": "app_models_key_set",
     "models_key_missing": "app_models_key_missing", "models_key_here": "app_models_key_here", "models_key_remove": "app_models_key_remove",
     "models_key_remove_ask": "app_models_key_remove_ask",
-    "models_refused": "app_models_refused", "replaced": "panel_table_replaced",
+    "models_refused": "app_models_refused", "replaced": "app_replaced",
     "models_providers_note": "app_models_providers_note", "models_provider_add": "app_models_provider_add",
     "models_name": "app_models_name",
     "models_format": "app_models_format", "models_base_url": "app_models_base_url", "models_key": "app_models_key",
@@ -218,7 +213,7 @@ PAGE_TEXTS = {
     "models_type_anthropic_messages": "app_models_type_anthropic_messages",
     "models_type_gemini_generate": "app_models_type_gemini_generate", "models_connect": "app_models_connect",
     "models_count": "app_models_count",
-    "tab_chats": "app_tab_chats", "chats_search": "app_chats_search", "chats_none": "app_chats_none",
+    "tab_chats": "app_tab_chats", "chats_search": "app_chats_search",
     "chat_private": "app_chat_private", "chat_tone": "app_chat_tone",
     "chat_tone_about": "app_chat_tone_about", "chat_pacing": "app_chat_pacing", "chat_pacing_about": "app_chat_pacing_about",
     "chat_proactive": "app_chat_proactive", "chat_proactive_about": "app_chat_proactive_about",
@@ -228,12 +223,13 @@ PAGE_TEXTS = {
     "tab_discover": "app_tab_discover", "today": "app_today", "today_requests": "app_today_requests",
     "today_attempts": "app_today_attempts", "today_failed": "app_today_failed", "today_tokens": "app_today_tokens",
     "today_cost": "app_today_cost", "by_kind": "app_by_kind", "by_model": "app_by_model",
-    "use_line": "app_use_line", "model_line": "app_model_line", "failures": "app_failures", "failure_line": "app_failure_line",
-    "no_failures": "app_no_failures", "own_messages": "app_own_messages", "own_sent": "app_own_sent",
+    "count_requests": "app_count_requests", "count_attempts": "app_count_attempts", "count_failed": "app_count_failed",
+    "mean_time": "app_mean_time", "failures": "app_failures", "attempt_number": "app_attempt_number",
+    "own_messages": "app_own_messages", "own_sent": "app_own_sent",
     "own_passed": "app_own_passed", "own_dropped": "app_own_dropped", "own_failed": "app_own_failed",
-    "chat_feelings": "app_chat_feelings", "chat_feelings_none": "app_chat_feelings_none", "chat_cool": "app_chat_cool",
-    "chat_cool_none": "app_chat_cool_none", "chat_reset_feeling": "app_chat_reset_feeling",
-    "chat_reset_ask": "app_chat_reset_ask", "chat_feeling_line": "app_chat_feeling_line",
+    "chat_feelings": "app_chat_feelings", "chat_cool": "app_chat_cool",
+    "chat_reset_feeling": "app_chat_reset_feeling",
+    "chat_reset_ask": "app_chat_reset_ask", "chat_affinity": "app_chat_affinity",
     "felt_warm": "app_felt_warm", "felt_tease": "app_felt_tease", "felt_rude": "app_felt_rude",
     "felt_hurt": "app_felt_hurt", "felt_other": "app_felt_other", "chat_counts": "app_chat_counts",
     "chat_messages": "app_chat_messages", "chat_memories": "app_chat_memories", "chat_stickers": "app_chat_stickers",
@@ -243,7 +239,7 @@ PAGE_TEXTS = {
     "room": "app_room", "activity": "app_activity", "activity_reply": "app_activity_reply", "activity_join": "app_activity_join",
     "activity_own": "app_activity_own", "activity_follow_up": "app_activity_follow_up",
     "activity_passed": "app_activity_passed", "activity_waited": "app_activity_waited",
-    "activity_unknown": "app_activity_unknown", "activity_rule": "app_activity_rule", "activity_model": "app_activity_model",
+    "activity_unknown": "app_activity_unknown", "activity_model": "app_activity_model",
     "activity_bubbles": "app_activity_bubbles", "activity_took": "app_activity_took", "activity_steps": "app_activity_steps",
 }
 #: The notices that the page shows when it has no answer of the API (`GET /texts.json`): the
@@ -383,8 +379,16 @@ def page_view(data: dict[str, Any], locale: str) -> dict[str, Any]:
         for row in group["settings"]:
             row["name"] = _plain_text(i18n_t(f"set_{row['key']}", locale=locale))
             row["about"] = _plain_text(i18n_t(f"set_{row['key']}_about", locale=locale))
+            # The words for the values, in the order of `choices`: the page shows these and posts the value.
+            row["labels"] = [_value_label(table.BY_KEY[row["key"]], value, locale) for value in row["choices"]]
     data["texts"] = {name: _plain_text(i18n_t(key, locale=locale)) for name, key in PAGE_TEXTS.items()}
     return data
+
+
+def _value_label(row: table.Setting, value: str, locale: str) -> str:
+    """What the page shows for a value of a row (`settings_table.choice_key`)."""
+    key = table.choice_key(row, value)
+    return _plain_text(i18n_t(key, locale=locale)) if key else value
 
 
 def _feature(name: str, locale: str) -> dict[str, str]:
@@ -405,7 +409,7 @@ def status_view(ctx: Any, locale: str) -> dict[str, Any]:
     primary = str(models.get("model") or getattr(settings, "llm_model", "") or "")
     first = str(models.get("reply_model") or "")
     names = getattr(settings, "feature_names", None)
-    on, off = names() if callable(names) else ([], [])
+    on = names()[0] if callable(names) else []
     # The commit of the image (the build argument NAMI_REVISION): 7 to 64 hex characters (SHA-1 has 40, SHA-256
     # has 64), or "".
     revision = os.environ.get("NAMI_REVISION", "").strip().lower()
@@ -422,7 +426,6 @@ def status_view(ctx: Any, locale: str) -> dict[str, Any]:
             "primary_in_cooldown": primary if models.get("primary_in_cooldown") else "",
         },
         "features_on": [_feature(str(name), locale) for name in on],
-        "features_off": [_feature(str(name), locale) for name in off],
     }
 
 
@@ -431,6 +434,8 @@ OLD_KEY_ENV = {
     model_settings.PRIMARY: "LLM_API_KEY", model_settings.FALLBACK: "LLM_FALLBACK_API_KEY",
     model_settings.ANTHROPIC: "ANTHROPIC_API_KEY",
 }
+#: The providers of the old settings that a person knows by their role. Each other provider keeps its name.
+PROVIDER_LABELS = {model_settings.PRIMARY: "app_provider_primary", model_settings.FALLBACK: "app_provider_fallback"}
 MODELS_PATH = "/api/models"
 MODEL_USE_PATH = "/api/models/use/"
 MODEL_NAMES_PATH = "/api/models/names/"
@@ -514,6 +519,10 @@ def models_view(ctx: Any, locale: str) -> dict[str, Any]:
     a provider of the control app can change in full."""
     settings = ctx.settings
     providers = provider_rows(settings)
+    for row in providers:
+        # `name` is what a change posts; `label` is what the page shows.
+        key = PROVIDER_LABELS.get(row["name"])
+        row["label"] = _plain_text(i18n_t(key, locale=locale)) if key else row["name"]
     uses = []
     for use in model_settings.USES:
         entries, own = order_of(settings, use)
