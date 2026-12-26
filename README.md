@@ -70,7 +70,7 @@ Docker first downloads about 180 MB. You see lines in English for some minutes: 
 | 5. A model | Make a key at [DeepSeek](https://platform.deepseek.com/api_keys), and paste it. DeepSeek is prepaid: when the money is used up, she stops. |
 | 6. The time | Type what your clock shows. |
 
-It tests each answer at once and tells you what to correct. You can stop and paste the same line later: it keeps your answers. The second time, a line tells that the folder `nami` exists (`File exists`). That is correct.
+It tests each answer at once and tells you what to correct. You can stop and paste the same line later: it keeps your answers. The second time, a line tells that the folder `nami` exists (`File exists`; on Windows, red lines with `already exists`). That is correct.
 
 At the end, Docker starts her. When you see `Container nami  Started`, she is on her way.
 

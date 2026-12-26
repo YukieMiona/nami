@@ -142,6 +142,12 @@ def _longest_asleep_run(slots: list[dict[str, Any]]) -> int:
     return best
 
 
+def _interruptible(item: dict[str, Any]) -> bool:
+    """The `i` of a slot. A model can write it as text, and the text "false" is true for `bool`."""
+    value = item.get("i", True)
+    return value.strip().lower() not in ("false", "0", "no", "") if isinstance(value, str) else bool(value)
+
+
 def _item_asleep(item: dict[str, Any]) -> bool:
     act = str(item.get("t") or item.get("activity") or "")
     if act.strip():
@@ -953,6 +959,8 @@ def _validate_mood_payload(data: Any, day_key: str = "") -> tuple[float, list]:
         raise ValueError(f"invalid baseline: too large for a float for {day_key}") from exc
     if not math.isfinite(baseline):
         raise ValueError(f"invalid baseline: must be finite for {day_key}, got {baseline}")
+    if abs(baseline) > 1:
+        raise ValueError(f"invalid baseline: must be from -1 to 1 for {day_key}, got {baseline}")
     events = data.get("events")
     if not isinstance(events, list):
         raise ValueError(f"invalid payload schema: events must be list for {day_key}")
@@ -1246,7 +1254,7 @@ class PlannerWorker:
                         {
                             "s": s_idx,
                             "t": str(item.get("t") or "日常"),
-                            "i": bool(item.get("i", True)),
+                            "i": _interruptible(item),
                         }
                     )
                 elif s_idx < len(slots) and isinstance(slots[s_idx], dict):
@@ -1255,7 +1263,7 @@ class PlannerWorker:
                         {
                             "s": s_idx,
                             "t": str(item.get("t") or "日常"),
-                            "i": bool(item.get("i", True)),
+                            "i": _interruptible(item),
                         }
                     )
                 else:
