@@ -15,7 +15,6 @@ from typing import Any
 import aiohttp
 
 from . import notes
-from .config import zone_of
 from .db import Store
 from .db.schema import MEMORY_MARK_ID
 from .db.vectors import is_finite_vector
@@ -25,6 +24,7 @@ from .input_checks import SENSITIVE_WORDS, is_injection_memory, thought_text_blo
 from .jev import is_sensitive_note
 from .llm import LLMClient, error_text
 from .llm_types import LLMError
+from .local_time import Zone, zone_of
 from .model_json import Refused, get_list, get_object, parse_object, parse_value
 from .prompt_files import prompt_template, with_output_language
 
@@ -271,7 +271,7 @@ class MemoryWorker:
         llm: LLMClient,
         extract_every: int,
         profile_every: int,
-        tz: float = 8.0,
+        tz: Zone = 8.0,
         quiet_seconds: int = 240,
         max_batch: int = 80,
         clock: Callable[[], float] | None = None,
@@ -290,7 +290,7 @@ class MemoryWorker:
         self._llm = llm
         self._extract_every = max(10, extract_every)
         self._profile_every = max(5, profile_every)
-        self._tz = float(tz)
+        self._tz = zone_of(tz)
         self._quiet_seconds = max(0, int(quiet_seconds))
         self._max_batch = max(self._extract_every, int(max_batch))
         self._locks: dict[int, asyncio.Lock] = {}
@@ -784,7 +784,7 @@ class MemoryWorker:
         # that has already moved past the fact.
         stamps = [int(r.get("ts") or 0) for r in rows if int(r.get("ts") or 0) > 0]
         observed = min(stamps) if stamps else int(time.time())
-        day = datetime.fromtimestamp(observed, zone_of(self._tz)).strftime(
+        day = datetime.fromtimestamp(observed, self._tz).strftime(
             "%Y-%m-%d"
         )
 
@@ -1124,7 +1124,7 @@ class MemoryWorker:
         if inputs is None:
             return False
         mine, long_mems, old_note, old_hidden = inputs
-        today_str = datetime.now(zone_of(self._tz)).strftime("%Y-%m-%d")
+        today_str = datetime.now(self._tz).strftime("%Y-%m-%d")
 
         chat_loc = self._chat_locale(chat_id)
 

@@ -889,7 +889,8 @@ async def _recall(
             embedding_model=emb_model,
         )
         shown = [row for row in hits if not mentions_muted(str(row.get("content") or ""), muted)]
-        recalled = trim_lines([dated_memory(row, settings.tz_offset) for row in shown], settings.memory_chars)
+        tz = local_zone(settings)
+        recalled = trim_lines([dated_memory(row, tz) for row in shown], settings.memory_chars)
         # `trim_lines` keeps the first lines: the IDs of the lines that it kept.
         ids = tuple(int(row.get("id") or 0) for row in shown[:len(recalled)])
         slang_hits = store.plans.match_slangs(chat_id, incoming + " " + quote_text(quote), limit=5)
@@ -1155,7 +1156,6 @@ async def read_context(
             store,
             chat_id,
             default_tone=settings.persona_tone,
-            tz_offset=settings.tz_offset,
         )
 
         # Taboo topics: inject negative constraints on declared sensitive topics.

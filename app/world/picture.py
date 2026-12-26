@@ -20,6 +20,7 @@ from __future__ import annotations
 import functools
 from typing import NamedTuple
 
+from ..local_time import Zone
 from .blocks import BLOCKS, ID, NATURAL, SEA, SIZE_X, SIZE_Y, SIZE_Z
 from .gen import inside
 from .life import animals, clock, crop_stage, daylight, under_roof, weather
@@ -59,7 +60,7 @@ class Sky(NamedTuple):
     weather: str
 
 
-def sky_of(world: World, now: float, tz_offset: float) -> Sky:
+def sky_of(world: World, now: float, tz_offset: Zone) -> Sky:
     """The light of the hour on her clock and the weather: day, dawn or dusk, night; clear, cloudy, rain, fog, snow."""
     when = clock(now, tz_offset)
     part = daylight(when.hour)
@@ -209,7 +210,7 @@ def _map_xy(x: int, y: int) -> tuple[int, int]:
     return x * CELL + CELL // 2, (SIZE_Y - 1 - y) * CELL + CELL // 2
 
 
-def map_png(world: World, now: float, tz_offset: float = 0.0) -> bytes:
+def map_png(world: World, now: float, tz_offset: Zone = 0.0) -> bytes:
     """The map from above: north is up. Her mark is pink, home is a white house, a named place is a yellow box
     with its number. The light of the hour and the weather are on the land; the marks keep their colours."""
     from .life import grow
@@ -341,7 +342,7 @@ def _block_colour(world: World, xyz: tuple[int, int, int], number: int, now: flo
 class _View:
     """The VIEW by VIEW columns around her, the levels that the picture shows, and the camera corner."""
 
-    def __init__(self, world: World, now: float, tz_offset: float, corner: str) -> None:
+    def __init__(self, world: World, now: float, tz_offset: Zone, corner: str) -> None:
         self.world, self.now = world, now
         self.ax, self.ay = CORNERS[corner]
         px, py, pz = world.pos
@@ -405,7 +406,7 @@ def best_corner(world: World) -> str:
     return min(CORNERS, key=lambda corner: (_cover(world, corner), list(CORNERS).index(corner)))
 
 
-def _extras(world: World, view: _View, now: float, tz_offset: float) -> dict[tuple[int, int, int], list]:
+def _extras(world: World, view: _View, now: float, tz_offset: Zone) -> dict[tuple[int, int, int], list]:
     """Her body and the animals in the window, as boxes: (x, y, z) -> [(shape, colours)]."""
     out: dict[tuple[int, int, int], list] = {}
     px, py, pz = world.pos
@@ -495,7 +496,7 @@ def _north(view: _View, canvas: Canvas) -> None:
     _north_mark(canvas, cx - 8, cy - 8, way)
 
 
-def view_png(world: World, now: float, tz_offset: float = 0.0) -> bytes:
+def view_png(world: World, now: float, tz_offset: Zone = 0.0) -> bytes:
     """The blocks around her at an angle, from the corner that shows her best."""
     from .life import grow
 

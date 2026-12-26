@@ -8,9 +8,9 @@ Idempotency is maintained via monotonic watermark counters and schema constraint
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
-from .config import Settings, zone_of
+from .config import Settings, local_zone
 from .db import Store
 from .i18n import normalize_locale, t
 from .llm import LLMClient, error_text
@@ -48,12 +48,12 @@ def _transcript(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _day_of(rows: list[dict], tz: float) -> str:
+def _day_of(rows: list[dict], tz: timezone) -> str:
     stamps = [int(r.get("ts") or 0) for r in rows if int(r.get("ts") or 0) > 0]
     if not stamps:
         return ""
     observed = min(stamps)
-    return datetime.fromtimestamp(observed, zone_of(tz)).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(observed, tz).strftime("%Y-%m-%d")
 
 
 async def maybe_summarize(
@@ -80,7 +80,7 @@ async def maybe_summarize(
         # no model call, so that the walk does not stop on it.
         log.info("Summary skipped chat=%s rows=%d upto=%d reason=no_text", chat_id, len(rows), upto)
         return store.counters.advance(chat_id, SUMMARY_MARK, upto)
-    day = _day_of(lines, settings.tz_offset)
+    day = _day_of(lines, local_zone(settings))
     is_en = normalize_locale(locale) == "en"
     if is_en:
         prompt = (

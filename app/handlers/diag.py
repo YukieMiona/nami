@@ -19,6 +19,7 @@ except ImportError:
 from aiogram.types import Message
 
 from ..canned import pick as canned_pick
+from ..config import local_zone
 from ..health import render_prometheus_metrics
 from ..i18n import t as i18n_t
 from ..messages import actor_id
@@ -43,7 +44,7 @@ async def on_ping(message: Message, ctx: AppContext) -> None:
         asleep = sleep_state(
             ctx.store,
             now=now_dt,
-            tz=ctx.settings.tz_offset,
+            tz=local_zone(ctx.settings),
             hour=ctx.settings.planner_hour,
             schedule=ctx.settings.planner_schedule,
         )

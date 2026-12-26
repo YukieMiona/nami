@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from ..local_time import Zone
 from .args import item, word
 from .blocks import plural, words
 from .common import Ctx, refuse
@@ -72,12 +73,12 @@ class Door(Protocol):
     def change(self, action: str, args: dict, *, item: str, now: float, check: Any) -> tuple[str, dict | None]: ...
 
 
-def window_text(world: World, now: float, tz_offset: float) -> str:
+def window_text(world: World, now: float, tz_offset: Zone) -> str:
     """What the window of her room shows: the hour and the weather of her world."""
     return f"Through the window: {time_text(world, now, tz_offset)}"
 
 
-def window_of(seed: int, created: float, now: float, tz_offset: float) -> str:
+def window_of(seed: int, created: float, now: float, tz_offset: Zone) -> str:
     """`window_text` from the two values that it needs (a reply reads only these from the world file)."""
     return f"Through the window: {clock_text(seed, created, now, tz_offset)}"
 
@@ -89,11 +90,11 @@ def _room_look(world: World, ctx: Ctx) -> str:
     return "\n".join([*lines, HOW])
 
 
-def look_here(world: World, now: float, tz_offset: float, room: Door | None = None) -> str:
+def look_here(world: World, now: float, tz_offset: Zone, room: Door | None = None) -> str:
     """Her look where she is: her room when she is inside (and the door is there), else the land around her."""
     if world.inside and room is not None:
         grow(world, now)
-        return _room_look(world, Ctx(float(now), float(tz_offset), None, room))
+        return _room_look(world, Ctx(float(now), tz_offset, None, room))
     return look_text(world, now, tz_offset)
 
 

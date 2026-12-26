@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..local_time import Zone
 from .args import COMPASS, direction, whole
 from .blocks import SIZE_Z
 from .gen import inside
@@ -19,7 +20,7 @@ REACH = 3
 @dataclass(frozen=True)
 class Ctx:
     now: float
-    tz_offset: float
+    tz_offset: Zone
     # Returns "" for words that she can write, else the reason. The caller gives it (for example the
     # muted names and the instruction check of the bot); with no check, all one-line words pass.
     words_check: Callable[[str], str] | None = None
