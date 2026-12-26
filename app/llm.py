@@ -426,8 +426,9 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 #   (content, reasoning or a tool call). For chat() it limits connection setup only.
 #   After connection, a non-stream request can get no data until the whole answer is ready.
 #   It keeps one full attempt (LLM_TIMEOUT, in the primary share).
-# - With a next model, a timeout at the primary ends its turn. A transport error in less than
-#   1 s (a kept connection that the proxy closed) gets one immediate retry at the primary.
+# - A primary timeout gives the next model its turn. If all second models fail and no fallback can
+#   answer, a temporary primary failure gets one last attempt with the time left and no bubble on screen.
+#   A transport error in less than 1 s (a kept connection that the proxy closed) gets one immediate retry.
 #   HTTP 500 and 502 keep their retries in the primary share.
 # - With a next model, HTTP 429, 503 and 504 from the primary end its turn at once (`_primary_refusal`). HTTP 429, and
 #   503 with the code model_capacity_exhausted, server_busy or agy_unavailable, also start a cooldown
@@ -1051,7 +1052,8 @@ class LLMClient:
                 self._cooldown(self._cooldown_name(kind)).start_refusal(status, code, other)
             if not fail_fast and not isinstance(err, NoMoney):
                 return None
-            action = ("fallback" if self._has_fallback else "next_model") if fail_fast else "raise"
+            fallback = self._has_fallback and self._plan(self._use(kind)[0]).fallback
+            action = ("fallback" if fallback else "next_model") if fail_fast else "raise"
         else:
             return None
         log.warning(
@@ -1475,13 +1477,14 @@ class LLMClient:
         kind: str,
         deadline: float,
         call: Callable[..., Awaitable[Any]],
-        ask_second: Callable[[str], Awaitable[str | None]],
+        ask_second: Callable[[str, bool], Awaitable[str | None]],
         shown: Callable[[], bool] = _nothing_shown,
         first_reason: str = "",
     ) -> tuple[Any, tuple[str, bool] | None]:
         """Send one request on the route after its `first` models: the primary, the second model and the
         fallback, in the order of `CallRoute`. `call(target, deadline=, reason=, ...)` sends one
-        request to the primary or the fallback; `ask_second(reason)` asks the second model; `shown()` tells
+        request to the primary or the fallback. `ask_second(reason, recover)` tells the second model
+        whether the primary can try again after a temporary failure. `shown()` tells
         if a bubble of the answer is on the screen (a stream): then no other model answers.
 
         Returns (result, by): `by` is (model, fallback) for a result of `call`, and None for the text of the
@@ -1494,7 +1497,7 @@ class LLMClient:
         # most of them go to the primary.
         if cooldown.active(route.has_next and route.use != "vision"):
             # REPLY_MODEL_ORDER=second: the reply model comes before the fallback.
-            second = await ask_second("primary_in_cooldown")
+            second = await ask_second("primary_in_cooldown", False)
             if second is not None:
                 return second, None
             if route.fallback:
@@ -1540,17 +1543,28 @@ class LLMClient:
             return out, (primary.model, False)
         except _FALLBACK_EXCEPTIONS as exc:
             cooldown.note_failure(exc, other=other)
-            if not shown():
-                # REPLY_MODEL_ORDER=second: the reply model answers before the fallback, also with
-                # no fallback configured.
-                second = await ask_second("primary_failover")
-                if second is not None:
-                    # As after an answer of the fallback: with LLM_FALLBACK_COOLDOWN above 0 the
-                    # next requests do not wait for the primary first.
-                    cooldown.after_fallback_answer(other)
-                    return second, None
-            if shown() or not route.fallback or time.monotonic() >= dl:
+            if shown():
                 raise
+            # Give the second models priority over a retry. If none answers, use only the time
+            # they left. A refusal for an empty account cannot change during this call.
+            recover = (
+                bool(route.second) and not route.fallback and not isinstance(exc, NoMoney)
+                and (_no_answer(exc) or str(exc).startswith("HTTP 429,"))
+            )
+            second = await ask_second("primary_failover", recover)
+            if second is not None:
+                cooldown.after_fallback_answer(other)
+                return second, None
+            if shown() or time.monotonic() >= dl:
+                raise
+            if not route.fallback:
+                if not recover or dl - time.monotonic() < _REPLY_MODEL_MIN_SECONDS:
+                    raise
+                if cooldown.active(True):
+                    cooldown.end_after_next_failure(other, "no answer", retry=True)
+                out = await call(primary, deadline=dl, reason="second_failed_retry_primary", retries=0, last_model=True)
+                cooldown.note_ok()
+                return out, (primary.model, False)
             self._note_fallback_used(exc, time.monotonic() - primary_started, route.fallback_model)
             fallback = self._get_fallback().named(route.fallback_model)
             out = await call(fallback, deadline=dl, reason="primary_failover")
@@ -1568,7 +1582,8 @@ class LLMClient:
         on_text: OnText | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_calls_out: list[ToolCall] | None = None,
-        reason: str = "primary_failover",
+        reason: str,
+        recover: bool,
     ) -> str | None:
         """The answer of the first model of `route.second` that gives one (REPLY_MODEL_ORDER=second,
         WORLD_MODEL_ORDER=second, or the models after the primary in a `UsePlan`), for a request that
@@ -1576,13 +1591,15 @@ class LLMClient:
         model, or each one failed). `reason` is why the primary did not answer (`primary_failover`,
         `primary_in_cooldown`), for the `llm_calls` row. Each location where the fallback starts calls
         this first."""
-        # In cooldown the primary still gets a turn if no other model answers.
-        last_in_plan = not route.fallback and reason == "primary_failover"
+        # Reserve time for a primary in cooldown, but not for a primary that already failed.
+        in_cooldown = reason == "primary_in_cooldown"
+        after = "fallback" if route.fallback else ("primary" if in_cooldown or recover else "none")
         for i, model in enumerate(route.second):
+            final = i == len(route.second) - 1
             answer = await self._ask_model(
                 model, messages, use=route.use, kind=kind, deadline=deadline, request_id=request_id, on_text=on_text,
                 tools=tools, tool_calls_out=tool_calls_out, second=reason,
-                last=last_in_plan and i == len(route.second) - 1,
+                last=final and not route.fallback and not in_cooldown, then=after if final else "next_model",
             )
             if answer is not None:
                 return answer
@@ -1603,9 +1620,11 @@ class LLMClient:
         request. A route with no primary (`UsePlan.primary` False) has only these models: when none
         answers, the call fails with LLMError."""
         for i, model in enumerate(route.first):
+            final = i == len(route.first) - 1
             answer = await self._ask_model(
                 model, messages, use=route.use, kind=kind, deadline=deadline, request_id=request_id, on_text=on_text,
-                last=not route.primary and i == len(route.first) - 1, **more,
+                last=not route.primary and final, then=("primary" if route.primary else "none") if final else "next_model",
+                **more,
             )
             if answer is not None:
                 return answer
@@ -1629,7 +1648,8 @@ class LLMClient:
         max_tokens: int | None = None,
         json_mode: bool = False,
         second: str = "",
-        last: bool = False,
+        last: bool,
+        then: str,
     ) -> str | None:
         """The answer of the model `reply` (a model of a `UsePlan`: the reply model, the world model), or
         None: then the caller sends the request on its usual path (the next model, the primary, then the
@@ -1686,12 +1706,13 @@ class LLMClient:
             )
             took = int((time.monotonic() - started) * 1000)
             shown = str(getattr(exc, "shown", "") or "")
+            if last and then == "primary" and (shown or deadline - time.monotonic() < _REPLY_MODEL_MIN_SECONDS):
+                then = "none"
             if shown:
                 keep = shown.endswith(_REPLY_SENTENCE_ENDS)
                 log.warning(
                     f"{label} failed after text was sent model=%s error=%s took=%d ms shown=%d then=%s",
-                    reply.model, error_text(exc), took, len(shown),
-                    "kept_shown" if keep else ("next_model" if second else "primary"),
+                    reply.model, error_text(exc), took, len(shown), "kept_shown" if keep else then,
                 )
                 if keep:
                     note_answer_route(reply.model, bool(second))
@@ -1699,8 +1720,7 @@ class LLMClient:
                 return None
             log.warning(
                 f"{label} failed model=%s error=%s took=%d ms then=%s",
-                reply.model, error_text(exc), took,
-                "none" if last else ("fallback" if second and self._has_fallback else "primary"),
+                reply.model, error_text(exc), took, then,
             )
             return None
         self._record(
@@ -1973,7 +1993,7 @@ class LLMClient:
                     attempt=curr_attempt,
                     retry_reason=reason,
                 )
-                if self._key_refused(resp.status_code, group):
+                if retries and self._key_refused(resp.status_code, group):
                     # The same request again at once, with LLM_API_KEY; it is no attempt.
                     group = ""
                     attempt_i -= 1
@@ -2030,6 +2050,7 @@ class LLMClient:
         attempt_limit: float | None = None,
         first_wait: float | None = None,
         interactive: bool = False,
+        retries: int = 2,
     ) -> tuple[str, dict[str, Any], bool]:
         """Send a non-streaming completion request to `target` (the primary or the fallback).
 
@@ -2044,6 +2065,7 @@ class LLMClient:
         data, used_attempt, success_reason, attempt_started = await self._post(
             target,
             payload,
+            retries=retries,
             kind=kind,
             request_id=request_id,
             attempt_tracker=attempt_tracker,
@@ -2112,6 +2134,8 @@ class LLMClient:
                 attempt=used_attempt,
                 retry_reason="reasoning_only",
             )
+            if not retries:
+                raise LLMError(f"{_NO_ANSWER}: only reasoning on the last attempt")
             if thinking:
                 log.warning("Model gave only reasoning chars=%d; a retry without thinking follows", len(reasoning))
                 self._note_reasoning_empty()
@@ -2180,19 +2204,19 @@ class LLMClient:
         async def call(
             target: providers.OpenAIChatModel, *, deadline: float, reason: str,
             retry_no_answer: bool = True, interactive: bool = False, first_wait: float | None = None,
-            last_model: bool = True,
+            last_model: bool = True, retries: int = 2,
         ) -> tuple[str, dict[str, Any], bool]:
             return await self._do_chat(
                 target, messages, max_tokens=max_tokens, temperature=temperature, json_mode=json_mode,
                 thinking=thinking, kind=kind, request_id=req_id, attempt_tracker=tracker, deadline=deadline,
                 tools=tools, tool_calls_out=tool_calls_out, attempt_limit=limit, initial_retry_reason=reason,
-                retry_no_answer=retry_no_answer, first_wait=first_wait, interactive=interactive,
+                retry_no_answer=retry_no_answer, first_wait=first_wait, interactive=interactive, retries=retries,
             )
 
-        async def ask_second(reason: str) -> str | None:
+        async def ask_second(reason: str, recover: bool) -> str | None:
             return await self._second_answer(
                 route, messages, kind=kind, deadline=dl, request_id=req_id, tools=tools, tool_calls_out=tool_calls_out,
-                reason=reason,
+                reason=reason, recover=recover,
             )
 
         out, by = await self._follow_route(route, kind=kind, deadline=dl, call=call, ask_second=ask_second)
@@ -2238,7 +2262,7 @@ class LLMClient:
         target: providers.OpenAIChatModel,
         messages: list[dict],
         *,
-        on_text: Callable[[str], Awaitable[None]] | None,
+        on_text: OnText | None,
         shown: Callable[[], bool],
         max_tokens: int | None,
         temperature: float,
@@ -2253,10 +2277,10 @@ class LLMClient:
         retry_no_answer: bool = True,
         interactive: bool = False,
         last_model: bool = True,
-    ) -> tuple[str, dict[str, Any], int]:
+    ) -> tuple[str, dict[str, Any], int, str]:
         """Send a streaming completion request to `target` (the primary or the fallback).
 
-        Returns (answer, usage, reasoning_chars).
+        Returns (answer, usage, reasoning_chars, raw_answer).
         Retries network and status errors with exponential backoff. When a bubble of the answer
         is on the screen (`shown()`), raises immediately to avoid duplicate output.
         `first_wait`: the most time that one attempt can wait for an HTTP error status
@@ -2349,7 +2373,7 @@ class LLMClient:
                             retry_reason=f"http_{resp.status_code}",
                         )
                         # The status comes before any text, so no text was sent yet.
-                        if self._key_refused(resp.status_code, group):
+                        if retries and self._key_refused(resp.status_code, group):
                             group = ""
                             key_refused[0] = True
                             return None
@@ -2654,12 +2678,13 @@ class LLMClient:
         stream_on_text = None
         if on_text is not None:
 
-            async def _on_text_wrapper(text: str) -> None:
+            async def _on_text_wrapper(text: str) -> bool:
                 nonlocal on_screen
                 # True until `on_text` answers: a send that the deadline stops can still arrive in the chat.
                 on_screen = bool(text)
                 if text:
                     on_screen = await on_text(text)
+                return on_screen
 
             stream_on_text = _on_text_wrapper
 
@@ -2673,19 +2698,25 @@ class LLMClient:
         async def call(
             target: providers.OpenAIChatModel, *, deadline: float, reason: str,
             retry_no_answer: bool = True, interactive: bool = False, first_wait: float | None = None,
-            last_model: bool = True,
+            last_model: bool = True, retries: int = 2,
         ) -> tuple[str, dict[str, Any], int, str]:
-            # With a fallback: LLM_PRIMARY_WAIT for the first text, and no second attempt after a
-            # timeout (one quick retry after a fast transport error).
-            return await self._do_stream(
+            result = await self._do_stream(
                 target, messages, on_text=stream_on_text, shown=lambda: on_screen, max_tokens=max_tokens,
                 temperature=temperature, thinking=thinking, kind=kind, request_id=req_id, attempt_tracker=tracker, deadline=deadline,
                 initial_retry_reason=reason, first_wait=first_wait, retry_no_answer=retry_no_answer,
-                interactive=interactive, last_model=last_model,
+                interactive=interactive, last_model=last_model, retries=retries,
             )
+            if not retries and not result[0]:
+                # No further request without thinking after the last primary attempt.
+                raise LLMError("Primary recovery stream gave no text")
+            return result
 
-        async def ask_second(reason: str) -> str | None:
-            return await self._second_answer(route, messages, kind=kind, deadline=dl, request_id=req_id, on_text=on_text, reason=reason)
+        async def ask_second(reason: str, recover: bool) -> str | None:
+            # If the second model showed a bubble, a final primary attempt can duplicate it.
+            return await self._second_answer(
+                route, messages, kind=kind, deadline=dl, request_id=req_id,
+                on_text=stream_on_text if recover else on_text, reason=reason, recover=recover,
+            )
 
         try:
             out, by = await self._follow_route(

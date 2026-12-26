@@ -2364,6 +2364,7 @@ def test_s23_time_for_the_next_model() -> None:
                 if connect < 5:
                     raise httpx.ConnectTimeout("No connection", request=req)
             elif mode == "slow":
+                assert req.extensions["timeout"]["read"] > client._primary_wait
                 await asyncio.sleep(5)
             else:
                 return httpx.Response(mode, json={"error": {"message": "busy"}})
@@ -2416,6 +2417,104 @@ def test_s23_time_for_the_next_model() -> None:
         scope = vclock.run(child_failure())
         check("s23_child_failure_stays_in_one_reply",
               scope == ("primary answer", "writer answer", "primary answer", "writer answer", 3), scope, raise_on_fail=False)
+
+
+def test_s23_primary_recovers_after_the_second_model_fails() -> None:
+    """Try the primary once more only if the caller still needs an answer and the first failure can pass."""
+    import json
+
+    import httpx
+
+    from app.llm import LLMClient, answer_route, direct_reply
+    from app.llm_types import LLMError, UsePlan
+    from tests.doubles import vclock
+
+    messages = [{"role": "user", "content": "Hello"}]
+    tool = {"type": "function", "function": {"name": "look", "parameters": {"type": "object"}}}
+
+    async def exercise(path, mode):
+        visits, limits, rows, shown = [], [], [], []
+
+        def primary(req):
+            visits.append("primary")
+            if len(visits) == 1:
+                if mode == "timeout":
+                    raise httpx.ReadTimeout("No answer", request=req)
+                if mode == "empty_account":
+                    return httpx.Response(429, json={"error": {"code": "credit_balance_exhausted"}})
+                return httpx.Response(400 if mode == "bad" else 429 if mode == "busy" else 503, json={"error": {}})
+            if mode == "still_down":
+                return httpx.Response(500, json={"error": {}})
+            if path == "stream":
+                frame = json.dumps({"choices": [{"delta": {"content": "Recovered"}, "finish_reason": "stop"}]})
+                return httpx.Response(200, content=f"data: {frame}\n\ndata: [DONE]\n\n".encode())
+            if path == "tools":
+                assert json.loads(req.content)["tools"] == [tool]
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Recovered"}, "finish_reason": "stop"}]})
+
+        class Writer:
+            def __init__(self, name):
+                self.model = name
+
+            async def answer_with_tools(self, messages, tools, *, limit, on_text, **kwargs):
+                visits.append(self.model)
+                limits.append(limit)
+                if self.model == "B":
+                    return "B answered", [], {}
+                if mode == "pair":
+                    await asyncio.sleep(limit)
+                if mode == "late":
+                    await asyncio.sleep(limit - 0.5)
+                if mode == "visible":
+                    await on_text("Already visible")
+                raise LLMError("No answer from writer")
+
+        async def show(text):
+            shown.append(text)
+            return True
+
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="primary", timeout=16, total_timeout=16,
+                           fallback_base_url="https://unused.invalid", fallback_api_key="fk", fallback_model="unused")
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        writers = (Writer("A"), Writer("B")) if mode == "pair" else (Writer("A"),)
+        client.set_plans({"world" if path == "world" else "reply": UsePlan(second=writers, fallback=False)})
+        client.set_recorder(rows.append)
+        try:
+            with direct_reply(), answer_route() as route:
+                if path == "stream":
+                    answer = await client.stream(messages, thinking=False, on_text=show)
+                elif path == "tools":
+                    answer, _ = await client.chat_with_tools(messages, [tool])
+                else:
+                    answer = await client.chat(messages, kind=path)
+        except LLMError:
+            answer = "no answer"
+        finally:
+            await client.aclose()
+        return (answer, visits, route.model, rows[-1]["retry_reason"], client.provider_status()["primary_in_cooldown"]), limits, shown
+
+    with patch("logging.Logger.warning") as warning, patch("logging.Logger.info"):
+        for path, mode in (("chat", "busy"), ("stream", "timeout"), ("tools", "unavailable"), ("world", "unavailable")):
+            warning.reset_mock()
+            got, _, _ = vclock.run(exercise(path, mode))
+            expected = ("Recovered", ["primary", "A", "primary"], "primary", "second_failed_retry_primary", False)
+            check(f"s23_{path}_primary_recovers", got == expected, got, raise_on_fail=False)
+            if path == "chat":
+                lines = [call.args[0] % call.args[1:] for call in warning.call_args_list]
+                check("s23_excluded_fallback_is_not_the_next_action",
+                      any("action=next_model" in line for line in lines) and any("then=primary" in line for line in lines),
+                      lines, raise_on_fail=False)
+        for mode in ("bad", "empty_account", "late", "visible", "still_down"):
+            got, _, shown = vclock.run(exercise("stream" if mode == "visible" else "chat", mode))
+            expected = ["primary", "A", "primary"] if mode == "still_down" else ["primary", "A"]
+            check(f"s23_recovery_limit_{mode}", got[:2] == ("no answer", expected)
+                  and shown == (["Already visible"] if mode == "visible" else []), (got, shown), raise_on_fail=False)
+        warning.reset_mock()
+        got, limits, _ = vclock.run(exercise("chat", "pair"))
+        lines = [call.args[0] % call.args[1:] for call in warning.call_args_list]
+        check("s23_next_writer_has_time", got[:2] == ("B answered", ["primary", "A", "B"]) and len(limits) == 2
+              and all(7 < limit <= 8 for limit in limits) and any("then=next_model" in line for line in lines),
+              (got, limits, lines), raise_on_fail=False)
 
 
 def test_s20_follow_up_loop() -> None:
@@ -10568,6 +10667,7 @@ def main() -> int:
     test_s22_changelog_script_adds_the_pr_lines_since_the_last_tag()
     test_s23_fallback_on_primary_timeout()
     test_s23_time_for_the_next_model()
+    test_s23_primary_recovers_after_the_second_model_fails()
     test_s23_text_that_the_chat_shows_is_not_sent_again()
     test_s23_a_cut_stream_that_nobody_sees_gets_another_answer()
     test_s24_a_refused_token_ends_the_start_with_one_line()
