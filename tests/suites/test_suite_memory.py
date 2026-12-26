@@ -2162,7 +2162,7 @@ def test_g16_profile_optout() -> None:
 
         for mid in range(1, 25):
             sender = uid if mid % 2 else other
-            store.messages._add(-71, sender, "Alice" if sender == uid else "Bob", f"secret{sender} line {mid} padding text", kind="chat", message_id=mid)
+            store.messages._add(-71, sender, "Alice" if sender == uid else "Bob", f"secret{sender} line {mid} padding text", message_id=mid)
         worker = MemoryWorker(store=store, llm=RecordingLLM(), extract_every=10, profile_every=1, tz=8.0, quiet_seconds=0)
         asyncio.run(worker.maybe_refresh_profile(-71, uid, "Alice"))
         check("g16_refresh_skipped", not calls and not store.profiles.get(-71, uid)["note"])
@@ -2211,7 +2211,7 @@ def test_g16_optout_during_extraction_call() -> None:
         for mid in range(1, 25):
             sender = uid if mid % 2 else other
             name = "Carol" if sender == uid else "Dave"
-            store.messages._add(-73, sender, name, f"secret{sender} line {mid} padding text", kind="chat", message_id=mid)
+            store.messages._add(-73, sender, name, f"secret{sender} line {mid} padding text", message_id=mid)
         calls: list[str] = []
 
         class OptOutMidCallLLM:
@@ -2244,7 +2244,7 @@ def test_g16_optout_during_embedding() -> None:
         for mid in range(1, 25):
             sender = uid if mid % 2 else other
             name = "Erin" if sender == uid else "Finn"
-            store.messages._add(-74, sender, name, f"secret{sender} line {mid} padding text", kind="chat", message_id=mid)
+            store.messages._add(-74, sender, name, f"secret{sender} line {mid} padding text", message_id=mid)
         calls: list[str] = []
 
         class TwoPassLLM:
@@ -2576,7 +2576,7 @@ def test_m1_memory_source_user() -> None:
         uid, other = 7171, 7272
         for mid in range(1, 25):
             sender = uid if mid % 2 else other
-            store.messages._add(-75, sender, "Gina" if sender == uid else "Hank", f"line {mid} padding text here", kind="chat", message_id=mid)
+            store.messages._add(-75, sender, "Gina" if sender == uid else "Hank", f"line {mid} padding text here", message_id=mid)
         row_of = {
             int(r["user_id"]): int(r["id"])
             for r in store._conn.execute("SELECT id, user_id FROM messages WHERE chat_id = -75").fetchall()

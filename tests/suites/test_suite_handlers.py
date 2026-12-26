@@ -11836,8 +11836,9 @@ def test_member_words_and_shared_material() -> None:
         add(16, "photo", "[Photo] ｜ Cat naps")
         add(17, "photo", "Rain ｜ Wind ｜ Clouds")
         card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
-        check("words_literal_mark", '"Rain"' in card and "sent a photo" in card and "Cat naps" not in card
-              and "Wind" not in card and "Coralbay ｜ Sunset" in card, card)
+        samples = [line for line in card.splitlines() if line.startswith("• Bea")]
+        check("words_literal_mark", len(samples) == 3 and '"Coralbay ｜ Sunset' in samples[0]
+              and samples[1:] == ["• Bea sent a photo", '• Bea: "Rain"'], samples)
         add(18, "photo", "Summer ｜ " + "sand " * 70 + "Lighthouse")
         snippet = tools.search_chat(k.store, k.ctx.settings, k.group, "Lighthouse")
         check("words_late_hit", "[photo description]" in snippet and "Lighthouse" in snippet, snippet)
