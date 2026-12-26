@@ -424,7 +424,8 @@ fun TextRow(
                 submit(typed.text.trim()) { wrong ->
                     sending = false
                     problem = wrong
-                    if (wrong == null) show = false
+                    // The button took the cursor: back into the field, to correct the text at once.
+                    if (wrong == null) show = false else focus.requestFocus()
                 }
             }
         }

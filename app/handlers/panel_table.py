@@ -85,7 +85,7 @@ def _shown(value: Any) -> str:
         return ", ".join(str(item) for item in value) or "—"
     if isinstance(value, float):
         return f"{value:g}"
-    return str(value)
+    return str(value) or "—"
 
 
 def _row_value(row: table.Setting, value: Any) -> str:

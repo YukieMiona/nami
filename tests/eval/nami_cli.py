@@ -368,7 +368,7 @@ def say(
     except ImportError as exc:
         raise CliError(f"`say` cannot import the reply path: {type(exc).__name__}: {exc.name}", IN_IMAGE) from None
 
-    base = kit.settings(tz_offset=Settings.load().tz_offset)  # her real time of day
+    base = kit.settings(tz_name=Settings.load().tz_name, tz_offset=Settings.load().tz_offset)  # her real time of day
     titles = _groups(list(groups or []))
     changes: dict[str, Any] = {"allowed_chat_ids": frozenset({chat_id, *titles})}
     if owner:
@@ -550,7 +550,7 @@ def own(
         "proactive_enabled": True, "hobby_enabled": True, "proactive_chat_ids": frozenset({chat_id}),
         "allowed_chat_ids": frozenset({chat_id}), "allow_any_chat": False, "jev_api_key": "", "cost_gate": "off",
         "proactive_idle_seconds": 600, "proactive_self_cooldown": 1800, "proactive_stale_seconds": 86400,
-        "proactive_daily_cap": 5, "proactive_think_cap": 20, "tz_offset": 0,
+        "proactive_daily_cap": 5, "proactive_think_cap": 20, "tz_name": "", "tz_offset": 0,
     }
     changes.update(_overrides(base, list(sets or [])))
     settings = dataclasses.replace(base, **changes)
