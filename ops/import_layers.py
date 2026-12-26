@@ -157,6 +157,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("app.world_chat", "her own time"),
     # tools: the tools that she calls while she writes a reply.
     ("app.tools", "tools"),
+    ("app.outbound", "tools"),
     ("app.report_bug", "tools"),
     ("app.say_across", "tools"),
     ("app.voice", "tools"),
