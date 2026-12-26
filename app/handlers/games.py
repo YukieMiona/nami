@@ -23,6 +23,7 @@ from ..game import (
     get_wordplay_manager,
 )
 from ..messages import actor_id
+from ..names import mentions_muted
 from ..quotes import user_name
 from .cards import card_html, card_names
 
@@ -139,7 +140,11 @@ async def on_game_command(
         return
 
     start_word = args if len(args) == 4 else "心旷神怡"
-    sess = mgr.start_game(chat_id, start_word)
+    muted = card_names(ctx)
+    if mentions_muted(start_word, muted):
+        await message.reply(i18n.t("game_idiom_invalid_length"))
+        return
+    sess = mgr.start_game(chat_id, start_word, muted=muted)
     await message.reply(
         i18n.t(
             "game_idiom_started_hint",

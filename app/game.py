@@ -13,7 +13,7 @@ import re
 import time
 
 from .i18n import t
-from .names import mask_muted
+from .names import mask_muted, mentions_muted
 
 # Common Chinese idioms for game initialisation and candidate selection
 _IDIOMS: tuple[str, ...] = (
@@ -133,8 +133,9 @@ class IdiomGameSession:
         return not self.is_expired()
     """Manages an active idiom solitaire round in one chat."""
 
-    def __init__(self, chat_id: int, initial_word: str = "心旷神怡"):
+    def __init__(self, chat_id: int, initial_word: str = "心旷神怡", *, muted: tuple[str, ...] = ()):
         self.chat_id = chat_id
+        self.muted = muted
         self.current_word = initial_word
         self.history: list[str] = [initial_word]
         self.last_ts: float = time.time()
@@ -150,7 +151,7 @@ class IdiomGameSession:
         Accepts exact matching or homophone matching first character with current word's last character.
         """
         word = (user_word or "").strip()
-        if len(word) != 4:
+        if len(word) != 4 or mentions_muted(word, self.muted):
             return False, t("game_idiom_invalid_length")
         if word in self.history:
             return False, t("game_idiom_repeated", word=word)
@@ -234,11 +235,11 @@ class IdiomGameSession:
     def _find_bot_response(self, char: str) -> str | None:
         # Prioritise exact character matching
         for idiom in _IDIOMS:
-            if idiom[0] == char and idiom not in self.history:
+            if idiom[0] == char and idiom not in self.history and not mentions_muted(idiom, self.muted):
                 return idiom
         # Fallback to homophone character matching
         for idiom in _IDIOMS:
-            if is_homophone(idiom[0], char) and idiom not in self.history:
+            if is_homophone(idiom[0], char) and idiom not in self.history and not mentions_muted(idiom, self.muted):
                 return idiom
         return None
 
@@ -257,9 +258,9 @@ class WordplayManager:
             return None
         return sess
 
-    def start_game(self, chat_id: int, start_word: str = "") -> IdiomGameSession:
+    def start_game(self, chat_id: int, start_word: str = "", *, muted: tuple[str, ...] = ()) -> IdiomGameSession:
         word = start_word.strip() if (start_word and len(start_word.strip()) == 4) else "心旷神怡"
-        sess = IdiomGameSession(chat_id, word)
+        sess = IdiomGameSession(chat_id, word, muted=muted)
         self._sessions[chat_id] = sess
         return sess
 
