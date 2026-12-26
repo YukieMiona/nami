@@ -1381,7 +1381,8 @@ async def _prepare(run: ReplyRun) -> bool:
         return False
     run.user_line = "\n".join(run.lines)
     if run.title_notice:
-        run.user_line = f"{run.user_line}\n{run.title_notice}".strip()
+        notice = mask_muted(run.title_notice, settings.muted_names)
+        run.user_line = f"{run.user_line}\n{notice}".strip()
     run.note_owner = _note_owner(turns)
     run.read = run.early.result()
     run.took = {}
