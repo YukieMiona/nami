@@ -3923,6 +3923,82 @@ def test_s838_a_note_waits_while_its_member_talks_about_another_topic() -> None:
         check(f"s838_same_topic_pair_{i}", same_topic(note, line) is near, f"{note!r} {line!r}")
 
 
+def test_opening_subjects() -> None:
+    """A new page can tell the same story after ordinary replies displace the opening."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from app import notes
+    from app.db import Store
+    from app.own_prompts import dm_task, group_task
+    from app.proactive import SpeakOutcome
+
+    start, day = 1_800_000_000, 86400
+    chat, group = 111, -100123
+    old = "Kestrel spent fifty years repairing watches.|||A lifetime at one bench."
+    sample = old.replace("|||", " ")
+    repeat = "Another clockmaker never tired of the same craft."
+    fresh = "The telescope caught a blue comet."
+    header = "[Talks you started here in the last 3 days]"
+    event = "On 2027-01-19 a clockmaker opens a new museum."
+    with contextlib.closing(Store(":memory:")) as store, patch.object(_proactive_mod, "time", store.clock):
+        store.clock.set(start)
+        worker = _private_rules_worker(store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=900,
+                                       proactive_max_segments=2, proactive_jev_gate=False, voice_reply_enabled=False)
+        worker.bot.send_chat_action = AsyncMock(return_value=True)
+        worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=800 + i) for i in range(5)])
+        for target, task in ((chat, dm_task), (group, group_task)):
+            original = task([], [], start, "en", [], "", worker.settings.muted_names, worker._member_lines_recent(target, start))
+            assert worker._idle_prompt(target, start, "en", []).encode() == original.encode()
+        assert asyncio.run(worker._speak(chat, old)) is SpeakOutcome.SENT
+        assert len(worker.bot.send_message.await_args_list) == 2
+        now = start + day + 3600
+        store.clock.set(now)
+        for i in range(6):
+            store.messages._add(chat, 7, "N", f"Lunch reply {i}", ts=now - 7200 + i, message_id=820 + i)
+        store.messages.record(chat, chat, "Oak", "Dinner is ready.", ts=now - 3600, message_id=840)
+        store.activities.add("news", repeat, source_url="https://example.org/story/2", now=now - 3600)
+        store.activities.add("news", event, source_url="https://example.org/story/3", now=now - 3500)
+        notes.add(store, chat, "A blue comet over the hills", motivation=4, now=now - 3600)
+        worker = _private_rules_worker(store, hobby_enabled=True, proactive_idle_seconds=600, proactive_self_cooldown=900,
+                                       proactive_jev_gate=False, voice_reply_enabled=False)
+        worker.bot.send_chat_action = AsyncMock(return_value=True)
+        worker.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=850))
+        worker.llm.complete = AsyncMock(side_effect=lambda system, user, **kw: fresh if sample in user else repeat)
+        sent = asyncio.run(worker._tick_chat(chat, now))
+        assert sent and worker.llm.complete.await_count == 1
+        prompt = worker.llm.complete.await_args.args[1]
+        detail = [line for line in prompt.splitlines() if "recently:" in line or sample in line]
+        check("opening_one_line", header in prompt and prompt.count(sample) == 1, detail, raise_on_fail=False)
+        check("opening_new_subject_sent", worker.bot.send_message.await_args.args[1] == fresh,
+              worker.bot.send_message.await_args.args[1], raise_on_fail=False)
+        check("opening_dated_update", event in prompt and "new dated development" in prompt, detail, raise_on_fail=False)
+        assert sample not in worker._idle_prompt(group, now, "en")
+        assert sample not in worker._idle_prompt(chat, start + 3 * day + 1, "en")
+        masked = _private_rules_worker(store, muted_names=("kestrel",))._idle_prompt(chat, now, "en")
+        check("opening_masked", "Kestrel" not in masked and "◯◯ spent fifty years" in masked, raise_on_fail=False)
+        store.profiles.touch(chat, 333, "Kestrel", "")
+        store.forgetme.set(333, True)
+        assert "Kestrel" not in worker._idle_prompt(chat, now, "en")
+        store.forgetme.set(333, False)
+        store.messages.record(chat, chat, "Oak", "Tell me more.", message_id=851, reply_to_id=801)
+        assert sample not in worker._idle_prompt(chat, now, "en")
+        store.messages.mark_context_reset(chat, now)
+        assert header not in worker._idle_prompt(chat, now, "en")
+
+        # Each pair is one opening. The seventh pair displaces the oldest pair as a unit.
+        worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=900 + i) for i in range(16)])
+        for first, last in zip("甲乙丙丁戊己庚", "子丑寅卯辰巳午", strict=True):
+            assert asyncio.run(worker._speak(group, first + "|||" + last)) is SpeakOutcome.SENT
+        view = worker._idle_prompt(group, now, "en")
+        check("opening_bound", "甲 子" not in view and "乙 丑" in view and "庚 午" in view, raise_on_fail=False)
+        store.clock.set(now + 3 * day + 1)
+        assert asyncio.run(worker._speak(group, "Tonight the aurora is green.")) is SpeakOutcome.SENT
+        saved = store.plans.get("opening_rows", str(group))
+        check("opening_pruned", bool(saved) and str(saved["payload"]).count(":") == 1 and "aurora" not in saved["payload"],
+              raise_on_fail=False)
+
+
 def test_s844_she_does_not_tell_her_topic_again() -> None:
     """Her first message told a news page of her own time, and 7 hours later her next first message told
     the same news again in almost the same words. (a) A topic that she told in a chat is not offered again in
@@ -5228,6 +5304,7 @@ def main() -> int:
     test_s725_her_own_message_rows_go_through_one_writer()
     test_s74_her_own_message_and_the_lines_about_a_forgotten_member()
     test_s838_a_note_waits_while_its_member_talks_about_another_topic()
+    test_opening_subjects()
     test_s844_she_does_not_tell_her_topic_again()
     test_a_page_told_in_a_group_is_not_told_to_the_owner_again()
     test_a_row_with_no_text_is_told_one_time()
