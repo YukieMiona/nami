@@ -111,7 +111,7 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
         }
     }
     val name = chatName(texts, chat)
-    LaunchedEffect(name) { frame.name(name) }
+    PageTitle(frame, name)
     PageColumn {
         // The settings come with the list of chats: they stay when the request for the counts fails.
         ChatSettings(frame, all, chat) { body -> send(body) }

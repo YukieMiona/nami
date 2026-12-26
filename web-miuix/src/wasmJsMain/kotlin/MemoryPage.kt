@@ -47,7 +47,7 @@ fun MemoryPage(frame: Frame, chat: String) {
     val address = "$path?limit=$limit&q=${escaped(start(query.trim()))}"
     val wanted by rememberUpdatedState(address to loads)
     val name = texts["chat_memories"]
-    LaunchedEffect(name) { frame.name(name) }
+    PageTitle(frame, name)
     LaunchedEffect(address, loads) {
         // A letter that follows in 300 ms starts the wait again: one request for a typed word.
         if (found != null) delay(300)

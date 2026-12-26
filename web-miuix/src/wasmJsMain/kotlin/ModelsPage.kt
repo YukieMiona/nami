@@ -145,7 +145,7 @@ fun ModelsPage(frame: Frame, name: String) {
         }
         return
     }
-    LaunchedEffect(use.text("title")) { frame.name(use.text("title")) }
+    PageTitle(frame, use.text("title"))
     PageColumn {
         UseOrder(page, use) {
             opened += 1

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonArray
@@ -48,6 +49,13 @@ class Frame(
     /** A dialog with a question, the text of its button and what a tap on it does. */
     val ask: (Question) -> Unit,
 )
+
+/** Give the title of this page to the top bar. The bar forgets the titles when the language changes, so the page gives
+ * its title again then, also when it is the same in the new language (the name of a group). */
+@Composable
+fun PageTitle(frame: Frame, title: String) {
+    LaunchedEffect(frame.texts.language, title) { frame.name(title) }
+}
 
 @Composable
 fun SettingsTab(frame: Frame, page: String?) {
