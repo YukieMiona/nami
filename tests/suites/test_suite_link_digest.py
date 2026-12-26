@@ -318,6 +318,43 @@ def test_s8_bilibili_title_from_yt_dlp() -> None:
         store.close()
 
 
+def test_s8_watch_supplies_the_title() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    import app.link_digest as ld
+    import app.watch as watch
+
+    async def read(store, url, *, pending=False, refused=False):
+        link = watch.watchable_link(url)
+        info = {"title": "Clouds\nover the bay", "duration": 65, "url": "synthetic"}
+        with (
+            patch.object(watch, "one_at_a_time", asyncio.Semaphore(1)),
+            patch.object(watch, "resolve_streams", return_value=info) as streams,
+            patch.object(watch, "_fetch", side_effect=ValueError() if refused else None),
+            patch.object(watch, "clip_seconds", return_value=60),
+            patch.object(watch, "_look", AsyncMock(return_value=("A boat", ""))),
+            patch.object(ld, "_bilibili_metadata", return_value={"title": "Second lookup"}) as metadata,
+        ):
+            task = watch.watch_task(link, store=store, llm=None, settings=None, locale="en")
+            if not pending:
+                await task
+            await ld.digest_urls_cached(store, url, locale="en", bilibili_titles=True)
+            await asyncio.gather(task, *list(ld._title_tasks.values()))
+            digest = await ld.digest_urls_cached(store, url, locale="en", bilibili_titles=True)
+            await asyncio.gather(*list(ld._title_tasks.values()))
+            return streams.call_count, metadata.call_count, digest
+
+    for name, url, options in (
+        ("done", "https://bilibili.com/video/BV1abcdefghi/?spm=3", {}),
+        ("pending", "https://b23.tv/abcd", {"pending": True}),
+        ("refused", "https://www.bilibili.com/video/BV1abcdefghi", {"refused": True}),
+    ):
+        with contextlib.closing(Store(":memory:")) as store:
+            streams, metadata, digest = asyncio.run(read(store, url, **options))
+        check(f"s8_one_lookup_{name}", (streams, metadata) == (1, 0) and "Clouds over the bay" in digest,
+              (streams, metadata, digest), raise_on_fail=False)
+
+
 def test_s9_search_items() -> None:
     """The results that count, and the news engines for her own reading."""
     print("\n--- Section 9: the results of a search ---")
@@ -3292,6 +3329,7 @@ def main() -> int:
     test_s6_twitter_link_digest()
     test_s7_link_preview_cache_non_empty_and_extended_sniffers()
     test_s8_bilibili_title_from_yt_dlp()
+    test_s8_watch_supplies_the_title()
     test_s9_search_items()
     test_s9_backup_search()
     test_s9_the_time_of_a_search()

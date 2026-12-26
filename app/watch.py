@@ -22,12 +22,14 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -403,7 +405,19 @@ async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
     return heard[:_HEARD_CHARS], ""
 
 
-async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched | None, float]:
+def cached_watch_title(store: Store, url: str, locale: str) -> str | None:
+    """Reuse only the exact video or short code. A direct link with p= can name a different part."""
+    page, _, query = url.partition("#")[0].partition("?")
+    page = page.rstrip("/")
+    match = _LINK_RE.fullmatch(page)
+    if not match or (match[1] and "p" in parse_qs(query, keep_blank_values=True)):
+        return None
+    return store.media.caption(f"watch-title:{locale}:{watchable_link(page)}", retry_after=_RETRY_SHORT_SECONDS)
+
+
+async def _watch_run(
+    url: str, *, llm, settings, locale: str, store: Store | None = None,
+) -> tuple[Watched | None, float]:
     """Download, look and listen. Returns (result, retry seconds); never raises.
 
     The frames and the vision call run at the same time as the sound. A part that
@@ -419,6 +433,13 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
         async with one_at_a_time:
             info = await asyncio.to_thread(resolve_streams, url)
             resolved = time.monotonic()
+            title = _fact(info.get("title"), 80)
+            if store is not None:
+                # The title survives a refused download. Stream addresses and headers stay out of the cache.
+                try:
+                    store.media.put_caption(f"watch-title:{locale}:{url}", title)
+                except sqlite3.Error as exc:
+                    log.warning("Link title cache write unavailable: %s", type(exc).__name__)
             step = "fetch"
             try:
                 # The network copy does not take a media ffmpeg slot: it can last 120 s.
@@ -432,7 +453,6 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
         step = "frames"
         total = _total_seconds(info)
         seconds = min(await asyncio.to_thread(clip_seconds, path) or WATCH_SECONDS, WATCH_SECONDS)
-        title = _fact(info.get("title"), 80)
         # Two ffmpeg runs at the same time: each takes one of the 2 media slots, and the
         # sheet and the sound read the file that is already on disk.
         looking = _look(path, seconds, title, llm=llm, locale=locale)
@@ -537,7 +557,7 @@ def watch_task(url: str, *, store: Store, llm, settings, locale: str | None) -> 
 
     async def run() -> Watched | None:
         try:
-            result, retry = await _watch_run(url, llm=llm, settings=settings, locale=loc)
+            result, retry = await _watch_run(url, llm=llm, settings=settings, locale=loc, store=store)
             try:
                 store.media.put_caption(
                     f"watch:{loc}:{url}", _cache_payload(result) if result else _failure_payload(retry)
