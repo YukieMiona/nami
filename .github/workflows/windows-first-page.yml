@@ -1,0 +1,42 @@
+name: Windows first page
+
+# Real Windows PowerShell 5.1, console, setup and Compose file validation.
+# A docker.cmd records the requests. This cannot test Docker Desktop, WSL,
+# image pulls, bind mount permissions or a container start on Windows.
+on:
+  push:
+    branches: [ main, 'test/**' ]
+    paths: &inputs
+      - README.md
+      - docs/README_CN.md
+      - app/setup.py
+      - '*compose*.yml'
+      - '*compose*.yaml'
+      - tests/eval/first_page*.py
+      - .github/workflows/windows-first-page.yml
+  pull_request:
+    branches: [ main ]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - run: python -m pip install httpx tzdata -c requirements/requirements-lock.txt
+      - name: Paste the install line in Windows PowerShell 5.1
+        shell: powershell
+        run: python tests/eval/first_page_windows.py

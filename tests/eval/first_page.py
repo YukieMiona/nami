@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import pty
 import re
 import select
 import shutil
@@ -136,6 +135,8 @@ class Terminal:
     """One shell in a terminal. `until` waits for a text on the screen, `type` types a line."""
 
     def __init__(self, line, env):
+        import pty
+
         self.screen, self.seen = "", 0
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -169,13 +170,28 @@ class Terminal:
         return os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
 
 
+def install_line(path):
+    lines = [r for r in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if r.startswith("cd ~; mkdir nami;")]
+    if len(lines) != 1:
+        sys.exit(f"Expected one install line in {path}, got {len(lines)}")
+    return lines[0]
+
+
+def check_answers(folder, locale):
+    values = dict(r.split("=", 1) for r in (folder / ".env").read_text(encoding="utf-8").splitlines() if "=" in r and not r.startswith("#"))
+    for name, want in (("TG_BOT_TOKEN", TOKEN), ("LLM_API_KEY", KEY), ("ALLOWED_CHAT_IDS", str(CHAT["id"])), ("OWNER_IDS", str(ANN["id"])), ("BOT_LOCALE", locale)):
+        check(f"{name} is in .env", values.get(name) == want)
+
+
+def open_group(number):
+    join(CHAT, ANN)
+    update(message={"message_id": 10, "from": ANN, "chat": CHAT, "date": int(time.time()), "text": f"/start@{ME['username']} {number}"})
+
+
 def main() -> None:
     if pathlib.Path("/root/nami").exists() or subprocess.run(["docker", "inspect", "nami"], capture_output=True).returncode == 0:
         sys.exit("This host has a bot already: /root/nami or the container nami. Use a clean host.")
-    page, image = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), (sys.argv[2:] or [""])[0]
-    lines = [r for r in page.splitlines() if r.startswith("cd ~; mkdir nami;")]
-    check("the page has one line to paste", len(lines) == 1, lines)
-    line = lines[0]
+    line, image = install_line(sys.argv[1]), (sys.argv[2:] or [""])[0]
     if image:
         line = line.replace("ghcr.io/yukiemiona/nami ", image + " ")
     print("line:", line)
@@ -228,8 +244,7 @@ def main() -> None:
         t.type(text)
     t.until("I wait")
     number = re.search(r"startgroup=(\w+)", t.screen)[1]
-    join(CHAT, ANN)
-    update(message={"message_id": 10, "from": ANN, "chat": CHAT, "date": int(time.time()), "text": f"/start@{ME['username']} {number}"})
+    open_group(number)
     t.until("Are you Ann")
     t.type("")
     for text in ("sk-wrong", KEY):
@@ -245,9 +260,7 @@ def main() -> None:
     check("the screen shows no secret", TOKEN not in t.screen and KEY not in t.screen)
 
     folder = pathlib.Path("/root/nami")
-    values = dict(r.split("=", 1) for r in (folder / ".env").read_text(encoding="utf-8").splitlines() if "=" in r and not r.startswith("#"))
-    for name, want in (("TG_BOT_TOKEN", TOKEN), ("LLM_API_KEY", KEY), ("ALLOWED_CHAT_IDS", str(CHAT["id"])), ("OWNER_IDS", str(ANN["id"])), ("BOT_LOCALE", "en")):
-        check(f"{name} is in .env", values.get(name) == want)
+    check_answers(folder, "en")
     check("only the owner can read .env", (folder / ".env").stat().st_mode & 0o777 == 0o600)
     check("the bot can write its data", (folder / "data").stat().st_uid == 10001)
 
