@@ -95,6 +95,7 @@ REQ_MODULES_MAP: dict[str, tuple[str, ...]] = {
     "test_suite_persona": ("hypothesis",),
     "test_suite_game": ("hypothesis",),
     "test_suite_media": ("hypothesis",),
+    "test_suite_world_time": ("hypothesis",),
     "test_suite_quotes": ("hypothesis",),
     "test_suite_ops": ("httpx", "hypothesis"),
     "test_i18n_and_prompt_decoupling": ("httpx",),
