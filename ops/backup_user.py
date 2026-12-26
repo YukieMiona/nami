@@ -57,7 +57,9 @@ def _identity(*, write: bool, folder: Path | None) -> tuple[int, int, str]:
         return caller, group, "root owns data"
     # The data owner can change its group. Never use it to select host privileges.
     mount = (HOME / "data").resolve(strict=True)
-    for path in dict.fromkeys((HOME, *HOME.parents, *mount.parents)):
+    # The job makes a missing destination in the nearest folder that is there.
+    place = next((p for p in (folder, *folder.parents) if p.exists()), None) if folder is not None else None
+    for path in dict.fromkeys((HOME, *HOME.parents, *mount.parents, *(place.parents if place else ()))):
         info = path.stat()
         search = 0o100 if info.st_uid == uid else 0o001
         if not info.st_mode & search:
@@ -74,13 +76,13 @@ def _identity(*, write: bool, folder: Path | None) -> tuple[int, int, str]:
         # Only group zero is excluded for every possible worker group.
         if info.st_uid == uid or info.st_mode & 0o002 or (info.st_gid and info.st_mode & 0o020):
             return caller, group, f"check write permissions on {path}"
-    if folder is not None and folder.exists():
-        info = folder.lstat()
+    if place is not None:
+        info = place.stat()
         if folder == HOME / "backups":
-            if info.st_uid not in (0, uid):
+            if place == folder and info.st_uid not in (0, uid):
                 return caller, group, f"another account owns {folder}"
         elif info.st_uid != uid and info.st_mode & 0o003 != 0o003:
-            return caller, group, f"uid={uid} cannot write to {folder}"
+            return caller, group, f"uid={uid} cannot write to {place}"
     return uid, gid, ""
 
 

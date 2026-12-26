@@ -854,8 +854,8 @@ def _job(args: argparse.Namespace, alerts: list[str]) -> int:
         alerts.append(message)
         return 2
 
-    cleaned_parts = cleanup_parts(dest)
     try:
+        cleaned_parts = cleanup_parts(dest)
         deleted = prune_backups(dest)
     except QuarantineError as exc:
         if not isinstance(exc.__cause__, OSError) or exc.__cause__.errno != errno.ENOSPC:

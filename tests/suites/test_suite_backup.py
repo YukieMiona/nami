@@ -599,6 +599,14 @@ def _host_layouts(home, uid, gid, cli, backup, probe, env):
     custom = backup(external)
     check("host_custom_destination", custom.returncode == 0 and str(external) in custom.stderr
           and "data/backups" not in custom.stderr and any(external.glob("bot-*.db")))
+    missing = backup(external / "new/nami")
+    check("host_missing_destination", missing.returncode == 0 and any((external / "new/nami").glob("bot-*.db")), missing.stderr)
+    shut = tmp / "shut"
+    (shut / "own").mkdir(parents=True)
+    shut.chmod(0o700)
+    os.chown(shut / "own", uid, gid)
+    below = backup(shut / "own")
+    check("host_destination_below_a_closed_folder", below.returncode == 0 and any((shut / "own").glob("bot-*.db")), below.stderr)
     dest.rename(home / "primary")
     dest.symlink_to(external)
     linked = backup()
@@ -649,6 +657,12 @@ def _host_layouts(home, uid, gid, cli, backup, probe, env):
                            "--env-file", home / ".env"], cwd=ops, env=env, capture_output=True, text=True, timeout=20)
     check("host_published_before_full", kept.returncode == 0 and "space" in kept.stderr
           and (dest / "bot-20190101-0415.db").exists() and verify_backup(max(dest.glob("bot-*.db")))["ok"])
+    part = dest / "bot-20190101-0415.db.part"
+    part.touch(mode=0o644)
+    os.utime(part, (1, 1))
+    kept = subprocess.run(kept.args, cwd=ops, env=env, capture_output=True, text=True, timeout=20)
+    check("host_published_before_full_part", kept.returncode == 0 and "space" in kept.stderr and part.exists(), kept.stderr)
+    part.unlink()
     module = ops / "backup_user.py"
     module.rename(ops / "held.py")
     partial = backup()
