@@ -1020,6 +1020,62 @@ def test_speech_exception_narrowing_and_boundary_resilience() -> None:
     check("s5_synthesize_unexpected_type_error_escapes", tts_type_error_escaped is True)
 
 
+def test_say_refuses_muted_names_before_speech() -> None:
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from aiogram.types import Message
+
+    from app import chat_settings, i18n
+    from app.db import Store
+    from app.handlers import core
+    from app.handlers.commands import Command
+    from app.handlers.panel import ChatLocaleMiddleware
+
+    owner = 12345
+    settings = SimpleNamespace(owner_ids={owner}, muted_names=("Zed", "トワ", "枫"),
+                               tts_ja_base_url="https://voice.invalid", tts_ja_calm="calm")
+
+    async def run(chat, user, lang, text, *, quoted=None, caption=None):
+        fields = dict(message_id=2, date=1800000000, chat=dict(id=chat, type="private" if chat > 0 else "supergroup"),
+                      from_user=dict(id=user, is_bot=False, first_name="Tester"))
+        parent = Message(**fields, text=quoted) if quoted else None
+        message = Message(**fields, text=text, caption=caption, reply_to_message=parent)
+        bot = AsyncMock()
+        with closing(Store(":memory:")) as store, patch.dict(core._SAY_TIMES, clear=True), \
+                patch.dict(core._SAY_LAST_INVOKED, clear=True), patch.object(Message, "answer", AsyncMock()) as answer, \
+                patch.object(Message, "reply", AsyncMock()) as reply, patch.object(Message, "reply_voice", AsyncMock()) as voice, \
+                patch.object(core, "synthesize_speech", AsyncMock(return_value=b"audio")) as speech, \
+                patch.object(core, "synthesize_ja", AsyncMock(return_value=b"audio")) as ja, \
+                patch.object(core, "caption_of", AsyncMock(return_value="caption")) as translate:
+            chat_settings.set_locale(store, chat, lang)
+            ctx = SimpleNamespace(store=store, settings=settings, llm=None)
+            if await Command("say")(message, bot):
+                await ChatLocaleMiddleware(store)(lambda event, data: core.on_say_command(event, ctx, bot), message, {})
+            effects = {"answer": [c.args[0] for c in answer.await_args_list], "reply": reply.await_count,
+                       "voice": voice.await_count, "speech": speech.await_count, "ja": ja.await_count,
+                       "translation": translate.await_count, "cooldown": chat in core._SAY_LAST_INVOKED,
+                       "count": len(core._SAY_TIMES.get(chat, ())), "history": store.messages.recent(chat, 1),
+                       "bot": bot.mock_calls}
+            return {key: value for key, value in effects.items() if value}
+
+    for kind, chat, user, lang, text, quoted in (
+        ("private", owner, owner, "en", "/say Hello ZED", None),
+        ("reply", -100781, owner, "zh", "/say 早上好枫", "Hello"),
+        ("member", -100782, 12346, "zh-tw", "/say Hello Zed", None),
+        ("japanese", -100783, owner, "ja", "/say calm トワ、こんばんは", None),
+    ):
+        got = asyncio.run(run(chat, user, lang, text, quoted=quoted))
+        note = i18n.t("say_muted", locale=lang)
+        check(f"say_muted_{kind}", got == {"answer": [note]} and "/say" in note
+              and not any(name.casefold() in note.casefold() for name in settings.muted_names), got)
+    clean = asyncio.run(run(-100784, 12346, "en", "/say Hello", quoted="Zed"))
+    check("say_reads_only_the_argument", clean == {"voice": 1, "speech": 1, "cooldown": True, "count": 1}, clean)
+    for kind, text, caption in (("no_argument", "/say", None), ("caption", None, "/say Zed")):
+        got = asyncio.run(run(-100785, owner, "en", text, quoted="Zed", caption=caption))
+        check(f"say_usage_{kind}", got == {"reply": 1}, got)
+
+
 def main() -> int:
     test_settings_speech_defaults()
     test_stt_unconfigured_bypass()
@@ -1037,6 +1093,7 @@ def main() -> int:
     test_faster_whisper_server_auth_and_limits()
     test_stt_telemetry_failure_keeps_transcript()
     test_speech_exception_narrowing_and_boundary_resilience()
+    test_say_refuses_muted_names_before_speech()
 
     print("==========================================")
     print(f"TEST_SUITE_SPEECH FINISHED: PASS={passed_checks}, FAIL={failed_checks}")
