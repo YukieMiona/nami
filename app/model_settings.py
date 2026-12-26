@@ -27,6 +27,7 @@ This module has no dependency on the bot: `config.Settings.validate` and `app/pr
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
 import os
@@ -492,7 +493,7 @@ def problems(settings: Any, env: Mapping[str, str] | None = None) -> list[str]:
                 found.append(f"{key} names the provider {entry.provider}, which is not in {PROVIDERS_KEY}")
             elif entry.provider == FALLBACK and not has_fallback:
                 found.append(f"{key} names fallback, and no fallback is configured (LLM_FALLBACK_*)")
-            elif entry.provider == ANTHROPIC and not getattr(settings, "anthropic_api_key", ""):
+            elif entry.provider == ANTHROPIC and not settings.model_defaults.key:
                 found.append(f"{key} names anthropic, which needs ANTHROPIC_API_KEY")
             elif entry.provider in key_envs and not stored.get(entry.provider) and not key_envs[entry.provider]:
                 found.append(f"{key} names the provider {entry.provider}, which has no key; set its key in the control app")
@@ -501,24 +502,41 @@ def problems(settings: Any, env: Mapping[str, str] | None = None) -> list[str]:
     return found
 
 
-def default_order(settings: Any, use: str) -> tuple[Entry, ...]:
-    """The order of `use` that the old settings give, as entries: the reply model or the world
-    model before or after the primary, and the fallback as the last entry when one is configured."""
-    has_fallback = bool(
-        getattr(settings, "llm_fallback_base_url", "") and getattr(settings, "llm_fallback_model", "")
-        and getattr(settings, "llm_fallback_api_key", "")
+@dataclass(frozen=True)
+class ModelDefaults:
+    """The orders and Messages defaults of one settings snapshot. Only the built-in provider gets the key and workspace."""
+
+    orders: Mapping[str, tuple[Entry, ...]]
+    model: str
+    key: str = dataclasses.field(repr=False)
+    workspace: str
+    effort: str
+    style: str
+    reply_second: bool  # Also used by the bench when it supplies its own model.
+
+    def selected(self, use: str) -> bool:
+        return Entry(ANTHROPIC) in self.orders[use]
+
+
+def defaults(settings: Any) -> ModelDefaults:
+    """Translate the old switches into the same entries that MODEL_USE_* supplies."""
+    primary = (Entry(PRIMARY),)
+    fallback = (Entry(FALLBACK),) if (
+        settings.llm_fallback_base_url and settings.llm_fallback_model and settings.llm_fallback_api_key
+    ) else ()
+
+    def order(provider: str, position: str) -> tuple[Entry, ...]:
+        if provider != ANTHROPIC:
+            return primary + fallback
+        before = (Entry(ANTHROPIC),)
+        return (before + primary if position == "first" else primary + before) + fallback
+
+    return ModelDefaults(
+        orders={
+            "reply": order(settings.reply_provider, settings.reply_model_order),
+            "world": order(settings.world_model_provider, settings.world_model_order),
+            "background": primary + fallback, "vision": primary,
+        },
+        model=settings.reply_model, key=settings.anthropic_api_key, workspace=settings.anthropic_workspace_id,
+        effort=settings.reply_effort, style=settings.reply_model_style, reply_second=settings.reply_model_order == "second",
     )
-    entries = [Entry(PRIMARY)]
-    if use == "reply" and getattr(settings, "reply_provider", "") == ANTHROPIC:
-        order = getattr(settings, "reply_model_order", "first")
-    elif use == "world" and getattr(settings, "world_model_provider", "") == ANTHROPIC:
-        order = getattr(settings, "world_model_order", "first")
-    else:
-        order = ""
-    if order == "first":
-        entries.insert(0, Entry(ANTHROPIC))
-    elif order == "second":
-        entries.append(Entry(ANTHROPIC))
-    if has_fallback and use != "vision":
-        entries.append(Entry(FALLBACK))
-    return tuple(entries)
