@@ -7405,6 +7405,10 @@ def test_s43_one_owner_for_each_setting_row() -> None:
         "app/voice.py": ("def f(s, text):\n    key = text.casefold()\n"
                          "    return any(str(n).casefold() in key for n in getattr(s, 'muted_names', ()))\n"),
         "app/room.py": "def g(s): return tuple(n.casefold() for n in s.muted_names)\n",
+        "app/model_json.py": "def parse(raw): return json.loads(raw)\n",
+        "app/extra.py": ("async def ask(llm):\n    result = await llm.complete('prompt')\n    return json.loads(result)\n"
+                         "def read(raw): return parse_json_object(raw)\n"
+                         "def parse(answer): return json.loads(answer.strip())\n"),
         # a text that is not an argument of a call is not a use
         "app/control_api.py": "LABELS = {'chat_tone': 'app_chat_tone'}\n",
     }
@@ -7417,6 +7421,9 @@ def test_s43_one_owner_for_each_setting_row() -> None:
             (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
             (Path(tmp) / name).write_text(text, encoding="utf-8")
         found = owners.check(Path(tmp), readers=readers)
+    outside = [p for p in found if "outside app.model_json" in p]
+    check("s43_model_reader", sorted(outside) == [f"app.extra:{n} reads model JSON outside app.model_json" for n in (3, 4, 5)], outside)
+    found = [p for p in found if p not in outside]
     folds = [p for p in found if "folds muted names" in p]
     check("s43_muted_name_owner", sorted(folds) == ["app.room:1 folds muted names outside app.names",
                                                    "app.voice:3 folds muted names outside app.names"], folds)

@@ -128,6 +128,42 @@ def _muted_folds(tree: ast.Module) -> list[int]:
     return lines
 
 
+def _model_reads(tree: ast.Module) -> list[int]:
+    """Find a second JSON reader of generated answers. Other JSON sources include files and stored rows."""
+    loads = {"loads"}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "json":
+            loads.update(a.asname for a in node.names if a.name == "loads" and a.asname)
+    bad = {n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and _call_name(n) == "parse_json_object"}
+    for scope in ast.walk(tree):
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        calls = [n for n in ast.walk(scope) if isinstance(n, ast.Call) and _call_name(n) in loads]
+        if not calls:
+            continue
+        names = {"answer", "model_output", "model_answer", "raw_answer", "llm_output", "completion"}
+        # These readers receive a post, a saved file, a setting or a protocol frame.
+        if scope.name not in {"parse_tweet_oembed", "parse_fxtwitter", "cached_watch", "load", "_read_clock",
+                              "sse_payload", "_is_json", "_rows"}:
+            names.update(("raw", "text", "output"))
+
+        def generated(expr: ast.AST, names: set[str] = names) -> bool:
+            for part in ast.walk(expr):
+                if isinstance(part, ast.Name) and part.id in names:
+                    return True
+                if isinstance(part, ast.Call) and _call_name(part) in ("complete", "chat", "chat_with_tools"):
+                    return True
+            return False
+
+        for stmt in ast.walk(scope):
+            if isinstance(stmt, ast.Assign) and generated(stmt.value):
+                names.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value and generated(stmt.value):
+                names.add(stmt.target.id)
+        bad.update(call.lineno for call in calls if generated(call))
+    return sorted(bad)
+
+
 def _uses(modules: dict[str, Path], trees: dict[str, ast.Module], owners: dict[str, str]) -> list[tuple[str, str, str, int]]:
     """Each call with the name of a kind as an argument: (module, kind, call name, line)."""
     constants = {module: _constants(tree, owners) for module, tree in trees.items()}
@@ -169,6 +205,8 @@ def check(
     trees = {module: ast.parse(path.read_text(encoding="utf-8"), filename=str(path)) for module, path in modules.items()}
     problems = [f"{module}:{line} folds muted names outside app.names"
                 for module, tree in trees.items() if module != "app.names" for line in _muted_folds(tree)]
+    problems.extend(f"{module}:{line} reads model JSON outside app.model_json"
+                    for module, tree in trees.items() if module != "app.model_json" for line in _model_reads(tree))
     used: set[tuple[str, str]] = set()
     for module, kind, name, line in _uses(modules, trees, owners):
         owner = owners[kind]

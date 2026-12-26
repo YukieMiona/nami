@@ -26,7 +26,7 @@ from .jev import is_sensitive_note
 from .llm import LLMClient, error_text
 from .llm_types import LLMError
 from .local_time import Zone, zone_of
-from .model_json import Refused, get_list, get_object, parse_object, parse_value
+from .model_json import Refused, get_object, memory_text, parse_extraction, parse_object
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -152,8 +152,8 @@ def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple
         return item.strip(), 0, 0
     if not isinstance(item, dict):
         return "", 0, 0
-    text = item.get("text") or item.get("fact") or item.get("memory") or item.get("content") or ""
-    if not isinstance(text, str):
+    text = memory_text(item)
+    if not text:
         return "", 0, 0
     for key in ("msg_id", "message_id", "id"):
         raw = item.get(key)
@@ -852,24 +852,11 @@ class MemoryWorker:
 
         # An answer that does not parse, or parses into something other
         # than the expected schema, is malformed and spends retry budget.
-        parsed = parse_value(raw)
-        if isinstance(parsed, list):
-            # Some models answer with the bare memories list.
-            items, slangs = parsed, []
-        elif isinstance(parsed, dict) and (
-            not parsed or any(k in parsed for k in ("memories", "slangs", "thoughts"))
-        ):
-            # A `memories` that is text, not a list, is no memory (each character was one before 2026-11-28).
-            items = get_list(parsed, "memories") or []
-            slangs = get_list(parsed, "slangs") or []
-        else:
-            log.warning(
-                "Memory extraction answer does not match the schema chat=%s chars=%d reason=%s",
-                chat_id,
-                len((raw or "").strip()),
-                parsed.reason if isinstance(parsed, Refused) else "schema",
-            )
+        parsed = parse_extraction(raw)
+        if isinstance(parsed, Refused):
+            log.warning("Memory extraction answer refused chat=%s reason=%s", chat_id, parsed.reason)
             return _EXTRACT_MALFORMED
+        items, slangs = parsed.memories, parsed.slangs
         speakers = {int(r.get("user_id") or 0) for r in rows} - opted_out - {0}
 
         def stale() -> bool:
@@ -970,11 +957,7 @@ class MemoryWorker:
                       if (sender := sender_of[int(r["id"])]) > 0 and sender != self.bot_id]
             existing_slangs = {word.casefold() for word in self._store.plans.list_slangs(chat_id)}
             slang_added = 0
-            for s_item in slangs:
-                if not isinstance(s_item, dict):
-                    continue
-                term = str(s_item.get("term") or "").strip()
-                meaning = str(s_item.get("meaning") or "").strip()
+            for term, meaning in slangs:
                 if not (2 <= len(term) <= 16 and 2 <= len(meaning) <= 80) or term.casefold() in existing_slangs:
                     continue
                 word = re.escape(term.casefold())
@@ -993,11 +976,11 @@ class MemoryWorker:
             if slang_added:
                 log.info("Slang learned chat=%s added=%d", chat_id, slang_added)
 
-        if isinstance(parsed, dict) and not is_replay:
+        if parsed.thoughts and not is_replay:
             mark = shard_mark or initial_mark
             fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
             try:
-                await self._save_thoughts(chat_id, parsed.get("thoughts"), fresh, by_id)
+                await self._save_thoughts(chat_id, parsed.thoughts, fresh, by_id)
             except _STORE_ERRORS as exc:
                 log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
 

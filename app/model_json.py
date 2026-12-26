@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -166,3 +167,112 @@ def get_list(data: Any, key: str) -> list[Any] | None:
     """`data[key]` when `data` is an object and the value is a list, else None."""
     value = data.get(key) if isinstance(data, dict) else None
     return value if isinstance(value, list) else None
+
+
+@dataclass(frozen=True)
+class Extraction:
+    memories: list[str | dict]
+    slangs: list[tuple[str, str]]
+    thoughts: list[dict]
+
+
+def memory_text(item: dict) -> str:
+    text = item.get("text") or item.get("fact") or item.get("memory") or item.get("content")
+    return text if isinstance(text, str) else ""
+
+
+def parse_extraction(raw: Any) -> Extraction | Refused:
+    """Check the whole answer before the first write. A bare list is the older format for facts."""
+    data = parse_value(raw)
+    if isinstance(data, Refused):
+        return data
+    if isinstance(data, list):
+        data = {"memories": data}
+    fields = ("memories", "slangs", "thoughts")
+    if not isinstance(data, dict) or (data and not any(k in data for k in fields)):
+        return Refused("extraction")
+    if any(k in data and not isinstance(data[k], list) for k in fields):
+        return Refused("expected_list")
+    facts, terms, thoughts = (data.get(k, []) for k in fields)
+    for group in (facts, thoughts):
+        for item in group:
+            if group is facts and isinstance(item, str) and item.strip():
+                continue
+            if not isinstance(item, dict):
+                return Refused("item")
+            if not memory_text(item).strip():
+                return Refused("text")
+            privacy = item.get("privacy", "public")
+            if not isinstance(privacy, str) or privacy.strip().lower() not in ("public", "avoid", "private"):
+                return Refused("privacy")
+    slangs = []
+    for term in terms:
+        if not isinstance(term, dict) or not all(isinstance(term.get(k), str) for k in ("term", "meaning")):
+            return Refused("slang")
+        slangs.append((term["term"].strip(), term["meaning"].strip()))
+    return Extraction(facts, slangs, thoughts)
+
+
+def _number(value: Any, low: float, high: float) -> bool:
+    # Compare before converting: even a finite JSON integer can overflow float().
+    return type(value) in (int, float) and low <= value <= high
+
+
+def _clock(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value))
+
+
+def week_blocks(data: dict, day: str) -> list[list[str]] | Refused:
+    """Read a required date. Only an end time can be 24:00."""
+    entry = get_object(get_object(data, "days"), day)
+    blocks = get_list(entry, "blocks")
+    if not entry or not blocks or not _number(entry.get("base"), -1, 1):
+        return Refused("day")
+    for block in blocks:
+        if not isinstance(block, list) or len(block) != 3:
+            return Refused("block")
+        start, end, label = block
+        if not _clock(start) or not (_clock(end) or end == "24:00") or start >= end:
+            return Refused("time")
+        if not isinstance(label, str) or not label.strip():
+            return Refused("label")
+    return blocks
+
+
+def day_slots(data: dict) -> list[dict] | Refused:
+    """Return each half hour once, in time order, with the fields the planner saves."""
+    slots = get_list(data, "slots")
+    if not slots or len(slots) != 48:
+        return Refused("slots")
+    ordered = {}
+    for slot in slots:
+        if not isinstance(slot, dict):
+            return Refused("slot")
+        index, label, flag = slot.get("s"), slot.get("t"), slot.get("i")
+        if type(index) is not int or not 0 <= index < 48 or index in ordered:
+            return Refused("index")
+        if not isinstance(label, str) or not label.strip() or not isinstance(flag, bool):
+            return Refused("activity")
+        ordered[index] = {"s": index, "t": label, "i": flag}
+    return [ordered[i] for i in range(48)]
+
+
+def mood_values(data: dict) -> tuple[float, list[dict]] | Refused:
+    """Keep the original events for storage, including the older slot and hour forms."""
+    events = get_list(data, "events")
+    if events is None or not _number(data.get("baseline"), -1, 1):
+        return Refused("expected finite baseline and events")
+    for event in events:
+        if not isinstance(event, dict) or not isinstance(event.get("desc", ""), str):
+            return Refused("event")
+        if not _number(event.get("weight", event.get("w")), -0.5, 0.5):
+            return Refused("weight")
+        if "time" in event:
+            valid = _clock(event["time"])
+        elif "slot" in event:
+            valid = type(event["slot"]) is int and 0 <= event["slot"] < 48
+        else:
+            valid = _number(event.get("t"), 0, 24) and event["t"] < 24
+        if not valid:
+            return Refused("time")
+    return float(data["baseline"]), events

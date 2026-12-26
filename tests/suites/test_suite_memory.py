@@ -1818,9 +1818,102 @@ def test_b12_outage_tail_and_backoff() -> None:
         store_g.close()
 
 
+def _answer_matrix() -> None:
+    """Exercise the same unusable answers at each boundary, then the fields inside valid objects."""
+    from datetime import date
+    from unittest.mock import AsyncMock, Mock, patch
+
+    import httpx
+    from app import closure, diary_evening, embedding, hobby, jev, media, world_note
+    from app.db.schema import MEMORY_MARK_ID
+    from app.model_json import Refused, parse_arguments, parse_object
+    from app.planner import PlannerWorker
+
+    bad = ('null', '"wrong"', '1e999', '[null]', '{"unknown":1}', 'before {"unknown":1} after')
+    day = date(2026, 11, 9)
+    key = day.isoformat()
+    slots = [{"s": i, "t": "Asleep" if i < 16 else "Awake", "i": i >= 16} for i in range(48)]
+    blocks = [["00:00", "08:00", "Asleep"], ["08:00", "24:00", "Awake"]]
+    days = {f"2026-11-{i:02d}": {"base": 0.1, "blocks": blocks} for i in range(9, 16)}
+    event = {"time": "12:00", "weight": 0.1, "desc": "Rested"}
+    valid = {"week": {"days": days}, "day": {"slots": slots}, "mood": {"baseline": 0.2, "events": [event]},
+             "memory": {"memories": [{"text": "Mio plays the cello", "msg_id": 1}],
+                        "slangs": [{"term": "flint", "meaning": "a club"}]}}
+    extra = {
+        "week": [{"days": {**days, key: item}} for item in (None, {}, {"blocks": "x"}, {"blocks": [*blocks, None]})],
+        "day": [{"slots": [item, *slots[1:]]} for item in (None, slots[1], {**slots[0], "s": []},
+                {**slots[0], "t": ["Asleep"]}, {**slots[0], "i": "false"})],
+        "mood": [{"events": []}, {"baseline": True, "events": []}, {"baseline": 2, "events": []},
+                 *({"baseline": 0, "events": [ev]} for ev in (None, {**event, "weight": 2}, {**event, "time": "25:00"}))],
+        "memory": [{"memories": None}, {"slangs": "x"}, {"thoughts": {}}, {"memories": [False]},
+                   {"slangs": [{"term": "flint", "meaning": ["club"]}]},
+                   {"memories": [{"text": "Mio plays the cello", "msg_id": 1, "privacy": ["avoid"]}]}],
+    }
+
+    def result(kind, raw, store):
+        answer = json.dumps(valid[kind])
+        llm = SimpleNamespace(complete=AsyncMock(side_effect=[raw, answer]))
+        if kind == "memory":
+            chat = -100813
+            for i in range(12):
+                store.messages._add(chat, 211, "Mio", f"Mio plays the cello at flint on day {i}", ts=1794225600)
+            worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=10, quiet_seconds=0)
+            worker._schedule_quiet_check = Mock()
+            asyncio.run(worker.maybe_extract_memories(chat, "Hall"))
+            stored = (store.counters.get(chat, MEMORY_MARK_ID), store.plans.list_slangs(chat),
+                      [tuple(row) for row in store._conn.execute("SELECT content, privacy, source_user_id FROM memories")])
+        else:
+            worker = PlannerWorker(store=store, llm=llm, tz=0.0, log=Mock())
+            with patch("app.planner.asyncio.sleep", new=AsyncMock()):
+                if kind == "week":
+                    asyncio.run(worker._generate_week("2026-W46", day, is_current=True))
+                elif kind == "day":
+                    asyncio.run(worker._generate_day(key, day))
+                else:
+                    asyncio.run(worker._generate_mood(key, day))
+            if kind == "mood":
+                row = store.moods.get(key)
+                stored = (row["status"], row["baseline"], row["events"], row["curve"])
+            else:
+                row = store.plans.get(kind, "2026-W46" if kind == "week" else key)
+                stored = (row["status"], row["payload"])
+        return llm.complete.await_args_list, stored
+
+    for kind, obj in valid.items():
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result(kind, "Here: " + json.dumps(obj) + " end", store)
+        for index, raw in enumerate((*bad, *map(json.dumps, extra[kind]))):
+            with contextlib.closing(Store(":memory:")) as store:
+                requests, stored = result(kind, raw, store)
+                if kind == "memory":
+                    ok = requests == calls and stored == (0, {}, []) and saved == (12, {"flint": "a club"}, [("Mio plays the cello", "public", 211)])
+                else:
+                    ok = requests == calls * 2 and stored == saved and saved[0] == "done"
+                check(f"answer_{kind}_{index}", ok and len(calls) == 1, (len(requests), str(stored)[:110]))
+
+    settings = SimpleNamespace(jev_api_key="fake", closure_timeout=1, jev_base_url="https://example.org")
+    with contextlib.closing(Store(":memory:")) as store, patch.object(jev, "get_jev_client") as client:
+        for index, raw in enumerate(bad):
+            data = parse_object(raw)
+            client.return_value.post = AsyncMock(return_value=httpx.Response(200, text=raw, request=httpx.Request("POST", settings.jev_base_url)))
+            score = asyncio.run(jev.jev_score([], "test", settings, store))
+            hint = asyncio.run(closure.jev_hint([], settings, store))
+            note = world_note.clean_note(parse_object(raw, null_non_finite=True), "")
+            pick, _ = media._read_pick(raw, 3)
+            profile = MemoryWorker(store=store, llm=SimpleNamespace(complete=AsyncMock(return_value=raw)), extract_every=10, profile_every=5)
+            rows = [{"user_id": 211, "text": f"music {i}"} for i in range(10)]
+            paid = asyncio.run(profile._refresh_from_rows(-100811, 211, "Mio", rows))
+            check(f"answer_optional_{index}", score is None and hint is None and not note.did and pick is None
+                  and not diary_evening.parse_answer(data).entry and hobby.clean_record(data, now=0) is None
+                  and embedding._vector_from_answer(data, "test") is None and embedding._vectors_from_answer(data, 1, "test") == [None]
+                  and (isinstance(parse_arguments(raw), Refused) if index != 4 else parse_arguments(raw) == {"unknown": 1})
+                  and paid and not (store.profiles.get(-100811, 211) or {}).get("note"))
+
+
 def test_s733_model_json_parsers() -> None:
     """The typed parsers refuse null, wrong types and numbers that are not finite."""
     print("\n--- Section s733: typed parsers for model JSON ---")
+    _answer_matrix()
     from app.model_json import Refused, get_list, get_object, parse_arguments, parse_object, parse_value
 
     check("s733_fenced_object", parse_value('```json\n{"memories": []}\n```') == {"memories": []})

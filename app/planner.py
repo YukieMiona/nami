@@ -27,7 +27,7 @@ from .i18n import get_chat_locale, normalize_locale
 from .i18n import t as i18n_t
 from .llm_types import LLMError
 from .local_time import Zone, day_at, zone_of
-from .model_json import Refused, parse_object
+from .model_json import Refused, day_slots, mood_values, parse_object, week_blocks
 from .prompt_files import prompt_template, with_output_language
 
 if TYPE_CHECKING:
@@ -940,19 +940,11 @@ def _blocks_slots(blocks: Any) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- Worker
 
 def _validate_mood_payload(data: Any, day_key: str = "") -> tuple[float, list]:
-    """Validate mood payload schema, rejecting non-finite baselines (inf, nan)."""
-    if not isinstance(data, dict):
-        raise ValueError(f"invalid payload schema: root must be dict for {day_key}")
-    try:
-        baseline = float(data.get("baseline", 0.0))
-    except OverflowError as exc:
-        raise ValueError(f"invalid baseline: too large for a float for {day_key}") from exc
-    if not math.isfinite(baseline):
-        raise ValueError(f"invalid baseline: must be finite for {day_key}, got {baseline}")
-    events = data.get("events")
-    if not isinstance(events, list):
-        raise ValueError(f"invalid payload schema: events must be list for {day_key}")
-    return baseline, events
+    """Turn a refused mood into a retry, as for a missing week or day."""
+    mood = mood_values(data)
+    if isinstance(mood, Refused):
+        raise ValueError(f"invalid mood for {day_key}: {mood.reason}")
+    return mood
 
 
 class PlannerWorker:
@@ -1076,9 +1068,7 @@ class PlannerWorker:
                 )
                 data = parse_object(raw)
                 if isinstance(data, Refused):
-                    if validate is not None:
-                        validate({})
-                    raise ValueError(f"invalid JSON payload: {data.reason} {(raw or '')[:60]!r}")
+                    raise ValueError(f"invalid JSON payload: {data.reason}")
                 if validate is not None:
                     return validate(data)
                 return data
@@ -1109,18 +1099,11 @@ class PlannerWorker:
             user_prompt = f"请为 {week_key}（包含日期：{', '.join(d.isoformat() for d in days)}）生成日程骨架。"
 
         def _validate_week(data: dict) -> dict:
-            days_dict = data.get("days") if isinstance(data, dict) else None
-            if not isinstance(days_dict, dict) or not all(
-                d.isoformat() in days_dict for d in days
-            ):
-                raise ValueError(
-                    f"invalid payload schema: missing dates in days dict for {week_key}"
-                )
             for d in days:
-                day_blocks = days_dict[d.isoformat()]
-                day_blocks = day_blocks.get("blocks") if isinstance(day_blocks, dict) else None
-                if isinstance(day_blocks, list) and day_blocks:
-                    _check_sleep(_blocks_slots(day_blocks), d.isoformat())
+                blocks = week_blocks(data, d.isoformat())
+                if isinstance(blocks, Refused):
+                    raise ValueError(f"invalid week for {week_key}: {blocks.reason}")
+                _check_sleep(expand_blocks_to_slots(blocks), d.isoformat())
             return data
 
         last_exc: Exception | None = None
@@ -1202,11 +1185,9 @@ class PlannerWorker:
             user_prompt = f"日期：{day_key}（{holiday_label}）{holiday_hint}，周骨架参考块：{json.dumps(blocks, ensure_ascii=False)}"
 
         def _validate_day(data: dict) -> list[dict]:
-            slots = data.get("slots") if isinstance(data, dict) else None
-            if not isinstance(slots, list) or len(slots) < 40:
-                raise ValueError(
-                    f"invalid payload schema: slots < 40 items for {day_key}"
-                )
+            slots = day_slots(data)
+            if isinstance(slots, Refused):
+                raise ValueError(f"invalid day for {day_key}: {slots.reason}")
             _check_sleep(slots, day_key)
             return slots
 
@@ -1218,31 +1199,7 @@ class PlannerWorker:
                 max_tokens=self.max_tokens,
                 validate=_validate_day,
             )
-            # Pad or trim to exactly 48 entries.
-            norm_slots = []
-            by_s = {item.get("s"): item for item in slots if isinstance(item, dict)}
-            for s_idx in range(48):
-                if s_idx in by_s:
-                    item = by_s[s_idx]
-                    norm_slots.append(
-                        {
-                            "s": s_idx,
-                            "t": str(item.get("t") or "日常"),
-                            "i": bool(item.get("i", True)),
-                        }
-                    )
-                elif s_idx < len(slots) and isinstance(slots[s_idx], dict):
-                    item = slots[s_idx]
-                    norm_slots.append(
-                        {
-                            "s": s_idx,
-                            "t": str(item.get("t") or "日常"),
-                            "i": bool(item.get("i", True)),
-                        }
-                    )
-                else:
-                    norm_slots.append({"s": s_idx, "t": "日常", "i": True})
-            payload_str = json.dumps({"slots": norm_slots}, ensure_ascii=False)
+            payload_str = json.dumps({"slots": slots}, ensure_ascii=False)
             chash = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:16]
             self.store.plans.put(
                 "day",
