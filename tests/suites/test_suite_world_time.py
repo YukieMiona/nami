@@ -814,13 +814,13 @@ def test_w12_eval_program() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         llm = ScriptLLM([("", [call("plant", {"item": "sapling", "dir": "east"})]), ("bye", []),
-                         ("", [call("look", {})]), ("bye", [])], note("我在树苗旁边站了一会儿。", "开心。", "我种了一棵树苗，想给你看。"))
+                         ("", [call("look", {})]), ("bye", [])], note("我在树苗旁边站了一会儿。", "开心。", "想带你看看树苗。"))
         out = os.path.join(folder, "out")
         visits = asyncio.run(module.run_visits(llm, s, visits=2, gap_minutes=400, out=out, start=AFTERNOON, show=shown.append))
         text = "\n".join(shown)
         check("w12_two_visits", len(visits) == 2 and text.count("=== Visit ") == 2, text[:200])
         check("w12_prints_actions_goal_note_wish", "1. plant {'item': 'sapling', 'dir': 'east'}" in text and "goal: (none)" in text
-              and "note: 我在树苗旁边站了一会儿。 / felt: 开心。" in text and "wish to tell: 我种了一棵树苗，想给你看。 [kept]" in text
+              and "note: 我在树苗旁边站了一会儿。 / felt: 开心。" in text and "wish to tell: 想带你看看树苗。 [kept]" in text
               and "[day_cap]" in text, text)
         check("w12_full_results_printed", "Bag:" in text and "next time: (none) [none]" in text, text[-300:])
         check("w12_plant_grew_on_the_clock", "grew into a tree" in llm.tool_rounds[2][0]["content"])
