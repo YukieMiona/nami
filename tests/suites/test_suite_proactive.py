@@ -987,7 +987,7 @@ def test_s12_thoughts() -> None:
         check("s12_reset_drops_thoughts", store.thoughts.open(chat, now=now) == [])
 
         prompt_id = store.thoughts._add(chat, "想知道考试结果", motivation=3, now=now)
-        worker._recent_lines = lambda c: []
+        worker._recent_lines = lambda c, *, sources=None: []
         worker._recent_bot_topics = lambda c: []
         prompt = worker._idle_prompt(chat, now, locale="en", thoughts=store.thoughts.open(chat, now=now))
         check("s12_prompt_has_thought", f"#{prompt_id}: 想知道考试结果" in prompt)
@@ -2142,7 +2142,7 @@ def test_s20_activities_in_prompts() -> None:
             ctx = SimpleNamespace(state=lambda c: state, bot_id=7, bot_name="N")
             w = ProactiveWorker(store=store, llm=MagicMock(), settings=settings, ctx=ctx, bot=MagicMock())
             w._log = logging.getLogger("test-proactive")
-            w._recent_lines = lambda c: []
+            w._recent_lines = lambda c, *, sources=None: []
             w._recent_bot_topics = lambda c: []
             return w
 
