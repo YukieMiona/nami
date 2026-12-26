@@ -17140,7 +17140,46 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
         store.close()
 
 
+def test_silent_decisions() -> None:
+    """Admission can end before the first flush. A rejected input needs its own rule even with debug off."""
+    from unittest.mock import patch
+
+    from app import activity, trace
+    from app.handlers import core, gates, quoting
+    from tests.doubles import replykit as kit
+
+    chat = -100319
+    with contextlib.closing(kit.Store(":memory:")) as store:
+        state = core.ChatState()
+        ctx = SimpleNamespace(store=store, settings=kit.settings(interject_probability=0.0, reply_necessity_enabled=False))
+        for text, elsewhere, silence, rule in (
+            ("synthetic line", True, 0, "other_addressee"), ("!", False, 0, "punctuation"),
+            ("synthetic line", False, 200, "silence"), ("A complete line.", False, 0, "pace_zero"),
+        ):
+            state.silence_until = silence
+            line = gates.GroupLine(text, None, True, False, elsewhere, False, False, 100)
+            with trace.turn("reply", chat) as key:
+                joined = gates.evaluate_interjection_gates(ctx, chat, state, line)
+            result = activity.find(key) or {}
+            check("silent_admit_" + rule, not joined and result.get("rule") == rule and result.get("outcome") == "dropped",
+                  result, raise_on_fail=False)
+        with trace.turn("reply", chat) as key, patch.object(gates.random, "random", return_value=0.8) as roll:
+            state.join_odds = 0.2
+            joined = gates._join_gates_open(ctx, chat, state, 100)
+        check("silent_join_draw", not joined and roll.call_count == 1 and (activity.find(key) or {}).get("rule") == "join_draw",
+              raise_on_fail=False)
+        store.messages.record(chat, 111, "Oak", "synthetic line", message_id=42)
+        with trace.turn("reply", chat) as key:
+            target = quoting.reply_target(store, chat, 42)
+        result = activity.find(key) or {}
+        check("silent_newest_quote", not target.shown and target.stored == 42 and result.get("rule") == "newest_unquoted",
+              result, raise_on_fail=False)
+    kit.reply_once(kit.settings(stream_enabled=False), kit.chat(chat), [kit.turn("A complete line.", direct=False)],
+                   llm=kit.FakeLLM("[[pass]]"))
+
+
 def _check_focused_replies() -> None:
+    test_silent_decisions()
     test_outbound_requests()
     test_s36_muted_history_in_a_reply()
     test_preview_address_authors()
