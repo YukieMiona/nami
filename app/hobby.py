@@ -24,11 +24,10 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
-from .config import local_zone
 from .events import log_event
 from .her_record import take
 from .i18n import normalize_locale
@@ -37,7 +36,7 @@ from .link_digest import is_safe_public_url
 from .llm_types import LLMError
 from .model_json import parse_object
 from .own_view import OwnState, own_head, own_view
-from .planner import asleep_for_own_time
+from .planner import asleep_for_own_time, her_day
 from .prompt_files import build_task
 from .web_text import page_text, search_items
 
@@ -282,10 +281,7 @@ class HobbyWorker:
         store = self.store
         # Her day starts at PLANNER_HOUR (04:00 with the defaults), as her plan does, so the
         # hours after midnight count for the day before.
-        hour = int(getattr(self.settings, "planner_hour", 4))
-        local = datetime.fromtimestamp(now, local_zone(self.settings))
-        day = local.replace(hour=hour, minute=0, second=0, microsecond=0)
-        day_start = (day if local >= day else day - timedelta(days=1)).timestamp()
+        _, day_start = her_day(now, self.settings)
         # Today's rows for the cap, and the last day's for the gap and the last kind.
         # Only the job's own kinds: her cups of cocoa and her visits to her world are hers, not the
         # job's. They count for neither the cap nor the gap, and they cannot fill the read.

@@ -10,14 +10,14 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import timezone
+from datetime import tzinfo
 from functools import cached_property
 from typing import Any
 from urllib.parse import urlsplit
 
 from . import model_settings, provider_keys
 from .cost import COST_ALERT_WINDOW_SECONDS, COST_REPLY_RESERVE_MAX, REPLY_KINDS, parse_prices
-from .local_time import zone_of
+from .local_time import named_zone, zone_of
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_SELF_LOOK
 
 ALLOWED_CONFIG_KEYS = frozenset({
@@ -65,6 +65,7 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "ROSTER_CHARS",
     "MESSAGE_RETENTION",
     "TZ_OFFSET",
+    "TZ_NAME",
     "SUMMARY_ENABLED",
     "SUMMARY_CHARS",
     "SUMMARY_KEEP",
@@ -652,6 +653,7 @@ class Settings:
     roster_chars: int
     retention: int
     tz_offset: float
+    tz_name: str
 
     # Flag controlling whether trimmed historical dialogue is condensed into prompt summaries.
     summary_enabled: bool
@@ -1081,6 +1083,10 @@ class Settings:
             key_names += [spec.key_env for spec in model_settings.parse_providers(_str("MODEL_PROVIDERS"))]
         provider_keys.remember([_str(name) for name in key_names])
 
+        tz_name = _str("TZ_NAME")
+        if tz_name and named_zone(tz_name) is None:
+            config_warnings.append("TZ_NAME is not a known time zone. Using TZ_OFFSET.")
+            tz_name = ""
         pace = _float("INTERJECT_PACE", INTERJECT_PACE_DEFAULT, allow_non_finite=True)
         effective_pace = pace if math.isfinite(pace) else INTERJECT_PACE_DEFAULT
         llm_timeout = _float("LLM_TIMEOUT", 60.0, min_val=1.0, max_val=300.0)
@@ -1127,6 +1133,7 @@ class Settings:
             memory_chars=_int("MEMORY_CHARS", 1200, min_val=100, max_val=20000),
             roster_chars=_int("ROSTER_CHARS", 1600, min_val=100, max_val=20000),
             retention=_int("MESSAGE_RETENTION", 400, min_val=10, max_val=10000),
+            tz_name=tz_name,
             tz_offset=_float("TZ_OFFSET", 8.0, min_val=-14.0, max_val=14.0),
             summary_enabled=_bool("SUMMARY_ENABLED", True),
             summary_chars=_int("SUMMARY_CHARS", 600),
@@ -1531,6 +1538,6 @@ class Settings:
         return problems
 
 
-def local_zone(settings: Any, *, default: float = 8.0) -> timezone:
+def local_zone(settings: Any, *, default: float = 8.0) -> tzinfo:
     """Her clock for every instant. The control API uses UTC for a missing setting."""
-    return zone_of(getattr(settings, "tz_offset", default) or 0)
+    return named_zone(getattr(settings, "tz_name", "")) or zone_of(getattr(settings, "tz_offset", default) or 0)

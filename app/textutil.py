@@ -36,7 +36,7 @@ def _reaction_overhead(row: dict) -> int:
     return len(f"（群友点了 {'，'.join(formatted)}）")
 
 
-def _clock_overhead(row: dict) -> int:
+def _clock_overhead(row: dict, tz: Zone) -> int:
     """Calculate character overhead of line-level timestamps ([HH:MM] 8 chars, or full [YYYY-MM-DD HH:MM] 19 chars)."""
     if row.get("clock_tag"):
         return len(str(row["clock_tag"]))
@@ -45,8 +45,7 @@ def _clock_overhead(row: dict) -> int:
         try:
             ts = int(ts_val)
             if ts > 0:
-                tz = float(row.get("tz") if row.get("tz") is not None else 8.0)
-                zone = zone_of(tz)
+                zone = zone_of(row["tz"] if row.get("tz") is not None else tz)
                 at = datetime.fromtimestamp(ts, zone)
                 now_val = row.get("now_ts")
                 ref_date = (
@@ -81,7 +80,7 @@ def _anchor_overhead(row: dict) -> int:
     return 0
 
 
-def _calc_row_overhead(row: dict) -> int:
+def _calc_row_overhead(row: dict, tz: Zone) -> int:
     """Calculate structural metadata overhead of a single history message line in the prompt (in character units).
 
     Includes speaker name, reply author and snippet, timestamp/date, reaction tags, anchor tags, and punctuation.
@@ -91,7 +90,7 @@ def _calc_row_overhead(row: dict) -> int:
     reply_to_text = str(row.get("reply_to_text") or "")
     heading = str(row.get("heading") or "")
 
-    ts_overhead = _clock_overhead(row)
+    ts_overhead = _clock_overhead(row, tz)
     anchor_overhead = _anchor_overhead(row)
     react_overhead = _reaction_overhead(row)
 
@@ -107,7 +106,7 @@ def _calc_row_overhead(row: dict) -> int:
     )
 
 
-def trim_rows(rows: list[dict], max_chars: int) -> list[dict]:
+def trim_rows(rows: list[dict], max_chars: int, *, tz: Zone = 8.0) -> list[dict]:
     """Retain the most recent dialogue history lines within hard character budget.
 
     Budget accounts for all structural overhead: body text, names, reply snippets, timestamps, and punctuation.
@@ -120,7 +119,7 @@ def trim_rows(rows: list[dict], max_chars: int) -> list[dict]:
     remaining = max_chars
     for row in reversed(rows):
         text = str(row.get("text") or "")
-        remaining -= _calc_row_overhead(row)
+        remaining -= _calc_row_overhead(row, tz)
         if len(text) > remaining:
             if not kept and remaining > 0:
                 kept.append(dict(row, text=text[:remaining - 1] + "…"))

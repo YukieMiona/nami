@@ -32,6 +32,16 @@ To remove a group of `ALLOWED_CHAT_IDS`, or an owner, delete its ID from the set
 
 If a number is not valid, she uses the default, and the log has a line `Setting ignored name=<NAME>`.
 
+## Follow summer time
+
+At the clock question in setup, enter an IANA time zone such as `Europe/Berlin` instead of the current time.
+For an existing installation, open the control app and select Settings, Abilities, Time zone. The field starts with the zone of your phone.
+Without the control app, set `TZ_NAME=Europe/Berlin` in `.env`. Then run `docker compose up -d`: a restart alone does not read `.env` again.
+To keep a fixed offset, leave `TZ_NAME` empty. The log clock is separate.
+
+Saved reminders keep their original instants. If the clock skips a new reminder time, the reminder uses the first valid time after the jump.
+If a time occurs twice, the first occurrence within the reminder limits applies.
+
 ## Behind a proxy
 
 There are two kinds of connection, and each one needs the proxy in a different location.

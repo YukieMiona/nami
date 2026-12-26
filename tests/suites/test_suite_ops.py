@@ -10644,6 +10644,30 @@ def test_s58i_a_new_answer_wins_over_the_panel() -> None:
         check(f"s58i_a_broken_file_has_one_line_{name}", person.screen.count(t("setup_panel_unread", "en", file="env_override.json")) == 1, person.screen)
 
 
+def test_s58j_named_zone_setup() -> None:
+    """The clock question takes a name, rejects a bad name and can switch back to an offset."""
+    from datetime import UTC, datetime
+
+    from app.setup import Setup
+
+    failed = []
+    for month, day, clock in ((3, 29, "14:00"), (10, 25, "13:00")):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = datetime(2026, month, day, 12, tzinfo=UTC).timestamp()
+            person = _Person("Europe/Missing", "Europe/Berlin", "")
+            setup = Setup(Path(tmp), person, now=lambda at=now: at)
+            with contextlib.suppress(KeyboardInterrupt):
+                setup.clock()
+            if setup.env.get("TZ_NAME") != "Europe/Berlin" or not any(clock in x and "Europe/Berlin" in x for x in person.screen):
+                failed.append(f"name_{month}")
+                continue
+            second = Setup(Path(tmp), _Person("n", "15:00", ""), now=lambda at=now: at)
+            second.clock()
+            if second.env.get("TZ_NAME") or second.env.get("TZ_OFFSET") != "3":
+                failed.append(f"clear_{month}")
+    check("s58j_named_zone_setup", not failed, failed)
+
+
 def test_s58d_the_zone_of_a_clock() -> None:
     """For each zone and time, the clock and the day of that zone give the zone back, also with a clock that is 5 minutes wrong."""
     from app.setup import ZONES, env_text, zones_for
@@ -11212,6 +11236,7 @@ def main() -> int:
     test_s58b_the_setup_program_helps_after_a_mistake()
     test_s58c_the_setup_program_runs_again()
     test_s58d_the_zone_of_a_clock()
+    test_s58j_named_zone_setup()
     test_s58e_a_stranger_does_not_get_in()
     test_s58f_the_answers_of_a_terminal()
     test_s58g_a_wrong_answer_does_not_stay()

@@ -8,7 +8,7 @@ Idempotency is maintained via monotonic watermark counters and schema constraint
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, tzinfo
 
 from .config import Settings, local_zone
 from .db import Store
@@ -48,7 +48,7 @@ def _transcript(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _day_of(rows: list[dict], tz: timezone) -> str:
+def _day_of(rows: list[dict], tz: tzinfo) -> str:
     stamps = [int(r.get("ts") or 0) for r in rows if int(r.get("ts") or 0) > 0]
     if not stamps:
         return ""

@@ -35,6 +35,7 @@ from ..decide import (
 )
 from ..events import log_event
 from ..i18n import t as i18n_t
+from ..local_time import day_at, start_on
 from ..pacing import window_since
 from ..tg_errors import TELEGRAM_ERRORS
 from .batching import Requeue
@@ -62,7 +63,9 @@ _GOOD_NIGHT_KIND = "good_night"
 
 def _night(settings: Settings, now: float) -> str:
     """The night of `now`, from noon to noon on her clock: a good night at 23:50 and one at 02:00 are in one night."""
-    return str(day_start(now - 12 * 3600, local_zone(settings)))
+    zone = local_zone(settings)
+    day, _ = day_at(now, zone, 12)
+    return str(int(start_on(day, zone)))
 
 
 def good_night_free(ctx: AppContext, chat_id: int, now: float) -> bool:

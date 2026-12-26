@@ -54,6 +54,7 @@ from .config import (
 )
 from .cost import COST_REPLY_RESERVE_MAX
 from .events import log_event
+from .local_time import named_zone
 from .trace import ALL as ALL_TOPICS
 from .trace import TOPICS
 
@@ -72,10 +73,12 @@ _FALSE = ("0", "false", "no", "off")
 class Setting:
     """One row of the table.
 
-    `kind` is `bool`, `int`, `float`, `choice` or `topics` (a list of debug topics, `trace.TOPICS`). `low` and `high` are the limits of a
-    number (None: no limit on that side). `choices` are the values of a `choice`. `live`: a change
-    is in effect at once; else after the next start. The field of `Settings` is the name in
-    lower case. `part`: the part of the group that a page puts the row in (its title is the text
+    `kind` is `bool`, `int`, `float`, `choice`, `text` (a zone name) or `topics` (a list from `trace.TOPICS`).
+    `low` and `high` are the limits of a number (None: no limit on that side). `choices` lists the permitted values.
+    A `live` change takes effect at once. Other changes take effect at the next start.
+
+    The field of `Settings` is the name in lower case.
+    `part`: the part of the group that a page puts the row in (its title is the text
     `setpart_<part>`), "" for a group with no parts. `under`: the row, before this one in the same part,
     that must be on (or more than 0) for this one to have an effect.
     """
@@ -131,6 +134,7 @@ TABLE: tuple[Setting, ...] = (
     _b("SUMMARY_ENABLED", "abilities", part="memory"),
     Setting("MEMORY_RECENT_FILL", "int", "abilities", 0, MEMORY_RECENT_FILL_MAX, live=True, part="memory"),
     _b("SELF_ACROSS_CHATS", "abilities", part="memory"),
+    Setting("TZ_NAME", "text", "abilities", part="days"),
     _b("PLANNER_ENABLED", "abilities", part="days"),
     _b("DIARY_ENABLED", "abilities", part="days"),
     _b("DIARY_EVENING_ENABLED", "abilities", part="days", under="DIARY_ENABLED"),
@@ -201,6 +205,8 @@ def value_text(row: Setting, raw: Any) -> str | None:
     if isinstance(raw, bool):
         raw = "true" if raw else "false"
     text = str(raw).strip()
+    if row.kind == "text":
+        return text if isinstance(raw, str) and (not text or named_zone(text) is not None) else None
     if row.kind == "bool":
         low = text.lower()
         return "true" if low in _TRUE else "false" if low in _FALSE else None
@@ -295,7 +301,8 @@ def overrides(data_dir: str) -> dict[str, str]:
     return {
         name: text
         for name, value in _read(os.path.join(data_dir, OVERRIDE_FILE)).items()
-        if name in ALLOWED_CONFIG_KEYS and value is not None and not isinstance(value, (dict, list)) and (text := str(value).strip())
+        if name in ALLOWED_CONFIG_KEYS and value is not None and not isinstance(value, (dict, list))
+        and ((text := str(value).strip()) or name == "TZ_NAME")
     }
 
 
@@ -471,12 +478,10 @@ def _store(ctx: Any, row: Setting, text: str | None, by: int, expect: Any = None
         forget_env_before_override(row.key)
     if row.live:
         _go_live(ctx, row, value)
-    # A value of the table is a number, a switch, a choice of the table or a list of topic names:
-    # it is not chat text, not free text and not a secret.
-    # A model setting has a base URL: the line has only its length.
+    # For a provider URL or a zone name, log only the length.
     log_event(
         log, "Setting changed key=%s value=%s live=%s override=%s by=%s",
-        row.key, f"{len(str(value))}_chars" if row.kind == "models" else value, row.live,
+        row.key, f"{len(str(value))}_chars" if row.kind in ("models", "text") else value, row.live,
         "set" if text is not None else "removed", by,
     )
     return Change(True, row.key, value, row.live)
@@ -966,10 +971,16 @@ def plain(value: Any) -> Any:
     return value
 
 
+def fixed_clock(settings: Any) -> str:
+    """TZ_OFFSET as a person reads it: UTC+8, UTC-3:30, UTC."""
+    minutes = round(float(settings.tz_offset) * 60)
+    hours, rest = divmod(abs(minutes), 60)
+    return "UTC" + (("+" if minutes > 0 else "-") + str(hours) + (f":{rest:02d}" if rest else "") if minutes else "")
+
+
 def describe(ctx: Any) -> dict[str, Any]:
     """The table with the values of now, as plain data for JSON: the groups in the order of
-    `GROUPS`, each with its rows. A value of the table is a number, a switch, a choice or a list of
-    topic names: no chat text and no secret."""
+    `GROUPS`, each with its rows. Rows contain no chat text or secrets."""
     new = stored(ctx)
     in_file = overridden(ctx.settings)
     waiting = {row.key for row in pending(ctx, new)}
@@ -990,6 +1001,8 @@ def describe(ctx: Any) -> dict[str, Any]:
                 # The model setting that gives the order now, so this row has no effect; "" for none.
                 "replaced_by": no_effect.get(row.key, ""),
                 "part": row.part, "under": row.under,
+                # What applies while the time zone has no name.
+                "fixed": fixed_clock(new or ctx.settings) if row.kind == "text" else "",
             })
         groups.append({"name": group, "settings": rows})
     return {"groups": groups, "waiting": sorted(waiting)}

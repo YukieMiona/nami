@@ -8,7 +8,7 @@ from __future__ import annotations
 import html
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 
 try:
     from datetime import UTC
@@ -69,7 +69,7 @@ def _page_of(text: str) -> int:
     return 1
 
 
-def _memory_line(row: dict, tz: timezone) -> str:
+def _memory_line(row: dict, tz: tzinfo) -> str:
     """One `#id date content` line for the owner listing."""
     observed = int(row.get("observed") or 0)
     day = datetime.fromtimestamp(observed, tz).strftime("%m-%d") if observed else "----"

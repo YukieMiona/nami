@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import datetime, tzinfo
 from typing import Any
 
 from .access import her_groups
@@ -47,7 +47,7 @@ def startup_group_ids(settings: Any, store: Any, now: float) -> list[int]:
     return store.messages.group_ids_seen(now - NAMES_DAYS * 86400)
 
 
-def _line(row: dict, tz: timezone, muted: Iterable[str]) -> str:
+def _line(row: dict, tz: tzinfo, muted: Iterable[str]) -> str:
     """One context line, at most LINE_CHARS with its time and name."""
     text = " ".join(str(row.get("text") or "").split())
     name = " ".join(str(row.get("name") or "?").split())
@@ -133,7 +133,7 @@ def _recent_group_blocks(
     titles: dict[int, str],
     *,
     now: float,
-    tz: timezone,
+    tz: tzinfo,
     muted: Iterable[str],
 ) -> list[str]:
     """For an owner: one block for each named group where the owner posted in the last
