@@ -229,8 +229,7 @@ def choose_anchor(
         now_cal_ts = int(time.time())
         for hm in reversed(hist_msgs):
             hts = int(hm.get("ts") or 0)
-            # As on main: the 1800 test is never the one that decides.
-            if hts > 0 and ((now_cal_ts - hts) > 1800 or (now_cal_ts - hts) > 180):
+            if hts > 0 and now_cal_ts - hts > 180:
                 continue
             hmid = int(hm.get("message_id") or 0)
             if hmid <= 0 or hmid == anchor or int(hm.get("user_id") or 0) == ctx.bot_id:
@@ -255,11 +254,7 @@ def choose_anchor(
                 getattr(getattr(primary.message.reply_to_message, "from_user", None), "id", 0)
                 or 0
             )
-            if (
-                primary_origin_id
-                # As on main: `primary_origin_id == ctx.bot_id` compares a message ID with a user ID.
-                and (primary_origin_id == best_hist_mid or primary_origin_id == ctx.bot_id)
-            ) or (primary_origin_uid and primary_origin_uid == ctx.bot_id):
+            if primary_origin_id == best_hist_mid or (primary_origin_uid and primary_origin_uid == ctx.bot_id):
                 log.info(
                     "Anchor kept on the newest message reply_to=%s reply_to_user=%s anchor=%s skipped=%s",
                     primary_origin_id,
@@ -402,6 +397,7 @@ class Limited:
     planned: int
     kept: int
     rule: str
+    link_index: int = -1
 
 
 def limit_bubbles(
@@ -415,6 +411,7 @@ def limit_bubbles(
     planned: int,
     first_done: bool,
     before: Fitted | None = None,
+    link_index: int = -1,
 ) -> Limited:
     """The `limit` stage: the bubbles of the parsed reply that go out, after the bubble limit of the gate.
 
@@ -455,9 +452,10 @@ def limit_bubbles(
             most = ctx.settings.reply_segments_hard_max - (1 if first_done else 0)
             fitted = fit_bubbles(
                 list(segments), list(seg_anchors), places, most=most,
-                first_target=0 if first_done else anchor.message_id,
+                first_target=0 if first_done else anchor.message_id, link_index=link_index,
             )
             segments, seg_anchors = fitted.texts, fitted.quote_ids
+            link_index = fitted.link_index
             merged += fitted.merged
             left_out = fitted.left_out
             if fitted.limit > places:
@@ -481,7 +479,7 @@ def limit_bubbles(
         "first_done": first_done, "targets": len({mid for mid in ids_before if mid > 0}), "ids": list(seg_anchors),
         "ids_before": ids_before, "message_id": anchor.message_id,
     }), chat_id=chat_id)
-    return Limited(tuple(segments), tuple(seg_anchors), anchor, cap, planned, kept, rule)
+    return Limited(tuple(segments), tuple(seg_anchors), anchor, cap, planned, kept, rule, link_index if segments else -1)
 
 
 def fit_before_stream(
@@ -493,6 +491,7 @@ def fit_before_stream(
     *,
     cap: int,
     anchor: int,
+    link_index: int = -1,
 ) -> Fitted | None:
     """The bubble limit before a streamed first bubble is finished, when no place is left after it.
 
@@ -513,7 +512,7 @@ def fit_before_stream(
     heads = [tuple(p) if isinstance(p, (tuple, list)) and len(p) == 2 else ("", "") for p in prefixes]
     fitted = fit_bubbles(
         list(segments), ids, cap, most=ctx.settings.reply_segments_hard_max, first_target=anchor,
-        prefixes=heads, leave_out=False,
+        prefixes=heads, leave_out=False, link_index=link_index,
     )
     if not fitted.merged and fitted.limit == cap:
         return None

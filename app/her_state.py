@@ -270,11 +270,29 @@ def _link_marks(raw: str) -> list[tuple[str, int]]:
     return [(m.group(1).strip().lower(), m.end()) for m in LINK_DIRECTIVE_RE.finditer(raw or "")]
 
 
-def chosen_link(raw: str, links: Iterable[tuple[str, str]]) -> str:
-    """The link ID that `attach_link` links for `raw`: its first [[link:ID]] with an address of `links` that
-    `is_safe_public_url` accepts, or ""."""
+def chosen_link(raw: str, links: Iterable[tuple[str, str]], *, topic: str = "", chat_id: int = 0) -> str:
+    """The first page that the prompt offered and the public address check accepts."""
     known = dict(links)
-    return next((w for w, _ in _link_marks(raw) if is_safe_public_url(known.get(w, ""))), "")
+    chosen = ""
+    for wanted, _ in _link_marks(raw):
+        url = known.get(wanted, "")
+        if chosen:
+            reason = "one link in a message"
+        elif not url or not is_safe_public_url(url):
+            reason = "address refused" if url else "not an activity of the prompt"
+        else:
+            chosen = wanted
+            continue
+        if topic:
+            trace(topic, "link dropped", chat=chat_id, link=wanted, reason=reason)
+    return chosen
+
+
+def has_page(segment: str, url: str) -> bool:
+    """An attached page is a line of its own. She can also have written it in her text."""
+    return url in segment.splitlines() or any(
+        without_tracking(found.rstrip(".,!?;:)）。，！？")) == url for found in _ADDRESS_RE.findall(segment)
+    )
 
 
 def attach_link(
@@ -295,22 +313,13 @@ def attach_link(
     if not segments:
         return segments, ""
     known = dict(links)
-    chosen, end = "", 0
-    for wanted, at in _link_marks(raw):
-        url = known.get(wanted, "")
-        if chosen:
-            trace(topic, "link dropped", chat=chat_id, link=wanted, reason="one link in a message")
-        elif not url or not is_safe_public_url(url):
-            reason = "address refused" if url else "not an activity of the prompt"
-            trace(topic, "link dropped", chat=chat_id, link=wanted, reason=reason)
-        else:
-            chosen, end = wanted, at
+    chosen = chosen_link(raw, known.items(), topic=topic, chat_id=chat_id)
     if not chosen:
         return segments, ""
+    end = next(at for wanted, at in _link_marks(raw) if wanted == chosen)
     url = known[chosen]
     host = activity_source(url)
-    if any(without_tracking(found.rstrip(".,!?;:)）。，！？")) == url
-           for segment in segments for found in _ADDRESS_RE.findall(segment)):
+    if any(has_page(segment, url) for segment in segments):
         trace(topic, "link dropped", chat=chat_id, link=chosen, host=host, reason="the address is in the message")
         return segments, chosen
     # The bubble of the directive ends at the next bubble mark (`|||`, `||`) or line end after it.

@@ -15,8 +15,10 @@ from typing import TYPE_CHECKING, Any
 
 from ..access import chat_allowed, is_private_chat
 from ..events import log_event
+from ..her_state import has_page
 from ..messages import actor_id, topic_of
 from ..reply_parse import Fitted
+from ..trace import trace
 from ..voice import VoiceNote, for_first_bubble, late_voice
 from . import record
 from .anchors import (
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
     from aiogram import Bot
 
     from . import AppContext, PendingTurn
+    from .compose import ReplyPage
     from .core import ChatState
 
 log = logging.getLogger(__name__)
@@ -64,6 +67,7 @@ class Reply:
     took: dict[str, float]
     early_read: bool
     voice: VoiceNote | None = None
+    page: ReplyPage | None = None
 
 
 async def send_reply(
@@ -119,26 +123,49 @@ async def send_reply(
         "yes" if reply.early_read else "no",
         took.get("model", 0.0),
     )
+    page = reply.page
+    link_index = page.index if page else -1
+
+    def book(texts: list[str], *, delivered: bool = True) -> None:
+        if page:
+            index = next((i for i, text in enumerate(texts) if has_page(text, page.url)), None)
+            if index is None:
+                trace("reply", "link lost", chat=chat_id, link=page.link_id, reason="not_delivered", bubbles=len(texts))
+            else:
+                log_event(log, "Reply link added chat=%s link=%s", chat_id, page.link_id)
+                trace("reply", "link kept", chat=chat_id, link=page.link_id, bubble=index + 1, of=len(texts))
+        if delivered:
+            after_delivery(texts)
+
     planned_bubbles = len(segments)
     # Finalize first streamed segment on completion and dispatch remaining segments.
     first_done = False
     fit_before: Fitted | None = None
     if streamer.message_id:
         fit_before = fit_before_stream(
-            ctx, turns, segments, seg_quote_ids, seg_reply_prefixes, cap=reply_cap, anchor=anchor,
+            ctx, turns, segments, seg_quote_ids, seg_reply_prefixes, cap=reply_cap, anchor=anchor, link_index=link_index,
         )
         if fit_before is not None:
             segments, seg_quote_ids = list(fit_before.texts), list(fit_before.quote_ids)
             seg_reply_prefixes = list(fit_before.prefixes)
+            link_index = fit_before.link_index
+        first = segments[0] if segments else ""
+        only_first = (fit_before.limit if fit_before else reply_cap) == 1
+        if page and first and (only_first or link_index == 0) and not any(
+            has_page(text, page.url) for text in (segments[:1] if only_first else segments)
+        ):
+            first += "\n" + page.url
         try:
-            first_done = await streamer.finish(segments[0] if segments else "")
+            first_done = await streamer.finish(first)
         except asyncio.CancelledError:
             # The bubble stays on the screen, so what it told applies. `_on_cancel_restore` books it.
             if streamer.shown:
-                after_delivery([streamer.shown])
+                book([streamer.shown])
             raise
         if first_done:
             segments = segments[1:]
+            if page:
+                link_index = -1 if has_page(streamer.delivered, page.url) else max(0, link_index - 1)
             if not segments and not emotion:
                 if fit_before is not None:
                     # All bubbles merged into the streamed one: the line of the limit stage.
@@ -148,7 +175,7 @@ async def send_reply(
                     )
                 record.record_reply(state, chat_id, record.ReplyExit.STREAMED_ONLY, direct=direct, planned=planned_bubbles,
                               delivered=1, streamed=True, reacted=reacted)
-                after_delivery([streamer.delivered])
+                book([streamer.delivered])
                 return
 
     seg_anchors = list(bubble_anchors(
@@ -157,10 +184,14 @@ async def send_reply(
     ).ids)
     limited = limit_bubbles(
         ctx, chat_id, segments, seg_anchors, cap=reply_cap, anchor=Anchor(anchor, anchor_quote, anchor_source),
-        planned=planned_bubbles, first_done=first_done, before=fit_before,
+        planned=planned_bubbles, first_done=first_done, before=fit_before, link_index=link_index,
     )
     segments, seg_anchors, reply_cap, kept = list(limited.segments), list(limited.anchors), limited.cap, limited.kept
     voice = for_first_bubble(reply.voice, segments, chat_id)
+    if page and limited.link_index >= 0 and not any(has_page(text, page.url) for text in segments):
+        segments[limited.link_index] += "\n" + page.url
+        if voice is not None:
+            voice.line = segments[0]
     pick = anchor_after_limit(ctx, chat_id, limited.anchor, seg_anchors, first_done=first_done)
     anchor, anchor_quote = pick.message_id, pick.quote
     cur_arousal = (
@@ -197,8 +228,7 @@ async def send_reply(
                           kept=kept, reacted=reacted)
         # The members got the accepted bubbles, so what those bubbles told applies as after a full delivery.
         accepted = ([streamer.delivered] if first_done else []) + list(sent_report.get("texts", ()))
-        if accepted:
-            after_delivery(accepted)
+        book(accepted, delivered=bool(accepted))
         raise
     if voice is not None and voice.waking is not None:
         keep_task(asyncio.create_task(late_voice(
@@ -223,5 +253,5 @@ async def send_reply(
         direct=direct, planned=planned_bubbles, kept=kept, delivered=went_out, streamed=bool(streamer.message_id),
         reacted=reacted,
     )
-    if delivered or reacted or streamer.message_id:
-        after_delivery(([streamer.delivered] if first_done else []) + list(sent_report.get("texts", ())))
+    accepted = ([streamer.delivered] if first_done else []) + list(sent_report.get("texts", ()))
+    book(accepted, delivered=bool(delivered or reacted or streamer.message_id))
