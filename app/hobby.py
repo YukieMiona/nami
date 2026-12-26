@@ -25,7 +25,9 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import pairwise
 from typing import Any
+from unicodedata import normalize
 from urllib.parse import urlparse
 
 from .events import log_event
@@ -73,8 +75,10 @@ PAGES_PER_RUN = 2
 TRIED_MAX = 500
 _NUMBER_RE = re.compile(r"\d{2,}")
 # A date such as 2026-3-1 cannot support a score of 3-1.
-_CALENDAR_DAY_RE = re.compile(r"(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)")
-_SCORE_RE = re.compile(r"(?<!\d)(\d+)\s*(?:[-‐‑–—−－:：∶比対對对]|to)\s*(\d+)(?!\d)", re.I)
+_CALENDAR_DAY_RE = re.compile(r"(?<!\d)\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?!\d)")
+# In 'Game 7: 3-1', the colon introduces the score. In '3 : 1', it separates the sides.
+_SCORE_SEP = r"[-‐–—−∶比対對对]|to"
+_SCORE_RE = re.compile(rf"(?<!\d)(\d+)\s*(?:{_SCORE_SEP}|:(?!\s+\d+\s*(?:{_SCORE_SEP}|:)\s*\d))\s*(\d+)(?!\d)", re.I)
 # No betting sites (2026-11-10): a search result is not opened when its site name,
 # its title or its snippet says betting. The first real run read a betting-tips site.
 # A host label (the parts between "." and "-") that is a betting word: bet, bets, betting,
@@ -202,11 +206,6 @@ def _is_old(date: Any, now: float) -> bool:
     return now - day.timestamp() > PAGE_MAX_DAYS * 86400
 
 
-def _scores(text: str) -> set[tuple[str, str]]:
-    """Keep the order of the two sides, independent of the separator."""
-    return set(_SCORE_RE.findall(_CALENDAR_DAY_RE.sub(" ", text)))
-
-
 def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | None:
     """(observed, felt) from the model's JSON, or None when there is nothing to keep.
 
@@ -225,11 +224,14 @@ def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | 
         return None
     observed = observed[:OBSERVED_CHARS]
     if page:
-        if any(number not in page for number in _NUMBER_RE.findall(observed)):
+        claim, source = normalize("NFKC", observed), normalize("NFKC", page)
+        if any(number not in source for number in _NUMBER_RE.findall(claim)):
             return None
-        scores = _scores(observed)
-        if scores and not scores.issubset(_scores(page)):
-            return None
+        scores = set(_SCORE_RE.findall(_CALENDAR_DAY_RE.sub(" ", claim)))
+        if scores:
+            pairs = {pair for part in _CALENDAR_DAY_RE.split(source) for pair in pairwise(re.findall(r"\d+", part))}
+            if not scores.issubset(pairs):
+                return None
     return observed, felt[:FELT_CHARS]
 
 

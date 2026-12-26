@@ -460,8 +460,12 @@ class WorldWorker:
                 visit.note, visit.error = Note(reason="error"), type(exc).__name__
             return
         names = [p["name"] for p in world.places] + [str(a.get("name") or "") for a in world.animals.values()]
+        # Earlier visits store successful tool names. Match them to the verbs of the note.
+        aliases = {"use pet": "pet", "use feed": "feed", "use name": "name", "name_place": "name",
+                   "use put": "place", "place room": "place"}
+        earlier = frozenset(aliases.get(act, act) for actions in world.acts for act in actions)
         note = clean_note(parse_object(raw, null_non_finite=True), record, muted, names, len(shown),
-                          done=done_kinds(visit.steps))
+                          done=done_kinds(visit.steps), earlier=earlier)
         visit.note = note
         # Her want for next time stays in her world as a wish (the oldest goes when 5 are kept); the wishes
         # that she did or let go leave the list.

@@ -217,7 +217,7 @@ def done_numbers(value: Any, count: int) -> tuple[int, ...]:
 
 
 def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes: int = 0,
-               done: Any = None) -> Note:
+               done: Any = None, earlier: frozenset[str] = frozenset()) -> Note:
     """Her note from the model's JSON. Model output is untrusted (rule 4): each value is checked.
 
     `did` is one or two lines of at most DID_CHARS, `felt` one line of at most FELT_CHARS, `tell`
@@ -226,7 +226,7 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
     `next` drops only that line. `next` is about later, so it has no truth check. `names` are the names
     of her places and animals (not things). `wishes` is how many wishes the note prompt showed:
     `next_replaces` and `done_wishes` are numbers of those wishes, and a bad number is left out.
-    `done` gives the action kinds that the visit completed. Check `did` and `tell` against the same set.
+    `done` gives the actions of this visit. Only `tell` can also refer to `earlier` visits.
     A false claim in `tell` drops only that line. None skips the verb check.
     """
     if not isinstance(data, dict):
@@ -252,8 +252,8 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
         return Note(reason="too_long", **wish_part)
     completed = set(done) if done is not None else None
 
-    def action_reason(line: str) -> str:
-        return "not_done" if completed is not None and said_done(line, names) - completed else ""
+    def action_reason(line: str, past: frozenset[str] = frozenset()) -> str:
+        return "not_done" if completed is not None and said_done(line, names) - completed - past else ""
 
     reason = _blocked(f"{did} {felt}", muted, record, names) or action_reason(did)
     if reason:
@@ -262,7 +262,7 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
     if tell:
         tell_reason = _line_reason(tell_lines, TELL_CHARS) or (
             "blocked" if thought_text_blocked(tell) else _blocked(tell, muted, record, names)
-        ) or action_reason(tell)
+        ) or action_reason(tell, earlier)
         if tell_reason:
             tell = ""
     return Note(did=did, felt=felt, tell=tell, tell_reason=tell_reason, **wish_part)
