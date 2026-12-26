@@ -23,6 +23,7 @@ The pages follow the example app of miuix (https://github.com/compose-miuix-ui/m
 - A number opens a dialog with a field (`component/ArrowSection.kt` of the example). A restart and a change that takes something away ask in a dialog. The button has the error color only for the second: delete a memory, reset a feeling, remove a key or a provider.
 - A deeper page comes in from the right, and leaves to the right when the owner goes back. A tab fades. The leaving page is gone before the new one is at its place (`pageMotion` in `Main.kt`). With less motion on the device, each change fades.
 - On the page of its group, a setting can have a shorter name (`setshort_<KEY>` in the catalogs). The other places show the full name.
+- The big title ends with "…" after two lines (`shortTitle` in `Main.kt`): the name of a chat can be long.
 - A page scrolls under the top bar, moves its big title, and has the spring of miuix at its two ends (`utils/PageUtils.kt`, `pageScrollModifiers`).
 - `loading.js` and the `.wait` styles of `app.css` are the loading screen of `example/web` (`index.html`, `styles.css`): a bar that fills with the downloaded bytes of the wasm. `bridge.js` ends it in `namiStarted()`; the start check of `bridge.js` does not use it.
 

@@ -134,6 +134,20 @@ private fun pageMotion(from: Pair<Int, String?>, to: Pair<Int, String?>): Conten
     return (enter togetherWith exit).apply { targetContentZIndex = if (deeper) 1f else -1f }
 }
 
+/** The big title takes at most two lines on a phone of 360 dp: the bar has no limit of its own, and the name of a
+ * chat can have 128 characters. A letter of Chinese or Japanese is as wide as two Latin ones. */
+private const val TITLE_WIDTH = 34
+
+private fun shortTitle(name: String): String {
+    var width = 0
+    for ((index, letter) in name.withIndex()) {
+        width += if (letter.code < 0x2E80) 1 else 2
+        // Not in the middle of an emoji: its two halves stay together.
+        if (width > TITLE_WIDTH) return name.take(if (letter.isLowSurrogate()) index - 1 else index).trimEnd() + "…"
+    }
+    return name
+}
+
 @Composable
 fun App() {
     var settings by remember { mutableStateOf<JsonElement?>(null) }
@@ -223,7 +237,7 @@ fun App() {
         tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
         tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
         else -> null
-    } ?: tabs[tab].first
+    }?.let(::shortTitle) ?: tabs[tab].first
     // The big title collapses into the top bar when the page scrolls (miuix), so the list gets the screen.
     val scroll = MiuixScrollBehavior()
     // The recording of the page content, for the blur of the glass layers. The bars, the dialogs and the
