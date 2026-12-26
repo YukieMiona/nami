@@ -3095,6 +3095,27 @@ def test_s25_muted_history_in_her_own_message() -> None:
         check(f"s25_clean_history_{chat}", prompt(chat, "Fern", ()) == prompt(chat, "Fern", muted))
     summary, _ = prompt(111, "Zed", muted, prompt="follow up")
     check("s25_mask_follow_up", "Festival with ◯◯ on Sunday" in summary, summary, raise_on_fail=False)
+    from unittest.mock import Mock
+    for limit in (40, 80, 400):
+        for name in ("Zedric", "王小明"):
+            with closing(Store(":memory:")) as store:
+                w = _private_rules_worker(store, muted_names=(name,))
+                prefix = "a" * (limit - 3) + " "
+                store.messages._add(111, 7, "N", prefix + name, kind="member_forward:text")
+                source = Mock()
+                line = w._idle_prompt(111, 1800000000) if limit == 40 else w._recent_lines(111, chars=limit, sources=source)[0]
+                wanted = ("" if limit == 40 else "[forwarded] ") + prefix + "◯◯"
+                check(f"masked_before_cut_{limit}_{name}", wanted in line and prefix + name[:2] not in line
+                      and not source.member.called, line[-90:], raise_on_fail=False)
+    for method in ("first", "worker"):
+        for names in ((), ("Zed",)):
+            with closing(Store(":memory:")) as store:
+                scene = _s22_story(store)
+                worker = getattr(scene, method)(muted_names=names)
+                store.messages.add_her(scene.owner, 7, "N", "晚安Zed", message_id=55)
+                asyncio.run(worker._speak(scene.owner, "晚安◯◯"))
+                check(f"copied_mask_{method}_{bool(names)}", scene.bot.send_message.await_count == int(not names),
+                      scene.bot.send_message.await_count, raise_on_fail=False)
 
 
 def test_s25_first_message_memories_match_the_reply() -> None:

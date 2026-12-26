@@ -8152,6 +8152,26 @@ def test_s36_muted_history_in_a_reply() -> None:
     check("s36_original_rows_stay", kept == ("Festival with Zed on Sunday", "Avoid Zed at lunch"), kept)
     clean = prompt(-100882, "Fern", ())[0]
     check("s36_clean_blocks_unchanged", clean == prompt(-100883, "Fern", ("Zed",))[0], clean)
+    out = _stage_reply(-100884, [kit.turn("hi")], answer="晚安◯◯", muted_names=muted).out
+    check("mask_in_direct_reply_unchanged", out.bubbles == ["晚安◯◯"], out.bubbles)
+
+    from app.handlers import stream
+    from unittest.mock import patch
+    def pick(names):
+        with closing(Store(":memory:")) as store, patch.object(stream, "STICKER_PICK_SECONDS", (0, 0)):
+            for uid in ("cat", "dog"):
+                store.stickers.add(uid, uid, "", "pack", tags=uid + " tag", chat_id=hall)
+            store.stickers.set_note("cat", "Zed naps", user_id=222, chat_id=hall)
+            llm = kit.FakeLLM(complete_answer='{"emoji_index": 1}')
+            settings = kit.settings(sticker_enabled=True, sticker_pick_llm=True, muted_names=names)
+            asyncio.run(stream._send_sticker(kit.FakeBot(), kit.fake_message("hi", kit.chat(hall)), settings=settings,
+                store=store, llm=llm, bot_name="N", segments=["hi"], emotion="happy", anchor=0, cap=0, used=0,
+                arousal=0.0, sent_any=True, report=None))
+            return llm.completes[0][1]
+    hall = -100885
+    original = pick(())
+    check("sticker_clean_same", "Zed naps" in original and original == pick(("Fern",)), original)
+    check("sticker_muted_note", pick(muted) == original.replace("Zed naps", "cat tag"), pick(muted))
 
 
 def test_s36_the_recall_hides_a_muted_name() -> None:

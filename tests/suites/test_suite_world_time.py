@@ -1198,6 +1198,24 @@ def test_w19_notes_read() -> None:
 
     from app import tools, world_chat
 
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as history:
+        config = settings(folder)
+        original = engine.open_world(config, now=AFTERNOON)
+        original.goal = "Find Zed"
+        engine.add_wish(original, "Meet Zed", AFTERNOON)
+        engine.add_wish(original, "Find water", AFTERNOON)
+        history.activities.add("world", "Saw Zed", hours=36, now=AFTERNOON - 30)
+        def visit_text(names):
+            engine.save(config, original)
+            config.muted_names = names
+            model = ScriptLLM([("", [call("look")]), ("bye", [])])
+            asyncio.run(worker(history, model, config, [AFTERNOON]).visit(AFTERNOON))
+            return model.sent()
+        control = visit_text(())
+        check("visit_clean_same", control == visit_text(("Fern",)) and all(x in control for x in ("Find Zed", "Meet Zed", "Saw Zed")))
+        safe = visit_text(("Zed",))
+        check("visit_muted_history", "Zed" not in safe and "Find water" in safe, [x for x in safe.splitlines() if "Zed" in x])
+
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder)
         store = Store(":memory:")
