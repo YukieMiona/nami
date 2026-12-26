@@ -5777,6 +5777,9 @@ def _error_job_install(home):
         check("s35_host_layout_notice", job.main([]) == 0 and warning.getvalue().count("keeps uid=0") == 1,
               raise_on_fail=False)
     home.chmod(0o755)
+    # A successful run saves the same state with the reports key first.
+    assert (json.loads(before[0]), before[1]) == (job.load_state(state), len(calls))
+    before = state.read_bytes(), len(calls)
     job.MAX_READ_BYTES = 8
     check("s35_worker_response_limit", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
     raise SystemExit(int(FAIL > 0))
