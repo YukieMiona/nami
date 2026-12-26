@@ -470,6 +470,17 @@ def _say_elsewhere(ctx: AppContext, bot: Bot) -> Callable[[int, str], Awaitable[
     """The sender for `say_in_chat` (app/say_across.py): her line goes to another chat and into its history."""
 
     async def say(chat_id: int, text: str) -> bool:
+        # The caller already holds the source lock. Never wait for a busy destination.
+        state = ctx.state(chat_id)
+        if state.busy.locked():
+            log.info("Line for another chat skipped chat=%s reason=busy", chat_id)
+            return False
+        async with state.busy:
+            if is_group_chat(chat_id) and _group_window_full(ctx, chat_id, time.time(), "Line for another chat"):
+                return False
+            return await send(chat_id, text)
+
+    async def send(chat_id: int, text: str) -> bool:
         try:
             sent = await bot.send_message(chat_id, text)
         except TELEGRAM_ERRORS as exc:
@@ -1782,18 +1793,16 @@ def _note_newest(state: ChatState, message: Message, *, edited: bool = False) ->
         state.newest = (message_id, _written(message))
 
 
-def _echo_window_full(ctx: AppContext, chat_id: int, now: float) -> bool:
-    """An echo is a line that nobody asked for, so the rate windows of an interjection apply to it too.
-
-    A count that cannot be read is a full window: she does not echo on facts that she cannot read."""
+def _group_window_full(ctx: AppContext, chat_id: int, now: float, source: str) -> bool:
+    """An echo or a line from another chat needs one place in the group. An unreadable count stops it."""
     try:
         short, long = gates.window_counts(ctx, chat_id, ctx.settings, now)
     except sqlite3.Error as exc:
-        log.warning("Echo window count unavailable chat=%s error=%s; a full window is assumed", chat_id, type(exc).__name__)
+        log.warning("%s window count unavailable chat=%s error=%s; a full window is assumed", source, chat_id, type(exc).__name__)
         return True
     if not gates.window_over(ctx.settings, short, long):
         return False
-    log.info("Echo skipped chat=%s reason=rate_window short=%d long=%d", chat_id, short, long)
+    log.info("%s skipped chat=%s reason=rate_window short=%d long=%d", source, chat_id, short, long)
     return True
 
 
@@ -1814,7 +1823,7 @@ def _echo_stopped(ctx: AppContext, state: ChatState, message: Message, line: str
         reason = "hourly_cap"
     if reason:
         log.info("Echo skipped chat=%s reason=%s", chat_id, reason)
-    elif _echo_window_full(ctx, chat_id, time.time()):
+    elif _group_window_full(ctx, chat_id, time.time(), "Echo"):
         reason = "rate_window"
     if reason:
         state.repeat_detector.release(line)

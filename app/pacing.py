@@ -16,6 +16,11 @@ import time
 STREAK_SECONDS = 1800.0
 
 
+def window_since(now: float, seconds: int) -> int:
+    """First included integer timestamp. At age `seconds` the row leaves the window."""
+    return int(now) - seconds + 1
+
+
 class Pacing:
     """The pacing values of one chat. Each write is one method; the values are read-only properties."""
 
@@ -99,8 +104,7 @@ class Pacing:
 
     # The events.
 
-    def _roll_hour(self) -> None:
-        now = time.time()
+    def _roll_hour(self, now: float) -> None:
         if now - self._hour_start >= 3600:
             self._hour_start = now
             self._hour_count = 0
@@ -109,13 +113,15 @@ class Pacing:
 
     def note_member_line(self) -> None:
         """A member line reached the reply path."""
-        self._roll_hour()
+        self._roll_hour(time.time())
         self._hour_seen += 1
         self._since_reply += 1
 
     def note_reply(self, *, direct: bool = False) -> None:
         """She answered: a reply of the reply path, an echo or a game answer."""
         now = time.time()
+        # A model or send can finish in the next hour. Roll before booking the reply.
+        self._roll_hour(now)
         self._last_reply = now
         self._hour_count += 1
         self._since_reply = 0
@@ -147,7 +153,7 @@ class Pacing:
         Direct replies are counted separately, otherwise a chatty group can be
         answered without limit simply by typing the bot's name.
         """
-        self._roll_hour()
+        self._roll_hour(time.time())
         if cap <= 0:
             return True
         used = self._direct_hour_count if direct else self._hour_count

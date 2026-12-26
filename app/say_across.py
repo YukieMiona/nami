@@ -68,8 +68,8 @@ SAY_IN_CHAT = {
     },
 }
 
-# When she last said a line in each chat through this action (monotonic seconds).
-_LAST: dict[int, float] = {}
+# When the last send to this chat finished (monotonic seconds). None reserves it until the send ends.
+_LAST: dict[int, float | None] = {}
 
 
 def _key(name: Any) -> str:
@@ -130,29 +130,29 @@ async def say_in_chat(ctx: Any, args: dict[str, Any], *, now: float | None = Non
         return Refusal(f"{NOT_SENT}: the line has a name that you do not say.")
     stamp = time.monotonic() if now is None else now
     last = _LAST.get(target)
-    if last is not None and stamp - last < SAY_GAP_SECONDS:
+    if target in _LAST and (last is None or stamp - last < SAY_GAP_SECONDS):
         return Refusal(f"{NOT_SENT}: you said a line there a moment ago. Do not send it again.")
-    # Before the first wait: a second call that runs at the same time is refused.
-    _LAST[target] = stamp
+    _LAST[target] = None
 
-    def give_back() -> None:
-        # A line that did not go out uses no gap. Not when a newer line set the time.
-        if _LAST.get(target) == stamp:
-            if last is None:
-                del _LAST[target]
-            else:
-                _LAST[target] = last
+    async def send() -> bool:
+        # The shield covers both delivery and booking, even when the tool times out.
+        try:
+            if not await ctx.say(target, text):
+                return False
+            _LAST[target] = time.monotonic() if now is None else now
+            return True
+        finally:
+            if _LAST.get(target) is None:
+                _LAST.pop(target, None)
 
+    private = True
     try:
         private = await is_sensitive_note(text, settings, target, store=ctx.store)
-    except asyncio.CancelledError:
-        give_back()
-        raise
+    finally:
+        if private:
+            _LAST.pop(target, None)
     if private:
-        give_back()
         return Refusal(f"{NOT_SENT}: the line is too private for that chat.")
-    # Shielded: when the time for tools ends in the middle of the send, the line is still recorded.
-    if not await asyncio.shield(ctx.say(target, text)):
-        give_back()
+    if not await asyncio.shield(send()):
         return Refusal(f"{NOT_SENT}: the message could not be sent to that chat right now.")
     return "Sent. The people in that chat can read it now."
