@@ -54,16 +54,16 @@ def get_dice_arousal_stimulus(message: Any) -> float:
 # An invitation: a clause of the name of the game and words of an invitation only. So a clause about the game is none
 # ("什么是猜拳", "how do you play rock paper scissors").
 _RPS_INVITE_RE = re.compile(
-    r"(?:那|就|要|想|来|來|再|玩|一起|陪我|和我|跟我|我们|我們|咱们|咱|我|你|一局|一把|一盘|一盤|个|個)*"
-    r"(?:猜拳|石头剪刀布|剪刀石头布|石頭剪刀布|剪刀石頭布)(?:吗|嗎|吧|么|嘛|不|呀|啊|呗|一局|一把|一盘|一盤|玩)*"
-    r"|(?:(?:hey|ok|okay|so|then|let's|lets|let us|shall we|do you want to|want to|wanna|why not|how about|up for|play|playing"
+    r"(?:要不|不如|那|就|要|想|来|來|再|玩|一起|陪我|和我|跟我|我们|我們|咱们|咱|我|你|一局|一把|一盘|一盤|个|個)*"
+    r"(?:猜拳|石头剪刀布|剪刀石头布|石頭剪刀布|剪刀石頭布)(?:吗|嗎|吧|么|嘛|不|呀|啊|呗|啦|喽|哦|呢|好|怎么样|怎麼樣|如何|一局|一把|一盘|一盤)*"
+    r"|(?:(?:hey|ok|okay|so|then|let's|lets|let us|shall we|can we|could we|do you want to|want to|wanna|why not|how about|up for|play|playing"
     r"|a game of|a round of|some|we|you|another) *)*rock[ ,-]*paper[ ,-]*scissors(?: *(?:with me|again|now|together|then))*"
     r"|(?:(?:ねえ|ねぇ|じゃあ|一緒に|もう一回|また|今から)[ 、]*)*(?:じゃんけん|ジャンケン)"
     r"(?:しよう?|しようよ|しようか|する|やろう?|やろうよ|しない|しませんか|しましょう|ぽん|ポン)?",
     re.IGNORECASE,
 )
 _RPS_REFUSE_RE = re.compile(
-    r"不玩|不猜|不来|不來|不想|不要|不了|别玩|別玩|别再|別再|算了|下次|\b(?:no|nope|not|don't|later)\b|しない|やめ|また今度", re.IGNORECASE
+    r"不玩|不猜|不来|不來|不想|不要|不了|别玩|別玩|别再|別再|算了|下次吧|改天|没兴趣|沒興趣|才不|\b(?:no thanks|no way|nope|nah|not now|don't|later)\b|^no$|しない|やめ|無理|また今度", re.IGNORECASE
 )
 # An invitation holds for the next lines of the chat and for some minutes.
 _RPS_INVITE_LINES = 4
@@ -82,7 +82,8 @@ def _rps_open(ctx: Any, chat_id: int, message_id: int, now: float) -> bool:
         # The form "want not want" (X, the negation, X) is a question, and no refusal.
         line = re.sub(r"(\w)不\1", r"\1", str(row.get("text") or "").replace("’", "'"))
         for clause in reversed(re.split(r"[。，！？!?~～\n]+|, (?!paper|scissors)|\. ", line)):
-            clause = clause.strip(" .、…")
+            # A mood sign at the end is no part of the clause: an emoji, or a word in brackets.
+            clause = re.sub(r"(?:[（(][^（）()]*[）)]|[^\w])+$", "", clause).strip(" 、…")
             if _RPS_INVITE_RE.fullmatch(clause):
                 return True
             if _RPS_REFUSE_RE.search(clause):

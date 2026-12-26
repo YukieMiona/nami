@@ -461,8 +461,9 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
 # `>` is a mark only as a quote at the start of a line: a `>` in the text, as in `><`, `>_<`,
 # `a > b` or `->`, is her words (2026-11-11: `一上来就 >< 犯规` went out as `一上来就 < 犯规`).
 # For the same reason one `_` is removed only around a word (`_word_`), not in `>_<` or `a_b`.
-# A single star between a number or `)` and a number or `(` is multiplication, not Markdown.
-_MD_RE = re.compile(r"(?P<product>(?:(?<=[0-9)])|(?<=[0-9)] ))\*(?= *[(0-9]))|[*#]+|_{2,}")
+# A single star between a number or `)` and a number or `(` is multiplication, not Markdown,
+# with a space on both sides or on none.
+_MD_RE = re.compile(r"(?P<product>(?<=[0-9)])\*(?=[(0-9])|(?<=[0-9)] )\*(?= [(0-9]))|[*#]+|_{2,}")
 # `code` loses its marks. One backtick alone stays: a face can have one, as (´･ω･`).
 _MD_CODE_RE = re.compile(r"`+([^`\n]+)`+")
 # `~~x~~` is struck text. One `~`, or `~~~` after a word, is her own mark and stays (2026-11-11).
