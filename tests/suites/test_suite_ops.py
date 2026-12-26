@@ -1808,9 +1808,9 @@ def test_s23_fallback_on_primary_timeout() -> None:
 
     import httpx
 
-    import app.llm as llm_mod
     from app.llm import LLMClient
     from app.llm_types import LLMError
+    from tests.doubles import vclock
 
     records: list[str] = []
 
@@ -1825,20 +1825,19 @@ def test_s23_fallback_on_primary_timeout() -> None:
     llm_log.propagate = False
     llm_log.addHandler(grab)
     try:
-        _run_s23(LLMClient, LLMError, httpx, _json, llm_mod, records)
+        vclock.run(_run_s23(LLMClient, LLMError, httpx, _json, records))
     finally:
         llm_log.removeHandler(grab)
         llm_log.setLevel(old_level)
         llm_log.propagate = old_propagate
 
 
-def _run_s23(LLMClient, LLMError, httpx, _json, llm_mod, records) -> None:
+async def _run_s23(LLMClient, LLMError, httpx, _json, records) -> None:
     k = _s23_kit(LLMClient, LLMError, httpx, _json)
-    _s23_chat_cases(LLMError, llm_mod, records, k)
-    _s23_stream_cases(LLMError, llm_mod, records, k)
-    _s23_cases_in_cooldown(LLMError, llm_mod, records, k)
-    _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, k.Endpoint, k.make, k.timed, k.no_backoff,
-                           k.msgs, k.ok_body, k.primary_body)
+    await _s23_chat_cases(LLMError, records, k)
+    await _s23_stream_cases(LLMError, records, k)
+    await _s23_cases_in_cooldown(LLMError, records, k)
+    await _run_s23_primary_first(records, k.Endpoint, k.make, k.timed, k.msgs, k.ok_body, k.primary_body)
 
 
 def _s23_kit(LLMClient, LLMError, httpx, _json):
@@ -1847,7 +1846,6 @@ def _s23_kit(LLMClient, LLMError, httpx, _json):
 
     ok_body = {"choices": [{"message": {"content": "fallback answer"}}], "usage": {}}
     primary_body = {"choices": [{"message": {"content": "primary answer"}}], "usage": {}}
-    real_sleep = asyncio.sleep
 
     def sse(text: str) -> bytes:
         frame = _json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]})
@@ -1902,13 +1900,12 @@ def _s23_kit(LLMClient, LLMError, httpx, _json):
                     yield f"data: {head}\n\n".encode()
                     if cut:
                         raise httpx.ReadError("connection lost", request=req)
-                    await real_sleep(delay)
+                    await asyncio.sleep(delay)
                     yield tail
 
                 return httpx.Response(200, content=body())
             if self.delay:
-                # The real sleep: some cases patch asyncio.sleep to skip the retry backoff.
-                await real_sleep(self.delay)
+                await asyncio.sleep(self.delay)
             if _json.loads(req.content).get("stream"):
                 return httpx.Response(200, content=sse(self.stream_text))
             return httpx.Response(200, json=self.body)
@@ -1932,9 +1929,6 @@ def _s23_kit(LLMClient, LLMError, httpx, _json):
                 base_url="https://fallback.mock", transport=httpx.MockTransport(fallback)
             )
         return c
-
-    async def no_backoff(_seconds: float) -> None:
-        return None
 
     starts: list[float] = []
 
@@ -1962,19 +1956,17 @@ def _s23_kit(LLMClient, LLMError, httpx, _json):
     used_line = "; fallback fb-model gets this request"
     cooldown_line = "in cooldown after 3 failures; fallback fb-model is used for 300s"
 
-    return SimpleNamespace(Endpoint=Endpoint, make=make, timed=timed, four_calls=four_calls, no_backoff=no_backoff,
+    return SimpleNamespace(Endpoint=Endpoint, make=make, timed=timed, four_calls=four_calls,
                            msgs=msgs, used_line=used_line, cooldown_line=cooldown_line, ok_body=ok_body,
                            primary_body=primary_body, starts=starts)
 
 
-def _s23_chat_cases(LLMError, llm_mod, records, k) -> None:
+async def _s23_chat_cases(LLMError, records, k) -> None:
     """1 to 5: chat calls with a primary that hangs or fails, and with no fallback."""
-    Endpoint, make, timed, four_calls, no_backoff, msgs, used_line, cooldown_line, ok_body, primary_body, starts = (
-        k.Endpoint, k.make, k.timed, k.four_calls, k.no_backoff, k.msgs, k.used_line, k.cooldown_line, k.ok_body,
+    Endpoint, make, timed, four_calls, msgs, used_line, cooldown_line, ok_body, primary_body, starts = (
+        k.Endpoint, k.make, k.timed, k.four_calls, k.msgs, k.used_line, k.cooldown_line, k.ok_body,
         k.primary_body, k.starts)
 
-    # Wall-clock checks keep a margin of 0.6 s or more, for a loaded 2-core host.
-    #
     # 1. Chat: the primary never answers (as on 11-12), the fallback answers in 0.1 s.
     # The attempt timeout (2.4 s) is equal to the budget (2.4 s), so one primary
     # attempt can use the whole budget, as 60 s + 28.8 s of 90 s in production.
@@ -1984,7 +1976,7 @@ def _s23_chat_cases(LLMError, llm_mod, records, k) -> None:
     records.clear()
     primary, fallback = Endpoint("hang"), Endpoint("ok", ok_body, delay=0.1)
     c = make(primary, fallback, timeout=2.4, total=2.4)
-    result, took = asyncio.run(timed(c.chat(msgs)))
+    result, took = await timed(c.chat(msgs))
     check("s23_chat_timeout_fallback_answers", result == "fallback answer", (result, took))
     check("s23_chat_timeout_within_deadline", took < 2.4 + 0.6, took)
     # The primary share is 1.2 s: the fallback starts after that, not at 2.4 s.
@@ -2000,7 +1992,7 @@ def _s23_chat_cases(LLMError, llm_mod, records, k) -> None:
     records.clear()
     primary, fallback = Endpoint("bad"), Endpoint("bad")
     c = make(primary, fallback, timeout=0.3, total=0.9)
-    results = asyncio.run(four_calls(lambda: c.chat(msgs), fallback))
+    results = await four_calls(lambda: c.chat(msgs), fallback)
     check("s23_chat_each_call_raises",
           all(isinstance(r, LLMError) for r in results[:3]) and results[3] == "fallback answer", results)
     check("s23_chat_fourth_call_skips_primary", primary.count == 3 and fallback.count == 4,
@@ -2010,62 +2002,51 @@ def _s23_chat_cases(LLMError, llm_mod, records, k) -> None:
     # 3. After the cooldown (the clock of app.llm moves 400 s on), the primary is
     # tried again; its success resets the counter, so one new failure does not
     # start a new cooldown.
-    class Clock:
-        def __init__(self, offset: float) -> None:
-            self.offset = offset
-
-        def monotonic(self) -> float:
-            return time.monotonic() + self.offset
-
-        def __getattr__(self, name: str):
-            return getattr(time, name)
-
     records.clear()
     primary.mode, primary.body = "ok", primary_body
-    with patch.object(llm_mod, "time", Clock(400.0)):
-        text = asyncio.run(c.chat(msgs))
-        check("s23_after_cooldown_primary_tried",
-              text == "primary answer" and primary.count == 4 and fallback.count == 4,
-              (text, primary.count, fallback.count))
-        check("s23_primary_success_resets_counter", c._cooldowns["reply"]._failures == 0, c._cooldowns["reply"]._failures)
-        check("s23_recovery_info_line", any("works again after" in r for r in records), records)
-        primary.mode, fallback.mode = "bad", "bad"
-        records.clear()
-        asyncio.run(timed(c.chat(msgs)))
-        check("s23_one_failure_after_reset_no_cooldown",
-              not any("in cooldown after" in r for r in records)
-              and c._cooldowns["reply"]._until <= llm_mod.time.monotonic(),
-              records)
+    await asyncio.sleep(400.0)
+    text = await c.chat(msgs)
+    check("s23_after_cooldown_primary_tried",
+          text == "primary answer" and primary.count == 4 and fallback.count == 4,
+          (text, primary.count, fallback.count))
+    check("s23_primary_success_resets_counter", c._cooldowns["reply"]._failures == 0, c._cooldowns["reply"]._failures)
+    check("s23_recovery_info_line", any("works again after" in r for r in records), records)
+    primary.mode, fallback.mode = "bad", "bad"
+    records.clear()
+    await timed(c.chat(msgs))
+    check("s23_one_failure_after_reset_no_cooldown",
+          not any("in cooldown after" in r for r in records)
+          and c._cooldowns["reply"]._until <= time.monotonic(),
+          records)
 
     # 4. No fallback configured: the primary may use the whole deadline
     # (it answers at 1.8 s of a 2.4 s budget; with a reserve it would have 1.2 s).
     primary = Endpoint("ok", primary_body, delay=1.8)
     c = make(primary, None, timeout=2.4, total=2.4)
-    result, took = asyncio.run(timed(c.chat(msgs)))
+    result, took = await timed(c.chat(msgs))
     check("s23_no_fallback_primary_has_whole_deadline", result == "primary answer", (result, took))
 
     # 4b. A fallback is configured, but an image call cannot use it
     # (allow_fallback=False): the primary has the whole deadline.
     primary, fallback = Endpoint("ok", primary_body, delay=1.8), Endpoint("ok", ok_body)
     c = make(primary, fallback, timeout=2.4, total=2.4)
-    result, took = asyncio.run(timed(c.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AAAA")))
+    result, took = await timed(c.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AAAA"))
     check("s23_image_call_primary_has_whole_deadline",
           result == "primary answer" and fallback.count == 0, (result, took, fallback.count))
 
     # 5. The fallback also times out: one LLMError within the deadline.
     primary, fallback = Endpoint("hang"), Endpoint("hang")
     c = make(primary, fallback, timeout=0.3, total=0.9)
-    with patch.object(llm_mod.asyncio, "sleep", no_backoff):
-        result, took = asyncio.run(timed(c.chat(msgs)))
+    result, took = await timed(c.chat(msgs))
     check("s23_both_time_out_one_error", isinstance(result, LLMError) and fallback.count >= 1,
           (result, fallback.count))
     check("s23_both_time_out_within_deadline", took < 0.9 + 0.6, took)
 
 
-def _s23_stream_cases(LLMError, llm_mod, records, k) -> None:
+async def _s23_stream_cases(LLMError, records, k) -> None:
     """6 to 8: stream calls with a primary that hangs or fails."""
-    Endpoint, make, timed, four_calls, no_backoff, msgs, used_line, cooldown_line, ok_body, primary_body, starts = (
-        k.Endpoint, k.make, k.timed, k.four_calls, k.no_backoff, k.msgs, k.used_line, k.cooldown_line, k.ok_body,
+    Endpoint, make, timed, four_calls, msgs, used_line, cooldown_line, ok_body, primary_body, starts = (
+        k.Endpoint, k.make, k.timed, k.four_calls, k.msgs, k.used_line, k.cooldown_line, k.ok_body,
         k.primary_body, k.starts)
 
     # 6. Stream: the primary hangs, the fallback answers within the deadline.
@@ -2074,8 +2055,7 @@ def _s23_stream_cases(LLMError, llm_mod, records, k) -> None:
     records.clear()
     primary, fallback = Endpoint("hang"), Endpoint("ok", delay=0.1, stream_text="fallback stream")
     c = make(primary, fallback, timeout=0.8, total=2.4)
-    with patch.object(llm_mod.asyncio, "sleep", no_backoff):
-        result, took = asyncio.run(timed(c.stream(msgs, thinking=False)))
+    result, took = await timed(c.stream(msgs, thinking=False))
     check("s23_stream_timeout_fallback_answers", result == "fallback stream", (result, took))
     check("s23_stream_timeout_within_deadline", took < 2.4 + 0.6, took)
     check("s23_stream_timeout_warn_line", any(used_line in r for r in records), records)
@@ -2084,7 +2064,7 @@ def _s23_stream_cases(LLMError, llm_mod, records, k) -> None:
     records.clear()
     primary, fallback = Endpoint("bad"), Endpoint("bad")
     c = make(primary, fallback, timeout=0.3, total=0.9)
-    results = asyncio.run(four_calls(lambda: c.stream(msgs, thinking=False), fallback))
+    results = await four_calls(lambda: c.stream(msgs, thinking=False), fallback)
     check("s23_stream_each_call_raises",
           all(isinstance(r, LLMError) for r in results[:3]) and results[3] == "fallback answer", results)
     check("s23_stream_fourth_call_skips_primary", primary.count == 3 and fallback.count == 4,
@@ -2094,16 +2074,15 @@ def _s23_stream_cases(LLMError, llm_mod, records, k) -> None:
     # 8. Stream: the fallback also hangs: one LLMError within the deadline.
     primary, fallback = Endpoint("hang"), Endpoint("hang")
     c = make(primary, fallback, timeout=0.3, total=0.9)
-    with patch.object(llm_mod.asyncio, "sleep", no_backoff):
-        result, took = asyncio.run(timed(c.stream(msgs, thinking=False)))
+    result, took = await timed(c.stream(msgs, thinking=False))
     check("s23_stream_both_hang_one_error", isinstance(result, LLMError), result)
     check("s23_stream_both_hang_within_deadline", took < 0.9 + 0.6, took)
 
 
-def _s23_cases_in_cooldown(LLMError, llm_mod, records, k) -> None:
+async def _s23_cases_in_cooldown(LLMError, records, k) -> None:
     """9 to 12: calls while the primary is in cooldown."""
-    Endpoint, make, timed, four_calls, no_backoff, msgs, used_line, cooldown_line, ok_body, primary_body, starts = (
-        k.Endpoint, k.make, k.timed, k.four_calls, k.no_backoff, k.msgs, k.used_line, k.cooldown_line, k.ok_body,
+    Endpoint, make, timed, four_calls, msgs, used_line, cooldown_line, ok_body, primary_body, starts = (
+        k.Endpoint, k.make, k.timed, k.four_calls, k.msgs, k.used_line, k.cooldown_line, k.ok_body,
         k.primary_body, k.starts)
 
     # 9. The primary is in cooldown and the fallback does not work (HTTP 400, or
@@ -2125,12 +2104,12 @@ def _s23_cases_in_cooldown(LLMError, llm_mod, records, k) -> None:
             fallback = Endpoint(fb_mode)
             c = in_cooldown(primary, fallback)
             call = c.chat(msgs) if path == "chat" else c.stream(msgs, thinking=False)
-            result, took = asyncio.run(timed(call))
+            result, took = await timed(call)
             # "hang" + "chat" answers in the same request only because the 1.2 s backoff check
             # in _post stops the 0.3 s fallback attempt early. With the production ratio
             # (30 s of 90 s) a hanging fallback in cooldown uses the whole deadline.
             if isinstance(result, LLMError) and fb_mode == "hang" and path == "stream":
-                result, took = asyncio.run(timed(c.stream(msgs, thinking=False)))
+                result, took = await timed(c.stream(msgs, thinking=False))
             check(f"s23_{path}_cooldown_fallback_{fb_mode}_primary_answers",
                   result == "primary answer" and fallback.count == 1 and primary.count == 1,
                   (result, took, primary.count, fallback.count))
@@ -2144,7 +2123,7 @@ def _s23_cases_in_cooldown(LLMError, llm_mod, records, k) -> None:
         primary, fallback = Endpoint("bad"), Endpoint("bad")
         c = in_cooldown(primary, fallback)
         call = c.chat(msgs) if path == "chat" else c.stream(msgs, thinking=False)
-        result, _took = asyncio.run(timed(call))
+        result, _took = await timed(call)
         check(f"s23_{path}_cooldown_both_fail_one_primary_try",
               isinstance(result, LLMError) and primary.count == 1 and fallback.count == 1
               and c._cooldowns["reply"]._until == 0.0,
@@ -2156,7 +2135,7 @@ def _s23_cases_in_cooldown(LLMError, llm_mod, records, k) -> None:
         fallback = Endpoint("ok", ok_body, stream_text="fallback answer")
         c = in_cooldown(primary, fallback)
         call = c.chat(msgs) if path == "chat" else c.stream(msgs, thinking=False)
-        result, _took = asyncio.run(timed(call))
+        result, _took = await timed(call)
         check(f"s23_{path}_cooldown_fallback_works_no_primary_call",
               result == "fallback answer" and primary.count == 0 and c._cooldowns["reply"]._until > 0.0,
               (result, primary.count))
@@ -2164,23 +2143,21 @@ def _s23_cases_in_cooldown(LLMError, llm_mod, records, k) -> None:
     # 12. An image call (allow_fallback=False) in cooldown does not use the fallback.
     primary, fallback = Endpoint("ok", primary_body), Endpoint("bad")
     c = in_cooldown(primary, fallback)
-    result, _took = asyncio.run(timed(c.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AAAA")))
+    result, _took = await timed(c.describe_image(system="s", prompt="p", data_url="data:image/png;base64,AAAA"))
     check("s23_image_call_in_cooldown_no_fallback",
           result == "primary answer" and fallback.count == 0 and c._cooldowns["reply"]._until > 0.0,
           (result, fallback.count))
 
 
-def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make, timed, no_backoff,
-                           msgs, ok_body, primary_body) -> None:
+async def _run_s23_primary_first(records, Endpoint, make, timed, msgs, ok_body, primary_body) -> None:
     """2026-11-13: the fallback is used only after the primary failed for that request.
     Each request tries the primary first (LLM_FALLBACK_COOLDOWN=0 is the default). A stream from the
     primary has LLM_PRIMARY_WAIT to give its first text; a non-stream call keeps one full attempt
     (LLM_TIMEOUT), because its headers come with the whole answer. A timeout is not tried again at the
-    primary; a fast transport error gets one quick retry. The fallback answers in 0.1 s here, and
-    wall-clock checks keep a margin of 1.0 s."""
+    primary; a fast transport error gets one quick retry. The fallback answers after 0.1 s on the virtual clock."""
     from app.llm import PrimaryUnavailable, answer_route
 
-    # margin: 1.0 s for an upper bound (a run of the full ops suite on a loaded host took 1.43 s for 0.7 s).
+    # The virtual clock skips timer waits, but actual processing still takes time.
     wait, fb_time, margin = 0.6, 0.1, 1.0
     gets_line = "; fallback fb-model gets this request"
 
@@ -2206,7 +2183,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
         primary = Endpoint("hang")
         fallback = Endpoint("ok", ok_body, delay=fb_time, stream_text="fallback answer")
         c = make(primary, fallback, timeout=timeout, total=4.0, cooldown=None, wait=wait)
-        got = asyncio.run(calls(lambda c=c: call(c), 5))
+        got = await calls(lambda c=c: call(c), 5)
         results, took = [r for r, _ in got], [t for _, t in got]
         check(f"s23_{path}_default_each_request_tries_the_primary",
               results == ["fallback answer"] * 5 and primary.count == 5 and fallback.count == 5,
@@ -2221,12 +2198,12 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
               c._cooldowns["reply"]._until == 0.0 and not status["primary_in_cooldown"]
               and status["active_model"] == "primary-model" and not any("in cooldown" in r for r in records),
               (c._cooldowns["reply"]._until, status, records))
-        (result, route) = asyncio.run(routed(call(c)))
+        (result, route) = await routed(call(c))
         check(f"s23_{path}_route_names_the_fallback",
               result == "fallback answer" and (route.model, route.fallback) == ("fb-model", True), route)
         # The primary works again: the next request gets its answer, and the route and the line tell it.
         primary.mode, primary.body, primary.stream_text = "ok", primary_body, "primary answer"
-        (result, route) = asyncio.run(routed(call(c)))
+        (result, route) = await routed(call(c))
         check(f"s23_{path}_default_primary_answers_again",
               result == "primary answer" and fallback.count == 6 and (route.model, route.fallback) == ("primary-model", False)
               and any("works again after 6 failures" in r for r in records), (result, route, records))
@@ -2235,7 +2212,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
         primary = Endpoint("conn")
         fallback = Endpoint("ok", ok_body, stream_text="fallback answer")
         c = make(primary, fallback, timeout=timeout, total=4.0, cooldown=None, wait=wait, fb_model="primary-model")
-        (result, route) = asyncio.run(routed(call(c)))
+        (result, route) = await routed(call(c))
         check(f"s23_{path}_route_same_name_fallback",
               result == "fallback answer" and (route.model, route.fallback) == ("primary-model", True), route)
 
@@ -2244,14 +2221,14 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
         primary = Endpoint("conn_once", primary_body, stream_text="primary answer")
         fallback = Endpoint("ok", ok_body, stream_text="fallback answer")
         c = make(primary, fallback, timeout=timeout, total=4.0, cooldown=None, wait=wait)
-        result, t = asyncio.run(timed(call(c)))
+        result, t = await timed(call(c))
         check(f"s23_{path}_transport_error_quick_retry_primary_answers",
               result == "primary answer" and primary.count == 2 and fallback.count == 0 and t < margin,
               (result, primary.count, fallback.count, t))
         primary = Endpoint("conn")
         fallback = Endpoint("ok", ok_body, delay=fb_time, stream_text="fallback answer")
         c = make(primary, fallback, timeout=timeout, total=4.0, cooldown=None, wait=wait)
-        result, t = asyncio.run(timed(call(c)))
+        result, t = await timed(call(c))
         check(f"s23_{path}_transport_error_two_primary_attempts",
               result == "fallback answer" and primary.count == 2 and t < fb_time + margin,
               (result, primary.count, t))
@@ -2261,8 +2238,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
             primary = Endpoint("status", primary_body, stream_text="primary answer", status=status_code)
             fallback = Endpoint("ok", ok_body, stream_text="fallback answer")
             c = make(primary, fallback, timeout=timeout, total=4.0, cooldown=None, wait=wait)
-            with patch.object(llm_mod.asyncio, "sleep", no_backoff):
-                result, _t = asyncio.run(timed(call(c)))
+            result, _t = await timed(call(c))
             check(f"s23_{path}_http_{status_code}_retried_at_the_primary",
                   result == "primary answer" and primary.count == 2 and fallback.count == 0,
                   (result, primary.count, fallback.count))
@@ -2273,7 +2249,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
         primary = Endpoint("ok", primary_body, delay=1.2, stream_text="primary answer")
         fallback = Endpoint("ok", ok_body, delay=fb_time, stream_text="fallback answer")
         c = make(primary, fallback, timeout=2.4, total=4.0, cooldown=None, wait=wait)
-        result, t = asyncio.run(timed(call(c)))
+        result, t = await timed(call(c))
         if path == "chat":
             check("s23_chat_slow_primary_keeps_the_call",
                   result == "primary answer" and fallback.count == 0 and c._cooldowns["reply"]._failures == 0 and t >= 1.2,
@@ -2284,7 +2260,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
                   (result, primary.count, t))
         primary = Endpoint("ok", primary_body, delay=1.2, stream_text="primary answer")
         c = make(primary, None, timeout=2.4, total=4.0, wait=wait)
-        result, t = asyncio.run(timed(call(c)))
+        result, t = await timed(call(c))
         check(f"s23_{path}_late_primary_no_fallback_answers", result == "primary answer" and t >= 1.2,
               (result, t))
 
@@ -2298,7 +2274,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
     async def show(text: str) -> None:
         shown.append(text)
 
-    result, t = asyncio.run(timed(c.stream(msgs, thinking=False, on_text=show)))
+    result, t = await timed(c.stream(msgs, thinking=False, on_text=show))
     check("s23_stream_started_not_cut_by_the_wait",
           result == "primary answer" and fallback.count == 0 and t >= 1.0 and shown[:1] == ["pr"],
           (result, fallback.count, t, shown))
@@ -2307,7 +2283,7 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
     primary = Endpoint("role_then_hang")
     fallback = Endpoint("ok", ok_body, delay=fb_time, stream_text="fallback answer")
     c = make(primary, fallback, timeout=2.4, total=4.0, cooldown=None, wait=wait)
-    result, t = asyncio.run(timed(c.stream(msgs, thinking=False)))
+    result, t = await timed(c.stream(msgs, thinking=False))
     check("s23_stream_role_chunk_does_not_end_the_wait",
           result == "fallback answer" and t < wait + fb_time + margin, (result, t))
 
@@ -2324,12 +2300,12 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
         c = make(primary, fallback, timeout=2.4, total=4.0, cooldown=None, wait=wait)
         if when != "healthy":
             # One text call that fails: HTTP 400 (the primary answered) or refused twice (no answer).
-            asyncio.run(timed(c.chat(msgs)))
+            await timed(c.chat(msgs))
         if when == "long_ago":
-            c._cooldowns["reply"]._last_no_answer -= 400.0
+            await asyncio.sleep(400.0)
         primary.mode, primary.body, primary.delay = ("hang" if when == "unreachable" else "ok"), primary_body, 1.0
         fb_before = fallback.count if fallback is not None else 0
-        result, t = asyncio.run(timed(c.describe_image(**image)))
+        result, t = await timed(c.describe_image(**image))
         fb_used = (fallback.count if fallback is not None else 0) - fb_before
         short = any(short_line in r for r in records)
         if when == "unreachable":
@@ -2340,6 +2316,234 @@ def _run_s23_primary_first(LLMClient, LLMError, llm_mod, records, Endpoint, make
             check(f"s23_image_{when}_whole_deadline",
                   result == "primary answer" and t >= 1.0 and not short and fb_used == 0,
                   (result, t, records))
+
+
+def test_s23_time_for_the_next_model() -> None:
+    """A reply has a second model but no usable fallback. Count attempts and observe who answers."""
+    import httpx
+
+    from app.llm import LLMClient, direct_reply
+    from app.llm_types import LLMError, UsePlan
+    from tests.doubles import vclock
+
+    messages = [{"role": "user", "content": "Hello"}]
+
+    class Writer:
+        model = "writer"
+
+        def __init__(self, *, delay=0, fail_once=False):
+            self.delay, self.fail_once, self.count = delay, fail_once, 0
+
+        async def answer_with_tools(self, messages, tools, *, limit, **kwargs):
+            self.count += 1
+            if self.fail_once and self.count == 1:
+                raise LLMError("No answer")
+            if self.delay > limit:
+                raise LLMError("Not enough time for the answer")
+            await asyncio.sleep(self.delay)
+            return "writer answer", [], {}
+
+    def make(handler, *, backup=False):
+        more = dict(fallback_base_url="https://unused.invalid", fallback_model="backup", fallback_api_key="fk") if backup else {}
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="primary", timeout=12, total_timeout=16,
+                           primary_wait=3, **more)
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(handler))
+        return client
+
+    async def exercise(mode, stream=False):
+        calls = []
+
+        async def primary(req):
+            calls.append("primary")
+            if mode == "timeout":
+                raise httpx.ReadTimeout("No answer", request=req)
+            if mode == "connect":
+                # Only a connection timeout shorter than the connection delay stops this request.
+                connect = req.extensions["timeout"]["connect"]
+                await asyncio.sleep(min(connect, 5))
+                if connect < 5:
+                    raise httpx.ConnectTimeout("No connection", request=req)
+            elif mode == "slow":
+                assert req.extensions["timeout"]["read"] > client._primary_wait
+                await asyncio.sleep(5)
+            else:
+                return httpx.Response(mode, json={"error": {"message": "busy"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}}]})
+
+        client = make(primary, backup=mode == 400)
+        writer = Writer(delay=10 if mode == 400 else 0)
+        client.set_plans({"reply": UsePlan(second=(writer,), fallback=False)})
+        try:
+            with direct_reply():
+                if stream:
+                    answer = await client.stream(messages, thinking=False)
+                else:
+                    answer = await client.chat(messages, thinking=False)
+        except LLMError:
+            answer = "no answer"
+        finally:
+            await client.aclose()
+        return answer, len(calls), writer.count
+
+    async def child_failure():
+        def primary(req):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "primary answer"}}]})
+
+        client = make(primary)
+        writer = Writer(fail_once=True)
+        client.set_reply_model(writer, orders={"reply": "first"})
+        try:
+            with direct_reply():
+                child = await asyncio.create_task(client.chat(messages))
+                with direct_reply():
+                    nested = await client.chat(messages)
+                parent = await client.chat(messages)
+            with direct_reply():
+                fresh = await client.chat(messages)
+        finally:
+            await client.aclose()
+        return child, nested, parent, fresh, writer.count
+
+    with patch("logging.Logger.warning"), patch("logging.Logger.info"):
+        expected = ("writer answer", 1, 1)
+        for path in ("chat", "stream"):
+            for mode in ("timeout", 429, 503, 504):
+                got = vclock.run(exercise(mode, stream=path == "stream"))
+                check(f"s23_{path}_next_after_{mode}", got == expected, got, raise_on_fail=False)
+        answers = [vclock.run(exercise(mode)) for mode in ("connect", "slow")]
+        check("s23_connect_wait_keeps_slow_answer", answers == [expected, ("primary answer", 1, 0)], answers, raise_on_fail=False)
+        got = vclock.run(exercise(400))
+        check("s23_no_reserve_for_excluded_fallback", got == expected, got, raise_on_fail=False)
+        scope = vclock.run(child_failure())
+        check("s23_child_failure_stays_in_one_reply",
+              scope == ("primary answer", "writer answer", "primary answer", "writer answer", 3), scope, raise_on_fail=False)
+
+
+def test_s23_primary_recovers_after_the_second_model_fails() -> None:
+    """Try the primary once more only if the caller still needs an answer and the first failure can pass."""
+    import json
+
+    import httpx
+
+    from app.llm import LLMClient, answer_route, direct_reply
+    from app.llm_types import LLMError, UsePlan
+    from tests.doubles import vclock
+
+    messages = [{"role": "user", "content": "Hello"}]
+    tool = {"type": "function", "function": {"name": "look", "parameters": {"type": "object"}}}
+
+    primary_times = []
+
+    async def exercise(path, mode):
+        visits, limits, rows, shown = [], [], [], []
+        primary_times.clear()
+
+        def primary(req):
+            if mode == "key" and req.headers["authorization"] == "Bearer group":
+                visits.append("group")
+                return httpx.Response(401, json={"error": {}})
+            visits.append("primary")
+            primary_times.append(time.monotonic())
+            if len(primary_times) == 1:
+                if mode == "event":
+                    return httpx.Response(200, content=b'data: {"error":{"code":"server_busy"}}\n\n')
+                if mode in ("wait", "too_late"):
+                    wait = "5" if mode == "wait" else "16"
+                    return httpx.Response(429, headers={"Retry-After": wait}, json={"error": {}})
+                if mode == "timeout":
+                    raise httpx.ReadTimeout("No answer", request=req)
+                if mode == "empty_account":
+                    return httpx.Response(429, json={"error": {"code": "credit_balance_exhausted"}})
+                return httpx.Response(400 if mode == "bad" else 429 if mode == "busy" else 503, json={"error": {}})
+            if mode == "still_down":
+                return httpx.Response(500, json={"error": {}})
+            if path == "stream":
+                frame = json.dumps({"choices": [{"delta": {"content": "Recovered"}, "finish_reason": "stop"}]})
+                return httpx.Response(200, content=f"data: {frame}\n\ndata: [DONE]\n\n".encode())
+            if path == "tools":
+                assert json.loads(req.content)["tools"] == [tool]
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Recovered"}, "finish_reason": "stop"}]})
+
+        class Writer:
+            def __init__(self, name):
+                self.model = name
+
+            async def answer_with_tools(self, messages, tools, *, limit, on_text, **kwargs):
+                visits.append(self.model)
+                limits.append(limit)
+                if self.model == "B":
+                    return "B answered", [], {}
+                if mode in ("wait", "too_late"):
+                    await asyncio.sleep(0.2)
+                if mode == "pair":
+                    await asyncio.sleep(limit)
+                if mode == "late":
+                    await asyncio.sleep(limit - 0.5)
+                if mode == "visible":
+                    await on_text("Already visible")
+                raise LLMError("No answer from writer")
+
+        async def show(text):
+            shown.append(text)
+            return True
+
+        client = LLMClient(api_key="k", base_url="https://p.mock", model="primary", timeout=16, total_timeout=16,
+                           api_keys={"reply": "group"} if mode == "key" else None,
+                           fallback_base_url="https://unused.invalid", fallback_api_key="fk", fallback_model="unused")
+        client._primary._client = httpx.AsyncClient(base_url="https://p.mock", transport=httpx.MockTransport(primary))
+        writers = (Writer("A"), Writer("B")) if mode == "pair" else (Writer("A"),)
+        client.set_plans({"world" if path == "world" else "reply": UsePlan(second=writers, fallback=False)})
+        client.set_recorder(rows.append)
+        try:
+            with direct_reply(), answer_route() as route:
+                if path == "stream":
+                    answer = await client.stream(messages, thinking=False, on_text=show)
+                elif path == "tools":
+                    answer, _ = await client.chat_with_tools(messages, [tool])
+                else:
+                    answer = await client.chat(messages, kind=path)
+        except LLMError:
+            answer = "no answer"
+        finally:
+            await client.aclose()
+        return (answer, visits, route.model, rows[-1]["retry_reason"], client.provider_status()["primary_in_cooldown"]), limits, shown
+
+    with patch("logging.Logger.warning") as warning, patch("logging.Logger.info"):
+        for path, mode in (("chat", "busy"), ("stream", "timeout"), ("tools", "unavailable"), ("world", "unavailable")):
+            warning.reset_mock()
+            got, _, _ = vclock.run(exercise(path, mode))
+            expected = ("Recovered", ["primary", "A", "primary"], "primary", "second_failed_retry_primary", False)
+            check(f"s23_{path}_primary_recovers", got == expected, got, raise_on_fail=False)
+            if path == "chat":
+                lines = [call.args[0] % call.args[1:] for call in warning.call_args_list]
+                check("s23_excluded_fallback_is_not_the_next_action",
+                      any("action=next_model" in line for line in lines) and any("then=primary" in line for line in lines),
+                      lines, raise_on_fail=False)
+        for mode in ("bad", "empty_account", "late", "visible", "still_down"):
+            got, _, shown = vclock.run(exercise("stream" if mode == "visible" else "chat", mode))
+            expected = ["primary", "A", "primary"] if mode == "still_down" else ["primary", "A"]
+            check(f"s23_recovery_limit_{mode}", got[:2] == ("no answer", expected)
+                  and shown == (["Already visible"] if mode == "visible" else []), (got, shown), raise_on_fail=False)
+        warning.reset_mock()
+        got, limits, _ = vclock.run(exercise("chat", "pair"))
+        lines = [call.args[0] % call.args[1:] for call in warning.call_args_list]
+        check("s23_next_writer_has_time", got[:2] == ("B answered", ["primary", "A", "B"]) and len(limits) == 2
+              and all(7 < limit <= 8 for limit in limits) and any("then=next_model" in line for line in lines),
+              (got, limits, lines), raise_on_fail=False)
+
+        got, _, _ = vclock.run(exercise("stream", "event"))
+        check("s23_recover_stream_error_event", got[:2] == ("Recovered", ["primary", "A", "primary"]),
+              got, raise_on_fail=False)
+        for path in ("chat", "stream"):
+            got, _, _ = vclock.run(exercise(path, "wait"))
+            delay = primary_times[-1] - primary_times[0]
+            check(f"s23_{path}_recover_after_wait", got[:2] == ("Recovered", ["primary", "A", "primary"])
+                  and 5 <= delay < 5.2, (got, delay), raise_on_fail=False)
+            got, _, _ = vclock.run(exercise(path, "too_late"))
+            check(f"s23_{path}_skip_late_retry", got[:2] == ("no answer", ["primary", "A"]), got, raise_on_fail=False)
+            got, _, _ = vclock.run(exercise(path, "key"))
+            check(f"s23_{path}_recover_with_main_key",
+                  got[:2] == ("Recovered", ["group", "primary", "A", "group", "primary"]), got, raise_on_fail=False)
 
 
 def test_s20_follow_up_loop() -> None:
@@ -3023,6 +3227,7 @@ def test_s23_text_that_the_chat_shows_is_not_sent_again() -> None:
 
     from app.llm import LLMClient
     from app.llm_types import LLMError
+    from tests.doubles import vclock
 
     k = _s23_kit(LLMClient, LLMError, httpx, _json)
 
@@ -3033,7 +3238,7 @@ def test_s23_text_that_the_chat_shows_is_not_sent_again() -> None:
             shown.append(text)
             return True
 
-        result, _took = asyncio.run(k.timed(client.stream(k.msgs, thinking=False, on_text=show)))
+        result, _took = vclock.run(k.timed(client.stream(k.msgs, thinking=False, on_text=show)))
         return result, "".join(shown)
 
     # The reply path catches LLMError only: another error leaves the member with no answer at all.
@@ -3075,6 +3280,7 @@ def test_s23_a_cut_stream_that_nobody_sees_gets_another_answer() -> None:
     from app.llm import LLMClient, direct_reply
     from app.llm_types import LLMError, UsePlan
     from app.providers import OpenAIChatModel
+    from tests.doubles import vclock
 
     k = _s23_kit(LLMClient, LLMError, httpx, _json)
 
@@ -3120,8 +3326,7 @@ def test_s23_a_cut_stream_that_nobody_sees_gets_another_answer() -> None:
             with direct_reply():
                 return await client.stream(k.msgs, thinking=False, on_text=sink)
 
-        with patch("app.llm.asyncio.sleep", k.no_backoff):
-            result, _took = asyncio.run(k.timed(call()))
+        result, _took = vclock.run(k.timed(call()))
         return "model error" if isinstance(result, LLMError) else result
 
     whole, other = "primary answer", "fallback answer"
@@ -10490,6 +10695,8 @@ def main() -> int:
     test_s23_turn_id_and_flight_recorder()
     test_s22_changelog_script_adds_the_pr_lines_since_the_last_tag()
     test_s23_fallback_on_primary_timeout()
+    test_s23_time_for_the_next_model()
+    test_s23_primary_recovers_after_the_second_model_fails()
     test_s23_text_that_the_chat_shows_is_not_sent_again()
     test_s23_a_cut_stream_that_nobody_sees_gets_another_answer()
     test_s24_a_refused_token_ends_the_start_with_one_line()
