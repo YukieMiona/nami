@@ -3701,7 +3701,9 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
         for chat, private in ((-24, fact), (-25, change)):
             for line, days in ((fact, 0), (change, 1)):
                 m.add(chat, line, source_user_id=101 + days, expires_in=days, privacy="avoid" if line == private else "public")
-            if len(m.list_admin(chat)) != 2 or m.newest(chat, 10) or any(r["privacy"] != "avoid" for r in m.list_admin(chat)):
+            if len(m.list_admin(chat)) != 2:
+                failed.append(f"count_{chat}")
+            if m.newest(chat, 10) or any(r["privacy"] != "avoid" for r in m.list_admin(chat)):
                 failed.append(f"privacy_{chat}")
         m.add(-26, fact, source_user_id=101, bot_id=900)
         for i in range(8):
@@ -3712,6 +3714,27 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
             if set(m.texts(-26)) != {fact, line, line + "."}:
                 failed.append(f"bounded_{i}")
         assert not failed, failed
+
+
+def test_restate_lasting_fact() -> None:
+    start, day = 1_800_000_000, 86400
+    fact = "The club likes black coffee with breakfast every morning in the garden"
+    temp = fact.replace("likes", "dislikes")
+    failed = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        store.clock.set(start + 11 * day)
+        for chat, (case, user, when, days) in enumerate((
+            ("newer", 101, 11, 0), ("older", 101, 9, 0), ("bot", 900, 11, 0), ("temporary", 101, 11, 1),
+        ), 731):
+            m.add(chat, fact, observed=start, source_user_id=101, bot_id=900)
+            m.add(chat, temp, observed=start + 10 * day, source_user_id=102, bot_id=900, expires_in=30)
+            m.add(chat, fact, observed=start + when * day, source_user_id=user, bot_id=900, expires_in=days)
+            if set(m.newest(chat, 10)) != ({fact} if case == "newer" else {fact, temp}):
+                failed.append(case)
+            if case == "newer" and m.list_admin(chat)[0]["observed"] != start + 11 * day:
+                failed.append("restated_date")
+    assert not failed, failed
 
 
 def test_shared_name_profiles() -> None:
@@ -4823,6 +4846,7 @@ def main() -> None:
     test_avoid_before_retirement()
     test_permanent_memory_outlasts_a_repeat()
     test_temporary_statement_keeps_a_lasting_fact()
+    test_restate_lasting_fact()
     test_member_memory_has_a_near_successor()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()

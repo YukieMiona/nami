@@ -3069,6 +3069,25 @@ def test_s24_rate_windows_only_in_a_group() -> None:
         store.close()
 
 
+def test_first_message_prefers_the_newer_wording() -> None:
+    import asyncio
+    from app.db import Store
+
+    chat, now = -100123, 1_800_000_000
+    fact = "The club likes black coffee with breakfast every morning in the garden"
+    temp = fact.replace("likes", "dislikes")
+    with contextlib.closing(Store(":memory:")) as store:
+        worker = _private_rules_worker(store)
+        for i, line in enumerate(("repairs old radios", "collects stamps", fact, temp)):
+            store.memories.add(chat, line, observed=now + i, expires_in=int(line == temp), source_user_id=222)
+        for at, keep, drop in ((now + 3, temp, fact), (now + 3 + 86400, fact, temp)):
+            store.clock.set(at)
+            asyncio.run(worker._compose(chat, at, []))
+            prompt = str(worker.llm.complete.await_args.args)
+            assert keep in prompt and drop not in prompt, ("newest_wording", at)
+            assert "repairs old radios" in prompt and "collects stamps" in prompt, ("other_facts", at)
+
+
 def test_s25_first_message_memories_match_the_reply() -> None:
     """The memories in the prompt of her first message (group, private chat and follow-up)
     pass the rule of the reply recall: live, privacy 'public', not from a /forgetme member,
@@ -5117,6 +5136,7 @@ def main() -> int:
     test_s20_activities_in_prompts()
     test_s21_hot_cocoa()
     test_s25_first_message_memories_match_the_reply()
+    test_first_message_prefers_the_newer_wording()
     test_s26_a_first_message_for_a_chat_that_moved_on()
     test_s27_notes_on_her_persona()
     test_s28_the_first_message_goes_through_the_prompt_builder()

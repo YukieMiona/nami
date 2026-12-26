@@ -28,6 +28,7 @@ from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
 from .db.messages import forward_mark, page_source_text
+from .db.search import near_duplicate
 from .events import log_event
 from .her_record import activities_on, take
 from .her_state import attach_link, chosen_link, has_page, notes_for_prompt, recent_activities
@@ -470,6 +471,9 @@ class OwnMessages:
             for m_txt in self.store.memories.newest(chat_id, 9, exclude=muted):
                 m_txt = m_txt.strip()
                 if kept >= 3 or not m_txt or m_txt in memories or mentions_muted(m_txt, muted):
+                    continue
+                # These facts have no dates in the prompt. Keep the newest wording only.
+                if kept and any(near_duplicate(m_txt, other) for other in memories[-kept:]):
                     continue
                 memories.append(m_txt)
                 kept += 1
