@@ -8901,6 +8901,13 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
     """Run the watchdog twice against the same state. A failed delivery must not start the quiet period."""
     import ops.watchdog as wd
 
+    # The runner shows only the end of the output. Report the cases together.
+    failures: list[str] = []
+
+    def expect(name: str, matches: bool, got: object) -> None:
+        if not matches:
+            failures.append(f"{name}: {got}")
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         args = ["--lock", str(root / "lock"), "--log", str(root / "log"),
@@ -8941,7 +8948,7 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
                 clock.return_value = now + wd.ALERT_RETRY_INTERVAL_SECONDS + 1
                 wd.run(run_args)
                 got = (send.call_count, restart.call_count, saved.last_alert_at)
-                check(f"s49b_restart_alert_{case}", got == expected, got, raise_on_fail=False)
+                expect(f"s49b_restart_alert_{case}", got == expected, got)
 
             # A restart must preserve a pending backup retry, even if backup checks are off for that run.
             state = root / "pending"
@@ -8951,23 +8958,24 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
             send.return_value = 1
             wd.run([*args, "--state", str(state), "--no-backup-check"])
             saved = wd.load_state(state)
-            check("s49b_restart_keeps_backup_retry", wd.should_alert_backup(saved, now + 61), saved, raise_on_fail=False)
+            expect("s49b_restart_keeps_backup_retry", wd.should_alert_backup(saved, now + 61), saved)
 
             health.return_value = "healthy"
             send.reset_mock()
             backup_args = [*args, "--state", str(root / "backup")]
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 wd.run([*backup_args, "--dry-run"])
-            check("s49b_missing_backup_dry_run", "Backup directory does not exist" in output.getvalue()
-                  and not send.called, output.getvalue(), raise_on_fail=False)
+            expect("s49b_missing_backup_dry_run", "Backup directory does not exist" in output.getvalue()
+                   and not send.called, output.getvalue().strip())
             skipped = wd.run([*backup_args, "--no-backup-check"])
-            check("s49b_explicit_skip", skipped == 0 and not send.called)
+            expect("s49b_explicit_skip", skipped == 0 and not send.called, (skipped, send.call_count))
             first_rc = wd.run(backup_args)
             clock.return_value = now + 61
             next_rc = wd.run(backup_args)
             got = (first_rc, next_rc, send.call_count)
-            check("s49b_missing_backup_alert", got == (4, 0, 1)
-                  and "Backup directory does not exist" in send.call_args.args[1], got, raise_on_fail=False)
+            expect("s49b_missing_backup_alert", got == (4, 0, 1)
+                   and "Backup directory does not exist" in send.call_args.args[1], got)
+    check("s49b_watchdog_alerts_across_runs", not failures, "; ".join(failures))
 
 
 def test_s50_watchdog_backup_validation() -> None:
