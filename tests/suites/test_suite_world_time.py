@@ -3507,6 +3507,31 @@ def test_muted_case_in_prompts_and_actions() -> None:
     check("muted_exact_and_variant", names.mask_muted("xZedx xzedx al Al", muted) == "x◯◯x xzedx ◯◯ ◯◯")
     check("muted_jev_offsets", jev.scrub("İ: Straße / ß!", ("STRASSE", "SS"), ()) == "İ: ◯◯ / ◯!")
     check("muted_no_hit", names.mask_muted("  naïve\tß!\n", ("S", "", "Al")) == "  naïve\tß!\n")
+    for kind, value, want in (("email", "john@zed.com", "[email]"), ("handle", "@zed_private_alt", "@someone"),
+                              ("link", "example.com/u/zed/folder/x", "[link]")):
+        got = jev.scrub(f"Mio {value} Ren", muted, ("Mio",), ("Ren",))
+        check(f"muted_jev_{kind}", got == f"◯◯ {want} ◯◯", got)
+    check("muted_cyrillic_edge", not names.mentions_muted("пьяный", ("Ян",)) and names.mentions_muted("ян!", ("Ян",)))
+    _muted_coverage()
+
+
+def _muted_coverage() -> None:
+    """A character hidden by the former sequential replacements stays hidden, in either order."""
+    import re
+
+    from app import names, tools
+
+    for text, pair in (("王哈哈哈", ("王哈", "哈哈")), ("猫猫猫犬", ("猫犬", "猫猫")), ("Aiii", ("Aı", "ıı"))):
+        for keys in (pair, pair[::-1]):
+            for query in (False, True):
+                old = text
+                for key in keys:
+                    old = re.sub(re.escape(key), " " * len(key), old, flags=re.I if query else 0)
+                covered = {i for a, b in names.muted_spans(text, keys, query=query) for i in range(a, b)}
+                check("muted_previous_coverage", all(c != " " or i in covered for i, c in enumerate(old)), (text, keys, query))
+            if text != "Aiii":
+                check("muted_caseless_overlap", names.mask_muted(text, keys) == "◯◯", (text, keys))
+            check("muted_query_overlap", tools.public_query(text, keys) == "", (text, keys))
 
 
 def main() -> int:

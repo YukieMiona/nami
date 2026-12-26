@@ -1151,7 +1151,7 @@ async def read_context(
         roster = [
             person
             for person in store.profiles.active(chat_id, 12)
-            if not mentions_muted((person.get("name") or "") + (person.get("note") or ""), muted)
+            if not mentions_muted((person.get("name") or "") + "\n" + (person.get("note") or ""), muted)
         ]
         roster = trim_roster(roster, settings.roster_chars)
         since = time.monotonic()

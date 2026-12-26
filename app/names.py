@@ -5,7 +5,7 @@ one of them (AGENTS.md rule 1), and a bug report of her `report_bug` tool with o
 posted. This module has no import from the app, so the Store does not import the persona text.
 `name_spans` is the same matcher for a text that can leave without the name (`jev.scrub`).
 
-`muted_spans` keeps exact substrings and finds case variants at Latin word edges for prompts and actions.
+`muted_spans` keeps exact substrings and finds case variants at the edges of words with case for prompts and actions.
 These names come from settings and do not follow the consent rules above.
 """
 
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import functools
 import re
-import unicodedata
 from collections.abc import Iterable, Iterator
 
 ANONYMOUS_BOT_ID = 1087968824
@@ -145,14 +144,14 @@ def name_spans(text: str, names: Iterable[str], *, cut: bool = False) -> list[tu
     return [(folded[start][1], folded[end - 1][2]) for start, end in spans]
 
 
-def _latin(char: str) -> bool:
-    return char.isalpha() and "LATIN" in unicodedata.name(char, "")
+def _cased(char: str) -> bool:
+    return char.isalpha() and char.lower() != char.upper()
 
 
 def muted_spans(text: str, names: Iterable[str], *, query: bool = False) -> Iterator[tuple[int, int]]:
     """Find muted names in original coordinates. Exact substrings always count, even inside a word.
 
-    A Latin edge cannot touch another Latin letter for a case variant: Al does not match talk.
+    A case variant cannot touch a letter with case at a cased edge: Al does not match talk.
     Public queries also keep every match of the original case-insensitive regex.
     """
     if not text or not names:
@@ -163,15 +162,13 @@ def muted_spans(text: str, names: Iterable[str], *, query: bool = False) -> Iter
         if not name:
             continue
         if query:
-            for hit in re.finditer(re.escape(name), text, re.IGNORECASE):
-                yield hit.span()
+            for hit in re.finditer(rf"(?=({re.escape(name)}))", text, re.IGNORECASE):
+                yield hit.span(1)
         key = name.casefold()
         at = folded.find(key)
-        # Keep the non-overlapping replacements of a repeated caseless name.
-        step = len(key) if at >= 0 and name.lower() == name.upper() else 1
         while at >= 0:
             start, end = at, at + len(key)
-            at = folded.find(key, at + step)
+            at = folded.find(key, at + 1)
             if len(folded) != len(text):
                 # Map only character boundaries: half of a folded sharp s is not a match.
                 if offsets is None:
@@ -184,8 +181,8 @@ def muted_spans(text: str, names: Iterable[str], *, query: bool = False) -> Iter
                     continue
                 start, end = offsets[start], offsets[end]
             if text[start:end] != name and (
-                (start and _latin(name[0]) and _latin(text[start - 1]))
-                or (end < len(text) and _latin(name[-1]) and _latin(text[end]))
+                (start and _cased(name[0]) and _cased(text[start - 1]))
+                or (end < len(text) and _cased(name[-1]) and _cased(text[end]))
             ):
                 continue
             yield start, end
@@ -197,7 +194,7 @@ def mentions_muted(text: str, names: Iterable[str]) -> bool:
 
 
 class FoldedMutedNames:
-    """Sends and writes keep the stricter folded substring check even inside Latin words."""
+    """Sends and writes keep the stricter folded substring check even inside longer words."""
 
     def __init__(self, settings: object) -> None:
         self._names = tuple(str(n).casefold() for n in getattr(settings, "muted_names", ()) or () if n)
