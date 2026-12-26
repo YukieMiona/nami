@@ -3352,6 +3352,7 @@ def test_s18_join_wiring_and_offer_notes() -> None:
     _s18_she_joins_gates_the_queue(k)
     _s18_join_offer_note_on_an_unprompted_turn(k)
     _s18_feelings_and_a_photo_question(k)
+    _s18_photo_in_its_own_batch()
     _s18_what_a_reply_knows(k)
     _s18_quotes_and_the_member_of_a_tool_loop(k)
     _s18_direct_turns_and_the_silence_path(k)
@@ -3631,6 +3632,48 @@ def _s18_feelings_and_a_photo_question(k) -> None:
     photos = [(mine, "photo", time.time() - 20), (newer, "photo", time.time() - 5)]
     raised, seen, drp = ask_about_photo(chat_own, photos, "这张图是什么", 314)
     check("s18_photo_question_own_photo_first", not raised and drp.await_args.args[3] == [photos[0]], raised or str(drp.await_args))
+
+
+def _s18_photo_in_its_own_batch() -> None:
+    """An inquiry must not repeat a photo in the batch or pick an older photo in its place."""
+    from unittest.mock import AsyncMock, patch
+
+    from tests.doubles import replykit as kit
+
+    from app import media
+    from app.handlers import core
+
+    for index, case in enumerate(("recent", "quoted", "older", "uncached", "caption", "other")):
+        k, chat_id = _s18_kit(), -1009710 - index
+        try:
+            k.ctx.settings = dataclasses.replace(k.settings, vision_enabled=True)
+            chat = kit.chat(chat_id, "Hall")
+            state = k.ctx.state(chat_id)
+            def image(mid, case=case, chat=chat):
+                uid = "" if case == "uncached" else f"picture{mid}"
+                return kit.fake_message(None, chat, 212, "Mio", message_id=mid,
+                                        photo=[SimpleNamespace(file_unique_id=uid, file_id=str(mid))])
+            photo = image(22)
+            caption = "Saturday" if case == "caption" else ""
+            photo.caption = caption
+            question = kit.fake_message("这张图是什么", chat, 213 if case == "other" else 212, message_id=23,
+                                        reply_to_message=photo if case == "quoted" else None)
+            now = photo.date.timestamp()
+            if case == "older":
+                state.recent_photos.append((image(21), "photo", now - 20))
+            state.recent_photos.append((photo, "photo", now))
+            row = k.store.messages._add(chat_id, 212, "Mio", caption or "[Photo]", kind="photo", message_id=22)
+            turns = [core.PendingTurn(photo, row, False, None, "photo", caption, caption or "[Photo]"),
+                     core.PendingTurn(question, row + 1, True, None, "", question.text, question.text)]
+            with patch.object(media, "describe_photo", AsyncMock(return_value=("Bluefish", ""))) as vision:
+                lines = asyncio.run(batching.build_batch_lines(k.ctx, k.mock_bot, chat_id, state, turns, direct=True,
+                                                               watch_links_on=False, link_watch={}, link_partial={}))
+            prompt = "\n".join(lines)
+            calls = [c.args[2].message_id for c in vision.await_args_list]
+            check(f"batch_photo_{case}", calls == [22] and prompt.count("Bluefish") == 1 and question.text in prompt
+                  and caption in prompt and "Bluefish" in k.store.messages.recent(chat_id, 1)[0]["text"], (calls, lines))
+        finally:
+            k.store.close()
 
 
 def _s18_what_a_reply_knows(k) -> None:
