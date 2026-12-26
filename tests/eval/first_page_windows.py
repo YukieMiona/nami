@@ -1,4 +1,4 @@
-"""Paste both install lines into Windows PowerShell 5.1. Only the Docker commands and remote services are doubles."""
+"""Run the shared install line in Windows PowerShell 5.1. Simulate Docker run and up, Telegram and the model."""
 
 from __future__ import annotations
 
@@ -134,6 +134,7 @@ def docker(args):
             f"docker run arguments: {len(args)}")
     source, sep, target = args[6].rpartition(":")
     folder = Path(source)
+    # PowerShell can expand a short Windows path from the environment to the long name.
     require(sep and target == "/setup" and folder.is_absolute() and folder.samefile(home / "nami"),
             f"incorrect mount: {args[6]!a}")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [record.parent, Path(__file__).parent, ROOT])))
@@ -178,7 +179,8 @@ if ((Convert-Path ~) -ne $env:USERPROFILE) { throw 'Unexpected home' }
     else:
         page.check_answers(folder, "zh")
         require(not page.bad and (folder / "data").is_dir(), "setup answers and data")
-    print(f"OK Windows PowerShell 5.1 {home.name} {mode}: mount, setup, Chinese console, compose", flush=True)
+    outcome = "stopped, answers saved, no compose file" if stopped else "setup and compose config"
+    print(f"OK Windows PowerShell 5.1 {home.name} {mode}: mount, Chinese console, {outcome}", flush=True)
 
 
 def main():
@@ -223,6 +225,7 @@ except BaseException:
             paste(line, home, "again", cli)
             for path, saved in zip(files, before, strict=True):
                 require(path.read_bytes() == saved, f"second paste changed {path.name}")
+            print(f"OK files unchanged: {home.name}", flush=True)
     print("RESULT: PASS")
 
 
