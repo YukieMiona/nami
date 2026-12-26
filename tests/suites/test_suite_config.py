@@ -3893,6 +3893,24 @@ def test_s20_zone_of_and_local_zone() -> None:
     check("s20_local_zone_none_is_utc", local_zone(SimpleNamespace(tz_offset=None)) == UTC)
     check("s20_local_zone_default_8", local_zone(object()) == zone_of(8))
 
+    # The same clock dates a memory, starts the budget day and ends a tone.
+    from app.chat_settings import next_4am
+    from app.cost import day_start
+    from app.textutil import dated_memory
+
+    zone = local_zone(SimpleNamespace(tz_offset=-3.5))
+    now = 3 * 3600  # 23:30 on the day before the epoch, on this clock.
+    for name, read, expected in (
+        ("midnight", lambda: day_start(now, zone), -86400 + 12600),
+        ("tone", lambda: next_4am(zone, now=now), 27000),
+        ("memory", lambda: dated_memory({"ts": now, "content": "rain"}, zone), "[1969-12-31] rain"),
+    ):
+        try:
+            value = read()
+        except TypeError as exc:
+            value = str(exc)
+        check(f"s20_local_zone_{name}", value == expected, value)
+
 
 def test_s21_the_env_file_of_a_start() -> None:
     """A shell reads `.env.example` with no error, and the bot reads `.env` itself: a setting of the file is
