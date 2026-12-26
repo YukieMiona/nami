@@ -3522,6 +3522,78 @@ def _s25_kit():
     return keys, primary_fails, seen, refused, factory, Capture, make, no_sleep, auth_of, msgs, tools
 
 
+def test_s25_the_probe_tests_the_reply_key() -> None:
+    import httpx
+
+    from app import llm
+    from app.phone_time import PHONE_KIND
+    from app.llm_types import UsePlan
+    from tests.doubles import vclock
+
+    keys, _, seen, refused, factory, Capture, make, _, _, msgs, tools = _s25_kit()
+    capture = Capture()
+
+    async def run():
+        client = make(keys, fallback=True)
+        default = make({})
+        try:
+            for c, expected in ((client, keys["background"]), (default, "sk-test-default")):
+                seen.clear()
+                await c.chat_with_tools(msgs, tools, kind=PHONE_KIND)
+                check("s25_phone_" + ("own" if c is client else "default"),
+                      seen == [("primary.mock", "Bearer " + expected)], raise_on_fail=False)
+            for c, backup, expected in ((client, False, keys["reply"]), (client, True, "sk-test-fallback"),
+                                        (default, False, "sk-test-default")):
+                seen.clear()
+                ok, _, error = await c.ping_provider(use_fallback=backup)
+                host = "fallback.mock" if backup else "primary.mock"
+                check("s25_ping_" + ("fallback" if backup else "reply" if c is client else "default"),
+                      ok and not error and seen == [(host, "Bearer " + expected)], raise_on_fail=False)
+
+            # A retry with the default key hides a refusal and spends a second request.
+            refused["Bearer " + keys["reply"]] = 401
+            seen.clear()
+            ok, _, error = await client.ping_provider()
+            check("s25_probe_no_retry", not ok and error == "HTTP 401, LLM_API_KEY_REPLY" and len(seen) == 1, raise_on_fail=False)
+            check("s25_probe_refusal_log", any("group=reply" in m and "401" in m for _, m in capture.lines), raise_on_fail=False)
+            # An HTTP body and a transport exception can contain a credential or an address.
+            for label, result, expected in (("body", httpx.Response(403, text="private marker"), "HTTP 403, LLM_API_KEY_REPLY"),
+                                             ("transport", httpx.ConnectError("private marker"), "ConnectError")):
+                with patch.object(client._primary.client, "post", AsyncMock(side_effect=[result])):
+                    ok, _, error = await client.ping_provider()
+                check("s25_probe_safe_" + label, not ok and error == expected, raise_on_fail=False)
+            # The setup shows the words of the provider in the terminal, without the key: they tell what to repair.
+            for label, result, expected in (
+                ("body", httpx.Response(400, text="API key not valid: sk-test-default"), "HTTP 400: API key not valid: ***"),
+                ("transport", httpx.ConnectError("no such host, key sk-test-default"), "no such host, key ***"),
+            ):
+                with patch.object(default._primary.client, "post", AsyncMock(side_effect=[result])):
+                    error = await default.ping_reply(stream=False)
+                check("s25_setup_reason_" + label, error == expected, error, raise_on_fail=False)
+            client.set_plans({"reply": UsePlan(model="reply-model", fallback_model="reply-backup")})
+            for backup, field, model in ((False, "probe_model", "reply-model"), (True, "probe_fallback_model", "reply-backup")):
+                target = client._get_fallback() if backup else client._primary
+                with patch.object(target.client, "post", AsyncMock(return_value=httpx.Response(500))) as post:
+                    await client.ping_provider(use_fallback=backup)
+                check("s25_" + field, post.await_args.kwargs["json"]["model"] == model
+                      and client.provider_status()[field] == model, raise_on_fail=False)
+            check("s25_active_route", client.provider_status()["active_model"] == "reply-model", raise_on_fail=False)
+            client._cooldown(client._cooldown_name("chat")).start_refusal(429, "", "fallback fb")
+            check("s25_active_route_in_cooldown", client.provider_status()["active_model"] == "reply-backup", raise_on_fail=False)
+            check("s25_probe_safe_logs", not any("private marker" in m or "sk-test" in m for _, m in capture.lines))
+        finally:
+            await client.aclose()
+            await default.aclose()
+
+    llm.log.addHandler(capture)
+    try:
+        # The fallback opens its client on the first request.
+        with patch("httpx.AsyncClient", factory):
+            vclock.run(run())
+    finally:
+        llm.log.removeHandler(capture)
+
+
 def test_s25_a_model_key_for_each_use() -> None:
     print("\n--- Section 25: the primary model can get a key for each use ---")
     import logging
@@ -11189,6 +11261,7 @@ def main() -> int:
     test_s23_text_that_the_chat_shows_is_not_sent_again()
     test_s23_a_cut_stream_that_nobody_sees_gets_another_answer()
     test_s24_a_refused_token_ends_the_start_with_one_line()
+    test_s25_the_probe_tests_the_reply_key()
     test_s25_a_model_key_for_each_use()
     test_s25_log_lines_hide_the_model_keys()
     test_s25_a_hidden_environment_key_is_redacted_after_a_removal()

@@ -515,6 +515,7 @@ USE_GROUPS: dict[str, str] = {
     "planner": "background",
     "hobby": "background",
     "diary": "background",
+    "phone": "background",
     # Her world.
     "world": "world",
 }
@@ -1123,7 +1124,10 @@ class LLMClient:
         reply_cooldown = self._cooldown(self._cooldown_name("chat"))
         other = self._other_model("reply")
         cooldown_left = reply_cooldown.remaining() if other else 0.0
-        next_model = self._fallback_model if other.startswith("fallback ") else self._model_name(self._plan("reply").second)
+        # The plan of the replies can name another model of the same provider.
+        plan = self._plan("reply")
+        primary, fallback = plan.model or self._model, plan.fallback_model or self._fallback_model
+        next_model = fallback if other.startswith("fallback ") else self._model_name(plan.second)
         background_left = max(
             cd.remaining() for name, cd in self._cooldowns.items() if name.partition("/")[0] == "background"
         )
@@ -1132,7 +1136,10 @@ class LLMClient:
             "model": self._model,
             "fallback_configured": self._has_fallback,
             "fallback_model": self._fallback_model if self._has_fallback else "",
-            "active_model": next_model if primary_in_cooldown else self._model,
+            "active_model": next_model if primary_in_cooldown else primary,
+            # The names that `ping_provider` tests.
+            "probe_model": primary,
+            "probe_fallback_model": fallback if self._has_fallback else "",
             # The model that writes the direct replies first; "" when the primary does (no reply
             # model, or REPLY_MODEL_ORDER=second). `second_model`: the reply model in the order second.
             "reply_model": self._model_name(self._plan("reply").first),
@@ -1154,12 +1161,23 @@ class LLMClient:
         return self._plans.get(use, _NO_PLAN)
 
     async def ping_provider(self, *, use_fallback: bool = False) -> tuple[bool, float, str]:
-        """Probe provider endpoint connectivity, returning (success, duration_ms, error)."""
-        target = self._get_fallback() if use_fallback else self._primary
+        """Test the key and the model that replies use on the primary, once. A retry with the default key can hide a refusal.
+
+        The error goes to a chat, so it has the status and the name of the setting to repair, and no text of the provider."""
+        plan = self._plan("reply")
+        target = self._get_fallback().named(plan.fallback_model) if use_fallback else self._primary.named(plan.model)
         payload = target.payload(
             [{"role": "user", "content": "ping"}], None, 5, False, False, reasoning=self._reasoning(target, thinking=False),
         )
-        return await self._ping(target, payload)
+        group = self._own_key_group(target, "chat")
+        ok, took, error = await self._ping(target, payload, headers=self._auth_headers(target, group))
+        if not ok:
+            setting = "LLM_FALLBACK_API_KEY" if use_fallback else f"LLM_API_KEY_{group.upper()}" if group else "LLM_API_KEY"
+            log.warning("Model probe failed group=reply target=%s key=%s error=%s",
+                        "fallback" if use_fallback else "primary", setting, error)
+            if error in ("HTTP 401", "HTTP 403") or error.startswith(("HTTP 401:", "HTTP 403:")):
+                error = f"{error}, {setting}"
+        return ok, took, error
 
     async def ping_reply(
         self, *, stream: bool = True, thinking: bool = True, tools: list[dict[str, Any]] | None = None,
@@ -1177,17 +1195,35 @@ class LLMClient:
             self._primary, messages, stream=stream, max_tokens=None, temperature=REPLY_TEMPERATURE,
             thinking=thinking, tools=tools,
         )
-        ok, _ms, error = await self._ping(self._primary, payload)
+        ok, _ms, error = await self._ping(self._primary, payload, explain=True)
         return "" if ok else error or "no answer"
 
-    async def _ping(self, target: providers.OpenAIChatModel, payload: dict[str, Any]) -> tuple[bool, float, str]:
-        """Send one request one time. Gives (success, duration_ms, error)."""
+    def _without_keys(self, text: str) -> str:
+        """`text` of a provider or of an exception with each key of this client replaced."""
+        for key in (self._api_key, self._fallback_api_key, *self._group_keys.values()):
+            if key:
+                text = text.replace(key, "***")
+        return text
+
+    async def _ping(
+        self, target: providers.OpenAIChatModel, payload: dict[str, Any], *, headers: dict[str, str] | None = None,
+        explain: bool = False,
+    ) -> tuple[bool, float, str]:
+        """Send one request one time. Gives (success, duration_ms, error).
+
+        With `explain` the error has the words of the provider, without the keys: for the terminal of the setup only, where
+        a person must see if the key, the address or the model is wrong."""
         started = time.monotonic()
         try:
-            resp = await target.client.post("/chat/completions", json=payload)
+            resp = await target.client.post("/chat/completions", json=payload, headers=headers)
             duration_ms = (time.monotonic() - started) * 1000.0
             if resp.status_code != 200:
-                return False, duration_ms, f"HTTP {resp.status_code}: {resp.text[:100]}"
+                if explain:
+                    return False, duration_ms, f"HTTP {resp.status_code}: {self._without_keys(resp.text)[:100]}"
+                # The body can repeat the credential. Only known error codes are safe to show.
+                code = _error_code(resp.text)
+                detail = "" if code == "other" else f": {code}"
+                return False, duration_ms, f"HTTP {resp.status_code}{detail}"
             # A wrong address can answer 200 with a web page.
             with contextlib.suppress(ValueError):
                 answers = map(sse_payload, resp.text.splitlines()) if payload["stream"] else [resp.json()]
@@ -1196,7 +1232,7 @@ class LLMClient:
             return False, duration_ms, "HTTP 200, but not the answer of a model: examine the address"
         except Exception as exc:
             duration_ms = (time.monotonic() - started) * 1000.0
-            return False, duration_ms, str(exc)[:150]
+            return False, duration_ms, (self._without_keys(str(exc))[:150] if explain else "") or type(exc).__name__
 
     async def aclose(self) -> None:
         """Close the HTTP connection pools, and the client of the reply model."""
