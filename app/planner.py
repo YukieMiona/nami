@@ -29,6 +29,7 @@ from .llm_types import LLMError
 from .local_time import Zone, day_at, zone_of
 from .model_json import Refused, parse_object
 from .prompt_files import prompt_template, with_output_language
+from .trace import trace, trace_change
 
 if TYPE_CHECKING:
     from .db import Store
@@ -985,8 +986,10 @@ class PlannerWorker:
     async def tick(self, now: datetime | None = None) -> None:
         """检查并按需惰性生成周骨架、当日细化日程与心情。"""
         if not self.enabled:
+            trace_change("proactive", "Planner gate", 0, "off", reason="off")
             return
         if self._lock.locked():
+            trace_change("proactive", "Planner gate", 0, "busy", reason="busy")
             return
         async with self._lock:
             try:
@@ -995,10 +998,12 @@ class PlannerWorker:
                 # Today's plan is built after the reset time (default 04:00); before that,
                 # plan_for_now keeps using the previous day's plan.
                 if local_now.hour < self.hour:
+                    trace_change("proactive", "Planner gate", 0, "before_reset", reason="before_reset", hour=local_now.hour, reset=self.hour)
                     return
 
                 # 1. Week skeleton: fill in the current week if missing; on Sunday after the
                 #    configured hour, also check next week.
+                trace_change("proactive", "Planner gate", 0, "ready", reason="ready", schedule=self.schedule, mood=self.mood)
                 if self.schedule:
                     await self._ensure_week(local_now)
                     # 2. Expand today's 24 hours (04:00 to 04:00 next day) into 48 slots.
@@ -1085,6 +1090,7 @@ class PlannerWorker:
             except (TimeoutError, ValueError, TypeError, KeyError, RuntimeError, LLMError) as exc:
                 last_exc = exc
                 if attempt < 2:
+                    trace("proactive", "Planner retries", attempt=attempt + 1, error=type(exc).__name__)
                     await asyncio.sleep(1.2 * (attempt + 1))
 
         if last_exc is not None:

@@ -172,11 +172,14 @@ async def _watch_links(
         if not url or id(turn) in watched or id(turn) in tried:
             continue
         if getattr(ctx, "bot_id", 0) and page_author(turn.message) == ctx.bot_id:
+            note_decision(Decision("batch", "change", "own_watch_link", "Watch skipped"), chat_id=chat_id)
             continue
         if not unprompted:
             # A direct batch waits for a download once, not again after a merge.
             tried.add(id(turn))
         got = cached_watch(ctx.store, url, loc)
+        if got is None:
+            note_decision(Decision("batch", "change", "watch_cached_failure", "Watch skipped"), chat_id=chat_id)
         if got is False:
             running[id(turn)] = (
                 turn, url, watch_task(url, store=ctx.store, llm=ctx.llm, settings=ctx.settings, locale=loc)

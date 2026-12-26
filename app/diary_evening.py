@@ -108,7 +108,7 @@ from .planner import (
 )
 from .prompt_files import build_task
 from .trace import text as trace_text
-from .trace import trace
+from .trace import trace, trace_change
 
 log = logging.getLogger(__name__)
 
@@ -459,9 +459,11 @@ class DiaryEvening:
     async def tick(self) -> str:
         settings = self.ctx.settings
         if not (getattr(settings, "diary_enabled", False) and getattr(settings, "diary_evening_enabled", True)):
+            trace_change("proactive", "Diary gate", 0, "off", reason="off")
             return "off"
         now = self.clock()
         if now < self._next_try:
+            trace_change("proactive", "Diary gate", 0, "retry_wait", reason="retry_wait", left=self._next_try - now)
             return "wait"
         try:
             return await self._tick(now, settings)
@@ -479,14 +481,19 @@ class DiaryEvening:
         tries = 0
         if row:
             if row.get("status") != TRIED:
+                trace_change("proactive", "Diary gate", 0, "done", reason="done")
                 return "done"
             payload = str(row.get("payload") or "0")
             tries = int(payload) if payload.isascii() and payload.isdigit() else MAX_TRIES
             if tries >= MAX_TRIES:
+                trace_change("proactive", "Diary gate", 0, "attempt_limit", reason="attempt_limit", tries=tries)
                 return "done"
         if not await self._on_store(self._evening, now, settings):
+            trace_change("proactive", "Diary gate", 0, "outside_evening", reason="outside_evening")
             return "not_yet"
         with take(DIARY_KIND, now) as free:
+            reason = "ready" if free else "busy"
+            trace_change("proactive", "Diary gate", 0, reason, reason=reason, tries=tries)
             return await self._ask(now, settings, day_key, day_start, tries) if free else "busy"
 
     async def _ask(self, now: float, settings: Any, day_key: str, day_start: float, tries: int) -> str:

@@ -392,6 +392,7 @@ async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
             )
             if text is None:
                 # No endpoint answered (`transcribe_voice`): not the same as no speech.
+                trace("tools", "Link sound piece dropped", index=index, reason="no_answer")
                 return
             texts[index] = text.strip() if _is_speech(text) else ""
 
@@ -400,6 +401,8 @@ async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
     if not heard and len(texts) < len(pieces):
         # No speech in the pieces that got an answer, and a piece with no answer: not "no speech".
         return "", "speech NoAnswer"
+    if len(heard) > _HEARD_CHARS:
+        trace("tools", "Link sound trimmed", chars=len(heard), limit=_HEARD_CHARS)
     return heard[:_HEARD_CHARS], ""
 
 
@@ -490,6 +493,8 @@ def _cache_payload(result: Watched) -> str:
     while True:
         payload = json.dumps(body, ensure_ascii=False)
         if len(payload) <= _CACHE_MAX_CHARS or not note:
+            if len(note) != len(result.note):
+                trace("tools", "Link note trimmed", before=len(result.note), kept=len(note))
             return payload
         note = note[: max(0, len(note) - (len(payload) - _CACHE_MAX_CHARS) - 1)]
         body["note"] = note

@@ -39,6 +39,7 @@ from .own_view import OwnState, own_head, own_view
 from .page_url import without_tracking
 from .planner import asleep_for_own_time, her_day
 from .prompt_files import build_task
+from .trace import trace, trace_change
 from .web_text import page_text, search_items
 
 log = logging.getLogger(__name__)
@@ -210,14 +211,19 @@ def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | 
     An old page is dropped (`_is_old`): she would tell its news as new.
     """
     if not isinstance(data, dict) or _is_old(data.get("date"), now):
+        trace("proactive", "Hobby record rejected", reason="old" if isinstance(data, dict) else "invalid")
         return None
     observed, felt = data.get("observed"), data.get("felt")
     observed = " ".join(observed.split()) if isinstance(observed, str) else ""
     felt = " ".join(felt.split()) if isinstance(felt, str) else ""
     if len(observed) < OBSERVED_MIN_CHARS or is_injection_memory(observed) or is_injection_memory(felt):
+        trace("proactive", "Hobby record rejected", reason="short" if len(observed) < OBSERVED_MIN_CHARS else "injection")
         return None
+    if len(observed) > OBSERVED_CHARS or len(felt) > FELT_CHARS:
+        trace("proactive", "Hobby record trimmed", observed=len(observed), felt=len(felt))
     observed = observed[:OBSERVED_CHARS]
     if page and any(number not in page for number in _NUMBER_RE.findall(observed)):
+        trace("proactive", "Hobby record rejected", reason="number_missing")
         return None
     return observed, felt[:FELT_CHARS]
 
@@ -252,11 +258,14 @@ class HobbyWorker:
     async def tick(self) -> str:
         settings = self.settings
         if not getattr(settings, "hobby_enabled", False):
+            trace_change("proactive", "Hobby gate", 0, "off", reason="off")
             return "off"
         if not getattr(settings, "searxng_base_url", ""):
+            trace_change("proactive", "Hobby gate", 0, "no_search", reason="no_search")
             return "no_search"
         now = self.clock()
         if now < self._next_try:
+            trace_change("proactive", "Hobby gate", 0, "retry_wait", reason="retry_wait", left=self._next_try - now)
             return "wait"
         # A search that is down, pages with nothing in them, or an error: not again on each
         # tick. Set first, so it also holds when the run raises an error that is not listed here.
@@ -272,6 +281,7 @@ class HobbyWorker:
             # Only a run that did something (a saved one has its own line): the gates
             # would write a line on each tick.
             log_event(log, "Hobby outcome=%s", outcome)
+        trace_change("proactive", "Hobby gate", 0, outcome, reason=outcome)
         return outcome
 
     def _asleep(self, now: float) -> bool:
@@ -321,14 +331,18 @@ class HobbyWorker:
         for item in items or ():
             url = item["url"]
             if not url.lower().startswith(("http://", "https://")) or not is_safe_public_url(url):
+                trace("proactive", "Hobby page skipped", reason="unsafe_url")
                 continue
             # The fixed site (HLTV) is not a betting site, also when an article there has a betting word.
             if not activity.allows(url) or (not activity.site and is_betting(item)):
+                trace("proactive", "Hobby page skipped", reason="site_filter")
                 continue
             page_key = without_tracking(url)
             if page_key in self._tried or await store.run(store.activities.seen, url, since=now - SEEN_DAYS * 86400):
+                trace("proactive", "Hobby page skipped", reason="seen")
                 continue
             if opened >= PAGES_PER_RUN:
+                trace("proactive", "Hobby page skipped", reason="page_limit", opened=opened)
                 break
             opened += 1
             # A page that gives nothing is not opened again: the next try goes to another result.
@@ -337,6 +351,7 @@ class HobbyWorker:
             self._tried.add(page_key)
             text = await page_text(url)
             if len(text) < PAGE_MIN_CHARS:
+                trace("proactive", "Hobby page skipped", reason="too_short", chars=len(text))
                 continue
             found = sentences(text)
             if found < PROSE_MIN_SENTENCES:
