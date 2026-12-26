@@ -1,7 +1,8 @@
-FROM python:3.12-slim
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl \
     && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir sherpa-onnx==2.0.1 numpy fastapi uvicorn python-multipart
+COPY requirements.txt /srv/requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: -r /srv/requirements.txt
 ARG HF=https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main
 RUN mkdir /model && cd /model \
     && curl -fsSL -o model.int8.onnx "$HF/model.int8.onnx" \
