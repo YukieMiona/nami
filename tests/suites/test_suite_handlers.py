@@ -8631,8 +8631,9 @@ def test_s37_guards_echo_dropped() -> None:
     got = _stage_reply(_S37_HALL, turns, answer="[[reply:#40]] 周末去哪里爬山比较好……|||我觉得西山不错 s37", earlier=earlier)
     check("s37_echo_dropped_rest_is_sent", got.out.bubbles == ["我觉得西山不错 s37"], str(got.out.bubbles))
     check("s37_echo_dropped_log_line", f"Echo bubble dropped chat={_S37_HALL} bubbles=1" in got.info, str(got.info))
-    check("s37_echo_dropped_uses_newest", _quoted_ids(got.out.bot.sends) == [0]
-          and any(" anchor=41 " in line for line in got.info), str(got.info))
+    # The remaining answer names a mountain. The batch match selects the hike, independently of the discarded tag.
+    check("s37_echo_dropped_uses_batch_match", _quoted_ids(got.out.bot.sends) == [40]
+          and any(" anchor=40 source=batch_match " in line for line in got.info), str(got.info))
     check("s37_echo_dropped_decision",
           _guard_decision(got, "the bubbles", "change", "echo_dropped", "bubbles=2 ", "echoes=[0]"), str(got.stage("guards")))
     # The quote mark of each kept bubble goes with it: the quote IDs are dropped with their bubble. (The
