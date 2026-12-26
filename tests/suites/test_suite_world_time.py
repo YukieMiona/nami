@@ -1136,18 +1136,20 @@ def test_w17_world_look() -> None:
         # A visit 20 minutes ago: her goal and a wish (set_goal), and her note.
         store = Store(":memory:")
         try:
-            then = _time.time() - 20 * 60
+            now = _time.time()
+            then = now - 20 * 60 - 0.999  # an age counts complete units only
             llm = ScriptLLM([("", [call("set_goal", {"goal": "一个小花园", "wish": "看小树长大"})])],
                             json.dumps({"did": "我在家门口定了一个新目标。", "felt": "很期待。", "next": ""}))
             asyncio.run(worker(store, llm, on, [then]).visit(then))
             store.activities.add("world", "我和 Alpha 去了湖边。", felt="开心", hours=36, now=then - 600)
             before = _stat(path)
             _time.sleep(0.01)
-            text = asyncio.run(tools.run_tool(on, GROUP, "world_look", {}, store=store)).text
+            with patch("time.time", return_value=now):
+                text = asyncio.run(tools.run_tool(on, GROUP, "world_look", {}, store=store)).text
             # The visit was 20 minutes ago, so between 00:00 and 00:20 on her clock it is already her day 2.
             from app.world.life import clock as _clock
             tz = float(getattr(on, "tz_offset", 0.0) or 0.0)
-            day = _clock(_time.time(), tz).day - _clock(then, tz).day + 1
+            day = _clock(now, tz).day - _clock(then, tz).day + 1
             check("w17_text_has_her_place", "You are at home at (" in text and f"Day {day} in your world" in text
                   and "you are not there now" in text and "Your last visit began 20 minutes ago" in text, text[:400])
             check("w17_text_has_goal_and_wish", "Your goal: 一个小花园" in text
@@ -1206,7 +1208,8 @@ def test_w19_notes_read() -> None:
             # Kept for 36 hours: one note of 2 hours ago, one of 40 hours ago (expired for the reply prompt).
             store.activities.add("world", "我给猫起了名字。", hours=36, now=now - 2 * 3600)
             store.activities.add("world", "我挖了一条很长的路。", hours=36, now=now - 40 * 3600)
-            text = asyncio.run(tools.run_tool(s, GROUP, "world_look", {}, store=store)).text
+            with patch("time.time", return_value=now + 0.999):
+                text = asyncio.run(tools.run_tool(s, GROUP, "world_look", {}, store=store)).text
             check("w19_live_note_shown", "- 2 hours ago: 我给猫起了名字。" in text, text[-400:])
             check("w19_expired_note_not_in_tool", "很长的路" not in text, text[-400:])
             visit_llm = ScriptLLM([("bye", [])])
@@ -1268,7 +1271,8 @@ def test_w21_look_during_a_visit() -> None:
             tick(worker(store, ScriptLLM([look_now]), s, [now - 7200]))
             check("w21_first_visit_running", seen[-1:] == [world_chat.FIRST_VISIT], seen[-1:])
             check("w21_flag_cleared", her_record.visit_running() == 0.0)
-            tick(worker(store, ScriptLLM([look_now]), s, [now - 120]))
+            with patch("time.time", return_value=now + 0.999):
+                tick(worker(store, ScriptLLM([look_now]), s, [now - 120]))
             check("w21_second_visit_running", seen[-1].startswith(
                 "Your own world of blocks. You are there right now; this is how it was when you came.\n"
                 "This visit began 2 minutes ago.") and "you are not there now" not in seen[-1], seen[-1][:300])
