@@ -343,7 +343,7 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     return true;
   };
   // 12. Pages that are longer than the screen with the synthetic data: each must move under a finger.
-  // The page Models is one of them: it opens from a link and has a card for each use.
+  // The page Models is one of them: it opens from a link and has the uses and the providers.
   for (const [name, query] of [["miuix settings", "?tab=settings"], ["miuix group", "?group=conversation"], ["miuix models", "?page=models"]]) {
     if (!(await open(name, query))) { continue; }
     let last = await still();
@@ -361,11 +361,12 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     console.log(`step ${name}: touch drags that moved the page=${moved}`);
   }
   // 19 to 21. The glass layers. The first row of the group "conversation" is a choice (PERSONA_TONE)
-  // with a note: its (i) button is beside its name, its value at the right. A row is 56 pixels high.
+  // with a note: its (i) button is beside its name, its value at the right. A row is 56 pixels high, and
+  // the title of the first part is above it.
   if (await open("miuix note", "?group=conversation")) {
     const rest = await still();
     const before = posts.length;
-    await touch([{ x: 82, y: 133 }]);
+    await touch([{ x: 82, y: 168 }]);
     const shown = await still();
     if (shown === rest) { problems.push("miuix note: a tap on the (i) button opens no popup"); }
     if (posts.length !== before) { problems.push(`miuix note: a tap on the (i) button sent ${JSON.stringify(posts[posts.length - 1])}`); }
@@ -373,12 +374,12 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     if ((await still()) !== rest) { problems.push("miuix note: a tap beside the popup does not close it"); }
     console.log(`step miuix note: popup=${shown !== rest}`);
     // The list of the choice: its second entry is 64 pixels under the row.
-    await touch([{ x: 350, y: 133 }]);
+    await touch([{ x: 350, y: 168 }]);
     const list = await still();
     if (list === rest) { problems.push("miuix choice: a tap on the row opens no list"); }
     // Before 2026-12-02 the whole row opened its list: then the (i) tap and the row tap show the same picture.
     if (list === shown) { problems.push("miuix note: the (i) button opens the list of the row, not its note"); }
-    await touch([{ x: 217, y: 197 }]);
+    await touch([{ x: 217, y: 232 }]);
     await sleep(1500);
     await settle();
     const sent = posts.slice(before).find((one) => one.startsWith("/api/settings/PERSONA_TONE "));
@@ -499,12 +500,12 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     }
     console.log(`step miuix key: sent=${JSON.stringify(sent)}`);
   }
-  // 13 and 14. The first number of the group "conversation" (LLM_MAX_TOKENS, a whole number): the second row
-  // of the page, under the choice row (each row is one line of 56 pixels). A tap on the row opens the
-  // dialog of the number, with the cursor in its field.
+  // 13 and 14. A number of the group "conversation" (LLM_MAX_TOKENS, a whole number): the last row of the
+  // second part (each row is one line of 56 pixels). A tap on the row opens the dialog of the number, with
+  // the cursor in its field.
   if (await open("miuix number", "?group=conversation")) {
     let field = "";
-    await touch([{ x: 100, y: 190 }]);
+    await touch([{ x: 100, y: 551 }]);
     for (let i = 0; i < 20 && !field; i++) {
       await sleep(300);
       field = await focused();

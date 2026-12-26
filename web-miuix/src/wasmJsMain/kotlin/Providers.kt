@@ -140,6 +140,14 @@ private data class HeaderLine(val name: String, val value: String)
 /** The provider that the sheet shows: null for a new one. */
 private class SheetState(val provider: JsonElement?)
 
+/** The result of the key test of the last change of each provider. It stays while the app is open: the page of a use
+ * takes the place of this card. */
+private var tests by mutableStateOf(mapOf<String, String>())
+
+/** A link can open a sheet: ?page=models&provider=new (the sheet that adds one) or &provider=<name>, once after the
+ * first load. */
+private var linked = namiQuery("provider")
+
 @Composable
 internal fun ProvidersCard(page: ModelsFrame) {
     val texts = page.texts
@@ -148,13 +156,8 @@ internal fun ProvidersCard(page: ModelsFrame) {
     LaunchedEffect(Unit) {
         call("GET", "/api/models/presets") { answer -> if (answer.status == 200) presets = answer.body.list("presets") }
     }
-    // The result of the key test of the last change of each provider, for this visit of the page.
-    var tests by remember { mutableStateOf(mapOf<String, String>()) }
     var sheet by remember { mutableStateOf<SheetState?>(null) }
     var shown by remember { mutableStateOf(false) }
-    // A link can open a sheet: ?page=models&provider=new (the sheet that adds one) or &provider=<name>, once after
-    // the first load.
-    var linked by remember { mutableStateOf(namiQuery("provider")) }
     LaunchedEffect(providers) {
         if (linked.isEmpty() || providers.isEmpty()) return@LaunchedEffect
         val item = providers.firstOrNull { it.text("name") == linked }

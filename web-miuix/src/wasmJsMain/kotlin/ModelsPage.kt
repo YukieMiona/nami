@@ -29,6 +29,7 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -61,24 +62,35 @@ internal class ModelsFrame(
     val reload: () -> Unit,
 ) {
     /** What the page shows for a provider (`label` of GET /api/models); a change posts the name. */
-    fun label(name: String): String = data.list("providers").firstOrNull { it.text("name") == name }.text("label").ifEmpty { name }
+    fun label(name: String): String = provider(name).text("label").ifEmpty { name }
+
+    /** The name of the model of an entry: its own, or the model of its provider. */
+    fun model(entry: JsonElement?): String = entry.text("model").ifEmpty { provider(entry.text("provider")).text("model") }
+
+    private fun provider(name: String): JsonElement? = data.list("providers").firstOrNull { it.text("name") == name }
 }
 
+/** The last answer of GET /api/models: the page of a use shows at once, and loads it again. */
+private var lastModels: JsonElement? = null
+
+/** The uses with the model that answers each one first, and the providers; or the page of the use `name`. */
 @Composable
-fun ModelsPage(frame: Frame) {
+fun ModelsPage(frame: Frame, name: String) {
     val texts = frame.texts
-    var data by remember { mutableStateOf<JsonElement?>(null) }
+    var data by remember { mutableStateOf(lastModels) }
     var problem by remember { mutableStateOf<Int?>(null) }
     var loads by remember { mutableStateOf(0) }
     var names by remember { mutableStateOf(mapOf<String, List<String>>()) }
-    // The use that the sheet adds a model to, and a count: each tap gets a new sheet.
-    var adding by remember { mutableStateOf("") }
+    // Each tap on "Add a model" gets a new sheet.
     var shown by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf(0) }
     LaunchedEffect(loads) {
         call("GET", "/api/models") { answer ->
             when {
-                answer.status == 200 -> data = answer.body
+                answer.status == 200 -> {
+                    data = answer.body
+                    lastModels = answer.body
+                }
                 data == null -> problem = answer.status
                 else -> frame.tell("(${answer.status})")
             }
@@ -111,22 +123,41 @@ fun ModelsPage(frame: Frame) {
                     },
                 )
                 loads += 1
+                // An order that is set here takes the effect from a setting of the reply model: its row tells it.
+                frame.reload()
                 done(answer.status)
             }
         },
         reload = { loads += 1 },
     )
-    PageColumn {
-        for (use in data.list("uses")) {
-            UseCard(page, use) {
-                adding = use.text("use")
-                opened += 1
-                shown = true
+    val use = data.list("uses").firstOrNull { it.text("use") == name }
+    if (use == null) {
+        PageColumn {
+            SmallTitle(texts["models_uses"])
+            PageCard {
+                for (item in data.list("uses")) {
+                    ArrowRow(title = item.text("title"), actions = { Value(page.model(item.list("order").firstOrNull())) }) {
+                        frame.open(MODELS_PAGE + "/" + item.text("use"))
+                    }
+                }
             }
+            ProvidersCard(page)
         }
-        ProvidersCard(page)
+        return
     }
-    val use = data.list("uses").firstOrNull { it.text("use") == adding } ?: return
+    LaunchedEffect(use.text("title")) { frame.name(use.text("title")) }
+    PageColumn {
+        UseOrder(page, use) {
+            opened += 1
+            shown = true
+        }
+        // How the reply model writes: the settings of the table that belong to this use.
+        val group = frame.settings.list("groups").firstOrNull { it.text("name") == "models" }
+        if (name == "reply" && group != null) {
+            SmallTitle(group.text("title"))
+            GroupPage(frame, group)
+        }
+    }
     // The late answer of a sheet that was closed before must not close the sheet that is open now.
     val mine = opened
     key(opened) { AddModelSheet(page, use, shown) { if (mine == opened) shown = false } }
@@ -136,8 +167,9 @@ private fun usePath(use: JsonElement): String = "/api/models/use/" + use.text("u
 
 private fun orderBody(order: List<JsonElement>): String = buildJsonObject { put("order", JsonArray(order)) }.toString()
 
+/** The models of a use in their order: the first one in a card, and the ones that take over when it fails in the next. */
 @Composable
-private fun UseCard(page: ModelsFrame, use: JsonElement, onAdd: () -> Unit) {
+private fun UseOrder(page: ModelsFrame, use: JsonElement, onAdd: () -> Unit) {
     val texts = page.texts
     val order = use.list("order")
     val path = usePath(use)
@@ -148,26 +180,29 @@ private fun UseCard(page: ModelsFrame, use: JsonElement, onAdd: () -> Unit) {
     } else {
         null
     }
+    val row: @Composable (Int) -> Unit = { index ->
+        BasicComponent(
+            title = page.label(order[index].text("provider")),
+            summary = page.model(order[index]).ifEmpty { null },
+            insideMargin = PaddingValues(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+            endActions = {
+                // miuix has a chevron to the side only: turned, it points up or down.
+                IconAction(MiuixIcons.Symbol.ChevronForward, enabled = index > 0, turn = -90f) { send(moved(order, index, index - 1)) }
+                IconAction(MiuixIcons.Symbol.ChevronForward, enabled = index < order.size - 1, turn = 90f) { send(moved(order, index, index + 1)) }
+                IconAction(MiuixIcons.Symbol.Close1, enabled = order.size > 1) { send(order.filterIndexed { at, _ -> at != index }) }
+            },
+        )
+    }
     // The note of the use: what it is for, and where its order comes from.
-    NotedTitle(use.text("title"), use.text("about") + "\n" + (if (use.flag("own")) texts["models_own"] else texts["models_from_old"]), reset)
+    NotedTitle(texts["models_first"], use.text("about") + "\n" + (if (use.flag("own")) texts["models_own"] else texts["models_from_old"]), reset)
+    if (order.isNotEmpty()) PageCard { row(0) }
+    // No row that adds one when the order is full, or when each provider is in it as often as it can be.
+    val more = order.size < page.data.long("order_max") && freeProviders(page, use).isNotEmpty()
+    if (order.size < 2 && !more) return
+    SmallTitle(texts["models_next"])
     PageCard {
-        // One row for each model, in the order of the list: the provider, its model when the entry names one,
-        // and the signs up, down and remove.
-        order.forEachIndexed { index, entry ->
-            BasicComponent(
-                title = page.label(entry.text("provider")),
-                summary = entry.text("model").ifEmpty { null },
-                insideMargin = PaddingValues(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
-                endActions = {
-                    // miuix has a chevron to the side only: turned, it points up or down.
-                    IconAction(MiuixIcons.Symbol.ChevronForward, enabled = index > 0, turn = -90f) { send(moved(order, index, index - 1)) }
-                    IconAction(MiuixIcons.Symbol.ChevronForward, enabled = index < order.size - 1, turn = 90f) { send(moved(order, index, index + 1)) }
-                    IconAction(MiuixIcons.Symbol.Close1, enabled = order.size > 1) { send(order.filterIndexed { at, _ -> at != index }) }
-                },
-            )
-        }
-        // No row when the order is full, or when each provider is in it as often as it can be.
-        if (order.size < page.data.long("order_max") && freeProviders(page, use).isNotEmpty()) ArrowRow(title = texts["models_add"], onClick = onAdd)
+        for (index in 1 until order.size) row(index)
+        if (more) ArrowRow(title = texts["models_add"], onClick = onAdd)
     }
 }
 

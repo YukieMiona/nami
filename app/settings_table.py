@@ -63,7 +63,7 @@ OVERRIDE_FILE = "env_override.json"
 #: The problems of a `Change` when the file cannot be read or written (a refused value has others).
 FILE_UNREADABLE = "the override file cannot be read"
 FILE_UNWRITTEN = "the override file cannot be written"
-GROUPS = ("conversation", "proactive", "stickers", "abilities", "models", "logging")
+GROUPS = ("conversation", "proactive", "stickers", "abilities", "models", "cost", "logging")
 _TRUE = ("1", "true", "yes", "on")
 _FALSE = ("0", "false", "no", "off")
 
@@ -75,7 +75,9 @@ class Setting:
     `kind` is `bool`, `int`, `float`, `choice` or `topics` (a list of debug topics, `trace.TOPICS`). `low` and `high` are the limits of a
     number (None: no limit on that side). `choices` are the values of a `choice`. `live`: a change
     is in effect at once; else after the next start. The field of `Settings` is the name in
-    lower case.
+    lower case. `part`: the part of the group that a page puts the row in (its title is the text
+    `setpart_<part>`), "" for a group with no parts. `under`: the row, before this one in the same part,
+    that must be on (or more than 0) for this one to have an effect.
     """
 
     key: str
@@ -85,63 +87,67 @@ class Setting:
     high: float | None = None
     choices: tuple[str, ...] = ()
     live: bool = False
+    part: str = ""
+    under: str = ""
 
     @property
     def field(self) -> str:
         return self.key.lower()
 
 
-def _b(key: str, group: str) -> Setting:
-    return Setting(key, "bool", group)
+def _b(key: str, group: str, *, part: str = "", under: str = "") -> Setting:
+    return Setting(key, "bool", group, part=part, under=under)
 
 
 TABLE: tuple[Setting, ...] = (
     # How she talks in a chat.
-    Setting("PERSONA_TONE", "choice", "conversation", choices=("normal", "savage", "mild")),
-    Setting("LLM_MAX_TOKENS", "int", "conversation", LLM_MAX_TOKENS_MIN, LLM_MAX_TOKENS_MAX, live=True),
-    Setting("REPLY_SEGMENTS_MAX", "int", "conversation", 1, 10),
-    Setting("REPLY_SEGMENTS_HARD_MAX", "int", "conversation", 1, 10),
-    Setting("REPLY_MAX_SENTENCES", "int", "conversation", 0, 10),
-    _b("REPLY_DELAY_ENABLED", "conversation"),
-    Setting("DIRECT_COOLDOWN", "int", "conversation", 0, 3600),
-    Setting("DIRECT_HOURLY_CAP", "int", "conversation", 1, 1000),
-    Setting("INTERJECT_HOURLY_CAP", "int", "conversation", 0, 500),
+    Setting("PERSONA_TONE", "choice", "conversation", choices=("normal", "savage", "mild"), part="style"),
+    _b("OWNER_CLOSENESS", "conversation", part="style"),
+    _b("REPLY_DELAY_ENABLED", "conversation", part="style"),
+    Setting("REPLY_SEGMENTS_MAX", "int", "conversation", 1, 10, part="length"),
+    Setting("REPLY_SEGMENTS_HARD_MAX", "int", "conversation", 1, 10, part="length"),
+    Setting("REPLY_MAX_SENTENCES", "int", "conversation", 0, 10, part="length"),
+    Setting("LLM_MAX_TOKENS", "int", "conversation", LLM_MAX_TOKENS_MIN, LLM_MAX_TOKENS_MAX, live=True, part="length"),
+    Setting("DIRECT_COOLDOWN", "int", "conversation", 0, 3600, part="rate"),
+    Setting("DIRECT_HOURLY_CAP", "int", "conversation", 1, 1000, part="rate"),
+    Setting("INTERJECT_HOURLY_CAP", "int", "conversation", 0, 500, part="rate"),
     # What she starts herself.
     _b("PROACTIVE_ENABLED", "proactive"),
-    Setting("PROACTIVE_DAILY_CAP", "int", "proactive", 0, 10),
-    Setting("PROACTIVE_IDLE_SECONDS", "int", "proactive", 600, 86400),
+    Setting("PROACTIVE_DAILY_CAP", "int", "proactive", 0, 10, under="PROACTIVE_ENABLED"),
+    Setting("PROACTIVE_IDLE_SECONDS", "int", "proactive", 600, 86400, under="PROACTIVE_ENABLED"),
+    _b("PROACTIVE_JEV_GATE", "proactive", under="PROACTIVE_ENABLED"),
+    _b("PROACTIVE_DM_FOLLOW_UP", "proactive", under="PROACTIVE_ENABLED"),
+    # Not under the row above: a visit to her world reads it too (`world_gates.can_tell`).
     _b("PROACTIVE_OWNER_DM", "proactive"),
-    _b("PROACTIVE_DM_FOLLOW_UP", "proactive"),
-    _b("PROACTIVE_JEV_GATE", "proactive"),
-    _b("OWNER_CLOSENESS", "proactive"),
     # Stickers and reactions.
     _b("STICKER_ENABLED", "stickers"),
-    Setting("STICKER_AUTO_CHANCE", "float", "stickers", 0.0, 1.0),
+    Setting("STICKER_AUTO_CHANCE", "float", "stickers", 0.0, 1.0, under="STICKER_ENABLED"),
     _b("REACTION_ENABLED", "stickers"),
     # What she can do.
-    _b("TOOLS_ENABLED", "abilities"),
-    _b("VISION_ENABLED", "abilities"),
-    _b("WATCH_LINKS_ENABLED", "abilities"),
-    _b("DIARY_ENABLED", "abilities"),
-    _b("DIARY_EVENING_ENABLED", "abilities"),
-    _b("REMINDERS_ENABLED", "abilities"),
-    _b("HOBBY_ENABLED", "abilities"),
-    Setting("HOBBY_PER_DAY", "int", "abilities", 1, 6),
-    _b("COCOA_ENABLED", "abilities"),
-    _b("REPORT_BUG_ENABLED", "abilities"),
-    _b("SELF_ACROSS_CHATS", "abilities"),
-    _b("SUMMARY_ENABLED", "abilities"),
-    _b("PLANNER_ENABLED", "abilities"),
-    Setting("MEMORY_RECENT_FILL", "int", "abilities", 0, MEMORY_RECENT_FILL_MAX, live=True),
-    _b("VOICE_REPLY_ENABLED", "abilities"),
-    Setting("TTS_JA_VOICE", "choice", "abilities", choices=tuple(JA_STYLES), live=True),
-    # Models and cost.
+    _b("VISION_ENABLED", "abilities", part="senses"),
+    _b("WATCH_LINKS_ENABLED", "abilities", part="senses", under="VISION_ENABLED"),
+    _b("VOICE_REPLY_ENABLED", "abilities", part="senses"),
+    Setting("TTS_JA_VOICE", "choice", "abilities", choices=tuple(JA_STYLES), live=True, part="senses"),
+    _b("SUMMARY_ENABLED", "abilities", part="memory"),
+    Setting("MEMORY_RECENT_FILL", "int", "abilities", 0, MEMORY_RECENT_FILL_MAX, live=True, part="memory"),
+    _b("SELF_ACROSS_CHATS", "abilities", part="memory"),
+    _b("PLANNER_ENABLED", "abilities", part="days"),
+    _b("DIARY_ENABLED", "abilities", part="days"),
+    _b("DIARY_EVENING_ENABLED", "abilities", part="days", under="DIARY_ENABLED"),
+    _b("HOBBY_ENABLED", "abilities", part="days"),
+    Setting("HOBBY_PER_DAY", "int", "abilities", 1, 6, part="days", under="HOBBY_ENABLED"),
+    _b("COCOA_ENABLED", "abilities", part="days"),
+    _b("TOOLS_ENABLED", "abilities", part="tools"),
+    _b("REMINDERS_ENABLED", "abilities", part="tools"),
+    _b("REPORT_BUG_ENABLED", "abilities", part="tools"),
+    # The model that writes the replies.
     Setting("REPLY_MODEL_FOR", "choice", "models", choices=("direct", "all")),
     Setting("REPLY_MODEL_ORDER", "choice", "models", choices=("first", "second")),
     Setting("REPLY_MODEL_STYLE", "choice", "models", choices=REPLY_MODEL_STYLES),
     Setting("REPLY_EFFORT", "choice", "models", choices=("low", "medium", "high", "xhigh", "max")),
-    Setting("COST_BUDGET_DAILY", "float", "models", 0.0, 1000.0, live=True),
-    Setting("COST_REPLY_RESERVE", "float", "models", 0.0, COST_REPLY_RESERVE_MAX, live=True),
+    # Cost.
+    Setting("COST_BUDGET_DAILY", "float", "cost", 0.0, 1000.0, live=True),
+    Setting("COST_REPLY_RESERVE", "float", "cost", 0.0, COST_REPLY_RESERVE_MAX, live=True, under="COST_BUDGET_DAILY"),
     # Logs.
     Setting("LOG_LEVEL", "choice", "logging", choices=("ERROR", "WARN", "INFO", "DEBUG", "NONE")),
     Setting("DEBUG_TOPICS", "topics", "logging"),
@@ -983,6 +989,7 @@ def describe(ctx: Any) -> dict[str, Any]:
                 "waits": row.key in waiting,
                 # The model setting that gives the order now, so this row has no effect; "" for none.
                 "replaced_by": no_effect.get(row.key, ""),
+                "part": row.part, "under": row.under,
             })
         groups.append({"name": group, "settings": rows})
     return {"groups": groups, "waiting": sorted(waiting)}

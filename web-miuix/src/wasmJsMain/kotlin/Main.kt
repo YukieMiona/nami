@@ -138,7 +138,7 @@ fun App() {
         mutableStateOf(
             namiQuery("chat").ifEmpty { namiQuery("group") }.ifEmpty {
                 when (namiQuery("page")) {
-                    "models" -> MODELS_PAGE
+                    "models" -> MODELS_PAGE + namiQuery("use").let { if (it.isEmpty()) "" else "/$it" }
                     ACTIVITY_PAGE -> ACTIVITY_PAGE
                     ROOM_PAGE -> ROOM_PAGE
                     else -> null
@@ -148,7 +148,7 @@ fun App() {
     }
     var message by remember { mutableStateOf("") }
     var loads by remember { mutableStateOf(0) }
-    // The name of the open chat (the tab Chats gives it), for the top bar.
+    // The name of the open chat or of the use of a model (the page gives it), for the top bar.
     var chatName by remember { mutableStateOf("") }
     // True when Telegram shows its back button; else the top bar has one.
     var telegramBack by remember { mutableStateOf(true) }
@@ -200,6 +200,7 @@ fun App() {
         tab == 2 && page == ACTIVITY_PAGE -> texts["activity"]
         tab == 2 && page == ROOM_PAGE -> texts["room"]
         tab == 3 && page == MODELS_PAGE -> texts["models_row"]
+        tab == 3 && page?.startsWith("$MODELS_PAGE/") == true -> chatName.ifEmpty { null }
         tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
         tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
         else -> null
@@ -226,7 +227,7 @@ fun App() {
                     },
                     actions = {
                         // The note of the page Models: a long text, so the (i) button of the bar opens a sheet.
-                        if (page == MODELS_PAGE && settings != null) {
+                        if (page?.substringBefore('/') == MODELS_PAGE) {
                             GlassIconButton(onClick = { pageNote = true }) { Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Info), contentDescription = null, tint = MiuixTheme.colorScheme.onSurface) }
                         }
                     },

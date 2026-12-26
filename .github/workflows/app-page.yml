@@ -78,3 +78,12 @@ jobs:
         run: |
           google-chrome --version
           node tests/eval/app_page_check.mjs
+
+      # After the check, and also when it fails: an error of the upload does not hide the result of the check.
+      - name: The bundle as a download (to look at the pages with tests/eval/app_page.py on another computer)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: miuix
+          path: app/web/miuix
+          retention-days: 3
