@@ -573,7 +573,7 @@ def test_s6_profile_refresh_interval_and_the_extraction_lock() -> None:
             async def complete(self, *args, **kwargs):
                 self.calls += 1
                 await asyncio.sleep(0.06)
-                return '{"memories": [{"text": "Extracted async memory fact", "msg_id": 1005}]}'
+                return '{"memories": [{"text": "Extracted async memory fact", "msg_id": 6}]}'
 
         llm = AsyncSlowLLM()
         worker = MemoryWorker(
@@ -623,7 +623,7 @@ def test_s6_shard_retry_keeps_the_weights() -> None:
             async def complete(self, *args, **kwargs):
                 self.calls += 1
                 if self.calls == 1:
-                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 6010}]}'
+                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 11}]}'
                 from app.llm_types import LLMError
                 raise LLMError("Simulated LLMError on shard 2")
 
@@ -680,7 +680,7 @@ def test_s6_shard_retry_keeps_the_weights() -> None:
 
                 async def complete(self, *args, **kwargs):
                     self.calls += 1
-                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 6100}]}'
+                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 100}]}'
 
             worker_shard._llm = NewExtractLLM()
             await worker_shard.maybe_extract_memories(chat_shard, "Shard Group")
@@ -3394,6 +3394,142 @@ def test_thoughts_keep_only_what_is_safe() -> None:
     check("s12_string_id_finds_the_member", args.kwargs["source_user_id"] == 7, repr(args))
     check("s12_bad_motivation_uses_default", args.kwargs["motivation"] == 3)
 
+def test_sources_in_the_shown_batch() -> None:
+    from unittest.mock import AsyncMock
+
+    store, chat = Store(":memory:"), -100887
+    try:
+        facts = [("A poll has options", 42), ("Reed hikes on Saturdays", 43), ("Tide promised Reed a map", 44),
+                 ("A hidden trip", 45), ("An empty message", 46), ("A made up source", 900), ("A fractional ID", 43.5)]
+        words = ("blue pass", "reedboat", "tidepool", "sunray", "phantom", "Vale")
+        answer = {"memories": [{"text": text, "msg_id": mid} for text, mid in facts] + ["Old trail notes"],
+                  "thoughts": [{"text": f"ask about the trip {mid}", "msg_id": mid} for mid in (42, 43, 44)],
+                  "slangs": [{"term": word, "meaning": "a club word"} for word in words]}
+        model = SimpleNamespace(complete=AsyncMock(return_value=json.dumps(answer)))
+        worker = MemoryWorker(store=store, llm=model, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        store.forgetme.set(103, True)
+        rows = [dict(id=mid, user_id=uid, name=name, kind=kind, text=text, ts=int(time.time()))
+                for mid, uid, name, kind, text in (
+                    (42, 101, "Sky", "poll", "reedboat"), (43, 102, "Vale", "text", "blue  pass for the club walk " * 4),
+                    (44, 900, "Tide", "text", "tidepool"), (45, 103, "Leaf", "text", "sunray"), (46, 101, "Sky", "text", ""))]
+        asyncio.run(worker._extract_rows(chat, "Hall", rows))
+        saved = dict(store._conn.execute("SELECT content, source_user_id FROM memories WHERE chat_id = ?", (chat,)))
+        check("shown_facts_only", saved == {facts[1][0]: 102, facts[2][0]: 900, "Old trail notes": 0}, saved)
+        notes = [t["source_user_id"] for t in store.thoughts.open(chat)]
+        check("shown_member_notes_only", notes == [102], notes)
+        terms = store.plans.list_slangs(chat)
+        check("shown_member_words_only", terms == {"blue pass": "a club word"}, terms)
+        samples = worker._profile_inputs(chat, 102, "Reed", rows, False)[1]
+        check("bot_fact_not_a_profile", not any("promised" in line for line in samples), samples)
+    finally:
+        store.close()
+
+
+def test_shown_source_forms_and_repeats() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    chat = -100885
+    with contextlib.closing(Store(":memory:")) as store:
+        llm = SimpleNamespace(complete=AsyncMock())
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        for uid in (101, 102):
+            store.profiles.touch(chat, uid, "Finch", "")
+        rows = [dict(id=mid, user_id=uid, name="Finch", ts=int(time.time()), text="Party category RaId A1B on Saturday " * 3)
+                for mid, uid in ((12, 101), (13, 101), (14, 102), (15, 900))]
+        facts = [("Finch loves chess", "#12"), ("Finch sells cakes", "[#12]"), ("Finch grows tomatoes", 12.0),
+                 ("Finch plays piano", [12]), ("Finch keeps bees", [12, 13]), ("Finch repairs radios", 14),
+                 ("A quiet evening", None), ("A cold winter", 0), ("A steep hill", ""), ("A shared trip", [12, 14]),
+                 ("An unseen row", [12, 77]), ("A missing row", 78)]
+        llm.complete.return_value = json.dumps({"memories": [{"text": t, "msg_id": m} for t, m in facts],
+                                            "slangs": [{"term": t, "meaning": "club"} for t in ("arty", "cat", "raid", "A1")]})
+        asyncio.run(worker._extract_rows(chat, "Hall", rows))
+        got = dict(store._conn.execute("SELECT content, source_user_id FROM memories"))
+        check("source_forms", got == dict(zip([t for t, _ in facts[:10]], [101] * 5 + [102] + [0] * 4, strict=True)), got)
+        check("source_terms", store.plans.list_slangs(chat) == {"RaId": "club"}, store.plans.list_slangs(chat))
+        for uid, n in ((101, 5), (102, 1)):
+            sample = worker._profile_inputs(chat, uid, "Finch", rows, False)[1]
+            check(f"source_finch_{uid}", len(sample) == n, sample)
+        for uid in (0, -100888, 900, 1087968824, 136817688, 104):
+            store.messages._add(chat, uid, "Oak", "Hello")
+        store.profiles.touch(chat, 104, "Birch", "")
+        store.memories.add(chat, "Oak loves apples")
+        check("source_current_name", bool(store.memories.sample_of_member(chat, "Oak", user_id=103, bot_id=900)))
+        for i, (first, second) in enumerate(((101, 900), (900, 101), (101, 900))):
+            target = chat - i - 1
+            text = "Finch plays the piano every Sunday morning at the music club"
+            store.memories.add(target, text, source_user_id=first)
+            if i == 2:
+                with patch("app.db.memories.near_duplicate", return_value=False):
+                    store.memories.add(target, text + "!", source_user_id=second)
+                asyncio.run(worker._dedupe_after_extract(target, 1))
+            else:
+                llm.complete.return_value = json.dumps([{"text": text if i else text + "!", "msg_id": 15 if i == 0 else 12}])
+                asyncio.run(worker._extract_rows(target, "Hall", rows))
+            ids = store._conn.execute("SELECT source_user_id FROM memories WHERE chat_id=? AND superseded=0", (target,)).fetchall()
+            check(f"source_repeat_{i}", sorted(r[0] for r in ids) == ([101] if i == 1 else [101, 900]), [r[0] for r in ids])
+
+
+def test_bot_rewording_keeps_the_original() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    with contextlib.closing(Store(":memory:")) as store:
+        llm = SimpleNamespace(complete=AsyncMock(return_value=json.dumps({
+            "memories": [{"text": "Ming is moving to Leeds", "msg_id": None, "message_id": 12}],
+            "slangs": [{"term": "ice tea", "meaning": "drink"}]})))
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        asyncio.run(worker._extract_rows(-1, "Hall", [dict(id=12, user_id=103, name="Oak", text="nice team " * 12)]))
+        failed = []
+        if store.plans.list_slangs(-1):
+            failed.append("term")
+        if store._conn.execute("SELECT source_user_id FROM memories").fetchone()[0] != 103:
+            failed.append("alias")
+        store.memories.add(-1, "Amy got a new job", source_user_id=103)
+        if not store.memories.sample_of_member(-1, "Amy Chen", user_id=101):
+            failed.append("partial")
+        for batch in (False, True):
+            for i, (first, last) in enumerate(((101, 900), (0, 900), (900, 101), (101, 102), (104, 900))):
+                chat = -100500 - i - 10 * batch
+                text = "小林 likes to play the piano every Sunday morning at the music club"
+                other = text.replace("小林", "小陈") if i == 4 else text.replace("likes", "dislikes")
+                store.memories.add(chat, text, privacy="avoid", source_user_id=first)
+                with patch("app.db.memories.near_duplicate", return_value=False) if batch else contextlib.nullcontext():
+                    store.memories.add(chat, other, source_user_id=last, bot_id=900)
+                if batch:
+                    store.memories.dedupe(chat_id=chat, apply=True, bot_id=900)
+                live = dict(store._conn.execute("SELECT content, source_user_id FROM memories WHERE chat_id=? AND superseded=0 AND privacy='avoid'", (chat,)))
+                if live != ({text: first, other: last} if last == 900 else {other: last}):
+                    failed.append((batch, i))
+                if i == 4:
+                    store.forgetme.set(first, True)
+                    if store.memories.texts(chat) != [other]:
+                        failed.append((batch, "forget"))
+                    store.forgetme.set(first, False)
+        check("bot_rewording_keeps_original", not failed, failed, raise_on_fail=True)
+
+
+def test_shared_name_profiles() -> None:
+    store, chat = Store(":memory:"), -100886
+    try:
+        worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=5)
+        for uid in (100001, 100002):
+            store.profiles.touch(chat, uid, "Blue Finch", "")
+        store.memories.add(chat, "Blue Finch collects stones", source_user_id=100001)
+        store.memories.add(chat, "Finch likes tea")
+        store.memories.add(chat, "Blue Finch UID: 100001 draws maps", source_user_id=100002)
+        store.memories.add(chat, "Blue Finch 用户100002 bakes bread")
+        store.memories.add(chat, "Blue Finch UID: 1000019 likes rice")
+        store.memories.add(chat, "Aster likes soup")
+        for uid, word in ((100001, "maps"), (100002, "bread")):
+            sample = worker._profile_inputs(chat, uid, "Blue Finch", [], False)
+            check(f"shared_name_{uid}", bool(sample) and len(sample[1]) == (2 if uid == 100001 else 1) and any(word in m for m in sample[1]), sample)
+        check("unique_name_still_matches", "soup" in store.memories.sample_of_member(chat, "Aster", user_id=100003)[0])
+    finally:
+        store.close()
+
+
 def test_extract_rows_leave_out_a_poll() -> None:
     """The options of a poll are not the words of the member who sent it. (Synthetic IDs.)"""
     print("\n--- Section: _extract_rows leaves out a poll line ---")
@@ -4362,6 +4498,10 @@ def main() -> None:
     test_extraction_prompt_has_one_line_for_each_message()
     test_extract_rows_end_to_end_thought_persistence()
     test_extract_rows_leave_out_a_poll()
+    test_sources_in_the_shown_batch()
+    test_shared_name_profiles()
+    test_bot_rewording_keeps_the_original()
+    test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()
     test_vector_candidate_limit_contract()
