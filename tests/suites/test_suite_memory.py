@@ -3473,6 +3473,45 @@ def test_shown_source_forms_and_repeats() -> None:
             check(f"source_repeat_{i}", [r[0] for r in ids] == [101], [r[0] for r in ids])
 
 
+def test_bot_rewording_keeps_the_original() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    with contextlib.closing(Store(":memory:")) as store:
+        llm = SimpleNamespace(complete=AsyncMock(return_value=json.dumps({
+            "memories": [{"text": "Ming is moving to Leeds", "msg_id": None, "message_id": 12}],
+            "slangs": [{"term": "ice tea", "meaning": "drink"}]})))
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        asyncio.run(worker._extract_rows(-1, "Hall", [dict(id=12, user_id=103, name="Oak", text="nice team " * 12)]))
+        failed = []
+        if store.plans.list_slangs(-1):
+            failed.append("term")
+        if store._conn.execute("SELECT source_user_id FROM memories").fetchone()[0] != 103:
+            failed.append("alias")
+        store.memories.add(-1, "Amy got a new job", source_user_id=103)
+        if not store.memories.sample_of_member(-1, "Amy Chen", user_id=101):
+            failed.append("partial")
+        for batch in (False, True):
+            for i, (first, last) in enumerate(((101, 900), (0, 900), (900, 101), (101, 102), (104, 900))):
+                chat = -100500 - i - 10 * batch
+                text = "小林 likes to play the piano every Sunday morning at the music club"
+                other = text.replace("小林", "小陈") if i == 4 else text.replace("likes", "dislikes")
+                store.memories.add(chat, text, privacy="avoid", source_user_id=first)
+                with patch("app.db.memories.near_duplicate", return_value=False) if batch else contextlib.nullcontext():
+                    store.memories.add(chat, other, source_user_id=last, bot_id=900)
+                if batch:
+                    store.memories.dedupe(chat_id=chat, apply=True, bot_id=900)
+                live = dict(store._conn.execute("SELECT content, source_user_id FROM memories WHERE chat_id=? AND superseded=0 AND privacy='avoid'", (chat,)))
+                if live != ({text: first, other: last} if last == 900 else {other: last}):
+                    failed.append((batch, i))
+                if i == 4:
+                    store.forgetme.set(first, True)
+                    if store.memories.texts(chat) != [other]:
+                        failed.append((batch, "forget"))
+                    store.forgetme.set(first, False)
+        check("bot_rewording_keeps_original", not failed, failed, raise_on_fail=True)
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4463,6 +4502,7 @@ def main() -> None:
     test_extract_rows_leave_out_a_poll()
     test_sources_in_the_shown_batch()
     test_shared_name_profiles()
+    test_bot_rewording_keeps_the_original()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()
