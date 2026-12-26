@@ -11835,6 +11835,86 @@ def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
                 k.close()
 
 
+def test_line_source_history() -> None:
+    from app import persona, prompt_builder
+
+    # No timestamps: both the history and its budget see the same literal bytes on every clock.
+    rows = ({"name": "Wave", "user_id": 111, "text": "pier", "message_id": 10},
+            {"name": "Old", "user_id": 999, "text": "boat", "message_id": 11},
+            {"name": "Wave", "text": "bay", "message_id": 12},
+            {"user_id": 0, "text": "sea", "message_id": 13})
+    aliases = ("Wave", persona.TRANSCRIPT_NO_NAME)
+    messages = persona.format_transcript(list(rows), "Tide", aliases, bot_id=999)
+    check("line_roles", [(m["role"], m["content"].encode()) for m in messages] == [
+        ("user", "Wave：pier".encode()), ("assistant", b"boat\nbay\nsea")], messages)
+    linked = tuple(dict(row, link_note="x" * 100) for row in rows)
+    parts = prompt_builder.ReplyParts(-100321, "Tide", "Pier", "Rin", True, rows=linked, bot_id=999)
+    fitted = prompt_builder._fit_history(parts, SimpleNamespace(history_chars=70, self_names=aliases))
+    check("line_budget", [(r["message_id"], len(r["link_note"])) for r in fitted.rows] ==
+          [(10, 0), (11, 100), (12, 100), (13, 100)], fitted.rows)
+
+
+def test_line_source_forwards() -> None:
+    from app import tools
+    from app.closure import lines_for_hint, local_hint
+    from app.db.messages import member_parts
+    from app.persona import format_transcript
+
+    k = _forward_kit(forgotten=False)
+    try:
+        bot = k.ctx.bot_id
+        k.users[bot] = k.users[NORMAL].model_copy(update={"id": bot, "is_bot": True})
+        shared, own = "https://news.example/pier", "https://news.example/ship"
+        k.handle(k.message(51, FORWARDER, "My sail", forward_origin=k.origin(FORWARDER)),
+                 k.message(52, FORWARDER, "Harbor " + own, forward_origin=k.origin(bot)),
+                 k.message(53, FORWARDER, "Harbor " + shared, forward_origin=k.hidden("Sky")))
+        rows = [k.row(mid) for mid in (51, 52, 53)]
+        check("line_forward_kinds", [(r["user_id"], r["kind"]) for r in rows] == [
+            (FORWARDER, "text"), (FORWARDER, "own_forward"), (FORWARDER, "member_forward:text")], rows)
+        check("line_forward_words", [member_parts(r) for r in rows] == [("My sail", ""), ("", ""), ("", "")], rows)
+        sources = tools.PageSources(bot)
+        result = tools.search_chat(k.store, k.ctx.settings, k.group, "Harbor", found=sources)
+        check("line_forward_pages", own in result and shared in result and tools.address_to_open(own, sources) is None
+              and tools.preview_options(own + " " + shared, sources).url == shared, result)
+        k.store.messages._add(k.group, NORMAL, "Dan", "Go?", message_id=54, kind="member_forward:text")
+        k.store.messages._add(k.group, FORWARDER, "Bea", "bye", message_id=55, reply_to_id=54,
+                              reply_to_name="Dan", reply_to_text="Go?")
+        hint = local_hint(lines_for_hint(k.store, k.group, bot))
+        check("line_forward_question", hint.open_question and hint.label == "continue", hint)
+        quote = format_transcript([k.row(55)], "Nami")[0]["content"]
+        check("line_forward_quote", "[forwarded] Go?" in quote, quote)
+        k.store.forgetme.set(FORWARDER, True)
+        hidden = tools.PageSources(bot)
+        later = tools.search_chat(k.store, k.ctx.settings, k.group, "Harbor", found=hidden)
+        check("line_forward_forgotten", shared not in later and not hidden.members, later)
+    finally:
+        k.close()
+
+
+def test_line_source_search() -> None:
+    from app import tools
+    from app.db.messages import member_parts
+
+    chat, now = -100932, 1_800_000_000
+    page, image = "https://news.example/caption", "https://news.example/scene"
+    caption = "Cove " + page
+    scene = "fog " * 60 + "Beacon " + image
+    # One-line normalization moves the separator before the start of the late excerpt.
+    text = caption + " " * 300 + " ｜ " + scene
+    with contextlib.closing(Store(":memory:")) as store:
+        store.messages._add(chat, 222, "Rin", text, kind="member_forward:photo", message_id=21, ts=now)
+        settings = SimpleNamespace(tz_offset=0, muted_names=())
+        early, late = tools.PageSources(999), tools.PageSources(999)
+        first = tools.search_chat(store, settings, chat, "Cove", now=now, found=early)
+        last = tools.search_chat(store, settings, chat, "Beacon", now=now, found=late)
+        check("line_caption_hit", f"[forwarded] {caption} [photo description] fog" in first
+              and tools.address_to_open(page, early) == page, first)
+        check("line_description_hit", "[forwarded] [photo description] …" in last and image in last
+              and not late.members and tools.preview_options(image, late).is_disabled is True, last)
+    parts = [member_parts({"kind": kind, "text": text}) for kind in ("photo", "voice", "text", "poll", "event")]
+    check("line_member_parts", parts == [(caption, scene), (caption, ""), (text, ""), ("", ""), ("", "")], parts)
+
+
 def test_member_words_and_shared_material() -> None:
     from app import summaries, tools
     from app.closure import lines_for_hint, local_hint
@@ -17161,6 +17241,9 @@ def _check_echo_voice_inline_and_forwards() -> None:
     test_sticker_she_keeps_what_a_member_says()
     test_sticker_each_word_in_a_line_can_be_taken_back()
     test_inline_search_is_for_an_owner_and_shows_public_memories()
+    test_line_source_history()
+    test_line_source_forwards()
+    test_line_source_search()
     test_a_forward_of_a_forgotten_member_keeps_no_words()
     test_member_words_and_shared_material()
     test_own_words_after_sharing()
