@@ -5806,6 +5806,19 @@ def _error_job_sources(job, worker, home, calls, reports):
               and "copy the full ops/ folder" not in text and state.read_bytes() == initial and len(calls) == count,
               raise_on_fail=False)
 
+    def bad_row():
+        raise sqlite3.OperationalError("PrivateMarker")
+
+    with (home / "output").open("w+") as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with contextlib.suppress(worker.JobError):
+            worker.run(bad_row)
+        output.seek(0)
+        text = output.read()
+    check("s35_shared_worker_no_value", "OperationalError" in text and "PrivateMarker" not in text, raise_on_fail=False)
+    with (patch.object(os, "getuid", return_value=1), patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+          contextlib.redirect_stdout(io.StringIO()) as warning):
+        test_s35_data_reader_rights()
+    check("s35_no_sudo_notice", "unavailable" in warning.getvalue() and "sudo" in warning.getvalue(), raise_on_fail=False)
     with patch.object(job, "MAX_READ_BYTES", 8):
         refused("size_limit_reason", "size limit")
     with patch.object(worker, "run", side_effect=worker.JobError("synthetic layout reason")):
@@ -5870,7 +5883,7 @@ def test_s35_data_reader_rights() -> None:
         cmd = [sys.executable, "-B", __file__, "--error-job", tmp]
         result = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=60)
         failures = [line for line in result.stdout.splitlines() if "[FAIL]" in line]
-        check("s35_error_job_install", result.returncode == 0, " ".join(failures) + result.stderr)
+        check("s35_error_job_install", result.returncode == 0, " ".join(failures) + "\n" + result.stderr)
 
 
 def test_s37_her_reports_become_issues() -> None:
