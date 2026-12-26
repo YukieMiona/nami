@@ -137,8 +137,7 @@ def check(name: str, cond: bool, detail: object = "", *, raise_on_fail: bool | N
         elif "FAIL_LIST" in caller_locals and isinstance(caller_locals["FAIL_LIST"], list):
             caller_locals["FAIL_LIST"].append(msg)
 
-        marker = caller.get("_CHECK_FAIL_MARKER", "  [FAIL]")
-        print(f"{marker} {msg}")
+        print(f"  [FAIL] {msg}")
 
         if should_raise:
             raise AssertionError(msg)
@@ -200,6 +199,7 @@ async def request_through_bot(bot: SimpleNamespace, make_request, method: object
 
 def run_main_until_polling(
     allowed_chat_id: int = -100777, *, during=None, folder: str | None = None, env: dict[str, str] | None = None,
+    virtual: bool = False,
 ) -> SimpleNamespace:
     """Run the real `app.main.main()` with a fake Telegram bot, up to the start of polling.
 
@@ -237,7 +237,7 @@ def run_main_until_polling(
             return AsyncMock(return_value=True)
 
     async def fake_start_polling(dispatcher, bot, **kwargs) -> None:
-        seen.dispatcher, seen.bot = dispatcher, bot
+        seen.dispatcher, seen.bot, seen.asked = dispatcher, bot, kwargs["allowed_updates"]
         seen.closed_early = bot.session.close.await_count > 0
         if during is not None:
             await during(dispatcher, bot, kwargs["ctx"])
@@ -266,7 +266,9 @@ def run_main_until_polling(
                 patch.object(app_main, "configure_debug_log", lambda *a, **k: None),
                 patch.object(app_main.Dispatcher, "start_polling", fake_start_polling),
             ):
-                seen.code = asyncio.run(app_main.main())
+                from tests.doubles import vclock
+
+                seen.code = (vclock.run if virtual else asyncio.run)(app_main.main())
     finally:
         # The router is one object of the process, and a router has one dispatcher: the next run makes a new one.
         app_main.router._parent_router = None

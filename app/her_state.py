@@ -37,7 +37,7 @@ import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import unquote_plus, urlparse, urlunparse
+from urllib.parse import urlparse
 
 from .config import local_zone
 from .her_record import (
@@ -56,6 +56,7 @@ from .her_record import summary as world_summary
 from .her_snapshot import HerState
 from .link_digest import is_safe_public_url
 from .names import mentions_muted
+from .page_url import tracks, without_tracking
 from .planner import render_state, sleep_state
 from .reply_parse import LINK_DIRECTIVE_RE
 from .trace import trace
@@ -168,31 +169,11 @@ def is_front_page(url: str) -> bool:
     parts = urlparse(url)
     if parts.path.strip("/") or parts.fragment:
         return False
-    return all(_tracks(part) or part.split("=", 1)[0].lower() in _LANGUAGE_KEYS for part in parts.query.split("&") if part)
+    return all(tracks(part) or part.split("=", 1)[0].lower() in _LANGUAGE_KEYS for part in parts.query.split("&") if part)
 
 
-# Query keys that only track a reader. The address that she sends has none of them. A generic key such as
-# `ref` is not here: a site can use it for the content (a branch of a repository).
-_TRACKING_KEYS = frozenset({"fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid", "ref_src", "spm"})
 # An address in her text: ASCII only, because Chinese text runs straight on after a link with no space.
 _ADDRESS_RE = re.compile(r"https?://[!#-;=?-~]+", re.IGNORECASE)
-
-
-def _tracks(part: str) -> bool:
-    """True when the key of one query part (`key=value`) only tracks a reader."""
-    key = unquote_plus(part.split("=", 1)[0]).lower()
-    return key.startswith("utm_") or key in _TRACKING_KEYS
-
-
-def without_tracking(url: str) -> str:
-    """`url` without the query parts whose key only tracks a reader (`utm_*`, `_TRACKING_KEYS`). Each other
-    part of the address keeps its bytes: the other query parts, their order and separators, and the fragment
-    (a hash-routed page needs it). An address with no tracking key is returned unchanged."""
-    parts = urlparse(url)
-    kept = [part for part in parts.query.split("&") if not _tracks(part)]
-    if len(kept) == len(parts.query.split("&")):
-        return url
-    return urlunparse(parts._replace(query="&".join(p for p in kept if p)))
 
 
 def _activity_lines(rows: list[dict], *, now: float) -> tuple[list[str], tuple[tuple[str, str], ...]]:

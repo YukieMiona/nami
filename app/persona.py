@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
+from .db.messages import forward_kind, is_bot_row, shared_text
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .local_time import Zone, zone_of
@@ -568,6 +569,8 @@ def _reply_prefix(row: dict) -> str:
     """`（回复 老王：…）` for a row that was itself a reply."""
     name = name_to_show(row.get("reply_to_name") or "")
     text = (row.get("reply_to_text") or "").strip()
+    if text and forward_kind(row.get("reply_to_kind")):
+        text = "[forwarded] " + text
     if not name and not text:
         return ""
     return f"（回复 {name or TRANSCRIPT_NO_NAME}：{text or '读不到内容'}）"
@@ -639,12 +642,6 @@ def _clock_tag(row: dict, tz: Zone) -> str:
     return f"[{at:%Y-%m-%d %H:%M}] "
 
 
-def her_message(row: dict, bot_id: int, aliases: Iterable[str]) -> bool:
-    """A stored account survives a rename. Only a row without an account needs the old name check."""
-    sender = int(row.get("user_id") or 0)
-    return sender == bot_id if sender else (row.get("name") or TRANSCRIPT_NO_NAME) in aliases
-
-
 def format_transcript(
     rows: list[dict],
     bot_name: str,
@@ -681,7 +678,7 @@ def format_transcript(
         if gap_divider:
             tag = f"{gap_divider}{tag}"
         who = row.get("name") or TRANSCRIPT_NO_NAME
-        body = (row.get("text") or "").strip()
+        body = shared_text(row).strip()
         kind = row.get("kind") or "text"
         if not body:
             if kind == "sticker":
@@ -692,7 +689,7 @@ def format_transcript(
                 # A clip, a file or a voice note is still worth remembering.
                 body = "[媒体]"
         react_tag = _reaction_suffix(row)
-        if her_message(row, bot_id, aliases):
+        if is_bot_row(row, bot_id, aliases, TRANSCRIPT_NO_NAME):
             # Bot own prior messages retain reference pointers to clarify contextual conversation targets.
             # She knows which line she said aloud. As a note of more than 4 characters in round brackets, a copy of
             # it in an answer does not go out (`reply_parse`).

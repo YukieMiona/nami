@@ -1963,6 +1963,7 @@ def _s19_bad_answers_and_errors(j) -> None:
     clock[0] += 4 * 3600
     read.reset_mock()
     search.return_value = [{"title": "L", "url": "http://127.0.0.1/admin", "content": "c"}, {"title": "F", "url": "ftp://example.com/f", "content": "c"}]
+    search.return_value.append({"title": "bad host", "url": "http://[x", "content": "c"})
     check("s19_unsafe_address_not_opened", tick(worker(hobby_per_day=6)) == "nothing" and read.await_count == 0, read.await_count)
     clock[0] += 4 * 3600
     search.return_value = [{"title": "S", "url": "https://www.hltv.org/news/t/short", "content": "c"}]
@@ -2012,9 +2013,11 @@ def _s19_bad_answers_and_errors(j) -> None:
     read.return_value = "short"
     search.return_value = [{"title": str(n), "url": f"https://www.hltv.org/news/t/many{n}", "content": "c"} for n in range(5)]
     wp = worker(hobby_per_day=6)
+    first = search.return_value[0]
+    first["url"] += "?utm_source=feed"
     check("s19_page_limit", tick(wp) == "nothing" and read.await_count == hobby.PAGES_PER_RUN, read.await_count)
-    # A page that gave nothing is not opened again; the next try
-    # goes to the next results.
+    # A different tracking key must not use up a page slot on the next try.
+    first["url"] = first["url"].replace("utm_source=feed", "gclid=x")
     clock[0] += 3700
     read.reset_mock()
     tick(wp)
@@ -2081,6 +2084,13 @@ def _s19_her_day_and_the_record(j) -> None:
     check("s19_store_cuts_to_600", len(row["observed"]) + len(row["felt"]) == 600, len(row["observed"]) + len(row["felt"]))
     check("s19_seen", store.activities.seen("https://www.hltv.org/news/t/final", since=0) and not store.activities.seen("https://www.hltv.org/news/t/nope", since=0)
           and not store.activities.seen("https://www.hltv.org/news/t/final", since=clock[0]))
+    page_url = "https://news.example/story?id=1&v=2&p=3#part"
+    since = clock[0] - hobby.SEEN_DAYS * 86400
+    store.activities.add("tech_news", "old page", source_url=page_url.replace("?", "?utm_source=feed&"), now=since)
+    changed = [page_url.replace(key, key + "9") for key in ("id=", "v=", "p=", "#")]
+    seen = [store.activities.seen(url, since=since) for url in [page_url, page_url.replace("?", "?gclid=x&"), *changed]]
+    check("s19_seen_without_tracking", seen == [True, True, False, False, False, False]
+          and not store.activities.seen(page_url, since=since + 1), seen)
     before = len(rows())
     purged = store.activities.purge_old(now=afternoon + 36 * 3600 + 7 * 86400 + 60)
     check("s19_purge_after_7_days", purged >= 1 and len(rows()) == before - purged and purged < before, f"{purged} of {before}")

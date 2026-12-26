@@ -11,7 +11,8 @@ refusal of its next message to the old chat has the new ID.
 - `with_moves` puts the new ID in the place of the old one in each setting that lists groups, at the change and
   at each start. The settings themselves (`.env`, the override file) keep the old ID. The override file wins over
   `.env`, so with a copy of the list in it, a group that the owner removes from `.env` keeps its access.
-- Only a group that is allowed now can move. The new chat gets only the permission of the old one.
+- An allowed group can move. A service message within 60 seconds of the old membership ending can also carry its grant.
+  Telegram documents the ID pair but gives no order for the membership events.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from aiogram.exceptions import TelegramMigrateToChat
 
 from .access import BaseMiddleware, TelegramObject, chat_allowed
 from .config import Settings
+from .db.store import OWNER_GROUP
 from .events import log_event
 from .settings_table import share_settings
 
@@ -45,6 +47,23 @@ def with_moves(settings: Settings, moves: Mapping[int, int]) -> Settings:
     return replace(settings, **lists, moved_groups=tuple(sorted(moves.items())))
 
 
+def with_added(settings: Settings, added: Mapping[int, int]) -> Settings:
+    """`settings` with the groups that an owner added her to (`added`: chat ID -> owner, `Store.owner_groups`) next to the
+    groups of ALLOWED_CHAT_IDS. A group that was there before and is not now goes, unless the setting names it. A user
+    who is not in OWNER_IDS any more gives no permission. With ALLOWED_CHAT_IDS=* there is no list."""
+    if settings.allow_any_chat:
+        return settings
+    named = settings.allowed_chat_ids - settings.added_groups
+    more = frozenset(chat for chat, owner in added.items() if owner in settings.owner_ids) - named
+    return replace(settings, allowed_chat_ids=named | more, added_groups=more)
+
+
+def restore_groups(settings: Settings, store: Any) -> Settings:
+    """Move the configured IDs first. The setting takes precedence over an earlier automatic grant."""
+    named = with_moves(with_added(settings, {}), store.group_moves())
+    return with_added(named, store.owner_groups(named=named.allowed_chat_ids, owners=named.owner_ids))
+
+
 def moved_ids(message: Any) -> tuple[int, int] | None:
     """(old ID, new ID) of a service message that tells a change from a basic group to a supergroup, else None."""
     chat = getattr(getattr(message, "chat", None), "id", None)
@@ -59,24 +78,53 @@ def _pair(old: Any, new: Any) -> tuple[int, int] | None:
     return (old, new) if new < _SUPERGROUP_BELOW < old < 0 else None
 
 
-def move(ctx: Any, old: int, new: int) -> bool:
-    """Go on in the supergroup `new` in place of the group `old`. True when that is done, now or before.
+MIGRATION_WINDOW = 60  # Seconds between the service message and its membership changes.
 
-    False changes nothing: the group is not allowed, `new` has rows of its own, or the database gave an error."""
+
+def matches_move(row: dict, kind: str, at: int | None) -> bool:
+    """Pair the first arrival and the migration in either order. A refused send gives IDs but no timestamp."""
+    marker, _, stamp = row["content_hash"].partition(":")
+    return marker == kind and (at is None or stamp == "unknown" or abs(at - int(stamp)) <= MIGRATION_WINDOW)
+
+
+def _inherit(store: Any, new: int, source: str, at: int | None) -> None:
+    """Only the old group can supply a grant. Preserve a later removal or a separate addition at the new ID."""
+    row = store.plans.get(OWNER_GROUP, str(new))
+    if row and not matches_move(row, "arrival", at):
+        return
+    if row and row["status"] == "in" and source == "0":
+        log.info("Group permission ended chat=%s reason=migration", new)
+    marker = "0" if row else f"move:{at if at is not None else 'unknown'}"
+    store.plans.put(OWNER_GROUP, str(new), source=source, status="off" if source == "0" else "in",
+                    content_hash=marker, payload=row["payload"] if row else "0", now=row["updated_at"] if row else 0)
+
+
+def move(ctx: Any, old: int, new: int, *, at: int | None = None) -> bool:
+    """Move data only for an allowed group. A closed group can still disprove a pending addition."""
     try:
         if ctx.store.group_moves().get(old) == new:
             return True
-        if not chat_allowed(ctx.settings, old, is_private=False):
-            return False
-        rows = ctx.store.move_group(old, new)
-        moves = ctx.store.group_moves()
+        with ctx.store.transaction():
+            row = ctx.store.plans.get(OWNER_GROUP, str(old))
+            left = bool(row and row["status"] == "left" and at is not None
+                        and abs(at - row["updated_at"]) <= MIGRATION_WINDOW)
+            source = row["source"] if row and (row["status"] == "in" or left) else "0"
+            if not chat_allowed(ctx.settings, old, is_private=False) and source == "0":
+                _inherit(ctx.store, new, "0", at)
+                ctx.settings = with_added(ctx.settings, ctx.store.owner_groups())
+                share_settings(ctx)
+                return False
+            rows = ctx.store.move_group(old, new)
+            if rows is not None:
+                _inherit(ctx.store, new, source, at)
+                settings = restore_groups(ctx.settings, ctx.store)
     except sqlite3.Error as exc:
         log.error("Group not moved to its supergroup old=%s new=%s error=%s", old, new, type(exc).__name__)
         return False
     if rows is None:
         log.warning("Group not moved to its supergroup old=%s new=%s reason=new_chat_has_rows", old, new)
         return False
-    ctx.settings = with_moves(ctx.settings, moves)
+    ctx.settings = settings
     share_settings(ctx)
     log_event(log, "Group became a supergroup old=%s new=%s rows=%d", old, new, rows)
     return True
@@ -114,6 +162,6 @@ class GroupMoveMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         ids = moved_ids(event)
-        if ids is not None and move(self._ctx, *ids):
+        if ids is not None and move(self._ctx, *ids, at=int(event.date.timestamp())):
             return None
         return await handler(event, data)

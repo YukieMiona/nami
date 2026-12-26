@@ -27,7 +27,7 @@ from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
-from .db.messages import authored_text
+from .db.messages import forward_mark, page_source_text
 from .events import log_event
 from .her_record import activities_on, take
 from .her_state import attach_link, chosen_link, has_page, notes_for_prompt, recent_activities
@@ -612,9 +612,9 @@ class OwnMessages:
             if bot_id and user_id == bot_id:
                 name = f"{name} (you)"
             if sources is not None and mask_muted(text[:chars], muted) == text[:chars]:
-                sources.member(user_id, authored_text(text, row.get("kind"))[:chars])
+                sources.member(user_id, page_source_text(text, row.get("kind"))[:chars])
             shown_names.add(mask_muted(name, muted))
-            lines.append(mask_muted(f"{name}：{text[:chars]}", muted))
+            lines.append(mask_muted(f"{name}：{forward_mark(row)}{text[:chars]}", muted))
         return lines
 
     def _max_bubbles(self, chat_id: int) -> int:

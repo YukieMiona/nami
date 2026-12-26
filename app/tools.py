@@ -29,7 +29,7 @@ from urllib.parse import unquote
 from .access import her_chats, is_group_chat
 from .cocoa import MAKE_COCOA, NOT_MADE, make_cocoa
 from .config import local_zone
-from .db.messages import authored_text
+from .db.messages import VISION_NOTE_MARK, forward_mark, page_source_text, visual_description
 from .diary import READ_DIARY, WRITE_DIARY, chat_source, read_entries, write_entry
 from .events import log_event
 from .her_state import has_page, is_front_page
@@ -39,6 +39,7 @@ from .link_digest import GIVEN_ADDRESS_RE, is_safe_public_url
 from .llm import tool_messages
 from .llm_types import LLMError
 from .model_json import whole_text
+from .names import FoldedMutedNames
 from .refusal import Refusal
 from .reminders import NOT_SAVED, SENSITIVE_REFUSAL, SET_REMINDER, check_reminder, save_reminder
 from .report_bug import REPORT_BUG, report_bug
@@ -153,7 +154,7 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
     rows = store.messages.search(
         chat_id, q, since_ts=now - SEARCH_CHAT_DAYS * 86400, after_id=int(boundary.max_id) if boundary.by_id else 0
     )
-    muted = [n.casefold() for n in (getattr(settings, "muted_names", ()) or ()) if n]
+    muted = FoldedMutedNames(settings)
     tz = local_zone(settings)
     # Center the excerpt on the longest word: "i said visa" -> "visa".
     key_word = max(q.split()[:3], key=len)
@@ -164,15 +165,22 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
         full = one_line(row.get("text"), 20_000)
         name = one_line(row.get("name") or "?", 40)
         # Muted names in any case: the search itself ignores case.
-        if not full or any(n in (full + " " + name).casefold() for n in muted):
+        if not full or muted.matches(full + " " + name):
             continue
         when = datetime.fromtimestamp(float(row.get("ts") or 0), tz)
         excerpt, start = _excerpt(full, key_word)
         if found is not None:
             # The excerpt can start inside the description, after the separator.
-            words = one_line(authored_text(row.get("text"), row.get("kind")), 20_000)
+            words = one_line(page_source_text(row.get("text"), row.get("kind")), 20_000)
             found.member(int(row.get("user_id") or 0), words[start:start + SEARCH_CHAT_LINE_CHARS])
-        picked.append(f"{when:%m-%d %H:%M} {name}: {excerpt}")
+        # Label after clipping so a hit inside a long description still has its origin.
+        if description := visual_description(full, row.get("kind")):
+            media, separator = description
+            if start > separator:
+                excerpt = f"[{media} description] {excerpt}"
+            else:
+                excerpt = excerpt.replace(VISION_NOTE_MARK, f" [{media} description] ", 1)
+        picked.append(f"{when:%m-%d %H:%M} {name}: {forward_mark(row)}{excerpt}")
         if len(picked) >= SEARCH_CHAT_LINES:
             break
     lines = list(reversed(picked))

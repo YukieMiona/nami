@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from aiogram.types import Message, MessageEntity, MessageOriginHiddenUser
 
 from . import names
+from .db.messages import forward_kind
 from .i18n import t as i18n_t
 from .quotes import user_name
 
@@ -55,6 +56,19 @@ def page_author(message: Message) -> int:
     """A forward with a known writer keeps that writer for the current turn."""
     origin = getattr(message, "forward_origin", None)
     return int(getattr(getattr(origin, "sender_user", None), "id", 0) or actor_id(message))
+
+
+def stored_kind(message: Message, kind: str, bot_id: int) -> str:
+    """Preserve the origin for later reads. The live turn and sticker cleanup keep the original kind."""
+    if kind == "sticker":
+        return kind
+    if bot_id and page_author(message) == bot_id:
+        return "own_forward"
+    origin = getattr(message, "forward_origin", None)
+    if (origin and not getattr(message, "is_automatic_forward", False)
+            and getattr(getattr(origin, "sender_user", None), "id", None) != actor_id(message)):
+        return forward_kind(kind, store=True)
+    return kind
 
 
 # What stays of a message with no content: who sent it, where and when. All other fields can have the content, also a field

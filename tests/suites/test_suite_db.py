@@ -2327,9 +2327,7 @@ def _s924_keep(store, settings, chat_id: int, text: str, **kw) -> int:
 
 
 def test_s924_one_topic_is_one_note() -> None:
-    """After she says a note, the other open notes of the same member in the chat on its topic close, and a
-    new note of that member on a topic said in the last 24 hours is refused. A shared topic word finds a
-    candidate (names and time words do not count); Jev decides. Without Jev nothing closes and nothing is refused.
+    """An exact candidate stays out for 24 hours after she says it. Jev decides on paraphrases.
     A reminder, a watch note and a note with no member are left out. (Synthetic IDs and text.)"""
     import logging
     from types import SimpleNamespace
@@ -2409,7 +2407,12 @@ def test_s924_one_topic_is_one_note() -> None:
             end = store._conn.execute("SELECT expires_at FROM thoughts WHERE id = ?", (first,)).fetchone()[0]
         check("s924_said_note_ends_at_the_said_time", end == int(said_at), end)
 
-        # Without Jev: no close and no refusal (the real Jev check, no key).
+        text, at = "不知道后来那三局打完没", base + 86400  # A day since creation, less since she said it.
+        refusals = [run(notes.topic_said(store, None, room, text, uid, now=when, due_at=due))
+                    for room, uid, when, due in ((chat, ann, at, 0), (chat, bob, at, 0), (other_chat, ann, at, 0),
+                                                 (chat, ann, at, int(at + 60)), (chat, ann, said_at + 86400, 0))]
+        check("s924_exact_note_since_said", refusals == [True, False, False, False, False], refusals)
+
         chat = -100130
         a = notes.add(store, chat, "不知道小明的面试后来怎么样了", motivation=3, source_user_id=ann, now=base)
         b = notes.add(store, chat, "想问问小明面试结果出来没", motivation=3, source_user_id=ann, now=base)
@@ -2520,6 +2523,18 @@ def test_s924_one_topic_is_one_note() -> None:
     finally:
         logging.getLogger("app.notes").removeHandler(keep)
         store.close()
+
+def test_s924_exact_notes_without_topic_words() -> None:
+    from app import notes
+
+    chat, member, at = -100321, 202, 1_800_000_000
+    with contextlib.closing(Store(":memory:")) as store:
+        for lang, text in (("zh", "问问他考得怎么样"), ("en", "ask how it went")):
+            note = notes.add(store, chat, text, motivation=3, source_user_id=member, now=at, hours=48)
+            notes.said(store, note, now=at + 3600)
+            copy = _s924_keep(store, None, chat, text, motivation=3, source_user_id=member, now=at + 86400)
+            check(f"s924_exact_without_words_{lang}", copy == 0, copy)
+
 
 def test_s924_jev_gets_scrubbed_notes() -> None:
     """Only two notes of one member go to Jev. They have no name of a member, no muted name, no link and
@@ -3619,6 +3634,7 @@ def main() -> None:
     test_context_reset_boundary_payload_forms()
     test_recall_ranking_without_dead_weight()
     test_s924_one_topic_is_one_note()
+    test_s924_exact_notes_without_topic_words()
     test_s924_jev_gets_scrubbed_notes()
     test_sticker_chats_on_each_read_path()
     test_sticker_chats_after_prune()

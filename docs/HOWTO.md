@@ -26,7 +26,11 @@ Each section does one task. The commands start in the folder of your bot (`cd ~/
 
 `/panel` changes the usual settings in Telegram, with no file. A setting that you changed in `/panel` or in the control app wins over `.env`: it is in `data/env_override.json`. If you run the setup again and give a new answer, that answer wins.
 
-To remove a group or an owner, delete its ID from `ALLOWED_CHAT_IDS` or `OWNER_IDS`. When Telegram turns a group into a supergroup, its ID changes: she goes on in the new chat, and `.env` keeps the old ID. To remove such a group, delete its old ID.
+An owner can add her to a group with a personal Telegram account. Turn off “Remain Anonymous” first. For a new supergroup, she waits 2 seconds for an upgrade notice. To end this permission, remove her from the group. It also ends at a restart without that owner in `OWNER_IDS`. A temporary `*` keeps existing grants and creates none.
+
+If you set `PROACTIVE_CHAT_IDS`, include at least one group from `ALLOWED_CHAT_IDS`. Startup checks the overlap before it loads automatic grants.
+
+To remove a group of `ALLOWED_CHAT_IDS`, or an owner, delete its ID from the setting. When Telegram turns a group into a supergroup, its ID changes: she goes on in the new chat, and `.env` keeps the old ID. To remove such a group, delete its old ID.
 
 If a number is not valid, she uses the default, and the log has a line `Setting ignored name=<NAME>`.
 
@@ -83,6 +87,9 @@ Some features need a second service. Each folder has a guide.
 | A different voice for `/say` | `TTS_BASE_URL` | an API with `/v1/audio/speech`. Empty: the Edge voices of Microsoft. | not measured |
 
 Without a service, only its feature is off.
+
+Members and owners can use `/say`. If the text contains a name in `MUTED_NAMES`, she sends a notice instead of a voice message.
+A refused request uses no speech service and does not count toward the daily limit.
 
 ## Set a limit for the cost
 
@@ -261,5 +268,5 @@ A variable of the environment wins over the same setting in `.env`. Without ffmp
 | `Privacy mode: still enabled` | she sees only the messages that call her |
 | `Configuration error: ...` | she does not start until you correct this setting |
 | `TG_BOT_TOKEN was refused by Telegram` | the code of the bot is wrong |
-| `Ignoring group <id>`, `Ignoring private chat <id>` | the ID is not in `ALLOWED_CHAT_IDS` or `OWNER_IDS` |
+| `Ignoring group <id>`, `Ignoring private chat <id>` | The group has no owner grant or `ALLOWED_CHAT_IDS` entry. A private chat needs an ID in `OWNER_IDS`. |
 | `Batch taken chat=<id> ... direct=True` | she read messages, and one of them called her |

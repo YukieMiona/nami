@@ -83,13 +83,13 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
-    page_author,
+    stored_kind,
     topic_of,
     without_forgotten_answered,
     without_forgotten_forward,
     without_forgotten_pin,
 )
-from ..names import mask_muted
+from ..names import FoldedMutedNames, mask_muted
 from ..near_text import repeats_topic
 from ..pacing import Pacing
 from ..persona import (
@@ -417,6 +417,7 @@ class AppContext:
     bot_name: str = "机器人"
     bot_username: str = ""
     can_read_all_group_messages: bool = True
+    pending_joins: dict[int, asyncio.Task] = field(default_factory=dict)
     states: dict[int, ChatState] = field(default_factory=dict)
     # An idle state can still belong to a caller across an await. Keep its identity while it lives.
     # After appending a turn, the caller hands it back to the cache through _schedule_flush or
@@ -2648,8 +2649,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         display,
         stored,
         username=username,
-        # A later turn has no forward metadata. Keep sticker rows available to the sticker cleanup.
-        kind="own_forward" if kind != "sticker" and ctx.bot_id and page_author(message) == ctx.bot_id else kind,
+        kind=stored_kind(message, kind, ctx.bot_id),
         profile=not is_anon,
         **msg_kwargs,
     )
@@ -2810,6 +2810,12 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
     style = ""
     if ja_url:
         style, content = ja_style(content, getattr(ctx.settings, "tts_ja_voice", ""))
+    muted = FoldedMutedNames(ctx.settings)
+    if muted.matches(content):
+        log.info("/say refused chat=%s reason=muted_name", message.chat.id)
+        # A reply preview can show the name again in the group.
+        await message.answer(i18n_t("say_muted"))
+        return
     if len(content) > _SAY_MAX_CHARS:
         await message.reply(i18n_t("say_too_long", limit=_SAY_MAX_CHARS))
         return
@@ -2854,6 +2860,9 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
                 synthesize_ja(content, base_url=ja_url, voice=getattr(ctx.settings, f"tts_ja_{style}")),
                 caption_of(ctx.llm, content, get_chat_locale(ctx.store, chat_id)),
             )
+            if muted.matches(caption):
+                log.info("/say caption left out chat=%s reason=muted_name", chat_id)
+                caption = ""
         else:
             audio_bytes = await synthesize_speech(
                 content,

@@ -5,7 +5,7 @@ link). The modules that find or use a note report an event here:
 
 - `add`: a new note. It returns 0 for a repeat or a full list. `source` names the module that found it.
 - `topic_said` (async): before `add`, whether a note of a member is on a topic of that member that she said in
-  the chat in the last 24 hours (`topic_words` finds a candidate, Jev decides). It only reads.
+  the chat in the last 24 hours. Exact candidates match locally. Jev decides on other candidates. It only reads.
 - `shown`: a reply prompt showed the note, and she did not name it. It counts one pass.
 - `passed`: she thought of the note for her own message, and did not bring it up. It counts one pass.
 - `said`: she brought the note up. It is closed.
@@ -134,13 +134,12 @@ async def topic_said(
     now: float | None = None,
 ) -> bool:
     """Whether a new note of a member is on a topic of that member that she said in the chat in the last
-    SAID_TOPIC_HOURS hours: a candidate (`_one_topic`), then Jev. The caller then does not keep the note.
-    A note for a later time and a note with no member are not checked. Without Jev the answer is False.
+    SAID_TOPIC_HOURS hours. Exact copies need no shared topic word. Jev decides on paraphrases.
 
     It only reads. The caller checks a reset and /forgetme after it, and saves with `add` with no await between
     the check and the save: a /forgetme during the Jev call must not be followed by an insert."""
     ts = time.time() if now is None else now
-    if int(source_user_id) <= 0 or int(due_at) > ts:
+    if int(source_user_id) <= 0 or int(due_at) > ts or text.startswith(WATCH_THOUGHT_HEAD):
         return False
     changes = store.forgetme.changes
     names, rows = await store.run(
@@ -149,7 +148,8 @@ async def topic_said(
     if store.forgetme.changes != changes:
         # A /forgetme during the read: a note can be about that member.
         return False
-    said_ids = await _confirmed(store, text, rows, names, settings, chat_id)
+    copies = [int(r["id"]) for r in rows if r["text"] == text]
+    said_ids = copies or await _confirmed(store, text, rows, names, settings, chat_id)
     if said_ids:
         log_event(log, "Note refused chat=%s said=%s reason=topic_said", chat_id, said_ids[0])
     return bool(said_ids)

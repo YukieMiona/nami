@@ -39,13 +39,14 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 
 ## area/chat — messages and access
 
-- **Starts at:** `app/messages.py` (who sent what), `app/access.py` (`chat_allowed`, the cooldown), the routers in `app/handlers/`. A group that becomes a supergroup: `app/group_moves.py`.
-- **A user causes it:** each message in an allowed chat (`ALLOWED_CHAT_IDS`, or `*`).
+- **Starts at:** `app/messages.py` (who sent what), `app/access.py` (`chat_allowed`, the cooldown), the routers in `app/handlers/`. A group that becomes a supergroup: `app/group_moves.py`. A group that an owner adds her to: `app/handlers/joins.py`.
+- **A user causes it:** each message in an allowed chat (`ALLOWED_CHAT_IDS`, a group that an owner added her to, or `*`).
 - **Operate:** `nami_cli.py say` with `--set allowed_chat_ids=-100123`.
 - **Suites:** `handlers`, `security`.
 - **Pitfalls:**
   - A forwarded message starts no command: `Command` in `app/handlers/commands.py` is the one filter for commands (ruff refuses the one of aiogram).
   - With `ALLOWED_CHAT_IDS=*` there is no list of groups; the code uses the groups with a stored message in the last 30 days (`dm_groups.startup_group_ids`).
+  - Read the allowed groups from `ctx.settings.allowed_chat_ids`, not from the environment: it also has the groups that an owner added her to, and the new IDs of supergroups.
   - Telegram keeps the messages that come while she is stopped. `backlog_of` in `app/handlers/core.py` tells them from new ones. A message to her of the last 10 minutes gets an answer (one for all of them in a chat). A group line that is not to her and each older message are context only. Each one has a log line with `catch-up`.
   - A command that waited for the start runs only when it is in `_CATCHUP_COMMANDS`, or in `_SHOWING_COMMANDS` and in a private chat. A new command is dropped until you add it. Put a command that spends, changes, deletes or starts a game in neither set.
   - The time of a message is of the clock of Telegram, and `time.time()` is of the clock of the host. The host can be behind or ahead: compare the two only with a limit in both directions.

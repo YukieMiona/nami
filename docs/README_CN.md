@@ -110,7 +110,7 @@ docker compose logs --tail 40 nami
 |---|---|
 | `Batch taken`，后面没有错误 | 她读到了你的消息。用 `@` 加机器人的名字叫她。如果她还是不回答，新建一个[议题](https://github.com/YukieMiona/nami/issues)。 |
 | `Privacy mode: still enabled` | 再做一次第 3 个问题。然后把她移出群，再加进来。 |
-| `Ignoring group` | 这个群不在她的名单里。[修改答案](#平时怎么用)，在第 4 个问题输入 `n`。 |
+| `Ignoring group` | 把她移出群。关闭群管理员的“保持匿名”。用第 4 个问题里的 Telegram 账号重新加她。 |
 | `Primary model refused` 或 `HTTP 401` | 模型的 key 或模型名称不对。[修改答案](#平时怎么用)，在第 5 个问题输入 `n`。 |
 | `has no money` 或 `HTTP 402` | 模型的账号里没有钱。去充值。 |
 | `Configuration error` 或 `TG_BOT_TOKEN was refused` | 这行会写出一个设置的名字。[修改答案](#平时怎么用)，在对应的问题输入 `n`：`TG_BOT_TOKEN` 是第 2 个，`ALLOWED_CHAT_IDS` 和 `OWNER_IDS` 是第 4 个，`LLM_API_KEY` 是第 5 个。 |
@@ -125,11 +125,13 @@ docker compose logs --tail 40 nami
 | 让她停下 | `docker compose down` |
 | 让她启动 | `docker compose up -d` |
 | 升级到最新版本 | `docker compose pull; docker compose up -d` |
-| 修改答案，或者再加一个群 | 先输入 `docker compose down`，再粘贴一次第 3 步的那一行。每个问题按回车保留答案，输入 `n` 重做。 |
+| 修改答案 | 先输入 `docker compose down`，再粘贴一次第 3 步的那一行。每个问题按回车保留答案，输入 `n` 重做。 |
 | 电脑重启后让她回来 | Windows 和 Mac：启动 Docker Desktop。Linux：什么都不用做。她会自己回来。 |
 | 备份她的记忆 | 先输入 `docker compose down`，把文件夹 `nami` 复制到安全的位置，再输入 `docker compose up -d` |
 
 她的记忆在你电脑的 `nami/data` 文件夹里，你的答案在 `nami/.env` 文件里。这个文件里有你的密钥，不要发给别人。
+
+想再加一个群，请先关闭“保持匿名”。用你自己的 Telegram 账号把她加进群。新超级群会等 2 秒，确认是否有群升级通知。要取消许可，把她移出群。
 
 在群里可以发送 `/panel`，用来修改她的语气、她说话的多少，以及她什么时候先开口。
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from ..page_url import without_tracking
 from .tables import TableGroup
 
 
@@ -103,11 +104,11 @@ class Activities(TableGroup):
     def seen(self, source_url: str, *, since: float) -> bool:
         """Whether she looked at this page at or after `since`."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT 1 FROM activities WHERE source_url = ? AND started_at >= ? LIMIT 1",
-                (str(source_url or "")[:500], int(since)),
-            ).fetchone()
-        return row is not None
+            rows = self._conn.execute(
+                "SELECT source_url FROM activities WHERE started_at >= ? AND source_url != ''", (int(since),)
+            ).fetchall()
+        page = without_tracking(str(source_url or "")[:500])
+        return any(without_tracking(row[0]) == page for row in rows)
 
     def purge_old(self, *, now: float | None = None) -> int:
         """Delete activities that expired more than 7 days ago."""

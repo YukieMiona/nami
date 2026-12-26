@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .. import chat_settings
-from ..db.messages import VISION_NOTE_MARK, authored_text
+from ..db.messages import VISION_NOTE_MARK, page_source_text
 from ..events import log_event
 from ..i18n import set_context_locale
 from ..i18n import t as i18n_t
@@ -521,7 +521,7 @@ def _quote_sources(message: Any, sources: PageSources, ctx: AppContext, chat_id:
         writer = getattr(getattr(external, "origin", None), "sender_user", None)
         author = int(getattr(writer, "id", 0) or 0)
         raw = selected or getattr(external, "text", "") or getattr(external, "caption", "")
-        sources.member(author, authored_text(raw, "text"))
+        sources.member(author, page_source_text(raw, "text"))
         return
     for _ in range(MAX_DEPTH):
         raw = selected or getattr(origin, "text", "") or getattr(origin, "caption", "")
@@ -530,7 +530,7 @@ def _quote_sources(message: Any, sources: PageSources, ctx: AppContext, chat_id:
         if author != sources.bot_id and GIVEN_ADDRESS_RE.search(raw or ""):
             try:
                 if not mid or not ctx.store.messages.is_own_forward(chat_id, mid):
-                    sources.member(author, authored_text(raw, "text"))
+                    sources.member(author, page_source_text(raw, "text"))
             except sqlite3.Error as exc:
                 log.warning("Quote source not read chat=%s mid=%s error=%s", chat_id, mid, type(exc).__name__)
         selected = ""
@@ -574,7 +574,7 @@ async def build_batch_lines(
         message = turn.message
         author = page_author(message)
         if sources is not None:
-            sources.member(author, authored_text(turn.text, "text"))
+            sources.member(author, page_source_text(turn.text, "text"))
             if turn.quote:
                 _quote_sources(message, sources, ctx, chat_id)
         note = ""

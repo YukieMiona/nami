@@ -43,14 +43,15 @@ from typing import Any
 
 from .access import is_private_chat
 from .config import local_zone
+from .db.messages import is_bot_row
 from .her_snapshot import HerState
 from .i18n import current_locale
 from .i18n import t as i18n_t
 from .link_digest import digest_note_in
 from .persona import (
+    TRANSCRIPT_NO_NAME,
     build_system_prompt,
     format_transcript,
-    her_message,
     normalize_chat_messages,
     tail_ref_maps,
 )
@@ -417,7 +418,7 @@ def _fit_history(parts: ReplyParts, settings: Any) -> ReplyParts:
         if not row.get("link_note"):
             continue
         note = row["link_note"] if len(row["link_note"]) <= room else digest_note_in(row.get("link_digest") or "", room)
-        if her_message(row, parts.bot_id, (parts.bot_name, *settings.self_names)):
+        if is_bot_row(row, parts.bot_id, (parts.bot_name, *settings.self_names), TRANSCRIPT_NO_NAME):
             rows[i] = row
         elif note:
             rows[i] = {**row, "link_note": note}
