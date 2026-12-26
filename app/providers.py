@@ -73,7 +73,6 @@ from .model_settings import (
     Entry,
     NotValid,
     all_providers,
-    default_order,
     parse_order,
     provider_lists,
     refused_app_providers,
@@ -87,13 +86,12 @@ from .reply_model import (
     AnthropicReply,
     ReplyModelFailed,
     ReplyTotals,
-    build_reply_model,
     error_kind,
     http_failure,
-    model_orders,
     push_errors,
     strip_fence,
 )
+from .reply_model import log as reply_log
 from .trace import text as trace_text
 from .trace import trace
 
@@ -1038,7 +1036,7 @@ class AnthropicMessagesModel(AnthropicReply):
 def build_model(
     provider: Provider, model: str = "", *, timeout: float = 60.0, effort: str = "low", style: str = "",
     workspace_id: str = "", sdk: Any = None, transport_error: type[BaseException] | None = None, client: Any = None,
-    http_effort: str = "",
+    http_effort: str = "", default_messages: bool = False,
 ) -> Any:
     """The model `model` of `provider` (`provider.model` when `model` is empty), or None with one
     ERROR line when it cannot be built: an unknown format, no key, no model name, or the SDK of the
@@ -1059,6 +1057,9 @@ def build_model(
                 import anthropic as sdk
                 import httpx2
             except ImportError:
+                if default_messages:
+                    reply_log.error("Reply model not used provider=anthropic reason=sdk_not_installed")
+                    return None
                 reason = "sdk_not_installed"
             else:
                 transport_error = httpx2.HTTPError
@@ -1098,10 +1099,9 @@ def providers_of(settings: Any, env: Mapping[str, str] | None = None) -> dict[st
     fallback = (settings.llm_fallback_base_url, settings.llm_fallback_api_key, settings.llm_fallback_model)
     if all(fallback):
         found[FALLBACK] = Provider(FALLBACK, OPENAI_CHAT, *(str(value) for value in fallback))
-    if settings.anthropic_api_key:
-        found[ANTHROPIC] = Provider(
-            ANTHROPIC, ANTHROPIC_MESSAGES, "", str(settings.anthropic_api_key), str(settings.reply_model or DEFAULT_MODEL),
-        )
+    defaults = settings.model_defaults
+    if defaults.key:
+        found[ANTHROPIC] = Provider(ANTHROPIC, ANTHROPIC_MESSAGES, "", defaults.key, defaults.model or DEFAULT_MODEL)
     from_env, from_app, problems = provider_lists(settings)
     for problem in problems:
         log.error("Model providers not used reason=%s", problem)
@@ -1124,7 +1124,7 @@ def order_of(settings: Any, use: str) -> tuple[tuple[Entry, ...], bool]:
     except NotValid as exc:
         log.error("Model order not used use=%s reason=%s", use, exc)
         entries = ()
-    return (entries, True) if entries else (default_order(settings, use), False)
+    return (entries, True) if entries else (settings.model_defaults.orders[use], False)
 
 
 def plans_for(
@@ -1133,64 +1133,55 @@ def plans_for(
 ) -> tuple[dict[str, UsePlan], dict[Any, Any]]:
     """The plan of each use for `LLMClient.set_plans`, and the models of the plans by their settings.
 
-    A use with no MODEL_USE_* text has the plan of the old settings: the reply model of
-    `reply_model.build_reply_model`, before or after the primary (`reply_model.model_orders`); with no
-    such model, no plan. A use with a text has its entries: the models before `primary` are the `first`
-    models, the models after it the `second` models, and the fallback answers only when the text names it.
-    A model name at `primary` or `fallback` is the model of that use at that endpoint. A model that cannot
-    be built (no key in the environment, no model name) is left out with one ERROR line. `cache`: the models
-    of the plans of before; a model with the same settings is used again. `sdk`, `transport_error`: for tests."""
+    Both explicit and default orders use the entries that the control app shows. Keep their cache entries
+    separate: switching to an explicit order starts fresh usage counters. The two default uses share a client.
+    """
     providers = providers_of(settings, env)
     cache = cache or {}
     models: dict[Any, Any] = {}
-    timeout = float(getattr(settings, "llm_timeout", 60.0))
-    effort = str(getattr(settings, "reply_effort", "") or "low").strip().lower()
-    old_setting = (effort, timeout, str(getattr(settings, "reply_model_style", "")), str(getattr(settings, "anthropic_workspace_id", "")))
+    timeout = float(settings.llm_timeout)
+    defaults = settings.model_defaults
 
-    def model_of(entry: Entry, old: bool = False) -> Any:
-        """The model of an entry. `old`: the reply model of the old settings, built by
-        `build_reply_model` as before 2026-11-29; an entry of a MODEL_USE_* order is built from its provider."""
+    def model_of(entry: Entry, own: bool) -> Any:
         provider = providers.get(entry.provider)
         if provider is None:
-            log.error("Model not used provider=%s reason=not_configured", entry.provider[:40])
+            if own:
+                log.error("Model not used provider=%s reason=not_configured", entry.provider[:40])
+            else:
+                reply_log.error("Reply model not used provider=anthropic reason=no_ANTHROPIC_API_KEY")
             return None
         name = entry.model or provider.model
-        key = (provider, name, entry.effort, old, *old_setting)
+        key = (provider, name, entry.effort, not own, defaults.effort, timeout, defaults.style, defaults.workspace)
         if key not in models:
             if key in cache:
                 models[key] = cache[key]
-            elif old:
-                models[key] = build_reply_model(settings, sdk=sdk, transport_error=transport_error)
             else:
-                mine = provider.name == ANTHROPIC
-                models[key] = build_model(
-                    provider, name, timeout=timeout, effort=entry.effort or effort, http_effort=entry.effort,
-                    sdk=sdk, transport_error=transport_error,
-                    workspace_id=old_setting[3] if mine else "", style=old_setting[2],
+                model = build_model(
+                    provider, name, timeout=timeout, effort=entry.effort or defaults.effort, http_effort=entry.effort,
+                    sdk=sdk, transport_error=transport_error, style=defaults.style, default_messages=not own,
+                    workspace_id=defaults.workspace if provider.name == ANTHROPIC else "",
                 )
+                if not own and model is not None:
+                    reply_log.info("Reply model on provider=anthropic model=%s effort=%s style=%s",
+                                   model.model, model.effort, model.style or "off")
+                models[key] = model
         return models[key]
 
     plans: dict[str, UsePlan] = {}
-    old_orders = model_orders(settings)
     for use in USES:
         entries, own = order_of(settings, use)
-        if not own:
-            model = None
-            if use in old_orders:
-                # With no key, `build_reply_model` writes its ERROR line and the primary answers.
-                model = model_of(Entry(ANTHROPIC), old=True) if ANTHROPIC in providers else build_reply_model(settings, sdk=sdk)
-            if model is not None:
-                plans[use] = UsePlan(first=(model,)) if old_orders[use] == "first" else UsePlan(second=(model,))
-            continue
         names = [entry.provider for entry in entries]
         at = names.index(PRIMARY) if PRIMARY in names else len(entries)
-        first = tuple(m for m in (model_of(e) for e in entries[:at]) if m is not None)
-        second = tuple(m for m in (model_of(e) for e in entries[at + 1:] if e.provider != FALLBACK) if m is not None)
+        first = tuple(m for m in (model_of(e, own) for e in entries[:at]) if m is not None)
+        second = tuple(m for m in (model_of(e, own) for e in entries[at + 1:] if e.provider != FALLBACK) if m is not None)
+        if not own and not first and not second:
+            # No default writer: the client supplies the primary and any available fallback.
+            continue
         if at == len(entries) and not first:
             log.error("Model order not used use=%s reason=no_model_can_be_built; the primary answers", use)
             continue
         plans[use] = UsePlan(
-            first=first, second=second, primary=PRIMARY in names, fallback=FALLBACK in names,
+            first=first, second=second, primary=PRIMARY in names, fallback=not own or FALLBACK in names,
             model=entries[at].model if PRIMARY in names else "",
             fallback_model=entries[-1].model if FALLBACK in names else "",
         )
@@ -1216,9 +1207,9 @@ def plan_text(llm: Any, use: str) -> str:
 def ignored_old_settings(settings: Any) -> dict[str, tuple[str, ...]]:
     """The old settings that are set and have no effect, by the MODEL_USE_* setting that replaces them."""
     found: dict[str, tuple[str, ...]] = {}
-    if getattr(settings, "model_use_reply", "") and settings.reply_provider:
+    if settings.model_use_reply and settings.model_defaults.selected("reply"):
         found["MODEL_USE_REPLY"] = ("REPLY_PROVIDER", "REPLY_MODEL_ORDER")
-    if getattr(settings, "model_use_world", "") and settings.world_model_provider:
+    if settings.model_use_world and settings.model_defaults.selected("world"):
         found["MODEL_USE_WORLD"] = ("WORLD_MODEL_PROVIDER", "WORLD_MODEL_ORDER")
     return found
 

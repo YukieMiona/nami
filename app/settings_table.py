@@ -560,7 +560,7 @@ def change_key(ctx: Any, provider: str, key: str | None, *, by: int = 0) -> Chan
     old = ctx.settings
     settings = replace(
         old, llm_api_key=new.llm_api_key, llm_fallback_api_key=new.llm_fallback_api_key,
-        anthropic_api_key=new.anthropic_api_key, provider_keys=new.provider_keys,
+        anthropic_api_key=new.model_defaults.key, provider_keys=new.provider_keys,
     )
     llm = ctx.llm
     build = getattr(llm, "build_model_plans", None)
