@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -961,8 +961,7 @@ def run(argv: list[str] | None = None) -> int:
                 min_bytes=args.min_backup_bytes,
                 check_integrity=not args.no_backup_integrity,
             )
-            stale = backup_details.stale if os.path.isdir(str(args.backup_dir)) else None
-            if stale is True and should_alert_backup(state, now):
+            if backup_details.stale and should_alert_backup(state, now):
                 b_txt = backup_alert_text(
                     args.backup_dir,
                     backup_details.age_seconds,
@@ -1027,12 +1026,12 @@ def run(argv: list[str] | None = None) -> int:
             # 状态写入/持久化 Fail-Closed 熔断保护：在执行重启前预先持久化预期状态
             if will_restart:
                 candidate_restarts = [t for t in state.restarts if now - t < 86400.0] + [now]
-                candidate_state = WatchState(
+                # Reserve the restart only. If delivery stops here, the next check must still see the pending alerts.
+                candidate_state = replace(
+                    state,
                     restarts=candidate_restarts,
-                    last_alert_at=now if decision.should_alert else state.last_alert_at,
                     last_ok=False,
                     bad_since=state.bad_since if state.bad_since > 0.0 else now,
-                    last_backup_alert_at=state.last_backup_alert_at,
                 )
                 if not save_state(args.state, candidate_state):
                     fail_closed = True
@@ -1104,14 +1103,12 @@ def run(argv: list[str] | None = None) -> int:
                 min_bytes=args.min_backup_bytes,
                 check_integrity=not args.no_backup_integrity,
             )
-            stale = backup_details.stale if os.path.isdir(str(args.backup_dir)) else None
-            if os.path.isdir(str(args.backup_dir)):
-                log_line(
-                    args.log,
-                    f"备份巡检完成(stale={stale}, 耗时={backup_details.stage_timings}): {backup_details.reason}",
-                    now=now,
-                )
-            if stale is True and should_alert_backup(state, now):
+            log_line(
+                args.log,
+                f"Backup checked stale={backup_details.stale} timings={backup_details.stage_timings} reason={backup_details.reason}",
+                now=now,
+            )
+            if backup_details.stale and should_alert_backup(state, now):
                 b_msg = backup_alert_text(
                     args.backup_dir,
                     backup_details.age_seconds,
