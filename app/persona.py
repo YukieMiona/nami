@@ -361,8 +361,8 @@ def find_upcoming_celebrations(
         m_month, m_day = None, None
 
         # 1. Prioritize Chinese birthday and celebration patterns when Chinese markers exist
-        if any(cn_k in clean for cn_k in ("生日", "纪念日", "周年", "生诞")):
-            m = _BIRTHDAY_RE.search(clean)
+        if any(cn_k in clean_body for cn_k in ("生日", "纪念日", "周年", "生诞")):
+            m = _BIRTHDAY_RE.search(clean_body)
             if m:
                 date_str = m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else None)
                 md_match = _MONTH_DAY_RE.search(date_str)
