@@ -8485,6 +8485,19 @@ def test_s45_the_model_settings() -> None:
     both = dataclasses.replace(named, reply_provider="anthropic", world_model_provider="anthropic")
     check("s45_old_settings_that_an_order_replaces", prov.ignored_old_settings(both) == {"MODEL_USE_REPLY": ("REPLY_PROVIDER", "REPLY_MODEL_ORDER")}
           and prov.ignored_old_settings(named) == {} and prov.ignored_old_settings(base) == {}, prov.ignored_old_settings(both))
+    # REPLY_MODEL_STYLE is for her replies: the same model in another use gets no sample exchanges.
+    gate = '[{"name":"gate","format":"anthropic-messages","base_url":"https://g.mock","key_env":"SYNTH_API_KEY"}]'
+    row = [{"provider": "gate", "model": "claude-x"}]
+    styled = dataclasses.replace(base, model_providers=gate, reply_model_style="examples",
+                                 model_use_reply=ms.canonical("MODEL_USE_REPLY", [*row, {"provider": "primary"}]),
+                                 **{f"model_use_{use}": ms.canonical(f"MODEL_USE_{use.upper()}", row) for use in ("vision", "background", "world")})
+    styled_plans, _styled = prov.plans_for(styled, env={"SYNTH_API_KEY": "synthetic-key"}, sdk=sdk, transport_error=fake.HTTPError)
+    blocks = {}
+    for use, plan in styled_plans.items():
+        # As `LLMClient` asks a model of a plan: `world` is True for each use that is not `reply`.
+        blocks[use] = plan.first[0]._params([{"role": "system", "content": "persona"}, {"role": "user", "content": "q"}], 5.0, world=use != "reply")["system"]
+    check("s45_the_reply_style_is_for_each_messages_model_of_the_replies_only", {use: len(found) for use, found in blocks.items()}
+          == {"reply": 2, "vision": 1, "background": 1, "world": 1} and blocks["reply"][1]["text"] == "persona", blocks)
     again, models_again = prov.plans_for(own, cache=models, env={"SYNTH_API_KEY": "synthetic-key"}, sdk=sdk, transport_error=fake.HTTPError)
     check("s45_a_model_with_the_same_settings_is_used_again", again["reply"].first[0] is reply.first[0] and set(models_again) == set(models), "")
     with patch.object(prov.log, "error") as errored:

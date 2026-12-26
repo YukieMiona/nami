@@ -980,7 +980,7 @@
     "choice_REPLY_MODEL_ORDER_second": "主模型先寫",
     "set_REPLY_MODEL_STYLE": "回覆模型的風格",
     "setshort_REPLY_MODEL_STYLE": "風格",
-    "set_REPLY_MODEL_STYLE_about": "加對話範例：回覆模型寫每則回覆時，在提示詞後面加幾段群聊口吻的簡短對話範例，讓回覆更短、少反問。需要設定 REPLY_PROVIDER。",
+    "set_REPLY_MODEL_STYLE_about": "加對話範例：Anthropic 格式的服務商，它的模型寫每則回覆時，在提示詞前面加幾段群聊口吻的簡短對話範例，讓回覆更短、少反問。對其他格式的服務商沒有作用。",
     "choice_REPLY_MODEL_STYLE_off": "關",
     "choice_REPLY_MODEL_STYLE_examples": "加對話範例",
     "set_REPLY_EFFORT": "回覆模型的思考強度",

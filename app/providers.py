@@ -1166,7 +1166,7 @@ def plans_for(
                 models[key] = build_model(
                     provider, name, timeout=timeout, effort=entry.effort or effort, http_effort=entry.effort,
                     sdk=sdk, transport_error=transport_error,
-                    workspace_id=old_setting[3] if mine else "", style=old_setting[2] if mine else "",
+                    workspace_id=old_setting[3] if mine else "", style=old_setting[2],
                 )
         return models[key]
 
