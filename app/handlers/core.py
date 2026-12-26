@@ -91,6 +91,7 @@ from ..messages import (
 )
 from ..names import FoldedMutedNames, mask_muted
 from ..near_text import repeats_topic
+from ..outbound import prepare_text
 from ..pacing import Pacing
 from ..persona import (
     ack_bucket,
@@ -109,7 +110,7 @@ from ..speech import ja_style, synthesize_ja, synthesize_speech, transcribe_voic
 from ..sticker_note import StickerNow, talking_about
 from ..textutil import emoji_of, first_pause
 from ..tg_errors import TELEGRAM_ERRORS
-from ..tools import TOOLS_RAN, PageSources, preview_options
+from ..tools import TOOLS_RAN, PageSources
 from ..trace import in_turn, trace
 from ..trace import text as trace_text
 from ..voice import VoiceNote, caption_of
@@ -487,7 +488,7 @@ def _say_elsewhere(ctx: AppContext, bot: Bot, sources: PageSources | None = None
 
     async def send(chat_id: int, text: str) -> bool:
         try:
-            sent = await bot.send_message(chat_id, text, link_preview_options=preview_options(text, sources))
+            sent = await prepare_text(text, sources).send(bot, chat_id)
         except TELEGRAM_ERRORS as exc:
             log.warning("Line for another chat not sent chat=%s: %s", chat_id, type(exc).__name__)
             return False
@@ -1884,11 +1885,8 @@ async def _check_instant_interceptors(
                     # A line that the chat left starts no join either.
                     return stopped in ("topic_reset", "moved_on")
                 try:
-                    sent_echo = await bot.send_message(
-                        chat_id,
-                        echo_text,
-                        link_preview_options=preview_options(echo_text),
-                        message_thread_id=getattr(message, "message_thread_id", None),
+                    sent_echo = await prepare_text(echo_text).send(
+                        bot, chat_id, message_thread_id=getattr(message, "message_thread_id", None),
                     )
                 except TELEGRAM_ERRORS as exc:
                     # The cooldown stays: after a lost connection Telegram can have the message.

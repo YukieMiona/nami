@@ -15,19 +15,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import dataclasses
 import json
 import logging
 import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -67,10 +68,12 @@ _VISION_SECONDS = 45.0
 _VISION_PROBE_SECONDS = 30.0
 # Characters of the description in her note.
 _DESCRIPTION_CHARS = 150
-# How long a failure is remembered. Short: the model or the speech service could not be
-# reached, and the next message can try again. Long: Bilibili or ffmpeg refused the video.
+# Short: vision failed and nothing remains. Long: the video or frame extraction failed.
 _RETRY_SHORT_SECONDS = 600
 _RETRY_LONG_SECONDS = 6 * 3600
+# A repeat link downloads the video again. Keep a partial note for one hour
+# so a temporary model outage does not rule out a picture for six hours.
+_RETRY_PARTIAL_VISION_SECONDS = 3600
 # `read_page` on a video link: how long it waits for a watch that runs, and for the page facts.
 _PAGE_WAIT_SECONDS = 6.0
 _PAGE_FACTS_SECONDS = 20.0
@@ -201,8 +204,8 @@ def _contact_sheet(path: str, seconds: float) -> str:
             subprocess.run(keyframes, capture_output=True, timeout=60, check=True)
             if os.path.exists(out) and os.path.getsize(out) > 0:
                 return _png_data_url(out)
-        except subprocess.SubprocessError:
-            pass
+        except subprocess.CalledProcessError:
+            pass  # Only a command error permits another run. A timeout propagates to _look.
         log.warning("Link frames from keyframes only unavailable; the full decode runs")
     subprocess.run(cmd, capture_output=True, timeout=60, check=True)
     return _png_data_url(out)
@@ -403,7 +406,19 @@ async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
     return heard[:_HEARD_CHARS], ""
 
 
-async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched | None, float]:
+def cached_watch_title(store: Store, url: str, locale: str) -> str | None:
+    """Reuse only the exact video or short code. A direct link with p= can name a different part."""
+    page, _, query = url.partition("#")[0].partition("?")
+    page = page.rstrip("/")
+    match = _LINK_RE.fullmatch(page)
+    if not match or (match[1] and "p" in parse_qs(query, keep_blank_values=True)):
+        return None
+    return store.media.caption(f"watch-title:{locale}:{watchable_link(page)}", retry_after=_RETRY_SHORT_SECONDS)
+
+
+async def _watch_run(
+    url: str, *, llm, settings, locale: str, store: Store | None = None,
+) -> tuple[Watched | None, float]:
     """Download, look and listen. Returns (result, retry seconds); never raises.
 
     The frames and the vision call run at the same time as the sound. A part that
@@ -419,6 +434,13 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
         async with one_at_a_time:
             info = await asyncio.to_thread(resolve_streams, url)
             resolved = time.monotonic()
+            title = _fact(info.get("title"), 80)
+            if store is not None:
+                # The title survives a refused download. Stream addresses and headers stay out of the cache.
+                try:
+                    store.media.put_caption(f"watch-title:{locale}:{url}", title)
+                except sqlite3.Error as exc:
+                    log.warning("Link title cache write unavailable: %s", type(exc).__name__)
             step = "fetch"
             try:
                 # The network copy does not take a media ffmpeg slot: it can last 120 s.
@@ -432,7 +454,6 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
         step = "frames"
         total = _total_seconds(info)
         seconds = min(await asyncio.to_thread(clip_seconds, path) or WATCH_SECONDS, WATCH_SECONDS)
-        title = _fact(info.get("title"), 80)
         # Two ffmpeg runs at the same time: each takes one of the 2 media slots, and the
         # sheet and the sound read the file that is already on disk.
         looking = _look(path, seconds, title, llm=llm, locale=locale)
@@ -444,13 +465,13 @@ async def _watch_run(url: str, *, llm, settings, locale: str) -> tuple[Watched |
             if failed:
                 log.warning("Link watch unavailable step=%s error=%s", *failed.split(" ", 1))
         note = _note(info, seconds, seen, heard)
+        vision_failed = seen_err.startswith("vision")
         if not seen and not heard and not video_facts(info):
-            return None, _RETRY_SHORT_SECONDS if seen_err.startswith("vision") else _RETRY_LONG_SECONDS
-        result = Watched(seconds=seconds, total=max(total, seconds), note=note)
+            return None, _RETRY_SHORT_SECONDS if vision_failed else _RETRY_LONG_SECONDS
+        retry_at = 0.0
         if not seen:
-            # Retry soon when the model could not be reached; later when the frames failed.
-            wait = _RETRY_SHORT_SECONDS if seen_err.startswith("vision") else _RETRY_LONG_SECONDS
-            result = dataclasses.replace(result, retry_at=time.time() + wait)
+            retry_at = time.time() + (_RETRY_PARTIAL_VISION_SECONDS if vision_failed else _RETRY_LONG_SECONDS)
+        result = Watched(seconds=seconds, total=max(total, seconds), note=note, retry_at=retry_at)
         done = time.monotonic()
         log_event(
             log,
@@ -537,7 +558,7 @@ def watch_task(url: str, *, store: Store, llm, settings, locale: str | None) -> 
 
     async def run() -> Watched | None:
         try:
-            result, retry = await _watch_run(url, llm=llm, settings=settings, locale=loc)
+            result, retry = await _watch_run(url, llm=llm, settings=settings, locale=loc, store=store)
             try:
                 store.media.put_caption(
                     f"watch:{loc}:{url}", _cache_payload(result) if result else _failure_payload(retry)
