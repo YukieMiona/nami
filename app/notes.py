@@ -197,6 +197,8 @@ and return their IDs. Without Jev nothing closes: a note told twice is better th
     changes = store.forgetme.changes
     topic = await store.run(store.thoughts._topic_of, note_id, now=now)  # noqa: SLF001 - the owner of the notes
     if topic is None or not topic["others"] or store.forgetme.changes != changes:
+        reason = "no_topic" if topic is None else "no_candidates" if not topic["others"] else "privacy_changed"
+        trace("proactive", "Related notes skipped", id=note_id, reason=reason)
         return []
     closed = await _confirmed(store, topic["text"], topic["others"], topic["names"], settings, topic["chat_id"])
     done: list[int] = []

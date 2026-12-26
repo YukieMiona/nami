@@ -20,6 +20,7 @@ from .config import local_zone
 from .input_checks import thought_text_blocked
 from .local_time import wall_times
 from .refusal import Refusal
+from .trace import trace
 
 NOTE_CHARS = 200
 MIN_AHEAD_SECONDS = 10 * 60
@@ -115,19 +116,25 @@ def check_reminder(
     now = time.time() if now is None else now
     text = note_text(note)
     if not text:
+        trace("tools", "Reminder refused", reason="note_length")
         return Refusal(f"{NOT_SAVED}: the note must be text of 1 to {NOTE_CHARS} characters."), "", 0
     if thought_text_blocked(text):
+        trace("tools", "Reminder refused", reason="blocked_note")
         return SENSITIVE_REFUSAL, "", 0
     # The note belongs to the one member she answers, so /forgetme can delete it.
     if int(user_id or 0) <= 0:
+        trace("tools", "Reminder refused", reason="no_member")
         return Refusal(f"{NOT_SAVED}: it is not clear which one person this note is about."), "", 0
     if store.forgetme.opted_out(int(user_id)):
+        trace("tools", "Reminder refused", reason="opted_out")
         return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them."), "", 0
     if store.forgetme.names_member(text):
+        trace("tools", "Reminder refused", reason="forgotten_name")
         return Refusal(NAMES_A_FORGOTTEN), "", 0
     tz = local_zone(settings)
     due = parse_when(when, now=now, tz=tz)
     if due is None:
+        trace("tools", "Reminder refused", reason="invalid_time")
         here = datetime.fromtimestamp(now, tz).strftime(_WHEN_FORMAT)
         return Refusal(
             f"{NOT_SAVED}: `when` must be your local time as YYYY-MM-DD HH:MM, or a number of minutes, "
@@ -152,8 +159,10 @@ def save_reminder(
     # /forgetme in another thread comes before all of it, or after all of it.
     with store.transaction():
         if store.forgetme.opted_out(int(user_id)):
+            trace("tools", "Reminder refused", chat=chat_id, reason="opted_out_at_save")
             return Refusal(f"{NOT_SAVED}: this person does not want notes kept about them.")
         if store.forgetme.names_member(text):
+            trace("tools", "Reminder refused", chat=chat_id, reason="forgotten_name_at_save")
             return Refusal(NAMES_A_FORGOTTEN)
         saved = notes.add(
             store, chat_id, text, motivation=MOTIVATION, source_user_id=int(user_id), hours=OPEN_HOURS, due_at=int(due),

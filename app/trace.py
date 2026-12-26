@@ -583,11 +583,16 @@ _states: dict[tuple[str, str, Any], list[Any]] = {}
 _STATES_KEPT = 4096
 
 
-def trace_change(topic: str, what: str, key: Any, state: str, **values: Any) -> None:
+def trace_poll(what: str, key: Any, reason: str, **values: Any) -> None:
+    """An unchanged polling state must not displace earlier turns in the flight recorder."""
+    trace_change("proactive", what, key, reason, record_repeats=False, reason=reason, **values)
+
+
+def trace_change(topic: str, what: str, key: Any, state: str, *, record_repeats: bool = True, **values: Any) -> None:
     """`trace`, but the line goes to `debug.log` only when `state` differs from the last line of `key`.
 
     For a line that a loop writes on each tick (`Gate stopped` of each chat each minute). The flight recorder and
-    the page Activity get each line, as from `trace`. A line that goes to the file after some that did not has
+    the page Activity get each line by default. `trace_poll` omits repeats from the recorder. The next file line has
     `repeats=` (the lines not written) and `for_seconds=` (since the last line of the key that was written).
     `forget_change(topic, what, key)` makes the next line of the key go to the file. Never raises.
     """
@@ -599,7 +604,7 @@ def trace_change(topic: str, what: str, key: Any, state: str, **values: Any) -> 
             last[1] += 1
             # The buffer and the Activity steps, with no file line: `trace` with the topic off writes nothing.
             activity.observe(turn_id(), topic, what, values)
-            if _recording:
+            if _recording and record_repeats:
                 _buffer.append((
                     time.monotonic(), turn_id(), topic, what,
                     tuple((k, _kept(v)) for k, v in values.items()),

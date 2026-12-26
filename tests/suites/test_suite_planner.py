@@ -816,6 +816,33 @@ def test_s22_clock_change_diary() -> None:
     check("s22_clock_change_diary", not failed, failed)
 
 
+def test_diary_wait_reasons() -> None:
+    import asyncio
+    import tempfile
+    from unittest.mock import patch
+
+    from app import diary_evening, trace
+
+    with tempfile.TemporaryDirectory() as tmp, contextlib.closing(Store(":memory:")) as store:
+        settings, llm, _, (logger, grab) = _diary_evening_kit(tmp)
+        logger.removeHandler(grab)
+        trace.set_recorder(True)
+        trace.recorder_reset()
+        trace.forget_change("proactive", "Diary gate", 0)
+        try:
+            clock = iter((_at(11, 15), _at(11, 15, 10), _at(11, 23)))
+            worker = diary_evening.DiaryEvening(store, llm, SimpleNamespace(settings=settings), clock=lambda: next(clock))
+            with patch.object(diary_evening, "asleep_state", return_value=True) as asleep:
+                results = [asyncio.run(worker.tick()) for _ in range(3)]
+            reasons = [dict(r[4])["reason"] for r in trace.recorded() if r[3] == "Diary gate"]
+            check("diary_wait_no_call", results == ["not_yet"] * 3 and not llm.complete.await_count and asleep.call_count == 1)
+            check("diary_due_asleep", reasons[-1:] == ["asleep"], reasons, raise_on_fail=False)
+            check("diary_idle_once", reasons.count("outside_evening") == 1, reasons, raise_on_fail=False)
+        finally:
+            trace.forget_change("proactive", "Diary gate", 0)
+            trace.recorder_reset()
+
+
 def test_s22_diary_evening_writes_once_a_day() -> None:
     """One time each evening she can write her day's entry, through the tool's writer."""
     print("\n--- Section 22: her evening diary moment ---")
@@ -2431,6 +2458,7 @@ def main() -> int:
     test_render_state_never_raises_contract()
     test_holidays_package_base()
     test_s21_holidays_reach_her_state()
+    test_diary_wait_reasons()
     test_s22_diary_evening_writes_once_a_day()
     test_s22_clock_change_diary()
     test_s23_diary_evening_declines_and_invalid()

@@ -1,13 +1,10 @@
 """Quote text helpers, and the reply target of one bubble, shared by compose and stream.
 
-This module imports nothing from app.handlers, so stream.py can use it
-directly. Before, stream.py reached these helpers through function-level
-imports of the app.handlers package facade.
+The decision writer is the only handler dependency. The stream can import these helpers directly.
 """
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import sqlite3
 from dataclasses import dataclass
@@ -17,6 +14,8 @@ from aiogram.types import ReplyParameters
 
 from ..access import is_group_chat
 from ..i18n import MEDIA_TAG_KEYS, bare_media_tags, media_tag_prefixes, template_variants
+from .reply_trace import Decision
+from .reply_trace import note as note_decision
 
 if TYPE_CHECKING:
     from ..db import Store
@@ -148,11 +147,13 @@ def _answers_newest(store: Store, chat_id: int, target_mid: int | None) -> bool:
     """
     if not target_mid:
         return False
-    with contextlib.suppress(_STORE_READ_ERRORS):
+    try:
         for r in reversed(store.messages.recent(chat_id, 20) or ()):
             mid = int(r.get("message_id") or 0)
             if mid > 0:
                 return mid == int(target_mid)
+    except _STORE_READ_ERRORS as exc:
+        note_decision(Decision("anchor", "go", "quote_read_error", "Quote kept", {"error": type(exc).__name__}), chat_id=chat_id)
     return False
 
 
@@ -174,6 +175,7 @@ def reply_target(store: Store, chat_id: int, target: int | None) -> ReplyTarget:
     """Choose the shown and the stored target of one bubble."""
     target = int(target or 0)
     if _answers_newest(store, chat_id, target):
+        note_decision(Decision("anchor", "change", "newest_unquoted", "Newest quote hidden", {"mid": target}), chat_id=chat_id)
         return ReplyTarget(shown=0, stored=target if is_group_chat(chat_id) else 0)
     return ReplyTarget(shown=target, stored=target)
 

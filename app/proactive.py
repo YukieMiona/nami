@@ -62,7 +62,7 @@ from .reply_parse import (
     wake_hours,
 )
 from .tools import TOOLS_SECTION, PageSources, ask_with_tools
-from .trace import forget_change, trace, trace_change
+from .trace import forget_change, trace, trace_change, trace_poll
 from .trace import text as trace_text
 from .voice import (
     VOICE_CALL_TOKENS,
@@ -470,15 +470,21 @@ class OwnMessages:
         # handlers/compose.py; 9 rows are read so that 3 can be left after this check.
         kept = 0
         try:
-            for m_txt in self.store.memories.newest(chat_id, 9, exclude=muted):
+            candidates = self.store.memories.newest(chat_id, 9, exclude=muted)
+            similar = 0
+            for m_txt in candidates:
                 m_txt = m_txt.strip()
                 if kept >= 3 or not m_txt or m_txt in memories or mentions_muted(m_txt, muted):
                     continue
                 # These facts have no dates in the prompt. Keep the newest wording only.
                 if kept and any(near_duplicate(m_txt, other) for other in memories[-kept:]):
+                    similar += 1
                     continue
                 memories.append(m_txt)
                 kept += 1
+            if kept != len(candidates):
+                trace("proactive", "Memory selection", chat=chat_id, candidates=len(candidates), kept=kept,
+                      similar=similar, limit=3)
         except (sqlite3.Error, OSError) as exc:
             self._log.warning("Proactive memory read failed chat=%s error=%s; the prompt has no memories", chat_id, type(exc).__name__)
         taboos = self.store.plans.list_taboos(chat_id)
@@ -785,9 +791,12 @@ class ProactiveWorker(OwnMessages):
         单条聊天里的异常只记日志：一个群读不出来，不该连累后面的群。
         """
         if not self.settings.proactive_enabled:
+            trace_poll("First message worker", 0, "off")
             return 0
         if self._lock.locked():
+            trace_poll("First message worker", 0, "busy")
             return 0
+        forget_change("proactive", "First message worker", 0)
         async with self._lock:
             current = time.time() if now is None else float(now)
             sent = 0
@@ -934,9 +943,11 @@ class ProactiveWorker(OwnMessages):
         if (
             not raw
             or passed
-            or is_reasoning_leak(raw, self.ctx.bot_name)
+            or (reasoning := is_reasoning_leak(raw, self.ctx.bot_name))
             or await looks_like_a_plan(raw, self.settings, chat_id, self.settings.proactive_max_segments, store=self.store)
         ):
+            rule = "empty" if not raw else "pass" if passed else "reasoning" if reasoning else "plan"
+            trace("proactive", "First message stopped", chat=chat_id, stage="guards", verdict="drop", rule=rule)
             self._hold(state, now)
             if passed:
                 self._set_wake(chat_id, wake, now)
@@ -966,6 +977,7 @@ class ProactiveWorker(OwnMessages):
             if not self.should_speak(
                 chat_id=chat_id, now=later, busy=False, check="recheck", **fresh
             ):
+                trace("proactive", "First message stopped", chat=chat_id, reason="recheck")
                 return False
             # A message that tells a note of a group takes the lock of that group too: a turn there can be telling the
             # note. A held lock is not waited for, so two chat locks cannot deadlock.
@@ -1040,7 +1052,13 @@ class ProactiveWorker(OwnMessages):
         # A note of a group waits on the lines of its member in that group (`home`).
         ready = [t for t in rows if not self._note_waits(int(t.get("home") or chat_id), t, now)]
         own = [t for t in ready if "home" not in t]
-        return (own + [t for t in ready if "home" in t][:GROUP_NOTES_MAX])[:limit]
+        picked = (own + [t for t in ready if "home" in t][:GROUP_NOTES_MAX])[:limit]
+        if len(picked) < len(ready):
+            trace_poll("Note selection", chat_id, "limited", chat=chat_id, ready=len(ready),
+                       kept=len(picked), limit=limit, group_limit=GROUP_NOTES_MAX)
+        else:
+            forget_change("proactive", "Note selection", chat_id)
+        return picked
 
     def _open_notes(self, chat_id: int, now: float, limit: int = 3) -> list[dict]:
         """`_thoughts` of the chat (at most `limit`). In an owner's private chat, then the open notes of her groups.

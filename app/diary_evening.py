@@ -108,7 +108,7 @@ from .planner import (
 )
 from .prompt_files import build_task
 from .trace import text as trace_text
-from .trace import trace
+from .trace import trace, trace_poll
 
 log = logging.getLogger(__name__)
 
@@ -311,16 +311,11 @@ def _activity_lines(rows: list[dict], tz: tzinfo, day: date, muted: Any) -> list
             lines.append(f"{when} you rested.")
         elif kind == COCOA_KIND:
             lines.append(f"{when} you made yourself a cup of hot cocoa.")
-        elif kind == WORLD_KIND:
-            # Her note from a visit to her world: what she did there, then how it felt.
-            did = " ".join(str(row.get("observed") or "").split())[:ACTIVITY_CHARS]
-            felt = " ".join(str(row.get("felt") or "").split())[:ACTIVITY_CHARS]
-            line = f"{when} in your world of blocks: {did}" + (f" (you felt: {felt})" if felt else "")
-            lines.append(mask_muted(line, muted))
         else:
-            seen = " ".join(str(row.get("observed") or "").split())[:ACTIVITY_CHARS]
-            felt = " ".join(str(row.get("felt") or "").split())[:ACTIVITY_CHARS]
-            line = f"{when} {kind}: {seen}" + (f" (you felt: {felt})" if felt else "")
+            label = "in your world of blocks" if kind == WORLD_KIND else kind
+            seen = mask_muted(" ".join(str(row.get("observed") or "").split()), muted)[:ACTIVITY_CHARS]
+            felt = mask_muted(" ".join(str(row.get("felt") or "").split()), muted)[:ACTIVITY_CHARS]
+            line = f"{when} {label}: {seen}" + (f" (you felt: {felt})" if felt else "")
             lines.append(mask_muted(line, muted))
     return lines
 
@@ -448,20 +443,25 @@ class DiaryEvening:
         slots = (LATE_HOUR - hour) % 24 * 2 if night is None else night
         target = wall_times(start + timedelta(minutes=slots * 30))[0]
         due = now >= target if night is None else 0 < target - now <= SOON_MINUTES * 60
-        return due and not asleep_state(
+        ready = due and not asleep_state(
             self.store,
             now=datetime.fromtimestamp(now, UTC),
             tz=local_zone(settings),
             hour=hour,
             schedule=bool(getattr(settings, "planner_schedule", True)),
         )
+        if not ready:
+            trace_poll("Diary gate", 0, "asleep" if due else "outside_evening")
+        return ready
 
     async def tick(self) -> str:
         settings = self.ctx.settings
         if not (getattr(settings, "diary_enabled", False) and getattr(settings, "diary_evening_enabled", True)):
+            trace_poll("Diary gate", 0, "off")
             return "off"
         now = self.clock()
         if now < self._next_try:
+            trace_poll("Diary gate", 0, "retry_wait", left=self._next_try - now)
             return "wait"
         try:
             return await self._tick(now, settings)
@@ -479,14 +479,18 @@ class DiaryEvening:
         tries = 0
         if row:
             if row.get("status") != TRIED:
+                trace_poll("Diary gate", 0, "done")
                 return "done"
             payload = str(row.get("payload") or "0")
             tries = int(payload) if payload.isascii() and payload.isdigit() else MAX_TRIES
             if tries >= MAX_TRIES:
+                trace_poll("Diary gate", 0, "attempt_limit", tries=tries)
                 return "done"
         if not await self._on_store(self._evening, now, settings):
             return "not_yet"
         with take(DIARY_KIND, now) as free:
+            reason = "ready" if free else "busy"
+            trace_poll("Diary gate", 0, reason, tries=tries)
             return await self._ask(now, settings, day_key, day_start, tries) if free else "busy"
 
     async def _ask(self, now: float, settings: Any, day_key: str, day_start: float, tries: int) -> str:
