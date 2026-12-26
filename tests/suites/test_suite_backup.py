@@ -450,8 +450,8 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     dest.symlink_to("data/backups", target_is_directory=True)
     lock = home / "run/backup.lock"
 
-    def backup():
-        return cli("backup_db.py", "--lock", lock, "--env-file", home / ".env", "--src", src, "--dest", dest)
+    def backup(directory=dest):
+        return cli("backup_db.py", "--lock", lock, "--env-file", home / ".env", "--src", src, "--dest", directory)
 
     if os.geteuid() != 0:
         result = backup()
@@ -467,6 +467,7 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
         shutil.copyfile(published, old)
         old.chmod(0o644)
         os.utime(old, (1, 1))
+    old = dest / "bot-20200101-0415.db"  # Outside both the daily and Sunday windows.
     old.chmod(0o600)
     expired = trash / ("old.db.retired-" + "0" * 32)
     expired.touch()
@@ -499,7 +500,8 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     check("job_short_copy_keeps_original", failed.returncode != 0 and "QuarantineError" in failed.stderr
           and aged.read_bytes() == b"keep on a short copy" and not list(trash.glob("aged.db.*")))
     ops.chmod(0o700)
-    check("job_unreadable_old_copy_warning", old.exists() and "unreadable" in result.stderr, result.stderr)
+    check("job_unreadable_old_copy_warning", result.returncode == 0 and old.exists() and "unreadable" in result.stderr
+          and not (dest / "bot-20200102-0415.db").exists(), result.stderr)
     target = output / "copy.db"
     copy = cli("restore_db.py", "--backup", saved, "--target", target, "--no-compare")
     check("job_restore_as_data_user", copy.returncode == 0 and target.stat().st_uid == uid
@@ -528,6 +530,69 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     real = backup()
     check("job_real_backup_folder_migrates", real.returncode == 0 and dest.stat().st_uid == uid
           and any(p.stat().st_uid == uid for p in dest.glob("bot-*.db")), real.stderr)
+    def owner():
+        return max(dest.glob("bot-*.db")).stat()
+
+    check("layout_umask", owner().st_mode & 0o777 == 0o644)
+    tmp.chmod(0o700)
+    blocked = backup()
+    check("layout_no_traversal", blocked.returncode == 0 and owner().st_uid == 0 and str(tmp) in blocked.stderr)
+    tmp.chmod(0o711)
+    for folder in (home, trash.parent):
+        folder.chmod(0o775)
+        check(f"layout_host_group_{folder.name}", backup().returncode == 0 and owner().st_uid == uid)
+        os.chown(folder, 0, gid)
+        shared = backup()
+        check(f"layout_shared_{folder.name}", shared.returncode == 0 and owner().st_uid == 0 and str(folder) in shared.stderr)
+        os.chown(folder, 0, 0)
+        folder.chmod(0o755)
+    trash.parent.chmod(0o700)
+    check("layout_searchable_trash", backup().returncode == 0 and owner().st_uid == uid and trash.parent.stat().st_mode & 1 == 1)
+    trash.parent.chmod(0o755)
+    os.chown(trash, uid + 1, gid)
+    check("layout_previous_user", backup().returncode == 0 and trash.stat().st_uid == uid)
+    os.chown(trash, uid, gid)
+    os.chown(dest, 0, 0)
+    alias = tmp / "alias"
+    alias.symlink_to(home)
+    check("layout_deploy_link", backup(alias / "backups").returncode == 0 and dest.stat().st_uid == uid)
+    os.chown(dest, uid, gid)
+    disk = tmp / "disk"
+    data.rename(disk)
+    restored = output / "missing-data.db"
+    missing = cli("restore_db.py", "--backup", max(dest.glob("bot-*.db")), "--target", restored, "--no-compare")
+    check("layout_missing_data", missing.returncode == 0 and restored.exists() and "data" in missing.stderr)
+    data.symlink_to(disk)
+    check("layout_data_link", backup().returncode == 0 and owner().st_uid == uid)
+    data.unlink()
+    disk.rename(data)
+    os.chown(data, uid, 0)
+    check("layout_no_root_group", backup().returncode == 0 and owner().st_gid == uid)
+    os.chown(data, uid, gid)
+    for suffix in ("-wal", "-shm", ".part"):
+        private = dest / ("bot-20200101-0415.db" + suffix)
+        private.touch(mode=0o600)
+        os.utime(private, (1, 1))
+        for n in range(1, 10):
+            (dest / f"bot-2019010{n}-0415.db").touch(mode=0o644)
+        result = backup()
+        check("layout_private" + suffix, result.returncode == 0 and private.exists()
+              and not (dest / "bot-20190101-0415.db").exists() and "unreadable" in result.stderr)
+        private.unlink(missing_ok=True)
+    stdin_probe = ("import os,sys,time,watchdog; watchdog.check_sqlite_integrity=lambda path: os.path.samefile(0, os.devnull); "
+                   "print(watchdog.verify_backup_freshness(sys.argv[1],time.time()).valid)")
+    observed = subprocess.run([sys.executable, "-B", "-c", stdin_probe, dest], cwd=ops, env=env,
+                              input="", capture_output=True, text=True, timeout=20)
+    check("layout_null_stdin", observed.stdout.strip() == "True")
+    module = ops / "backup_user.py"
+    module.rename(ops / "held.py")
+    partial = backup()
+    check("layout_partial_backup", partial.returncode == 2 and "copy the full ops/ folder" in partial.stderr
+          and "copy the full ops/ folder" in (home / "run/backup.log").read_text())
+    notice = subprocess.run([sys.executable, "-B", "-c", probe.replace(".valid", ".reason"), dest],
+                            cwd=ops, env=env, capture_output=True, text=True, timeout=20)
+    check("layout_partial_watchdog", notice.returncode == 0 and "copy the full ops/ folder" in notice.stdout)
+    (ops / "held.py").rename(module)
     trash.rename(trash.with_name("retained"))
     trash.symlink_to(home / "run", target_is_directory=True)
     refused = backup()
@@ -539,14 +604,22 @@ def test_backup_job_file_access() -> None:
         return
     import subprocess
 
-    if os.getuid() == 0:
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        _installed_backup(Path(tmp), os.getuid(), os.getgid())
-        if os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
-            run = subprocess.run(["sudo", "-n", sys.executable, "-B", __file__, "--mixed-owners", tmp],
-                                 capture_output=True, text=True, timeout=90)
-            check("job_mixed_owners", run.returncode == 0, run.stdout + run.stderr)
+    root = os.getuid() == 0
+    with tempfile.TemporaryDirectory(dir="/tmp" if root else None) as tmp:
+        if root:
+            Path(tmp).chmod(0o711)
+            try:
+                subprocess.run([sys.executable, "-B", "-c", "pass"], user=65534, group=65534, extra_groups=[], check=True)
+            except PermissionError:
+                print("Mixed ownership unavailable: cannot drop credentials")
+                return
+        else:
+            _installed_backup(Path(tmp), os.getuid(), os.getgid())
+        if root or (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"):
+            cmd = [sys.executable, "-B", __file__, "--mixed-owners", tmp]
+            run = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=90)
+            failures = [line for line in run.stdout.splitlines() if "[FAIL]" in line]
+            check("job_mixed_owners", run.returncode == 0, " ".join(failures) + run.stderr)
 
 
 def main() -> None:
@@ -571,6 +644,6 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--mixed-owners"]:
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as root:
             Path(root).chmod(0o711)
-            _installed_backup(Path(root), int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+            _installed_backup(Path(root), int(os.getenv("SUDO_UID", "0")) or 65534, int(os.getenv("SUDO_GID", "0")) or 65534)
         raise SystemExit(int(FAIL > 0))
     main()
