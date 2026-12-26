@@ -449,7 +449,7 @@ class DiaryEvening:
         return due and not asleep_state(
             self.store,
             now=datetime.fromtimestamp(now, UTC),
-            tz=float(getattr(settings, "tz_offset", 8) or 0),
+            tz=local_zone(settings),
             hour=hour,
             schedule=bool(getattr(settings, "planner_schedule", True)),
         )

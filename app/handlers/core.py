@@ -40,7 +40,7 @@ from aiogram.types import (
 from .. import chat_settings, notes
 from ..access import chat_allowed, is_group_chat, is_private_chat
 from ..canned import pick as canned_pick
-from ..config import Settings
+from ..config import Settings, local_zone
 from ..cost import day_spend, day_start
 from ..db import Store
 from ..decide import (
@@ -1933,7 +1933,7 @@ async def _transcribe_voice_attachment(
         elif ctx.settings.cost_budget_daily > 0 and ctx.settings.cost_gate == "on":
             # A transcript is the input of a reply: the same count as the reply gate.
             spent = day_spend(
-                ctx.store, day_start(time.time(), ctx.settings.tz_offset), overrides=ctx.settings.cost_prices,
+                ctx.store, day_start(time.time(), local_zone(ctx.settings)), overrides=ctx.settings.cost_prices,
             ).for_replies(ctx.settings.cost_budget_daily, ctx.settings.cost_reply_reserve)
             if spent >= ctx.settings.cost_budget_daily:
                 log.warning("Paid STT skipped chat=%s spent=%.2f budget=%.2f", chat_id, spent, ctx.settings.cost_budget_daily)
@@ -2835,7 +2835,6 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
             ctx.store,
             chat_id,
             default_tone=getattr(ctx.settings, "persona_tone", getattr(ctx.settings, "tone", "normal")),
-            tz_offset=getattr(ctx.settings, "tz_offset", 8.0),
         )
 
         caption = ""
@@ -3047,7 +3046,6 @@ async def on_tone(message: Message, ctx: AppContext) -> None:
         ctx.store,
         chat_id,
         default_tone=ctx.settings.persona_tone,
-        tz_offset=ctx.settings.tz_offset,
     )
 
     if len(parts) <= 1:
@@ -3079,7 +3077,7 @@ async def on_tone(message: Message, ctx: AppContext) -> None:
         await message.reply(i18n_t("tone_invalid_choice"))
         return
 
-    chat_settings.set_tone(ctx.store, chat_id, normalized_tone, tz_offset=ctx.settings.tz_offset)
+    chat_settings.set_tone(ctx.store, chat_id, normalized_tone, tz_offset=local_zone(ctx.settings))
     new_desc = _TONE_DISPLAY.get(normalized_tone, normalized_tone)
     await message.reply(i18n_t("tone_switched_notice", desc=new_desc))
 

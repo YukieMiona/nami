@@ -539,7 +539,7 @@ async def _run(options: Options, settings: Any, facts: list[dict[str, Any]], loo
     async def send_chat_action(_chat: int, _action: str) -> bool:
         return True
 
-    planner = PlannerWorker(store=store, llm=model, tz=settings.tz_offset, hour=settings.planner_hour)
+    planner = PlannerWorker(store=store, llm=model, tz=local_zone(settings), hour=settings.planner_hour)
     planner_tick = planner.tick
     planned: set[int] = set()
 

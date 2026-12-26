@@ -67,6 +67,7 @@ RULES: tuple[tuple[str, str], ...] = (
     # of /forgetme members, the prompt files and her persona text). Each other layer can read them.
     ("app", "settings"),
     ("app.config", "settings"),
+    ("app.local_time", "settings"),
     ("app.settings_table", "settings"),
     ("app.i18n", "settings"),
     ("app.canned", "settings"),

@@ -408,7 +408,7 @@ def _tone_at(store: Store, chat_id: int, at: float) -> str:
 
     from app.chat_settings import get_chat_effective_tone
     with patch("app.chat_settings.time.time", return_value=at):
-        return get_chat_effective_tone(store, chat_id, default_tone="normal", tz_offset=8.0)
+        return get_chat_effective_tone(store, chat_id, default_tone="normal")
 
 
 def test_s4_dynamic_tone_switching() -> None:
@@ -445,9 +445,9 @@ def test_s4_dynamic_tone_switching() -> None:
         check("b108_db_saved_savage", s1 is not None and s1.get("payload") == "savage", True)
         # The saved tone is the tone of the chat that the reply prompt reads.
         from app.chat_settings import get_chat_effective_tone
-        effective = get_chat_effective_tone(store, -100999, default_tone="normal", tz_offset=8.0)
+        effective = get_chat_effective_tone(store, -100999, default_tone="normal")
         check("b108_effective_tone_is_saved_tone", effective == "savage", effective)
-        check("b108_other_chat_keeps_default", get_chat_effective_tone(store, -100998, default_tone="normal", tz_offset=8.0) == "normal")
+        check("b108_other_chat_keeps_default", get_chat_effective_tone(store, -100998, default_tone="normal") == "normal")
 
         # The tone lasts until the time that is stored with it (the next 04:00 of the bot), then the default is back.
         until = float(store.plans.get("chat_tone_pinned_until", "-100999")["payload"])

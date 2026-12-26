@@ -190,13 +190,6 @@ def reply_model_for_all(settings: Settings) -> bool:
     return settings.reply_model_for == "all"
 
 
-# The uses of the reply model (`app/reply_model.py`), and its orders. `reply`: the calls of the kinds of
-# `direct_reply()` (REPLY_PROVIDER, REPLY_MODEL_ORDER). `world`: the calls of her world visits
-# (WORLD_MODEL_PROVIDER, WORLD_MODEL_ORDER). `first`: the reply model answers before the primary. `second`: the
-# primary answers first, and the reply model only when the primary failed or is in its cooldown, before the
-# fallback. A use with no order keeps the primary. `reply_model.model_orders` reads the settings.
-MODEL_USES: tuple[str, ...] = ("reply", "world")
-MODEL_ORDERS: tuple[str, ...] = ("first", "second")
 # The uses that have a plan of models: the groups of `USE_GROUPS`. `reply`: what she says to people.
 # `background`: work that no person waits for. `world`: her world visits. `vision`: the description of an image.
 USES: tuple[str, ...] = model_settings.USES
@@ -870,8 +863,6 @@ class LLMClient:
         self._reasoning_empty_streak = 0
         self._last_reasoning_empty = 0.0
         self._recorder: Callable[[dict[str, Any]], None] | None = None
-        # The reply model (`app/reply_model.py`) and its order for each use of MODEL_USES; with no order
-        # for a use, the primary answers its calls (`set_reply_model`).
         self._plans: dict[str, UsePlan] = {}
         # The models that left the plans (`set_plans`); `close_retired` and `aclose` close them.
         # One tuple for each time that a model left, so a model that came back and left again is a new entry.
@@ -1291,23 +1282,6 @@ class LLMClient:
         sink is wrapped and a failure is only logged.
         """
         self._recorder = recorder
-
-    def set_reply_model(self, reply_model: Any, *, orders: Mapping[str, str] | None = None) -> None:
-        """Install the reply model (`app/reply_model.AnthropicReply`), or None, with its order for each use
-        that it answers (`MODEL_USES` to `MODEL_ORDERS`; `reply_model.model_orders` reads them from the
-        settings). The order of one use does not change the other. With no order, or no model,
-        the primary answers all calls. An unknown use or order raises ValueError. It is `set_plans` with one
-        model: `first` puts it before the primary, `second` after it."""
-        orders = dict(orders or {})
-        unknown = {use: order for use, order in orders.items() if use not in MODEL_USES or order not in MODEL_ORDERS}
-        if unknown:
-            raise ValueError(f"unknown use or order of the reply model: {sorted(unknown.items())}")
-        if reply_model is None:
-            orders = {}
-        self._plans = {
-            use: UsePlan(first=(reply_model,)) if order == "first" else UsePlan(second=(reply_model,))
-            for use, order in orders.items()
-        }
 
     def set_plans(self, plans: Mapping[str, UsePlan]) -> None:
         """Install the plan of each use (`USES`); a use with no plan keeps the primary and the fallback.

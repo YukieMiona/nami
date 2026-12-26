@@ -39,7 +39,7 @@ from aiohttp.http import SERVER_SOFTWARE
 
 from . import control_api, notes, provider_keys, report_bug, settings_table, trace
 from .access import AccessGuard
-from .config import Settings, load_env_file
+from .config import Settings, load_env_file, local_zone
 from .db import Store
 from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
@@ -120,8 +120,8 @@ def register_secret_values(values: Iterable[str]) -> None:
 
 def model_key_values(settings: Any) -> list[str]:
     """LLM_API_KEY, the key of each group, LLM_FALLBACK_API_KEY and ANTHROPIC_API_KEY."""
-    names = ["llm_api_key", "llm_fallback_api_key", "anthropic_api_key", *(f"llm_api_key_{g}" for g in KEY_GROUPS)]
-    return [str(getattr(settings, n, "") or "") for n in names]
+    return [settings.llm_api_key, settings.llm_fallback_api_key, settings.model_defaults.key,
+            *(getattr(settings, f"llm_api_key_{g}") for g in KEY_GROUPS)]
 
 
 class RedactingFormatter(logging.Formatter):
@@ -446,10 +446,6 @@ def build_llm(settings: Settings) -> LLMClient:
         api_keys={g: getattr(settings, f"llm_api_key_{g}") for g in KEY_GROUPS},
         kind_groups={settings.proactive_kind: "reply"},
     )
-    # REPLY_PROVIDER: the model of the direct replies; None keeps the primary.
-    # WORLD_MODEL_PROVIDER: her world visits ask the same model. Each use has its own
-    # order; the world use does not send direct replies to the reply model.
-    # The models of each use (MODEL_USE_*); a use with no order keeps the order of these old settings.
     apply_models(llm, settings)
     return llm
 
@@ -917,7 +913,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         llm = build_llm(settings)
         stack.push_async_callback(llm.aclose)
         stack.push_async_callback(close_jev_client)
-        if settings.reply_model_order == "second" and settings.reply_provider != "anthropic":
+        if settings.model_defaults.reply_second and not settings.model_defaults.selected("reply"):
             log.warning("REPLY_MODEL_ORDER=second has no effect: REPLY_PROVIDER is empty, so there is no reply model")
 
         # Shared persistent connection pool for vector embeddings
@@ -940,7 +936,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
             llm=llm,
             extract_every=settings.memory_extract_every,
             profile_every=settings.profile_refresh_every,
-            tz=settings.tz_offset,
+            tz=local_zone(settings),
             quiet_seconds=settings.memory_quiet_seconds,
             max_batch=settings.memory_max_batch,
             embedding_base_url=settings.embedding_base_url if settings.memory_vector_enabled else "",
@@ -956,7 +952,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         planner = PlannerWorker(
             store=store,
             llm=llm,
-            tz=settings.tz_offset,
+            tz=local_zone(settings),
             enabled=settings.planner_enabled,
             hour=settings.planner_hour,
             max_tokens=settings.planner_max_tokens,

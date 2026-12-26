@@ -38,11 +38,11 @@ busy chat cannot push the others out.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from .access import her_chats, is_group_chat
-from .config import zone_of
+from .config import local_zone
 from .dm_groups import (
     CONTEXT_CHARS,
     CONTEXT_HOURS,
@@ -76,10 +76,10 @@ def quoted(name: Any) -> str:
     return f'"{clean or "?"}"'
 
 
-def _line(row: dict, tz: float, own: bool) -> str:
+def _line(row: dict, tz: timezone, own: bool) -> str:
     """One line, at most LINE_CHARS: the time, `you` or the quoted name, and the text."""
     text = " ".join(str(row.get("text") or "").split())
-    when = datetime.fromtimestamp(float(row.get("ts") or 0), zone_of(tz))
+    when = datetime.fromtimestamp(float(row.get("ts") or 0), tz)
     who = "you" if own else quoted(row.get("name"))
     return f"{when:%H:%M} {who}: {text}"[:LINE_CHARS]
 
@@ -127,7 +127,7 @@ def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, no
         anchor_rows=ANCHOR_ROWS,
     )
     muted = getattr(settings, "muted_names", ()) or ()
-    tz = float(getattr(settings, "tz_offset", 8) or 0)
+    tz = local_zone(settings)
     titles = store.group_titles.known(c for c, _, _ in found)
     blocks = _fit_blocks(_chats_shown(found, titles, tz=tz, muted=muted, bot_id=int(bot_id)))
     if not blocks:
@@ -139,7 +139,7 @@ def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, no
     )
 
 
-def _shown(rows: list[dict], *, tz: float, muted: Iterable[str], bot_id: int) -> list[str]:
+def _shown(rows: list[dict], *, tz: timezone, muted: Iterable[str], bot_id: int) -> list[str]:
     """The lines of `rows` that can be shown: a line with a muted name is left out."""
     lines = []
     for row in rows:
@@ -153,7 +153,7 @@ def _chats_shown(
     found: list[tuple[int, list[dict], list[dict]]],
     titles: dict[int, str],
     *,
-    tz: float,
+    tz: timezone,
     muted: Iterable[str],
     bot_id: int,
 ) -> list[tuple[str, list[str], list[str]]]:

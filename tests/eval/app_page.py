@@ -151,7 +151,7 @@ async def serve(port: int, public_port: int, lang: str, seconds: float, changes:
 
     from app import control_api
     from app import settings_table as table
-    from app.config import Settings
+    from app.config import Settings, local_zone
 
     with tempfile.TemporaryDirectory(prefix="nami-page-") as folder:
         os.environ["DATA_DIR"] = folder
@@ -193,7 +193,7 @@ async def serve(port: int, public_port: int, lang: str, seconds: float, changes:
                                   status=status, request_id=request, attempt=attempt)
         from app.cost import day_start
 
-        start = day_start(time.time(), Settings.load().tz_offset)
+        start = day_start(time.time(), local_zone(Settings.load()))
         for outcome, count in (("sent", 2), ("passed", 5), ("dropped", 1)):
             store.counters.set(GROUPS_FIRST, f"proactive_{outcome}_{start}", count)
         # Synthetic members of the first group, and how they made her feel (the page of a chat).

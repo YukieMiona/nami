@@ -3885,13 +3885,35 @@ def test_s20_zone_of_and_local_zone() -> None:
     from datetime import UTC, timedelta, timezone
     from types import SimpleNamespace
 
-    from app.config import local_zone, zone_of
+    from app.config import local_zone
+    from app.local_time import zone_of
 
     for hours in (8, 8.0, -3.5, 5.5, 0, -14, 14):
         check(f"s20_zone_of_{hours}", zone_of(hours) == timezone(timedelta(hours=hours)), str(zone_of(hours)))
     check("s20_local_zone_uses_tz_offset", local_zone(SimpleNamespace(tz_offset=-3.5)) == zone_of(-3.5))
     check("s20_local_zone_none_is_utc", local_zone(SimpleNamespace(tz_offset=None)) == UTC)
     check("s20_local_zone_default_8", local_zone(object()) == zone_of(8))
+
+    # The same clock dates a memory, starts the budget day and ends a tone.
+    from app.chat_settings import next_4am
+    from app.cost import day_start
+    from app.textutil import dated_memory
+
+    zone = local_zone(SimpleNamespace(tz_offset=-3.5))
+    now = 3 * 3600  # 23:30 on the day before the epoch, on this clock.
+    failures = {}
+    for name, read, expected in (
+        ("midnight", lambda: day_start(now, zone), -86400 + 12600),
+        ("tone", lambda: next_4am(zone, now=now), 27000),
+        ("memory", lambda: dated_memory({"ts": now, "content": "rain"}, zone), "[1969-12-31] rain"),
+    ):
+        try:
+            value = read()
+        except TypeError as exc:
+            value = str(exc)
+        if value != expected:
+            failures[name] = value
+    check("s20_local_zone_midnight_tone_memory", not failures, failures)
 
 
 def test_s21_the_env_file_of_a_start() -> None:

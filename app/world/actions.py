@@ -11,8 +11,10 @@ import logging
 import math
 import threading
 from collections.abc import Callable
+from datetime import timezone
 from typing import Any
 
+from ..local_time import Zone
 from ..world_facts import GOAL_CHARS, MAX_WISHES, NAME_CHARS, WISH_CHARS
 from ..world_facts import one_line as _line
 from .args import COMPASS, clean, direction, whole, word
@@ -357,6 +359,8 @@ def pit_line(steps: list[Step]) -> str:
 
 
 def _check_time(now: Any, tz_offset: Any) -> None:
+    if isinstance(tz_offset, timezone):
+        tz_offset = tz_offset.utcoffset(None).total_seconds() / 3600
     for value in (now, tz_offset):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError("now and tz_offset must be finite numbers")
@@ -370,7 +374,7 @@ def act(
     args: Any,
     *,
     now: float,
-    tz_offset: float = 0.0,
+    tz_offset: Zone = 0.0,
     seed: int | None = None,
     words_check: Callable[[str], str] | None = None,
     room: Any = None,
@@ -379,12 +383,12 @@ def act(
 
     `target` is a World (the caller loads and saves it) or a settings object with `world_dir` and
     `data_dir`: then the file is read, the action done, and the file written when the world changed.
-    A missing file makes a new world from `seed` (or from `now`). `now` and `tz_offset` come from the
-    caller (a ValueError for a value that is not a finite number: that is a bug of the caller).
+    A missing file makes a new world from `seed` (or from `now`). The caller supplies a time in seconds
+    and a time zone or an offset in hours. An invalid clock raises ValueError.
     `room` is the door of her room (app/world_room.py), or None when her home has no inside.
     """
     _check_time(now, tz_offset)
-    ctx = Ctx(float(now), float(tz_offset), words_check, room)
+    ctx = Ctx(float(now), tz_offset, words_check, room)
     if isinstance(target, World):
         return _run(target, action, args, ctx)
     with _LOCK:

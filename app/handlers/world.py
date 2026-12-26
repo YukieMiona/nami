@@ -23,10 +23,11 @@ from aiogram.types import BufferedInputFile, InputMediaPhoto, Message
 
 from .. import world as engine
 from ..canned import pick as canned_pick
-from ..config import zone_of
+from ..config import local_zone
 from ..events import log_event
 from ..her_record import WORLD_KIND
 from ..i18n import t as i18n_t
+from ..local_time import Zone, zone_of
 from ..messages import actor_id
 from ..planner import her_day
 from ..world_chat import Facts, facts
@@ -46,7 +47,7 @@ PLACES_SHOWN = 9
 WEATHERS = ("clear", "cloudy", "rain", "fog", "snow")
 
 
-def caption(found: Facts, note: dict | None, tz_offset: float) -> str:
+def caption(found: Facts, note: dict | None, tz_offset: Zone) -> str:
     """The caption of the album, from the locale catalog. `note` is her last `activities` row of kind world."""
     sky = i18n_t(f"world_weather_{found.weather}") if found.weather in WEATHERS else found.weather
     lines = [i18n_t("world_caption_head", day=found.day, clock=found.clock, weather=sky)]
@@ -94,7 +95,7 @@ def cut_utf16(text: str, limit: int) -> str:
     return "".join(out) + "…"
 
 
-def _pictures(world: engine.World, now: float, tz_offset: float) -> tuple[bytes, bytes]:
+def _pictures(world: engine.World, now: float, tz_offset: Zone) -> tuple[bytes, bytes]:
     return engine.map_png(world, now, tz_offset), engine.view_png(world, now, tz_offset)
 
 
@@ -121,7 +122,7 @@ async def on_world(message: Message, bot: Bot, ctx: AppContext) -> None:
         await message.reply(i18n_t("world_off"))
         return
     now = time.time()
-    tz = float(getattr(settings, "tz_offset", 8.0))
+    tz = local_zone(settings)
     try:
         world = await asyncio.to_thread(engine.load, settings)
     except (engine.WorldUnreadable, OSError) as exc:

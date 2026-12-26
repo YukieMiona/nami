@@ -86,7 +86,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -98,14 +98,14 @@ sys.path.insert(0, str(ROOT))
 from aiogram.enums import ChatType
 
 from app import her_record, link_digest, say_across, tools, voice
-from app.config import Settings
+from app.config import Settings, local_zone
 from app.db import Store
 from app.diary import write_entry
 from app.handlers import core
 from app.her_record import WORLD_KIND
 from app.i18n import t as i18n_t
 from app.llm import LLMClient
-from app.llm_types import LLMError
+from app.llm_types import LLMError, UsePlan
 from app.model_settings import ANTHROPIC, ANTHROPIC_MESSAGES
 from app.providers import Provider, build_model, providers_of
 from app.reply_model import DEFAULT_MODEL, AnthropicReply
@@ -256,7 +256,7 @@ async def run_case(case: dict, base: Settings, llm: LLMClient, room_dir: str) ->
     fields = {field.name for field in dataclasses.fields(Settings)}
     settings = dataclasses.replace(base, **{key: value for key, value in wanted.items() if key in fields})
 
-    tz = timezone(timedelta(hours=float(settings.tz_offset)))
+    tz = local_zone(settings)
     for entry in case.get("diary", []):
         write_entry(settings, entry["text"], now=datetime.now(tz) - timedelta(days=float(entry.get("ago_days", 1))))
 
@@ -497,7 +497,7 @@ def build_judge(spec: str, base: Settings, *, dry: bool) -> Judge:
     found = providers_of(base)
     if name == ANTHROPIC and name not in found:
         # The key file of `--models` serves the judge too.
-        found[name] = Provider(name, ANTHROPIC_MESSAGES, "", _anthropic_key(), base.reply_model or DEFAULT_MODEL)
+        found[name] = Provider(name, ANTHROPIC_MESSAGES, "", _anthropic_key(), base.model_defaults.model or DEFAULT_MODEL)
     provider = found.get(name)
     if provider is None:
         raise ValueError(f"unknown judge provider {name!r}: use one of {', '.join(found)}")
@@ -629,20 +629,21 @@ def _build(spec: str, base: Settings, *, dry: bool) -> tuple[LLMClient, Anthropi
     provider, _, model = spec.partition(":")
     if provider != "anthropic" or not model:
         raise ValueError(f"unknown model spec {spec!r}: use primary or anthropic:<model>")
+    fake = {}
     if dry:
         from tests.doubles import fake_anthropic as sdk
 
-        reply = AnthropicReply(sdk=sdk.FakeSDK(), api_key="dry", model=model, effort=base.reply_effort,
-                               client=sdk.FakeClient(), transport_error=sdk.HTTPError, style=base.reply_model_style)
-    else:
-        import anthropic as sdk
-
-        reply = AnthropicReply(sdk=sdk, api_key=_anthropic_key(), model=model, effort=base.reply_effort,
-                               timeout=base.llm_timeout, workspace_id=_anthropic_workspace(),
-                               style=base.reply_model_style)
-    # REPLY_MODEL_ORDER=second: the primary writes, and this model answers when the primary fails.
-    llm.set_reply_model(reply, orders={"reply": base.reply_model_order})
-    if base.reply_model_order == "second":
+        fake = {"sdk": sdk.FakeSDK(), "client": sdk.FakeClient(), "transport_error": sdk.HTTPError}
+    defaults = base.model_defaults
+    reply = build_model(
+        Provider(ANTHROPIC, ANTHROPIC_MESSAGES, "", "dry" if dry else _anthropic_key(), model),
+        effort=defaults.effort, timeout=base.llm_timeout, workspace_id="" if dry else _anthropic_workspace(),
+        style=defaults.style, **fake,
+    )
+    if reply is None:
+        raise ValueError("Cannot build the Messages model for this row")
+    llm.set_plans({"reply": UsePlan(second=(reply,)) if defaults.reply_second else UsePlan(first=(reply,))})
+    if defaults.reply_second:
         print(f"note: REPLY_MODEL_ORDER=second: the primary writes the replies of the row {spec}; "
               f"{model} answers only after a primary failure")
     return llm, reply, model
