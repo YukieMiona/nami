@@ -549,7 +549,7 @@
     "shared_photo": "が写真を送りました",
     "shared_video": "が動画を送りました",
     "shared_animation": "が GIF を送りました",
-    "shared_file": "が添付ファイルを送りました",
+    "shared_file": "がメッセージを送りました",
     "prompt_voice_long": "（長めのボイスメッセージを送ってきた）",
     "prompt_voice_short": "（ボイスメッセージ）",
     "tag_dice_outcome": "（{outcome}）",

@@ -32,13 +32,17 @@ from .prompt_files import prompt_template, with_output_language
 log = logging.getLogger(__name__)
 
 
-def _samples(rows: list[dict]) -> list[dict]:
+def _samples(rows: list[dict], *, events: bool = False) -> list[dict]:
     """Keep only the sender's words in text. Keep the image evidence separate for the two model inputs."""
     samples = []
     for row in rows:
         words, scene = member_parts(row)
-        if words or scene:
-            sample = f"{words} [{row['kind']} shows: {scene}]".strip() if scene else words
+        if events and row.get("kind") == "event":
+            samples.append(dict(row, text="", sample=row["text"]))
+        elif words or scene:
+            sample = re.sub(r"\[([^\[\]]*?shows:[^\[\]]*)\]", r"\1", words, flags=re.I)
+            if scene:
+                sample = f"{sample} [{row['kind']} shows: {scene}]".strip()
             samples.append(dict(row, text=words, sample=sample))
     return samples
 
@@ -130,7 +134,7 @@ def _closest_row(text: str, rows: list[dict]) -> int:
         return 0
     best_id, best_score = 0, 0
     for row in rows:
-        score = len(mine & _bigrams(str(row.get("text") or "")))
+        score = len(mine & _bigrams(str(row.get("sample") or row.get("text") or "")))
         if score > best_score:
             best_id, best_score = int(row.get("id") or 0), score
     return best_id
@@ -797,7 +801,7 @@ class MemoryWorker:
         # A line of another member that names a /forgetme member (the name matcher of the profile
         # path), or that answers a message of one, does not go to the prompt either.
         visible = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
-        lines = _samples(visible)
+        lines = _samples(visible, events=True)
         # One line for each message: with its own line ends, a message could have a line of another member in it.
         transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['sample'].split())}" for r in lines)
         if len(transcript) < 80:
@@ -857,12 +861,7 @@ class MemoryWorker:
         ):
             # A `memories` that is text, not a list, is no memory (each character was one before 2026-11-28).
             items = get_list(parsed, "memories") or []
-            # The visual description is evidence of what was shared, never of a term the member used.
             slangs = get_list(parsed, "slangs") or []
-            if slangs:
-                bodies = [" ".join(r["text"].split()).casefold() for r in lines if r.get("user_id") and r["user_id"] != self.bot_id]
-                slangs = [item for item in slangs if isinstance(item, dict)
-                          and any(str(item.get("term") or "").strip().casefold() in body for body in bodies)]
         else:
             log.warning(
                 "Memory extraction answer does not match the schema chat=%s chars=%d reason=%s",
@@ -1127,7 +1126,7 @@ class MemoryWorker:
         mine = usable([r for r in rows if r["user_id"] == user_id])
         if len(mine) < 5:
             user_rows = usable(self._store.messages.recent_of_user(chat_id, user_id, 12))
-            if user_rows:
+            if len(user_rows) > len(mine):
                 mine = user_rows
         long_mems = self._store.memories.sample_of_member(
             chat_id, name, limit=28, user_id=user_id, bot_id=self.bot_id

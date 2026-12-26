@@ -549,7 +549,7 @@
     "shared_photo": "傳了一張圖片",
     "shared_video": "傳了一段影片",
     "shared_animation": "傳了一張動圖",
-    "shared_file": "傳了一個附件",
+    "shared_file": "傳了一則訊息",
     "prompt_voice_long": "（群友發來了一段長語音傾訴）",
     "prompt_voice_short": "（語音交流）",
     "tag_dice_outcome": "（{outcome}）",

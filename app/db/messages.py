@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from itertools import islice, takewhile
 from typing import Any, NamedTuple
 
-from ..i18n import media_tag_prefixes
+from ..i18n import MEDIA_TAG_KEYS, bare_media_tags, media_tag_prefixes, template_variants
 from ..names import name_forms, names_in_text
 from .forgetme import Forgetme
 from .plans import Plans
@@ -51,6 +51,7 @@ def shared_text(row: dict) -> str:
 def before_description(text: str | None, kind: str | None) -> str:
     """Media rows have no separate caption length. Only plain text and polls keep a literal separator."""
     value = text or ""
+    kind = forward_kind(kind) or kind
     return value if kind in ("text", "poll") else value.partition(VISION_NOTE_MARK)[0]
 
 
@@ -71,12 +72,16 @@ def member_parts(row: dict) -> tuple[str, str]:
     kind, text = row.get("kind", "text"), row.get("text") or ""
     if forward_kind(kind) or kind == "poll":
         return "", ""
-    words = authored_text(text, kind).strip()
-    if kind not in ("photo", "video", "animation"):
-        return words, ""
-    if words.startswith(media_tag_prefixes()):
+    if kind not in ("photo", "video", "animation", "media", "document"):
+        return authored_text(text, kind).strip(), ""
+    visual = kind in ("photo", "video", "animation")
+    words = (before_description(text, kind) if visual else text).strip()
+    if words.startswith("[") and words.endswith("]") and (words in bare_media_tags() or any(
+        "{" in tag and words.startswith(tag.split("{", 1)[0]) and words.endswith(tag.rsplit("}", 1)[1])
+        for key in (*MEDIA_TAG_KEYS, "quote_video_dur") for tag in template_variants(key)
+    )):
         words = ""
-    return words, text.partition(VISION_NOTE_MARK)[2].strip()
+    return words, text.partition(VISION_NOTE_MARK)[2].strip() if visual else ""
 
 
 class ContextResetBoundary(NamedTuple):
@@ -134,7 +139,8 @@ def _parse_context_reset(payload: str) -> tuple[float, int | None, bool]:
 # answer to its message, and a reader gets 0, because no message of the chat has it now. Such a row is `moved`.
 _LINE_COLUMNS = (
     "m.id, m.user_id, m.name, m.text, m.kind, MAX(m.reply_to_id, 0) AS reply_to_id, m.reply_to_name,"
-    " m.reply_to_text, m.ts, MAX(m.message_id, 0) AS message_id, m.message_id < 0 AS moved, COALESCE(o.user_id, 0) AS reply_to_user_id FROM messages m"
+    " m.reply_to_text, m.ts, MAX(m.message_id, 0) AS message_id, m.message_id < 0 AS moved, COALESCE(o.user_id, 0) AS reply_to_user_id,"
+    " o.kind AS reply_to_kind FROM messages m"
     " LEFT JOIN messages o ON m.reply_to_id <> 0 AND o.id = (SELECT p.id FROM messages p"
     " WHERE p.chat_id = m.chat_id AND p.message_id = m.reply_to_id ORDER BY p.id LIMIT 1)"
 )

@@ -2647,8 +2647,9 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     if kind != "sticker":
         if ctx.bot_id and page_author(message) == ctx.bot_id:
             stored_kind = "own_forward"
-        elif getattr(message, "forward_origin", None) is not None:
-            stored_kind = forward_kind(kind, store=True)
+        elif (origin := getattr(message, "forward_origin", None)) and not getattr(message, "is_automatic_forward", False):
+            if getattr(getattr(origin, "sender_user", None), "id", None) != actor_id(message):
+                stored_kind = forward_kind(kind, store=True)
     row_id = await store.run(
         store.messages.record,
         chat_id,

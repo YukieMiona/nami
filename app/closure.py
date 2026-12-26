@@ -16,7 +16,7 @@ from typing import Any
 
 from . import jev
 from .access import is_group_chat
-from .db.messages import before_description, forward_kind
+from .db.messages import before_description
 from .prompt_files import with_output_language
 
 log = logging.getLogger("tgbot")
@@ -97,8 +97,6 @@ def lines_for_hint(
         user_id = int(row.get("user_id") or 0)
         # One line per message, so a message cannot forge another speaker.
         # Saved text can end with a description of a photo, which is not chat text.
-        if forward_kind(row.get("kind")):
-            continue
         full = before_description(row.get("text"), row.get("kind"))
         # The whole text (the store keeps 2000 characters): a cut before jev.scrub can take
         # the scheme off a long link or a part off a name, and the rest of it then goes to Jev.

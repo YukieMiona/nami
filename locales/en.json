@@ -549,7 +549,7 @@
     "shared_photo": "sent a photo",
     "shared_video": "sent a video",
     "shared_animation": "sent a GIF",
-    "shared_file": "sent an attachment",
+    "shared_file": "sent a message",
     "prompt_voice_long": " (sent a long voice message)",
     "prompt_voice_short": " (voice message)",
     "tag_dice_outcome": " ({outcome})",

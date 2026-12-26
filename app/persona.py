@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
-from .db.messages import shared_text
+from .db.messages import forward_kind, shared_text
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .local_time import Zone, zone_of
@@ -569,6 +569,8 @@ def _reply_prefix(row: dict) -> str:
     """`（回复 老王：…）` for a row that was itself a reply."""
     name = name_to_show(row.get("reply_to_name") or "")
     text = (row.get("reply_to_text") or "").strip()
+    if text and forward_kind(row.get("reply_to_kind")):
+        text = "[forwarded] " + text
     if not name and not text:
         return ""
     return f"（回复 {name or TRANSCRIPT_NO_NAME}：{text or '读不到内容'}）"
