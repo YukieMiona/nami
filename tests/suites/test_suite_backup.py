@@ -459,11 +459,12 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
         return
     original = backup()
     check("job_root_data_report", original.returncode == 0 and "uid=0" in original.stderr, original.stderr)
+    published = next(dest.glob("bot-*.db"))
     for path in (src, data, data / "backups", output):
         os.chown(path, uid, gid)
     for n in range(1, 10):
         old = dest / f"bot-2020010{n}-0415.db"
-        shutil.copyfile(src, old)
+        shutil.copyfile(published, old)
         old.chmod(0o644)
     old.chmod(0o600)
     expired = trash / ("old.db.retired-" + "0" * 32)
@@ -481,6 +482,20 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     check("job_restore_as_data_user", copy.returncode == 0 and target.stat().st_uid == uid
           and verify_snapshot_match(saved, target)[0], copy.stderr)
     check("job_verify_as_data_user", cli("backup_db.py", "--verify", old).returncode == 2)
+    os.setgroups([0])
+    old.chmod(0o640)
+    check("job_no_host_groups", cli("backup_db.py", "--verify", old).returncode == 2)
+    probe = ("import sys,time,watchdog; "
+             "print(watchdog.verify_backup_freshness(sys.argv[1],time.time()).valid)")
+
+    def fresh():
+        return subprocess.run([sys.executable, "-B", "-c", probe, dest], cwd=ops, env=env,
+                              check=True, capture_output=True, text=True, timeout=20).stdout.strip()
+
+    before = fresh()
+    os.chown(saved, 0, 0)
+    saved.chmod(0o600)
+    check("job_watchdog_as_data_user", before == "True" and fresh() == "False")
     os.chown(data / "backups", 0, 0)
     refused = backup()
     check("job_linked_root_folder_requires_action", refused.returncode == 2 and "data/backups" in refused.stderr
