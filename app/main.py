@@ -41,6 +41,7 @@ from . import control_api, notes, provider_keys, report_bug, settings_table, tra
 from .access import AccessGuard
 from .config import Settings, load_env_file, local_zone
 from .db import Store
+from .db.store import OWNER_GROUP
 from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
 from .events import EVENT_MARK, raised_at
@@ -53,6 +54,7 @@ from .handlers import (
     router,
     sweep_channel_pins,
 )
+from .handlers.joins import check_memberships
 from .handlers.panel import ChatLocaleMiddleware
 from .hobby import HobbyWorker
 from .i18n import normalize_locale
@@ -337,9 +339,10 @@ class EnvProxySession(AiohttpSession):
         return self._session
 
 
-def _polling_readiness():
-    """Report the first successful polling request without depending on log levels."""
+def _polling_readiness(ctx: AppContext | None = None):
+    """Report the first successful poll and check the grants that existed at startup."""
     reported = False
+    grants = {chat: ctx.store.plans.get(OWNER_GROUP, str(chat)) for chat in ctx.store.owner_groups()} if ctx else {}
 
     async def observe(make_request, bot: Bot, method):
         nonlocal reported
@@ -349,6 +352,8 @@ def _polling_readiness():
             with contextlib.suppress(OSError, ValueError):
                 print("[HEALTH] Telegram polling ready.", flush=True)
             reported = True
+            if ctx and grants:
+                _spawn(check_memberships(ctx, bot, grants), name="group-memberships")
         return result
 
     return observe
@@ -848,6 +853,8 @@ async def _poll_then_shut_down(
         with contextlib.suppress(OSError, ValueError):
             print("[HEALTH] Telegram polling stopped.", flush=True)
         stop.set()
+        for task in getattr(ctx, "pending_joins", {}).values():
+            task.cancel()
         # First: a request of the control app must not reach the settings after the store closes.
         await control_api.stop(control_runner)
         for task in tasks:
@@ -974,7 +981,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
             default=DefaultBotProperties(parse_mode=None),
         )
         stack.push_async_callback(bot.session.close)
-        bot.session.middleware(_polling_readiness())
+        bot.session.middleware(_polling_readiness(ctx))
         bot.session.middleware(move_on_refusal(ctx))
         dispatcher = Dispatcher()
 

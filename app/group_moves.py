@@ -27,7 +27,7 @@ from aiogram.exceptions import TelegramMigrateToChat
 
 from .access import BaseMiddleware, TelegramObject, chat_allowed
 from .config import Settings
-from .db.store import OWNER_GROUP, near_move
+from .db.store import OWNER_GROUP
 from .events import log_event
 from .settings_table import share_settings
 
@@ -61,7 +61,7 @@ def with_added(settings: Settings, added: Mapping[int, int]) -> Settings:
 def restore_groups(settings: Settings, store: Any) -> Settings:
     """Move the configured IDs first. The setting takes precedence over an earlier automatic grant."""
     named = with_moves(with_added(settings, {}), store.group_moves())
-    return with_added(named, store.owner_groups(named=named.allowed_chat_ids, wildcard=named.allow_any_chat))
+    return with_added(named, store.owner_groups(named=named.allowed_chat_ids, owners=named.owner_ids))
 
 
 def moved_ids(message: Any) -> tuple[int, int] | None:
@@ -78,21 +78,45 @@ def _pair(old: Any, new: Any) -> tuple[int, int] | None:
     return (old, new) if new < _SUPERGROUP_BELOW < old < 0 else None
 
 
-def move(ctx: Any, old: int, new: int, *, at: int | None = None) -> bool:
-    """Go on in the supergroup `new` in place of the group `old`. True when that is done, now or before.
+MIGRATION_WINDOW = 60  # Seconds between the service message and its membership changes.
 
-    False changes nothing: the group is not allowed, `new` has rows of its own, or the database gave an error."""
+
+def matches_move(row: dict, kind: str, at: int | None) -> bool:
+    """Pair the first arrival and the migration in either order. A refused send gives IDs but no timestamp."""
+    marker, _, stamp = row["content_hash"].partition(":")
+    return marker == kind and (at is None or stamp == "unknown" or abs(at - int(stamp)) <= MIGRATION_WINDOW)
+
+
+def _inherit(store: Any, new: int, source: str, at: int | None) -> None:
+    """Only the old group can supply a grant. Preserve a later removal or a separate addition at the new ID."""
+    row = store.plans.get(OWNER_GROUP, str(new))
+    if row and not matches_move(row, "arrival", at):
+        return
+    if row and row["status"] == "in" and source == "0":
+        log.info("Group permission ended chat=%s reason=migration", new)
+    marker = "0" if row else f"move:{at if at is not None else 'unknown'}"
+    store.plans.put(OWNER_GROUP, str(new), source=source, status="off" if source == "0" else "in",
+                    content_hash=marker, payload=row["payload"] if row else "0", now=row["updated_at"] if row else 0)
+
+
+def move(ctx: Any, old: int, new: int, *, at: int | None = None) -> bool:
+    """Move data only for an allowed group. A closed group can still disprove a pending addition."""
     try:
         if ctx.store.group_moves().get(old) == new:
             return True
-        if not chat_allowed(ctx.settings, old, is_private=False):
-            row = ctx.store.plans.get(OWNER_GROUP, str(old))
-            if not (row and row["status"] == "left" and int(row["source"]) in ctx.settings.owner_ids
-                    and near_move(at, row["updated_at"])):
-                return False
         with ctx.store.transaction():
-            rows = ctx.store.move_group(old, new, at=at)
+            row = ctx.store.plans.get(OWNER_GROUP, str(old))
+            left = bool(row and row["status"] == "left" and at is not None
+                        and abs(at - row["updated_at"]) <= MIGRATION_WINDOW)
+            source = row["source"] if row and (row["status"] == "in" or left) else "0"
+            if not chat_allowed(ctx.settings, old, is_private=False) and source == "0":
+                _inherit(ctx.store, new, "0", at)
+                ctx.settings = with_added(ctx.settings, ctx.store.owner_groups())
+                share_settings(ctx)
+                return False
+            rows = ctx.store.move_group(old, new)
             if rows is not None:
+                _inherit(ctx.store, new, source, at)
                 settings = restore_groups(ctx.settings, ctx.store)
     except sqlite3.Error as exc:
         log.error("Group not moved to its supergroup old=%s new=%s error=%s", old, new, type(exc).__name__)

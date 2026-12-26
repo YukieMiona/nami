@@ -6,6 +6,7 @@ preserving computational resources and model quota by rejecting unauthorized gro
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import OrderedDict
@@ -109,6 +110,10 @@ class AccessGuard(BaseMiddleware):
             chat = getattr(getattr(event, "message", None), "chat", None)
         chat_id = int(getattr(chat, "id", 0) or 0)
         is_private = str(getattr(chat, "type", "") or "") == "private"
+        if not is_private and not chat_allowed(self._ctx.settings, chat_id, False):
+            pending = getattr(self._ctx, "pending_joins", {}).get(chat_id)
+            if pending is not None:
+                await asyncio.wait([pending])  # A cancelled waiter must not cancel another task's decision.
         if chat_allowed(self._ctx.settings, chat_id, is_private):
             return await handler(event, data)
         self._note_denied(chat_id, is_private, str(getattr(chat, "title", "") or ""))
@@ -125,8 +130,7 @@ class AccessGuard(BaseMiddleware):
             return
         # The title is a name that members chose: the debug log only (AGENTS.md, "Logs").
         log.warning(
-            "Ignoring group %s: not in ALLOWED_CHAT_IDS"
-            " (add this id to allow it, or set ALLOWED_CHAT_IDS=* temporarily)",
+            "Ignoring group %s: no owner grant or ALLOWED_CHAT_IDS entry; an owner can remove the bot and add it again",
             chat_id,
         )
         trace("reply", "group not allowed", chat=chat_id, title=trace_text(title))

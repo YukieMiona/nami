@@ -110,7 +110,7 @@ docker compose logs --tail 40 nami
 |---|---|
 | `Batch taken`, and no error after it | She read your message. Call her by the name of her bot, with the `@`. If she is silent again, open an [issue](https://github.com/YukieMiona/nami/issues). |
 | `Privacy mode: still enabled` | Do question 3 again. Then remove her from the group and add her again. |
-| `Ignoring group` | She does not know that this group is yours. Remove her from it, and add her again with your own Telegram account: the one of question 4. |
+| `Ignoring group` | Remove her from the group. Turn off “Remain Anonymous” for your admin account. Add her again with your Telegram account from question 4. |
 | `Primary model refused`, or `HTTP 401` | The model key or the model name is wrong. [Change your answers](#every-day), and type `n` at question 5. |
 | `has no money`, or `HTTP 402` | The account of the model has no money. Top it up. |
 | `Configuration error`, or `TG_BOT_TOKEN was refused` | The line names a setting. [Change your answers](#every-day), and type `n` at its question: `TG_BOT_TOKEN` is 2, `ALLOWED_CHAT_IDS` and `OWNER_IDS` are 4, `LLM_API_KEY` is 5. |
@@ -131,7 +131,7 @@ Open a terminal. On Linux, type `sudo -i` first. Then type `cd ~/nami`.
 
 Her memories are in the folder `nami/data` on your computer, and your answers are in the file `nami/.env`. That file has your secret keys: do not send it to a person.
 
-To have her in one more group, add her to it yourself, in Telegram. She talks there at once. To take her out of a group, remove her from it.
+To add another group, turn off “Remain Anonymous” and add her with your own Telegram account. A new supergroup waits 2 seconds for a possible upgrade notice. To end this permission, remove her from the group.
 
 In the group, you can send `/panel`. It changes her tone, how much she talks, and when she writes first.
 

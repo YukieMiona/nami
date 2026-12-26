@@ -65,11 +65,6 @@ _T = TypeVar("_T")
 _LOCK_WAIT_WARN = 0.1
 
 
-def near_move(at: int | None, when: int) -> bool:
-    """Match a membership event only to a migration service message within 60 seconds."""
-    return at is not None and abs(at - when) <= 60
-
-
 class _TimedRLock:
     """RLock that logs slow acquisitions (measure).
 
@@ -651,20 +646,25 @@ class Store:
             rows = self._conn.execute("SELECT key, payload FROM plans WHERE kind = ?", (GROUP_MOVED,)).fetchall()
         return {int(row["key"]): int(row["payload"]) for row in rows}
 
-    def owner_groups(self, *, named: frozenset[int] = frozenset(), wildcard: bool = False) -> dict[int, int]:
-        """Active grants by chat. A configured group loses its grant but keeps its last event for replay protection."""
+    def owner_groups(self, *, named: frozenset[int] = frozenset(), owners: frozenset[int] | None = None) -> dict[int, int]:
+        """Keep the event watermark when a named group or a former owner loses a grant. A wildcard names no group."""
+        active = {}
         with self.transaction():
-            clear = "UPDATE plans SET status = 'off', source = '0' WHERE kind = ? AND source <> '0'"
-            if wildcard:
-                self._conn.execute(clear, (OWNER_GROUP,))
-            elif named:
-                self._conn.executemany(clear + " AND key = ?", ((OWNER_GROUP, str(chat)) for chat in named))
             rows = self._conn.execute(
-                "SELECT key, source FROM plans WHERE kind = ? AND status = 'in'", (OWNER_GROUP,)
+                "SELECT key, source, status FROM plans WHERE kind = ? AND source <> '0'", (OWNER_GROUP,)
             ).fetchall()
-        return {int(row["key"]): int(row["source"]) for row in rows}
+            for row in rows:
+                chat, owner = int(row["key"]), int(row["source"])
+                if chat in named or (owners is not None and owner not in owners):
+                    self._conn.execute("UPDATE plans SET status = 'off', source = '0' WHERE kind = ? AND key = ?",
+                                       (OWNER_GROUP, str(chat)))
+                    if row["status"] == "in":
+                        log.info("Group permission ended chat=%s reason=settings", chat)
+                elif row["status"] == "in":
+                    active[chat] = owner
+        return active
 
-    def move_group(self, old: int, new: int, *, at: int | None = None) -> int | None:
+    def move_group(self, old: int, new: int) -> int | None:
         """Give each row of the group `old` the chat ID `new`, and record the move, in one transaction. Returns the
         number of the moved rows, or None with no change when `new` has rows or one of the two is in a move: two
         groups never become one.
@@ -700,17 +700,8 @@ class Store:
                 count += self._conn.execute(
                     f"UPDATE {table} SET chat_id = ?{''.join(ids)} WHERE chat_id = ?", (new, old)
                 ).rowcount
-            # Only the first arrival at the new ID can be part of a move. A removal there wins.
-            before = self.plans.get(OWNER_GROUP, str(old))
-            after = self.plans.get(OWNER_GROUP, str(new))
-            if before and after:
-                if (after["status"] == "arrival" and near_move(at, after["updated_at"]) and before["status"] in ("left", "in")
-                        and before["source"] != "0"):
-                    self.plans.put(OWNER_GROUP, str(new), status="in", source=before["source"], now=after["updated_at"])
-                self._conn.execute("DELETE FROM plans WHERE kind = ? AND key = ?", (OWNER_GROUP, str(old)))
-            elif before and before["source"] != "0" and at is not None:
-                # The first arrival can come later. Record the time of the service message until then.
-                self.plans.put(OWNER_GROUP, str(old), status="in", content_hash=str(at), now=before["updated_at"])
+            # group_moves.move resolves the grant separately: the two IDs have independent event watermarks.
+            self._conn.execute("DELETE FROM plans WHERE kind = ? AND key = ?", (OWNER_GROUP, str(old)))
             count += self._conn.execute(
                 f"UPDATE plans SET key = ? || substr(key, ?) WHERE {by_key}",
                 (str(new), len(str(old)) + 1, str(old), len(f"{old}:"), f"{old}:"),

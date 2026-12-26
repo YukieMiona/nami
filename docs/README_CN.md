@@ -110,7 +110,7 @@ docker compose logs --tail 40 nami
 |---|---|
 | `Batch taken`，后面没有错误 | 她读到了你的消息。用 `@` 加机器人的名字叫她。如果她还是不回答，新建一个[议题](https://github.com/YukieMiona/nami/issues)。 |
 | `Privacy mode: still enabled` | 再做一次第 3 个问题。然后把她移出群，再加进来。 |
-| `Ignoring group` | 她不知道这个群是你的。把她移出群，再用你自己的 Telegram 账号（第 4 个问题里的那个）把她加进来。 |
+| `Ignoring group` | 把她移出群。关闭群管理员的“保持匿名”。用第 4 个问题里的 Telegram 账号重新加她。 |
 | `Primary model refused` 或 `HTTP 401` | 模型的 key 或模型名称不对。[修改答案](#平时怎么用)，在第 5 个问题输入 `n`。 |
 | `has no money` 或 `HTTP 402` | 模型的账号里没有钱。去充值。 |
 | `Configuration error` 或 `TG_BOT_TOKEN was refused` | 这行会写出一个设置的名字。[修改答案](#平时怎么用)，在对应的问题输入 `n`：`TG_BOT_TOKEN` 是第 2 个，`ALLOWED_CHAT_IDS` 和 `OWNER_IDS` 是第 4 个，`LLM_API_KEY` 是第 5 个。 |
@@ -131,7 +131,7 @@ docker compose logs --tail 40 nami
 
 她的记忆在你电脑的 `nami/data` 文件夹里，你的答案在 `nami/.env` 文件里。这个文件里有你的密钥，不要发给别人。
 
-想让她再进一个群，就在 Telegram 里自己把她加进去。她马上就能在那里说话。不想让她待在某个群，就把她移出去。
+想再加一个群，请先关闭“保持匿名”。用你自己的 Telegram 账号把她加进群。新超级群会等 2 秒，确认是否有群升级通知。要取消许可，把她移出群。
 
 在群里可以发送 `/panel`，用来修改她的语气、她说话的多少，以及她什么时候先开口。
 
