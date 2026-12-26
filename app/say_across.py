@@ -32,7 +32,7 @@ from .access import her_chats, is_group_chat
 from .across_chats import quoted
 from .i18n import her_names
 from .jev import is_sensitive_note
-from .names import mask_muted
+from .names import FoldedMutedNames, mask_muted
 from .refusal import Refusal
 from .reply_parse import mend_directives, parse_reply
 
@@ -130,8 +130,7 @@ async def say_in_chat(ctx: Any, args: dict[str, Any], *, now: float | None = Non
     # The text as she gave it: the cleaning can cut a long text.
     if len(" ".join(raw.split())) > SAY_CHARS or len(text) > SAY_CHARS:
         return Refusal(f"{NOT_SENT}: the line is longer than {SAY_CHARS} characters. Make it shorter.")
-    low = text.casefold()
-    if any(str(name).casefold() in low for name in getattr(settings, "muted_names", ()) or () if name):
+    if FoldedMutedNames(settings).matches(text):
         return Refusal(f"{NOT_SENT}: the line has a name that you do not say.")
     stamp = time.monotonic() if now is None else now
     last = _LAST.get(target)

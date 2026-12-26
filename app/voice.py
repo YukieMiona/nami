@@ -33,6 +33,7 @@ from .events import log_event
 from .i18n import her_name, template_variants
 from .jev import VOICE_MIN, voice_score
 from .llm_types import LLMError
+from .names import FoldedMutedNames
 from .prompt_files import with_output_language
 from .refusal import Refusal
 from .reply_parse import bubble_spans, mend_directives, parse_reply
@@ -418,9 +419,9 @@ class VoiceBox:
 
     def _has_a_muted_name(self, *texts: str) -> bool:
         """One of `texts` has a name that she does not say, as written or as the parse sends it (`Z[[ ]]ed` goes out as Zed)."""
-        muted = [str(name).casefold() for name in getattr(self.settings, "muted_names", ()) or () if name]
+        muted = FoldedMutedNames(self.settings)
         return bool(muted) and any(
-            name in part.casefold() for text in texts for part in (text, *parse_reply(text, sticker_enabled=False)[0]) for name in muted
+            muted.matches(part) for text in texts for part in (text, *parse_reply(text, sticker_enabled=False)[0])
         )
 
     async def _caption_what_she_says(self, text: str) -> None:

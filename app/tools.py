@@ -39,6 +39,7 @@ from .link_digest import GIVEN_ADDRESS_RE, is_safe_public_url
 from .llm import tool_messages
 from .llm_types import LLMError
 from .model_json import whole_text
+from .names import FoldedMutedNames
 from .refusal import Refusal
 from .reminders import NOT_SAVED, SENSITIVE_REFUSAL, SET_REMINDER, check_reminder, save_reminder
 from .report_bug import REPORT_BUG, report_bug
@@ -153,7 +154,7 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
     rows = store.messages.search(
         chat_id, q, since_ts=now - SEARCH_CHAT_DAYS * 86400, after_id=int(boundary.max_id) if boundary.by_id else 0
     )
-    muted = [n.casefold() for n in (getattr(settings, "muted_names", ()) or ()) if n]
+    muted = FoldedMutedNames(settings)
     tz = local_zone(settings)
     # Center the excerpt on the longest word: "i said visa" -> "visa".
     key_word = max(q.split()[:3], key=len)
@@ -164,7 +165,7 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
         full = one_line(row.get("text"), 20_000)
         name = one_line(row.get("name") or "?", 40)
         # Muted names in any case: the search itself ignores case.
-        if not full or any(n in (full + " " + name).casefold() for n in muted):
+        if not full or muted.matches(full + " " + name):
             continue
         when = datetime.fromtimestamp(float(row.get("ts") or 0), tz)
         excerpt, start = _excerpt(full, key_word)
