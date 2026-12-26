@@ -251,6 +251,10 @@ def _voices_in_a_row(chat_id: int) -> int:
     return count if time.monotonic() - last < VOICE_GAP_SECONDS else 0
 
 
+def _voice_run_full(chat_id: int) -> bool:
+    return _voices_in_a_row(chat_id) + _SENDING[chat_id] >= VOICE_RUN
+
+
 def _without_voice_label(text: str) -> str:
     """`text` without the label that the code writes before the words of a member's own voice message (`[Voice: hello]`):
     the label is not a word about her voice."""
@@ -291,6 +295,7 @@ class VoiceNote:
     sent: bool = False
     refused: bool = False
     waking: Waking | None = None
+    asked: bool = False
 
 
 class VoiceBox:
@@ -405,7 +410,7 @@ class VoiceBox:
             log.warning("Voice message not made chat=%s style=%s ms=%d rest_seconds=%d; she answers in text", self.chat_id,
                         style, took * 1000, rest)
             return Refusal(f"{NOT_SPOKEN}: your voice does not work right now. Answer in text.")
-        self.note = VoiceNote(audio, style)
+        self.note = VoiceNote(audio, style, asked=self.asked)
         log_event(log, "Voice message made chat=%s style=%s chars=%d bytes=%d ms=%d", self.chat_id, style, len(text),
                   len(audio), took * 1000)
         trace("tools", "voice message", chat=self.chat_id, style=style, spoken=trace_text(text), caption=trace_text(line))
@@ -507,7 +512,7 @@ def voice_box(
     texts = [_without_voice_label(text) for text in texts if isinstance(text, str)]
     if not getattr(settings, "voice_reply_enabled", False) or not getattr(settings, "tts_ja_base_url", ""):
         return None
-    waits = time.monotonic() < _ENGINE_REST["until"] or _voices_in_a_row(chat_id) + _SENDING[chat_id] >= VOICE_RUN
+    waits = time.monotonic() < _ENGINE_REST["until"] or _voice_run_full(chat_id)
     asked = any(_VOICE_WORDS_RE.search(text) for text in texts)
     if waits and not asked:
         return None
@@ -532,8 +537,12 @@ async def send_voice_note(bot: Any, chat_id: int, voice: VoiceNote, caption: str
     (for example a member who allows none, or a group in which she has no right to send one). `voice_box` counts both
     (`_SENT`). `kwargs`: the reply target, the thread and the notification flag, as for
     `send_message`. An error of the plain message goes to the caller."""
-    if voice.waking is None and not voice.refused and (sent := await _send_sound(bot, chat_id, voice, caption=caption, **kwargs)):
-        return sent
+    if voice.waking is None and not voice.refused:
+        # A late sound can take the last place after the offer. The caption still goes out.
+        if not voice.asked and _voice_run_full(chat_id):
+            log_event(log, "Voice message left out chat=%s reason=voice_run", chat_id)
+        elif sent := await _send_sound(bot, chat_id, voice, caption=caption, **kwargs):
+            return sent
     sent = await bot.send_message(chat_id, caption, **kwargs)
     if voice.waking is not None:
         voice.waking.text_id = int(getattr(sent, "message_id", 0) or 0)

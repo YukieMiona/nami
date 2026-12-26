@@ -9102,6 +9102,146 @@ def test_s49_watchdog_state_lock_and_delivery() -> None:
               failed == 0 and "[FALLBACK_ALERT]" in fb_text and "alert text" in fb_text, fb_text)
 
 
+def test_s49b_watchdog_alerts_across_runs() -> None:
+    """Run the watchdog twice against the same state. A failed delivery must not start the quiet period."""
+    import ops.watchdog as wd
+
+    # The runner shows only the end of the output. Report the cases together.
+    failures: list[str] = []
+
+    def expect(name: str, matches: bool, got: object) -> None:
+        if not matches:
+            failures.append(f"{name}: {got!r}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        args = ["--lock", str(root / "lock"), "--log", str(root / "log"),
+                "--backup-dir", str(root / "missing"), "--heartbeat", str(root / "hb"),
+                "--env-file", str(root / "env")]
+        now = 10000.0
+        recipients = {"TG_BOT_TOKEN": "synthetic", "OWNER_IDS": "100123"}
+        with (
+            patch.object(wd, "container_health", return_value="unhealthy") as health,
+            patch.object(wd, "heartbeat_age", return_value=0.0),
+            patch.object(wd, "parse_env_file", return_value=recipients) as read_env,
+            patch.object(wd, "restart_container", return_value=True) as restart,
+            patch.object(wd, "send_owner_alerts") as send,
+            patch.object(wd.time, "time", return_value=now) as clock,
+        ):
+            # First delivery result, then expected sends, restarts and first saved delivery time.
+            for case, first, expected in (
+                ("undelivered", 0, (2, 1, 0.0)),
+                ("interrupted", InterruptedError(), (2, 0, 0.0)),
+                ("unconfigured", 0, (1, 1, now)),
+                ("delivered", 1, (1, 1, now)),
+            ):
+                state = root / case
+                run_args = [*args, "--state", str(state), "--no-backup-check"]
+                clock.return_value = now
+                send.reset_mock()
+                restart.reset_mock()
+                send.side_effect = [first, 1]
+                read_env.return_value = {} if case == "unconfigured" else recipients
+                # The interruption comes after the restart reservation, before delivery.
+                try:
+                    wd.run(run_args)
+                except InterruptedError:
+                    if case != "interrupted":
+                        raise
+                saved = wd.load_state(state)
+                read_env.return_value = recipients
+                clock.return_value = now + wd.ALERT_RETRY_INTERVAL_SECONDS + 1
+                wd.run(run_args)
+                got = (send.call_count, restart.call_count, saved.last_alert_at)
+                expect(f"s49b_restart_alert_{case}", got == expected, got)
+
+            # A restart must preserve a pending backup retry, even if backup checks are off for that run.
+            state = root / "pending"
+            wd.save_state(state, wd.WatchState(last_backup_alert_at=now - 1800, last_backup_alert_attempt_at=now - 30))
+            clock.return_value = now
+            send.side_effect = None
+            send.return_value = 1
+            wd.run([*args, "--state", str(state), "--no-backup-check"])
+            saved = wd.load_state(state)
+            expect("s49b_restart_keeps_backup_retry", wd.should_alert_backup(saved, now + 61), saved)
+
+            health.return_value = "healthy"
+            send.reset_mock()
+            backup_args = [*args, "--state", str(root / "backup")]
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                wd.run([*backup_args, "--dry-run"])
+            expect("s49b_missing_backup_dry_run", "Backup directory does not exist" in output.getvalue()
+                   and not send.called, output.getvalue().strip())
+            skipped = wd.run([*backup_args, "--no-backup-check"])
+            expect("s49b_explicit_skip", skipped == 0 and not send.called, (skipped, send.call_count))
+            first_rc = wd.run(backup_args)
+            clock.return_value = now + 61
+            next_rc = wd.run(backup_args)
+            got = (first_rc, next_rc, send.call_count)
+            expect("s49b_missing_backup_alert", got == (4, 0, 1)
+                   and "Backup directory does not exist" in send.call_args.args[1], got)
+
+            def tick(case: str, seconds: int, healthy: bool = False, delivered: int = 1) -> str:
+                clock.return_value = now + seconds
+                health.return_value = "healthy" if healthy else "unhealthy"
+                send.reset_mock()
+                send.return_value = delivered
+                wd.run([*args, "--state", str(root / case), "--no-backup-check"])
+                return send.call_args.args[1] if send.called else ""
+
+            tick("again", 0)
+            tick("again", 240, True)
+            again = tick("again", 1200)
+            expect("s49b_new_outage", "Watchdog Alert" in again, again)
+            tick("short", 0)
+            tick("short", 120, True)
+            early, due = tick("short", 240), tick("short", 600)
+            expect("s49b_quiet_then_due", not early and "Watchdog Alert" in due, (early, due))
+
+            # A 3-hour trace: one check every 2 minutes, alternating down and up.
+            notices = [tick("flaps", minute * 60, minute % 4 == 2) for minute in range(0, 180, 2)]
+            counts = (sum("Watchdog Alert" in s for s in notices), sum("Watchdog Notice" in s for s in notices))
+            expect("s49b_bounded_flaps", counts == (15, 15), counts)
+
+            tick("recover", 0)
+            initial = tick("recover", 120, True, 0)
+            too_soon = tick("recover", 179, True)
+            retry = tick("recover", 180, True)
+            later = tick("recover", 240, True)
+            expect("s49b_retry_recovery", "Watchdog Notice" in initial and not too_soon and retry == initial
+                   and not later, (bool(initial), bool(too_soon), bool(retry), bool(later)))
+            tick("cancel", 0)
+            tick("cancel", 120, True, 0)
+            down, up = tick("cancel", 180), tick("cancel", 240, True)
+            expect("s49b_notice_after_a_lost_notice", not down and "Watchdog Notice" in up, (down, up))
+            tick("unheard", 0, delivered=0)
+            up, after = tick("unheard", 120, True), tick("unheard", 240, True)
+            expect("s49b_notice_after_lost_alerts", "Watchdog Notice" in up and not after, (up, after))
+
+            tick("cool", 0, delivered=0)
+            text = tick("cool", 120)
+            expect("s49b_cooldown_reason", "cooldown" in text and "2.0 min ago" in text, text.splitlines()[-1:])
+            wd.save_state(root / "cap", wd.WatchState(restarts=[now - 1800, now - 1200, now - 600]))
+            text = tick("cap", 0)
+            expect("s49b_hourly_reason", "hourly limit" in text, text.splitlines()[-1:])
+
+            with patch.object(wd, "restart_container", side_effect=InterruptedError()), contextlib.suppress(InterruptedError):
+                tick("saved", 0)
+            duplicate = tick("saved", 120)
+            expect("s49b_saved_before_restart", not duplicate, duplicate)
+            with patch.object(wd, "verify_backup_freshness", side_effect=InterruptedError()), contextlib.suppress(InterruptedError):
+                wd.run([*args, "--state", str(root / "before_backup"), "--no-restart"])
+            duplicate = tick("before_backup", 240)
+            expect("s49b_saved_before_backup", not duplicate, duplicate)
+
+            # The restart falls between a failed repeat notification and its retry deadline.
+            wd.save_state(root / "attempt", wd.WatchState(last_ok=False, bad_since=now - 2400,
+                          last_alert_at=now - 1800, last_alert_attempt_at=now - 30))
+            paused, resumed = tick("attempt", 0), tick("attempt", 30)
+            expect("s49b_restart_keeps_alert_retry", not paused and "Watchdog Alert" in resumed, (paused, resumed))
+    check("s49b_watchdog_alerts_across_runs", not failures, "; ".join(failures))
+
+
 def test_s50_watchdog_backup_validation() -> None:
     """Backup freshness rejects bad manifests, empty or small files, future times and corruption."""
     print("\n--- Section 50: watchdog backup validation ---")
@@ -10760,6 +10900,7 @@ def main() -> int:
     test_s48_cjk_text_in_comments_and_log_text()
     test_app_ui_check_finds_each_mistake()
     test_s49_watchdog_state_lock_and_delivery()
+    test_s49b_watchdog_alerts_across_runs()
     test_s50_watchdog_backup_validation()
     test_s51_watchdog_default_roots()
     test_s53b_the_installer_makes_the_first_backup()
