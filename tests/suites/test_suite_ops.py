@@ -5815,6 +5815,14 @@ def _error_job_sources(job, worker, home, calls, reports):
         output.seek(0)
         text = output.read()
     check("s35_shared_worker_no_value", "OperationalError" in text and "PrivateMarker" not in text, raise_on_fail=False)
+    # A person who repairs a backup needs the path; an error of the file system has no value of a row.
+    with (home / "output").open("w+") as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with contextlib.suppress(worker.JobError):
+            worker.run(lambda: {"size": (home / "no-such-file").stat().st_size})
+        output.seek(0)
+        check("s35_shared_worker_path", "no-such-file" in output.read(), raise_on_fail=False)
+        code, lines = job.run_once(data, state, job.gh, "x/y")
+    check("s35_log_folder_reason", code == 1 and "IsADirectoryError" in lines[0], str(lines), raise_on_fail=False)
     with (patch.object(os, "getuid", return_value=1), patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
           contextlib.redirect_stdout(io.StringIO()) as warning):
         test_s35_data_reader_rights()

@@ -46,6 +46,7 @@ of the cron job).
 from __future__ import annotations
 
 import argparse
+import builtins
 import dataclasses
 import hashlib
 import importlib.util
@@ -311,6 +312,13 @@ def save(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
+# The names that a report must not have come from these sources. No report goes out while one of them is broken.
+BROKEN_FILTERS = {
+    "env_override.json": "each data folder needs a JSON object here, with a text in MUTED_NAMES or without that key",
+    OPTOUT_KIND: "a row of the table plans has no JSON list of names; restore the row, or ask that member to use /forgetme again",
+}
+
+
 class ReadError(Exception):
     """A host diagnostic or a fixed source name. Never a row or a JSON parser message."""
 
@@ -341,8 +349,10 @@ def _read(action, notice) -> dict:
         raise ReadError("invalid data worker response")
     if "failure" in data:
         reason = data["failure"]
-        allowed = ("env_override.json", OPTOUT_KIND, "OSError", "PermissionError", "FileNotFoundError")
-        if reason in allowed or (isinstance(reason, str) and reason.endswith("Error") and reason in vars(sqlite3)):
+        if reason in BROKEN_FILTERS:
+            raise ReadError(f"{reason}: {BROKEN_FILTERS[reason]}")
+        kind = getattr(builtins, reason, None) or vars(sqlite3).get(reason) if isinstance(reason, str) else None
+        if isinstance(kind, type) and issubclass(kind, (OSError, sqlite3.Error)):
             raise ReadError(reason)
         raise ReadError("invalid data worker response")
     return data
