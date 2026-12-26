@@ -102,6 +102,8 @@ from ..persona import (
 )
 from ..price_hook import match_hardware_benchmarks
 from ..quotes import NO_NAME, Quote, build_quote, describe_attachment, poll_line, user_name
+from ..refusal import Refusal
+from ..say_across import TARGET_BUSY, SaySender
 from ..speech import ja_style, synthesize_ja, synthesize_speech, transcribe_voice
 from ..sticker_note import StickerNow, talking_about
 from ..textutil import emoji_of, first_pause
@@ -466,18 +468,17 @@ class AppContext:
         return tuple(dict.fromkeys(n for n in names if n))
 
 
-def _say_elsewhere(ctx: AppContext, bot: Bot) -> Callable[[int, str], Awaitable[bool]]:
+def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
     """The sender for `say_in_chat` (app/say_across.py): her line goes to another chat and into its history."""
 
-    async def say(chat_id: int, text: str) -> bool:
+    async def say(chat_id: int, text: str) -> bool | Refusal:
         # The caller already holds the source lock. Never wait for a busy destination.
         state = ctx.state(chat_id)
         if state.busy.locked():
             log.info("Line for another chat skipped chat=%s reason=busy", chat_id)
-            return False
+            return TARGET_BUSY
+        # The owner invited this line. It can go out even when the window is full.
         async with state.busy:
-            if is_group_chat(chat_id) and _group_window_full(ctx, chat_id, time.time(), "Line for another chat"):
-                return False
             return await send(chat_id, text)
 
     async def send(chat_id: int, text: str) -> bool:
@@ -1793,16 +1794,18 @@ def _note_newest(state: ChatState, message: Message, *, edited: bool = False) ->
         state.newest = (message_id, _written(message))
 
 
-def _group_window_full(ctx: AppContext, chat_id: int, now: float, source: str) -> bool:
-    """An echo or a line from another chat needs one place in the group. An unreadable count stops it."""
+def _echo_window_full(ctx: AppContext, chat_id: int, now: float) -> bool:
+    """An echo is a line that nobody asked for, so the rate windows of an interjection apply to it too.
+
+    A count that cannot be read is a full window: she does not echo on facts that she cannot read."""
     try:
         short, long = gates.window_counts(ctx, chat_id, ctx.settings, now)
     except sqlite3.Error as exc:
-        log.warning("%s window count unavailable chat=%s error=%s; a full window is assumed", source, chat_id, type(exc).__name__)
+        log.warning("Echo window count unavailable chat=%s error=%s; a full window is assumed", chat_id, type(exc).__name__)
         return True
     if not gates.window_over(ctx.settings, short, long):
         return False
-    log.info("%s skipped chat=%s reason=rate_window short=%d long=%d", source, chat_id, short, long)
+    log.info("Echo skipped chat=%s reason=rate_window short=%d long=%d", chat_id, short, long)
     return True
 
 
@@ -1823,7 +1826,7 @@ def _echo_stopped(ctx: AppContext, state: ChatState, message: Message, line: str
         reason = "hourly_cap"
     if reason:
         log.info("Echo skipped chat=%s reason=%s", chat_id, reason)
-    elif _group_window_full(ctx, chat_id, time.time(), "Echo"):
+    elif _echo_window_full(ctx, chat_id, time.time()):
         reason = "rate_window"
     if reason:
         state.repeat_detector.release(line)

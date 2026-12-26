@@ -25,6 +25,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .access import her_chats, is_group_chat
@@ -68,8 +69,12 @@ SAY_IN_CHAT = {
     },
 }
 
-# When the last send to this chat finished (monotonic seconds). None reserves it until the send ends.
-_LAST: dict[int, float | None] = {}
+SaySender = Callable[[int, str], Awaitable[bool | Refusal]]
+TARGET_BUSY = Refusal(f"{NOT_SENT}: a reply is in progress in that chat. Your line did not go out. Try again later.")
+
+# A pending check or send reserves the chat without changing the last delivery time.
+_LAST: dict[int, float] = {}
+_PENDING: set[int] = set()
 
 
 def _key(name: Any) -> str:
@@ -130,29 +135,31 @@ async def say_in_chat(ctx: Any, args: dict[str, Any], *, now: float | None = Non
         return Refusal(f"{NOT_SENT}: the line has a name that you do not say.")
     stamp = time.monotonic() if now is None else now
     last = _LAST.get(target)
-    if target in _LAST and (last is None or stamp - last < SAY_GAP_SECONDS):
+    if target in _PENDING or (last is not None and stamp - last < SAY_GAP_SECONDS):
         return Refusal(f"{NOT_SENT}: you said a line there a moment ago. Do not send it again.")
-    _LAST[target] = None
+    _PENDING.add(target)
 
-    async def send() -> bool:
+    async def send() -> bool | Refusal:
         # The shield covers both delivery and booking, even when the tool times out.
         try:
-            if not await ctx.say(target, text):
-                return False
-            _LAST[target] = time.monotonic() if now is None else now
-            return True
+            result = await ctx.say(target, text)
+            if result is True:
+                _LAST[target] = time.monotonic() if now is None else now
+            return result
         finally:
-            if _LAST.get(target) is None:
-                _LAST.pop(target, None)
+            _PENDING.remove(target)
 
     private = True
     try:
         private = await is_sensitive_note(text, settings, target, store=ctx.store)
     finally:
         if private:
-            _LAST.pop(target, None)
+            _PENDING.remove(target)
     if private:
         return Refusal(f"{NOT_SENT}: the line is too private for that chat.")
-    if not await asyncio.shield(send()):
+    result = await asyncio.shield(send())
+    if isinstance(result, Refusal):
+        return result
+    if not result:
         return Refusal(f"{NOT_SENT}: the message could not be sent to that chat right now.")
     return "Sent. The people in that chat can read it now."

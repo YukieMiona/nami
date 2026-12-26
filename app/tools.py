@@ -42,7 +42,7 @@ from .reminders import NOT_SAVED, SENSITIVE_REFUSAL, SET_REMINDER, check_reminde
 from .report_bug import REPORT_BUG, report_bug
 from .room import ROOM_CHANGE, ROOM_LOOK, ROOM_NOTE, mentions_room, opted_out_check
 from .room import change as room_change
-from .say_across import SAY_IN_CHAT, say_in_chat
+from .say_across import SAY_IN_CHAT, SaySender, say_in_chat
 from .sticker_note import REMEMBER_STICKER, can_remember, remember_sticker
 from .system_prompt import SystemPrompt
 from .trace import text as trace_text
@@ -313,7 +313,7 @@ async def run_tool(
     *,
     store: Any = None,
     user_id: int = 0,
-    say: Callable[[int, str], Awaitable[bool]] | None = None,
+    say: SaySender | None = None,
     voice: VoiceBox | None = None,
     given: Mapping[str, str] | None = None,
 ) -> ToolResult:
@@ -399,9 +399,9 @@ class ToolContext:
     store: Any = None
     # The member she answers. Prompts have no user IDs, so the code supplies it.
     user_id: int = 0
-    # Sends her line to another chat and records it: `await say(chat_id, text) -> bool`.
+    # Sends her line to another chat and records it. A busy chat returns a specific refusal.
     # Only the reply to an owner has one (app/say_across.py).
-    say: Callable[[int, str], Awaitable[bool]] | None = None
+    say: SaySender | None = None
     # The box of this answer for a voice message (app/voice.py); None: she cannot choose one now.
     voice: VoiceBox | None = None
     # The addresses in the texts that she got in this answer (`given_addresses`).
@@ -675,7 +675,7 @@ def turn_texts(lines: Iterable[Any], rows: Sequence[dict[str, Any]], *, now: flo
 
 
 def tool_specs(
-    settings: Any, *, say: Callable[[int, str], Awaitable[bool]] | None = None, chat_id: int = 0,
+    settings: Any, *, say: SaySender | None = None, chat_id: int = 0,
     turn: Sequence[str] | None = None, voice: VoiceBox | None = None,
 ) -> list[dict[str, Any]]:
     """The specs of the tools that are on for a reply in `chat_id`, in registry order.
@@ -762,7 +762,7 @@ async def answer_with_tools(
     on_text: Any = None,
     store: Any = None,
     user_id: int = 0,
-    say: Callable[[int, str], Awaitable[bool]] | None = None,
+    say: SaySender | None = None,
     voice: VoiceBox | None = None,
 ) -> str:
     """Reply text after at most MAX_TOOL_ROUNDS rounds of tool calls.
