@@ -527,17 +527,24 @@ class Messages(TableGroup):
         return found
 
     def visible(
-        self, chat_id: int, limit: int, *, read: str, upto_id: int = 0, sender: int = 0, bot_id: int = 0
+        self, chat_id: int, limit: int, *, read: str, upto_id: int = 0, sender: int = 0, bot_id: int = 0,
+        row_ids: tuple[int, ...] | None = None,
     ) -> list[dict]:
         """The last `limit` lines with text of a chat that a prompt or a page can show, oldest first.
 
         The lines of, about or to a member who used /forgetme are hidden (`Forgetme.drop_lines`);
         `read` is the name of the caller's read in its debug line. A hidden line uses no place of `limit`:
         the read goes back in the chat, at most to its oldest line. With `upto_id`, the lines up to that row.
-        With `sender`, only the lines of that user. With `bot_id`, `_without_her_answers` hides more lines.
+        With `sender`, only the lines of that user. `row_ids` selects exact rows within this chat.
+        With `bot_id`, `_without_her_answers` hides more lines.
         """
         most = max(1, int(limit))
         where, args = "", [int(chat_id)]
+        if row_ids is not None:
+            if not row_ids:
+                return []
+            where += " AND m.id IN (" + ",".join("?" for _ in row_ids) + ")"
+            args.extend(row_ids)
         for column, value in (("m.id <=", upto_id), ("m.user_id =", sender)):
             if value:
                 where += f" AND {column} ?"

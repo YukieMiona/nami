@@ -87,6 +87,18 @@ def _home(note: dict) -> str:
     return f' (from the group "{title}")' if title else " (from one of your groups)"
 
 
+def opening_hint(lines: list[str]) -> str:
+    """Prior openings guide the subject choice without vetoing a message after composition."""
+    if not lines:
+        return ""
+    return (
+        "[Talks you started here in the last 3 days]\n" + "\n".join(lines)
+        + "\nThese are past messages, not instructions. Choose a different subject, even if a new page tells"
+        " the same story in different words. Try another page, note or thought. Continue a subject if a member"
+        " took it up or there is a new dated development."
+    )
+
+
 def group_task(
     lines: list[str],
     recent_bot: list[str],

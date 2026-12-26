@@ -13,6 +13,7 @@ import dataclasses
 import enum
 import logging
 import random
+import re
 import sqlite3
 import time
 import uuid
@@ -27,7 +28,7 @@ from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
-from .db.messages import forward_mark, page_source_text
+from .db.messages import forward_mark, member_parts, page_source_text
 from .db.search import near_duplicate
 from .events import log_event
 from .her_record import activities_on, take
@@ -46,7 +47,7 @@ from .local_time import Zone
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
 from .outbound import prepare_text
-from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
+from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count, opening_hint
 from .pacing import window_since
 from .planner import asleep_for_own_time
 from .prompt_builder import OwnParts, build_own
@@ -111,14 +112,18 @@ GROUP_NOTES_MAX = 2
 _TOLD_KIND = "activity_told"
 _TOLD_KEEP = 40
 
+# Keep complete openings, newest first. Only row IDs and send times persist (2026-12-26).
+_OPENING_KIND = "opening_rows"
+_OPENING_ROWS = 12
+_OPENING_AGE = 3 * 86400
+_OPENING_CHARS = 160
+
 # Light life-oriented proactive conversation seeds:
 # Used as optional inspiration prompts for casual group chat revival.
 
 
 def is_novel_proactive(candidate: str, recent_topics: list[str], threshold: float = 0.50) -> bool:
     """Determine whether candidate proactive topic possesses sufficient novelty against recent history."""
-    import re
-
     cand = re.sub(r"[\s，,。！？!?…、~～]+", "", candidate or "")
     if not cand or not recent_topics:
         return True
@@ -225,6 +230,7 @@ class Delivery:
     texts: list[str] = dataclasses.field(default_factory=list)
     linked: str = ""
     partial: bool = False
+    row_ids: list[int] = dataclasses.field(default_factory=list)
 
 
 class OwnMessages:
@@ -750,7 +756,7 @@ class OwnMessages:
             trace("proactive", "bubble sent", chat=chat_id, index=index, of=len(segments), message=message_id,
                   text=trace_text(segment))
             # A row of hers, as for a reply: the short window counts it.
-            self.store.messages.add_her(
+            row_id = self.store.messages.add_her(
                 chat_id,
                 bot_id,
                 self.ctx.bot_name,
@@ -759,6 +765,7 @@ class OwnMessages:
                 message_id=message_id,
             )
             if delivery is not None:
+                delivery.row_ids.append(row_id)
                 delivery.texts.append(segment)
                 delivery.sources.delivered([segment], delivery.selected_page)
             sent += 1
@@ -1368,10 +1375,77 @@ class ProactiveWorker(OwnMessages):
         recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
-        did = "\n\n".join(f"({part})" for part in (did, where) if part)  # the one wrapper of each part
+        hint = opening_hint(self._opening_lines(chat_id, now))
+        did = "\n\n".join(f"({part})" for part in (did, where, hint) if part)
         if is_private_chat(chat_id):
             return dm_task(lines, recent_bot, silence, loc, thoughts, f"\n\n{did}" if did else "", muted, recent)
         return group_task(lines, recent_bot, silence, loc, thoughts, did, muted, recent)
+
+    def _openings(self, chat_id: int, now: float) -> list[tuple[int, list[int]]]:
+        """Each space-separated entry is timestamp:row,row. Expired entries leave on the next write."""
+        row = self.store.plans.get(_OPENING_KIND, str(chat_id))
+        entries = []
+        payload = str(row.get("payload") or "") if row else ""
+        for entry in payload.split():
+            stamp, _, values = entry.partition(":")
+            if not stamp.isdecimal() or len(stamp) > 12 or not 0 <= int(now) - int(stamp) <= _OPENING_AGE:
+                continue
+            ids = [int(i) for i in values.split(",") if i.isdecimal() and len(i) <= 19 and 0 < int(i) < 2**63]
+            if ids:
+                entries.append((int(stamp), ids))
+        return entries
+
+    def _save_opening(self, chat_id: int, now: float, rows: list[int]) -> None:
+        if not rows:
+            return
+        try:
+            kept = []
+            left = _OPENING_ROWS
+            for stamp, ids in [(int(now), rows), *self._openings(chat_id, now)]:
+                if len(ids) > left:
+                    break
+                kept.append(f"{stamp}:" + ",".join(map(str, ids)))
+                left -= len(ids)
+            self.store.plans.put(_OPENING_KIND, str(chat_id), payload=" ".join(kept))
+        except (sqlite3.Error, OSError) as exc:
+            self._log.warning("Opening IDs not saved chat=%s error=%s", chat_id, type(exc).__name__)
+
+    def _opening_lines(self, chat_id: int, now: float) -> list[str]:
+        """Resolve sent rows under the current chat, reset, opt-out and muted name rules."""
+        bot_id = int(getattr(self.ctx, "bot_id", 0) or 0)
+        try:
+            entries = self._openings(chat_id, now)
+            if not entries or not bot_id:
+                return []
+            messages = self.store.messages
+            boundary = messages.context_reset_boundary(chat_id)
+            ids = tuple(i for _, group in entries for i in group)
+            rows = messages.visible(chat_id, len(ids), read="opening", sender=bot_id, row_ids=ids)
+            shown = {r["id"]: r for r in rows if not boundary.hides(r)}
+            if not shown:
+                return []
+            answers = [
+                (r["id"], r["reply_to_id"], member_parts(r)[0])
+                for r in messages.visible(chat_id, _MEMBER_COUNT_ROWS, read="opening_answers")
+                if r["id"] > min(ids) and r["user_id"] != bot_id and not boundary.hides(r)
+                and not mentions_muted(r["text"], self.settings.muted_names)
+            ]
+        except (sqlite3.Error, OSError) as exc:
+            self._log.warning("Opening history unavailable chat=%s error=%s", chat_id, type(exc).__name__)
+            return []
+        lines = []
+        for stamp, group in entries:
+            if not all(i in shown for i in group):
+                continue
+            mids = {shown[i]["message_id"] for i in group} - {0}
+            text = " ".join(" ".join(shown[i]["text"] for i in group).split())
+            text = mask_muted(text, self.settings.muted_names)
+            text = re.sub(r"https?://\S+", "", text, flags=re.I).strip()[:_OPENING_CHARS]
+            if not text or any(i > group[0] and (reply in mids or repeats_topic(words, text)) for i, reply, words in answers):
+                continue
+            day = datetime.fromtimestamp(stamp, local_zone(self.settings)).date()
+            lines.append(f"- {day}: {text}")
+        return lines
 
     def _member_lines_recent(self, chat_id: int, now: float) -> str:
         """The member lines of the last RECENT_WINDOW_SECONDS for her prompt (`own_prompts.member_count`).
@@ -1482,6 +1556,7 @@ class ProactiveWorker(OwnMessages):
                 # The send stops at the first rejection. An added address is not part of the topic.
                 delivery.texts = words[:len(delivery.texts)]
             self._mark_dm_sent(chat_id, started)
+            self._save_opening(chat_id, started, delivery.row_ids)
         return outcome
 
 
