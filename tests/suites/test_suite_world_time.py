@@ -1905,13 +1905,17 @@ def test_room_words_follow_the_source_chat() -> None:
         refused = change(other, action="place", kind="lamp", x=1, y=1)
         expect("room_collision_has_no_words", refused.startswith(room.NOT_CHANGED) and not any(w in refused for w in private))
         expect("room_visit_sees_no_chat_words", all(w not in door.look("") for w in (*private, "IndigoBook")))
-        expect("room_visit_find_has_no_chat_words", door.find(1)["name"] == "desk" and door.find(1)["note"] == "")
+        found = door.find(1)
+        expect("room_visit_find_has_no_chat_words", found["name"] == "desk" and found["note"] == "" and "by" not in found)
+        text, cup = door.change("move", {"id": 3, "on": 1}, item="", now=2, check=None)
+        expect("room_visit_move_has_no_source", cup["name"] == "cup" and not cup["note"] and "by" not in cup
+               and "chat_id" not in cup and "on #1 (desk)" in text and private[3] in look(GROUP))
         lamp = room.load(s)[4]
         change(other, 606, action="move", id=5, x=3, name="Replacement", note="Changed", item="bed")
         expect("room_move_keeps_visit_origin", room.load(s)[4] == {**lamp, "x": 3} and "VisitLamp" in door.look(""))
         saved = room.load(s)
         with patch.object(room.os, "replace", side_effect=PermissionError("test")):
-            failed = change(other, action="move", id=3, on=1)
+            failed = change(other, action="move", id=3, on=2)
         expect("room_failed_move_atomic", failed.startswith(room.NOT_CHANGED) and room.load(s) == saved)
         store.forgetme.set(member, True)
         expect("room_source_forgetme", private[0] not in look(GROUP) and private[4] not in look(GROUP, "world_look")
@@ -1930,6 +1934,8 @@ def test_room_words_follow_the_source_chat() -> None:
         results = asyncio.run(together())
         expect("room_concurrent_origins", all(result.startswith("Done") for result in results)
                and all((word in look(chat)) == (source == chat) for chat, _ in pairs for source, word in pairs))
+        _write_room(folder, OLD_ROOM)
+        expect("room_legacy_owner_only", all(w not in look(GROUP) and w in str(picture()) for w in CHAT_WORDS))
         for value in (None, True, 1.0, "1", [], {}, 0):
             desk = {**OLD_ROOM["things"][0], "chat_id": value}
             _write_room(folder, {"version": 1, "things": [desk]})
