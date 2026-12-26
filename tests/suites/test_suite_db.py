@@ -2524,6 +2524,18 @@ def test_s924_one_topic_is_one_note() -> None:
         logging.getLogger("app.notes").removeHandler(keep)
         store.close()
 
+def test_s924_exact_notes_without_topic_words() -> None:
+    from app import notes
+
+    chat, member, at = -100321, 202, 1_800_000_000
+    with contextlib.closing(Store(":memory:")) as store:
+        for lang, text in (("zh", "问问他考得怎么样"), ("en", "ask how it went")):
+            note = notes.add(store, chat, text, motivation=3, source_user_id=member, now=at, hours=48)
+            notes.said(store, note, now=at + 3600)
+            copy = _s924_keep(store, None, chat, text, motivation=3, source_user_id=member, now=at + 86400)
+            check(f"s924_exact_without_words_{lang}", copy == 0, copy)
+
+
 def test_s924_jev_gets_scrubbed_notes() -> None:
     """Only two notes of one member go to Jev. They have no name of a member, no muted name, no link and
     no handle. The notes of a /forgetme member do not go to Jev. (Synthetic IDs and text.)"""
@@ -3622,6 +3634,7 @@ def main() -> None:
     test_context_reset_boundary_payload_forms()
     test_recall_ranking_without_dead_weight()
     test_s924_one_topic_is_one_note()
+    test_s924_exact_notes_without_topic_words()
     test_s924_jev_gets_scrubbed_notes()
     test_sticker_chats_on_each_read_path()
     test_sticker_chats_after_prune()
