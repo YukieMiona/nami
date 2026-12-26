@@ -3900,6 +3900,7 @@ def test_s20_zone_of_and_local_zone() -> None:
 
     zone = local_zone(SimpleNamespace(tz_offset=-3.5))
     now = 3 * 3600  # 23:30 on the day before the epoch, on this clock.
+    failures = {}
     for name, read, expected in (
         ("midnight", lambda: day_start(now, zone), -86400 + 12600),
         ("tone", lambda: next_4am(zone, now=now), 27000),
@@ -3909,7 +3910,9 @@ def test_s20_zone_of_and_local_zone() -> None:
             value = read()
         except TypeError as exc:
             value = str(exc)
-        check(f"s20_local_zone_{name}", value == expected, value)
+        if value != expected:
+            failures[name] = value
+    check("s20_local_zone_midnight_tone_memory", not failures, failures)
 
 
 def test_s21_the_env_file_of_a_start() -> None:
