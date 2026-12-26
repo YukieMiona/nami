@@ -2097,6 +2097,7 @@ async def _muted_review(ctx, now):
     for chat, label, *_ in heads:
         check(f"title_before_cut_{chat}", "F" * 29 + "◯◯" in label, label, raise_on_fail=False)
     check("both_chat_labels", len(heads) == 2)
+    check("label_two_spaces", across_chats.quoted("Mary  Ann", ("Mary Ann",)) == '"◯◯"', raise_on_fail=False)
     db.messages._add(_GROUP, 224, _MARK, "test", ts=now)
     weekly = panel._redraw_tap(ctx, _GROUP, "weekly", []).probe_info
     check("weekly_mask", "◯◯ ◯◯ ◯◯" in weekly and _MARK not in weekly, weekly, raise_on_fail=False)
@@ -2114,6 +2115,10 @@ async def _muted_review(ctx, now):
         mgr.stop_game(_GROUP)
         await games.on_game_command(msg, ctx, S(args="明月清风"))
         game = mgr.get_session(_GROUP)
+        with patch.object(games, "card_names", return_value=("神怡",)):
+            await games.on_game_command(kit.fake_message("/game", kit.chat(-100771, "group"), 222, reply=AsyncMock()), ctx, S(args=""))
+        own = mgr.get_session(-100771)
+        check("idiom_own_start", own is not None and own.current_word == "一马当先", raise_on_fail=False)
         ok, answer = game.accept_move("风青枫星")
         check("idiom_move", not ok and bool(answer) and "青枫" not in answer and game.streak == 1, raise_on_fail=False)
         query = S(data=f"hub:idiom:{_GROUP}", from_user=msg.from_user, message=msg, answer=AsyncMock())

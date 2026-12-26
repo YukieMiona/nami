@@ -73,7 +73,8 @@ NOTE = (
 
 def quoted(name: Any, muted: Iterable[str] = ()) -> str:
     """A name or a title from a chat, in double quotes on one line."""
-    clean = " ".join(mask_muted(str(name or ""), muted).replace('"', "'").split())[:NAME_CHARS]
+    # Spaces first: a muted name of two words also matches when the chat name has two spaces. The cut is last.
+    clean = mask_muted(" ".join(str(name or "").split()), muted).replace('"', "'")[:NAME_CHARS]
     return f'"{clean or "?"}"'
 
 

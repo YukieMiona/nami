@@ -139,9 +139,10 @@ async def on_game_command(
         )
         return
 
-    start_word = args if len(args) == 4 else "心旷神怡"
     muted = card_names(ctx)
-    if mentions_muted(start_word, muted):
+    # With no word from the member, the game takes the first of its own words that has no muted name.
+    start_word = args if len(args) == 4 else next((w for w in ("心旷神怡", "一马当先") if not mentions_muted(w, muted)), "")
+    if not start_word or mentions_muted(start_word, muted):
         await message.reply(i18n.t("game_idiom_invalid_length"))
         return
     sess = mgr.start_game(chat_id, start_word, muted=muted)
