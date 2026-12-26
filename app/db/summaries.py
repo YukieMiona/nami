@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from ..names import mask_muted
 from .forgetme import Forgetme
 from .tables import Shared, TableGroup
 
@@ -22,6 +23,8 @@ class Summaries(TableGroup):
         limit: int = 3,
         since_ts: float | int = 0,
         after_message_id: int = 0,
+        *,
+        muted: tuple[str, ...] = (),
     ) -> list[dict]:
         """Recent historical conversation summaries for this chat, newest first; supports since_ts and after_message_id filters.
 
@@ -46,7 +49,12 @@ class Summaries(TableGroup):
 
         # A summary has no member as its source; one that names a /forgetme member is left out.
         rows = self._forgetme.first_without(fetch, int(limit), "text", read="latest_summaries", chat_id=chat_id)
-        return [dict(r) for r in rows]
+        # Filter on the original first. A mask must never hide a match for /forgetme.
+        result = [dict(r) for r in rows]
+        if muted:
+            for row in result:
+                row["text"] = mask_muted(row["text"], muted)
+        return result
 
     def add(
         self,
