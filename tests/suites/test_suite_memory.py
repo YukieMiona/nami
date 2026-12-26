@@ -3510,6 +3510,210 @@ def test_bot_rewording_keeps_the_original() -> None:
         check("bot_rewording_keeps_original", not failed, failed, raise_on_fail=True)
 
 
+def test_member_repeats_the_latest_bot_wording() -> None:
+    from unittest.mock import patch
+
+    chat, member, bot = -100611, 101, 900
+    base = "The club meets at the old station on Sunday mornings to discuss astronomy"
+    failures = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        for i in range(8):
+            text = base + "!" * i
+            m.add(chat, text, source_user_id=member, bot_id=bot)
+            if m.texts(chat) != [text]:
+                failures.append(f"claim_{i}")
+            m.add(chat, text + "!", source_user_id=bot, bot_id=bot)
+            m.dedupe(chat_id=chat, apply=True, bot_id=bot)
+            if m.texts(chat) != [text, text + "!"]:
+                failures.append(f"batch_{i}")
+        store.forgetme.set(member, True)
+        assert m.texts(chat) == [base + "!" * 8]
+
+        chat -= 1
+        m.add(chat, base, source_user_id=102, bot_id=bot, privacy="avoid")
+        m.add(chat, base + "!", source_user_id=bot, bot_id=bot)
+        for author in (0, member, bot):
+            m.add(chat, base + "!", source_user_id=author, bot_id=bot)
+            assert m.texts(chat) == [base, base + "!"] and not m.newest(chat, 10)
+        m.add(chat, base + "!", source_user_id=102, bot_id=bot)
+        if m.texts(chat) != [base + "!"] or m.newest(chat, 10):
+            failures.append("claim_avoid")
+
+        # Reproduce a stored cluster independently of the check during insertion.
+        for first, last in ((102, 103), (0, 102), (102, 0)):
+            chat -= 1
+            with patch("app.db.memories.near_duplicate", return_value=False):
+                for i, author in enumerate((first, last, bot, bot)):
+                    m.add(chat, base + "!" * i, source_user_id=author, bot_id=bot, weight=i, privacy="avoid" if not i else "public")
+            m.dedupe(chat_id=chat, apply=True, bot_id=bot)
+            rows = store._conn.execute("SELECT content, source_user_id, weight, privacy FROM memories"
+                                       " WHERE chat_id=? AND superseded=0 ORDER BY id", (chat,))
+            if list(map(tuple, rows)) != [(base + "!", last, 1, "avoid"), (base + "!!!", bot, 5, "avoid")]:
+                failures.append(f"stored_{first}_{last}")
+        assert not failures, failures
+
+
+def test_memory_bridge_and_claim_weight() -> None:
+    from itertools import permutations
+    from unittest.mock import patch
+
+    bot, chat = 900, -100630
+    a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
+    b, bridge = a.replace("小林", "小陈").replace("早上", "晚上"), a.replace("小林", "小陈")
+    failures = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        m.add(chat, a, weight=3, source_user_id=101, bot_id=bot)
+        m.add(chat, bridge, source_user_id=bot, bot_id=bot)
+        m.add(chat, bridge, source_user_id=101, bot_id=bot)
+        if [r["weight"] for r in m.list_admin(chat)] != [4]:
+            failures.append("claim_weight")
+        for stored in (False, True):
+            for other in (102, 101, 0):
+                for order in permutations("ABC"):
+                    chat -= 1
+                    with patch("app.db.memories.near_duplicate", return_value=False) if stored else contextlib.nullcontext():
+                        for key in order:
+                            text, user = {"A": (a, 101), "B": (b, other), "C": (bridge, bot)}[key]
+                            m.add(chat, text, source_user_id=user, bot_id=bot)
+                    m.dedupe(chat_id=chat, apply=True, bot_id=bot)
+                    if set(m.texts(chat)) != ({a, b, bridge} if order[-1] == "C" else {a, b}):
+                        failures.append(f"bridge_{int(stored)}_{other}_{''.join(order)}")
+        if failures:
+            print("memory_bridge_and_claim_weight", failures, file=sys.stderr)
+        check("memory_bridge_and_claim_weight", not failures, failures, raise_on_fail=False)
+
+
+def test_avoid_before_retirement() -> None:
+    from unittest.mock import patch
+
+    from app.db import memories
+
+    a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
+    c = a.replace("小林", "小陈")
+    b = c.replace("早上", "晚上")
+    failures = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        plan = memories.plan_dedupe_clusters
+        # One pass must hide both sides, even if a later pass cannot see the retired link.
+        for chat, (case, authors, words, secret) in enumerate((
+            ("retired", (101, 101, 900), (c, b, a), c), ("expired", (101, 101, 900), (c, b, a), c),
+            ("reverse", (101, 101, 900), (c, b, a), a), ("fanout", (900, 101, 102), (c, a, b), c),
+            ("after_merge", (101, 101, 900), (a, c, b), a),
+        ), 501):
+            with patch("app.db.memories.near_duplicate", return_value=False):
+                for text, author in zip(words, authors, strict=True):
+                    m.add(chat, text, source_user_id=author, bot_id=900)
+            if case == "expired":
+                m.invalidate(chat, m.list_admin(chat)[1]["id"])
+
+            def label(*args, target=chat, private=secret, **kwargs):
+                result = plan(*args, **kwargs)
+                store._conn.execute("UPDATE memories SET privacy='avoid' WHERE chat_id=? AND content=?", (target, private))
+                return result
+
+            with patch.object(memories, "plan_dedupe_clusters", label):
+                m.dedupe(chat_id=chat, apply=True, bot_id=900)
+            if m.newest(chat, 10):
+                failures.append(case)
+        if failures:
+            print("avoid_before_retirement", failures, file=sys.stderr)
+        check("avoid_before_retirement", not failures, failures, raise_on_fail=False)
+
+
+def test_permanent_memory_outlasts_a_repeat() -> None:
+    from unittest.mock import patch
+    from app.db import memories
+    text = "Finch works the night shift at the city library every single week"
+    now = 1_800_000_000
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        for who in (222, 333):
+            chat = -100000 - who
+            store.clock.set(now)
+            m.add(chat, text, source_user_id=222, bot_id=900)
+            for i in range(8):
+                line = text + " now" + "!" * i
+                m.add(chat, line, source_user_id=900, bot_id=900, expires_in=3)
+                m.add(chat, line, source_user_id=who, bot_id=900)
+                m.add(chat, line + "!", source_user_id=900, bot_id=900, expires_in=3)
+                m.dedupe(apply=True, bot_id=900, chat_id=chat)
+                assert m.page(chat)[0] <= 4
+            store.clock.set(now + 5 * 86400)
+            assert m.newest(chat, 10) == [text], ("claim", who)
+        plan = memories.plan_dedupe_clusters
+        for chat, case in enumerate(("stored", "cross", "shortened", "extended", "batch"), 701):
+            with patch("app.db.memories.near_duplicate", return_value=False):
+                for i in range(3):
+                    days = 3 if (i == 2 and case != "shortened") or case == "extended" else 0
+                    if case == "batch":
+                        m.add(chat, text + ("", " now", " now!")[i], source_user_id=900 if i == 2 else 222, expires_in=3 if i else 0)
+                    else:
+                        m.add(chat, text + "!" * i, source_user_id=900 if case == "cross" and i < 2 else 222, expires_in=days)
+            ids = [r["id"] for r in m.list_admin(chat)]
+
+            def change(*args, mode=case, keys=ids, target=chat, **kwargs):
+                result = plan(*args, **kwargs)
+                if mode == "shortened":
+                    m.invalidate(target, keys[0], store.clock.now() + 86400)
+                if mode == "extended":
+                    store._conn.execute("UPDATE memories SET invalid_at=0 WHERE id=?", (keys[-1],))
+                return result
+
+            with patch.object(memories, "plan_dedupe_clusters", change):
+                m.dedupe(apply=True, chat_id=chat, bot_id=900)
+            permanent = [r["id"] for r in m.list_admin(chat) if not r["invalid_at"]]
+            expected = ids[1:] if case == "shortened" else [ids[-1] if case in ("extended", "batch") else ids[1]]
+            assert permanent == expected, (case, permanent, expected)
+
+
+def test_temporary_statement_keeps_a_lasting_fact() -> None:
+    from app.db.search import near_duplicate
+
+    start = 1_800_000_000
+    fact = "The club likes the piano concert every Sunday morning in the park"
+    change = fact.replace("likes", "dislikes")
+    assert near_duplicate(fact, change)
+    failed = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        store.clock.set(start)
+        m.add(-21, fact, source_user_id=101)
+        m.add(-21, fact, source_user_id=102, expires_in=1)
+        assert [r["invalid_at"] for r in m.list_admin(-21)] == [0]
+        m.add(-22, change, source_user_id=102, expires_in=1)
+        m.add(-22, fact, source_user_id=101)
+        assert m.texts(-22) == [fact]
+
+        store.clock.set(start + 86400)
+        m.add(-23, fact, source_user_id=101)
+        store.clock.set(start + 2 * 86400)
+        m.add(-23, change, source_user_id=102, expires_in=1)
+        dated = m.recall_dated(-23, "piano concert", 10)
+        if {r["content"]: r["ts"] for r in dated} != {fact: start + 86400, change: start + 2 * 86400}:
+            failed.append("both_dates")
+        store.clock.set(start + 3 * 86400)
+        if [r["content"] for r in m.page(-23)[1]] != [fact] or m.recall(-23, "piano concert", 10) != [fact]:
+            failed.append("lasting_at_expiry")
+
+        for chat, private in ((-24, fact), (-25, change)):
+            for line, days in ((fact, 0), (change, 1)):
+                m.add(chat, line, source_user_id=101 + days, expires_in=days, privacy="avoid" if line == private else "public")
+            if len(m.list_admin(chat)) != 2 or m.newest(chat, 10) or any(r["privacy"] != "avoid" for r in m.list_admin(chat)):
+                failed.append(f"privacy_{chat}")
+        m.add(-26, fact, source_user_id=101, bot_id=900)
+        for i in range(8):
+            line = change + "!" * i
+            m.add(-26, line, source_user_id=102, expires_in=1, bot_id=900)
+            m.add(-26, line + ".", source_user_id=900, expires_in=1, bot_id=900)
+            m.dedupe(chat_id=-26, apply=True, bot_id=900)
+            if set(m.texts(-26)) != {fact, line, line + "."}:
+                failed.append(f"bounded_{i}")
+        assert not failed, failed
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4417,6 +4621,40 @@ def test_order_memory(steps):
             assert set(store.memories.recall(chat, "piano concert", 10)) <= visible - sealed, ("recall", visible, sealed)
 
 
+@seed(6111)
+@prop_settings(PROPS, max_examples=32)
+@example(steps=[0, 1, 2, 5])
+@example(steps=[2, 0, 6])
+@example(steps=[0, 1, 7, 5])
+@example(steps=[0, 9, 10, 5])
+@given(steps=st.lists(st.integers(0, 10), min_size=1, max_size=15))
+def test_member_memory_has_a_near_successor(steps):
+    from app.db.search import near_duplicate
+
+    a = "小林每个周末的早上都会去河边公园跑步锻炼身体"
+    c = a.replace("小林", "小陈")
+    b = c.replace("早上", "晚上")
+    inputs = [(a, 101), (b, 102), (c, 900), (a, 900), (b, 0), None, (c, 0), (c, 900), (a, 101), (c, 900), (c, 101)]
+    with contextlib.closing(Store(":memory:")) as store:
+        store.clock.set(1_800_000_000)
+        live = {}
+        for step in steps:
+            if inputs[step] is None:
+                private = [r["content"] for r in store.memories.list_admin(-100631) if r["privacy"] == "avoid"]
+                store.memories.dedupe(apply=True, bot_id=900)
+                for public in store.memories.newest(-100631, 10):
+                    assert not any(near_duplicate(public, t) for t in private), (public, private)
+            else:
+                text, author = inputs[step]
+                store.memories.add(-100631, text, source_user_id=author, bot_id=900, expires_in=3 if step == 9 else 0,
+                                   privacy="avoid" if step in (7, 8) else "public")
+            after = {t: end or float("inf") for t, end in store._conn.execute(
+                "SELECT content, invalid_at FROM memories WHERE superseded=0 AND source_user_id!=900")}
+            for old, until in live.items():
+                assert any(end >= until and near_duplicate(old, t) for t, end in after.items()), (old, until, after)
+            live = after
+
+
 def test_p2_vectors_are_finite_float32() -> None:
     """A vector with nan or inf went into SQLite and poisoned the search. A finite value
     above the float32 maximum, or a JSON integer such as 10**400, made the pack raise."""
@@ -4563,6 +4801,12 @@ def main() -> None:
     test_sources_in_the_shown_batch()
     test_shared_name_profiles()
     test_bot_rewording_keeps_the_original()
+    test_member_repeats_the_latest_bot_wording()
+    test_memory_bridge_and_claim_weight()
+    test_avoid_before_retirement()
+    test_permanent_memory_outlasts_a_repeat()
+    test_temporary_statement_keeps_a_lasting_fact()
+    test_member_memory_has_a_near_successor()
     test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()

@@ -44,7 +44,7 @@ from typing import Any
 from .access import is_group_chat
 from .events import log_event
 from .i18n import get_chat_locale, t
-from .names import names_in_text
+from .names import FoldedMutedNames, names_in_text
 from .refusal import Refusal
 from .trace import text as trace_text
 from .trace import trace, turn_id
@@ -184,9 +184,10 @@ def check(settings: Any, args: dict[str, Any]) -> tuple[Refusal | None, str, str
             return Refusal(f"{NOT_REPORTED}: `{name}` must be a text that is not empty."), "", "", ""
         if len(value) > limit:
             return Refusal(f"{NOT_REPORTED}: `{name}` is longer than {limit} characters. Make it shorter."), "", "", ""
-    low = f"{what}\n{expected}".casefold()
-    if any(str(name).casefold() in low for name in getattr(settings, "muted_names", ()) or () if name):
+    words = f"{what}\n{expected}"
+    if FoldedMutedNames(settings).matches(words):
         return Refusal(f"{NOT_REPORTED}: the report has a name that you do not say. Write it without the name."), "", "", ""
+    low = words.casefold()
     if URL.search(low) or MENTION.search(low) or DIGITS.search(low):
         return Refusal(f"{NOT_REPORTED}: the report has a link, an @name or a long number. Write it without them."), "", "", ""
     return None, place, what, expected

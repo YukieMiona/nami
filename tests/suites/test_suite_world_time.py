@@ -74,7 +74,6 @@ FAIL = 0
 
 _CHECK_RAISE_ON_FAIL = False
 _CHECK_PASS_MARKER = "  ok  "
-_CHECK_FAIL_MARKER = "  FAIL"
 try:
     from ._fixtures import check
 except (ImportError, ValueError):

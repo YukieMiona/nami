@@ -48,6 +48,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .input_checks import thought_text_blocked
+from .names import FoldedMutedNames
 from .refusal import Refusal
 from .trace import trace
 
@@ -315,12 +316,6 @@ def _where(thing: dict, things: list[dict]) -> str:
     return f"on #{on} ({under['name']})" if under else "on the floor"
 
 
-def _muted(settings: Any, thing: dict) -> bool:
-    muted = [str(name).casefold() for name in getattr(settings, "muted_names", ()) or () if name]
-    words = f"{thing['name']} {thing['note']}".casefold()
-    return any(name in words for name in muted)
-
-
 def shown(
     things: list[dict], settings: Any, *, hidden: Callable[[int], bool] | None = None,
     chat_id: int = 0, owner_view: bool = False,
@@ -331,6 +326,8 @@ def shown(
     The member and muted name filters apply to the owner view too.
     """
     moves = dict(getattr(settings, "moved_groups", ()))
+
+    muted = FoldedMutedNames(settings)
 
     def visible(t: dict) -> bool:
         by = t.get("by", 0)
@@ -343,7 +340,7 @@ def shown(
                 # A boolean or float can equal an integer ID. Never infer a source from the member.
                 if type(source) is not int or not source or type(chat_id) is not int or moves.get(source, source) != chat_id:
                     return False
-        return (not by or (hidden is not None and not hidden(by))) and not _muted(settings, t)
+        return (not by or (hidden is not None and not hidden(by))) and not muted.matches(f"{t['name']} {t['note']}")
 
     result = []
     for thing in things:
@@ -424,10 +421,9 @@ def _target(value: Any) -> str | int | None:
 
 
 def _words_refused(settings: Any, *words: str) -> str:
-    muted = [str(name).casefold() for name in getattr(settings, "muted_names", ()) or () if name]
+    muted = FoldedMutedNames(settings)
     for text in words:
-        low = text.casefold()
-        if any(name in low for name in muted):
+        if muted.matches(text):
             return "the words have a name that you do not say."
         if text and thought_text_blocked(text):
             return "write the name and the note as plain words about the thing, with no private details."

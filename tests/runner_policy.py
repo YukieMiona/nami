@@ -178,6 +178,11 @@ def find_fail_markers(output: str) -> list[str]:
 
         has_real_failure = False
 
+        # The token scanner can mistake a closing bracket or a list for a count.
+        if line.startswith("[FAIL]") or re.match(r"(?:FAILED|FAIL ITEMS): \[\s*[^\s\]]", line):
+            hits.append(line)
+            continue
+
         # 1. Scan for tracebacks and 0 tests / 0 asserts false greens
         if "Traceback (most recent call last):" in line or ZERO_TESTS_PATTERN.search(line):
             hits.append(line)

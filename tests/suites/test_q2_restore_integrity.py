@@ -98,7 +98,6 @@ def _part_residuals(target) -> list:
     return sorted(target.parent.glob(target.name + ".*" + restore_db.RESTORE_PART_SUFFIX))
 
 _CHECK_PASS_MARKER = "PASS"
-_CHECK_FAIL_MARKER = "FAIL"
 try:
     from ._fixtures import check
 except (ImportError, ValueError):

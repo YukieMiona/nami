@@ -43,7 +43,6 @@ from ..canned import pick as canned_pick
 from ..config import Settings, local_zone
 from ..cost import day_spend, day_start
 from ..db import Store
-from ..db.messages import forward_kind
 from ..decide import (
     ArousalTracker,
     RepeatDetector,
@@ -84,13 +83,13 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
-    page_author,
+    stored_kind,
     topic_of,
     without_forgotten_answered,
     without_forgotten_forward,
     without_forgotten_pin,
 )
-from ..names import mask_muted, mentions_muted
+from ..names import FoldedMutedNames, mask_muted
 from ..near_text import repeats_topic
 from ..pacing import Pacing
 from ..persona import (
@@ -2643,15 +2642,6 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     # The one write every message makes runs off the event loop, so
     # a slow fsync or a maintenance pass holding the store lock stalls this
     # chat only, not every chat the bot serves.
-    # Keep the original kind for the live turn and sticker cleanup. A later read has no Telegram origin.
-    stored_kind = kind
-    if kind != "sticker":
-        if ctx.bot_id and page_author(message) == ctx.bot_id:
-            stored_kind = "own_forward"
-        elif ((origin := getattr(message, "forward_origin", None))
-              and not getattr(message, "is_automatic_forward", False)
-              and getattr(getattr(origin, "sender_user", None), "id", None) != actor_id(message)):
-            stored_kind = forward_kind(kind, store=True)
     row_id = await store.run(
         store.messages.record,
         chat_id,
@@ -2659,7 +2649,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         display,
         stored,
         username=username,
-        kind=stored_kind,
+        kind=stored_kind(message, kind, ctx.bot_id),
         profile=not is_anon,
         **msg_kwargs,
     )
@@ -2820,8 +2810,8 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
     style = ""
     if ja_url:
         style, content = ja_style(content, getattr(ctx.settings, "tts_ja_voice", ""))
-    muted = tuple(name.casefold() for name in ctx.settings.muted_names)
-    if mentions_muted(content.casefold(), muted):
+    muted = FoldedMutedNames(ctx.settings)
+    if muted.matches(content):
         log.info("/say refused chat=%s reason=muted_name", message.chat.id)
         # A reply preview can show the name again in the group.
         await message.answer(i18n_t("say_muted"))
@@ -2870,7 +2860,7 @@ async def on_say_command(message: Message, ctx: AppContext, bot: Bot) -> None:
                 synthesize_ja(content, base_url=ja_url, voice=getattr(ctx.settings, f"tts_ja_{style}")),
                 caption_of(ctx.llm, content, get_chat_locale(ctx.store, chat_id)),
             )
-            if mentions_muted(caption.casefold(), muted):
+            if muted.matches(caption):
                 log.info("/say caption left out chat=%s reason=muted_name", chat_id)
                 caption = ""
         else:

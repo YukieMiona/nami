@@ -28,6 +28,12 @@ from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
 VISION_NOTE_MARK = " ｜ "
 
 
+def is_bot_row(row: dict, bot_id: int, aliases: Iterable[str], unnamed: str) -> bool:
+    """Only old rows without an account use the transcript name."""
+    sender = int(row.get("user_id") or 0)
+    return sender == bot_id if sender else (row.get("name") or unnamed) in aliases
+
+
 def forward_kind(kind: str | None, *, store: bool = False) -> str:
     """Encode a member forward, or return the original kind of a forward. Empty for an ordinary row."""
     prefix = "member_forward:"
@@ -55,7 +61,15 @@ def before_description(text: str | None, kind: str | None) -> str:
     return value if kind in ("text", "poll") else value.partition(VISION_NOTE_MARK)[0]
 
 
-def authored_text(text: str | None, kind: str | None) -> str:
+def visual_description(text: str, kind: str | None) -> tuple[str, int] | None:
+    """Return the media kind and the separator offset in the exact text that the reader will clip."""
+    media = forward_kind(kind) or kind
+    if media in ("photo", "video", "animation") and (separator := text.find(VISION_NOTE_MARK)) >= 0:
+        return media, separator
+    return None
+
+
+def page_source_text(text: str | None, kind: str | None) -> str:
     """A member can supply a page by forwarding it, without being the author of the words."""
     kind = forward_kind(kind) or kind
     if kind not in ("text", "poll", "photo", "video", "animation", "document", "media", "voice"):
@@ -70,18 +84,22 @@ def authored_text(text: str | None, kind: str | None) -> str:
 def member_parts(row: dict) -> tuple[str, str]:
     """Return the member's words and the visual description separately, even for old media rows."""
     kind, text = row.get("kind", "text"), row.get("text") or ""
-    if forward_kind(kind) or kind == "poll":
-        return "", ""
+    if kind in ("text", "voice"):
+        return before_description(text, kind).strip(), ""
+    # A forward or a poll can supply a link but is not the sender's own statement.
     if kind not in ("photo", "video", "animation", "media", "document"):
-        return authored_text(text, kind).strip(), ""
-    visual = kind in ("photo", "video", "animation")
-    words = (before_description(text, kind) if visual else text).strip()
+        return "", ""
+    words, scene = text, ""
+    if description := visual_description(text, kind):
+        _, separator = description
+        words, scene = text[:separator], text[separator + len(VISION_NOTE_MARK):]
+    words = words.strip()
     if words.startswith("[") and words.endswith("]") and (words in bare_media_tags() or any(
         "{" in tag and words.startswith(tag.split("{", 1)[0]) and words.endswith(tag.rsplit("}", 1)[1])
         for key in (*MEDIA_TAG_KEYS, "quote_video_dur") for tag in template_variants(key)
     )):
         words = ""
-    return words, text.partition(VISION_NOTE_MARK)[2].strip() if visual else ""
+    return words, scene.strip()
 
 
 class ContextResetBoundary(NamedTuple):
