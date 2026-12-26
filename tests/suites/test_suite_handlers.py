@@ -8113,6 +8113,40 @@ def test_s36_the_parse_resolves_each_quote_id() -> None:
           and composed.segments == ["西山不错 s36", "还有一句 s36"], f"{composed.segments} {composed.reply_prefixes}")
 
 
+def test_s36_muted_history_in_a_reply() -> None:
+    from contextlib import closing
+    from tests.doubles import replykit as kit
+
+    def prompt(chat, name, muted):
+        with closing(Store(":memory:")) as store:
+            store.profiles.touch(chat, 222, "Mio", "")
+            store.profiles.set_note(chat, 222, "plays chess", hidden_note=f"Avoid {name} at lunch")
+            store.profiles.touch(chat, 333, "Rin", "")
+            store.profiles.set_note(chat, 333, "plays cards", hidden_note="never show Clover")
+            store.profiles.touch(chat, 444, "Clover", "")
+            store.forgetme.set(444, True)
+            store.summaries.add(chat, 1, 2, "2026-12-01", f"Festival with {name} on Sunday", 2, 100)
+            store.summaries.add(chat, 3, 4, "2026-12-02", "never show Clover", 2, 100)
+            store.plans.set_slang(chat, "bluebird", f"song by {name}")
+            turn = kit.turn("bluebird for Zed today", 222, "Mio", message_id=88)
+            out = _stage_reply(chat, [turn], store=store, muted_names=muted, planner_enabled=False).out
+            parts = dict(out.llm.prompts[0][0]["content"].parts)
+            kept = store.summaries.latest(chat)[0]["text"], store.profiles.get(chat, 222)["hidden_note"]
+            return tuple(parts[k] for k in ("summaries", "roster", "memories")), out.user, kept
+
+    muted = ("Zed", "Clover")
+    blocks, user, kept = prompt(-100881, "Zed", muted)
+    summary, roster, glossary = blocks
+    check("s36_mask_summary", "Festival with ◯◯ on Sunday" in summary and "Zed" not in summary, summary)
+    check("s36_mask_hidden", "Avoid ◯◯ at lunch" in roster and "plays chess" in roster and "Zed" not in roster, roster)
+    check("s36_mask_glossary", "song by ◯◯" in glossary and "Zed" not in glossary, glossary)
+    check("s36_live_words_stay", "bluebird for Zed today" in user, user)
+    check("s36_forget_before_mask", "never show" not in summary + roster, blocks)
+    check("s36_original_rows_stay", kept == ("Festival with Zed on Sunday", "Avoid Zed at lunch"), kept)
+    clean = prompt(-100882, "Fern", ())[0]
+    check("s36_clean_blocks_unchanged", clean == prompt(-100883, "Fern", ("Zed",))[0], clean)
+
+
 def test_s36_the_recall_hides_a_muted_name() -> None:
     """The second muted-name filter, in `_recall` after `store.memories.recall_dated`. The store gives a line
     with a muted name (as a store whose own filter missed it); the prompt does not get that line.
@@ -17347,6 +17381,7 @@ def main() -> int:
     test_s36_the_stages_pass_on_what_they_read()
     test_s36_the_parse_resolves_each_quote_id()
     test_s36_the_recall_hides_a_muted_name()
+    test_s36_muted_history_in_a_reply()
     test_s36_the_guards_on_a_join()
     test_s37_guards_keep_the_answer()
     test_s37_guards_pass()

@@ -3069,6 +3069,34 @@ def test_s24_rate_windows_only_in_a_group() -> None:
         store.close()
 
 
+def test_s25_muted_history_in_her_own_message() -> None:
+    import asyncio
+    from contextlib import closing
+    from app.db import Store
+
+    def prompt(chat, name, muted, **options):
+        with closing(Store(":memory:")) as store:
+            worker = _private_rules_worker(store, muted_names=muted)
+            store.profiles.touch(chat, 444, "Clover", "")
+            store.forgetme.set(444, True)
+            store.summaries.add(chat, 1, 2, "2026-12-01", f"Festival with {name} on Sunday", 2, 100)
+            store.summaries.add(chat, 3, 4, "2026-12-02", "never show Clover", 2, 100)
+            store.messages.add_her(chat, 7, "N", f"Hello {name} again", message_id=55)
+            asyncio.run(worker._compose(chat, 1800000000, [], **options))
+            system, user = worker.llm.complete.await_args.args
+            return dict(system.parts)["memories"], user
+
+    muted = ("Zed", "Clover")
+    for chat in (-100884, 111):
+        summary, task = prompt(chat, "Zed", muted)
+        check(f"s25_mask_summary_{chat}", "Festival with ◯◯ on Sunday" in summary and "Zed" not in summary,
+              summary, raise_on_fail=False)
+        check(f"s25_mask_repeat_{chat}", "Hello ◯◯ again" in task and "Zed" not in task, task, raise_on_fail=False)
+        check(f"s25_clean_history_{chat}", prompt(chat, "Fern", ()) == prompt(chat, "Fern", muted))
+    summary, _ = prompt(111, "Zed", muted, prompt="follow up")
+    check("s25_mask_follow_up", "Festival with ◯◯ on Sunday" in summary, summary, raise_on_fail=False)
+
+
 def test_s25_first_message_memories_match_the_reply() -> None:
     """The memories in the prompt of her first message (group, private chat and follow-up)
     pass the rule of the reply recall: live, privacy 'public', not from a /forgetme member,
@@ -5035,6 +5063,7 @@ def main() -> int:
     test_s20_activities_in_prompts()
     test_s21_hot_cocoa()
     test_s25_first_message_memories_match_the_reply()
+    test_s25_muted_history_in_her_own_message()
     test_s26_a_first_message_for_a_chat_that_moved_on()
     test_s27_notes_on_her_persona()
     test_s28_the_first_message_goes_through_the_prompt_builder()
