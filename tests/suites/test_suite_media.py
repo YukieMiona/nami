@@ -2722,10 +2722,40 @@ def test_s24_a_set_sticker_is_for_every_chat() -> None:
         store.close()
 
 
-from hypothesis import given
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import JSONISH, PROPS, property_result
+
+
+@seed(6112)
+@prop_settings(PROPS, max_examples=12)
+@example(steps=[(0, "A"), (1, "A"), (0, "B"), (0, "A")])
+@given(steps=st.lists(st.tuples(st.integers(0, 1), st.sampled_from(["A", "B", "C"])), min_size=1, max_size=6))
+def test_order_video(steps):
+    """A repeated clip shares work only within the same chat and answered line (#101)."""
+    from app.media import describe_cached
+
+    async def play(store):
+        expected = {}
+        video = SimpleNamespace(file_unique_id="order_clip", duration=5)
+        for i, (side, line) in enumerate(steps):
+            async def read(chat, index=i, answer=line):
+                message = SimpleNamespace(video=video, chat=SimpleNamespace(id=chat), caption="See this",
+                                          reply_to_message=SimpleNamespace(text=answer))
+                marker = f"clip-{index}-{chat}-end"
+                vision = AsyncMock(return_value=marker)
+                result = await describe_cached(None, SimpleNamespace(describe_image=vision), store, message,
+                                               kind="video", locale="en")
+                first = expected.setdefault((chat, answer), marker)
+                assert first in result, ("clip_scope", index, chat, first, result)
+                assert vision.await_count == int(first == marker), ("clip_reuse", index, chat)
+
+            await asyncio.gather(read(-100121 - side), read(-100122 + side))
+
+    with contextlib.closing(Store(":memory:")) as store, patch("app.media.video_clip", AsyncMock(return_value=b"")), \
+            patch("app.media.video_image_data_url", AsyncMock(return_value=("data:image/png;base64,AAAA", "VIDEO"))):
+        asyncio.run(play(store))
 
 
 def test_p11_sticker_pick_is_in_range() -> None:
@@ -2774,6 +2804,7 @@ def main() -> int:
     test_s17_video_message_description_and_cache()
     test_s17b_video_sound_caption_and_point()
     test_s17_video_description_context()
+    check("order_video", *property_result(test_order_video), raise_on_fail=False)
     test_s18_only_bilibili_is_asked_for_a_video()
     test_s18_a_video_page_that_leads_to_a_series()
     test_s18_a_server_that_wants_an_end()
