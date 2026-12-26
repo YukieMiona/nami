@@ -19,7 +19,27 @@ class JobError(RuntimeError):
     """The host job cannot start or finish its database work."""
 
 
-def _identity(*, write: bool) -> tuple[int, int, str]:
+def _host_destination(destination: str, data: Path) -> Path | None:
+    """Stop at the mount, even when a link below it points back out."""
+    path = Path("/")
+    parts = list(reversed(Path(destination).absolute().parts[1:]))
+    links = 0
+    while parts:
+        part = parts.pop()
+        path = path.parent if part == ".." else path / part
+        if path in (HOME / "data", data):
+            return None
+        if path.is_symlink():
+            links += 1
+            if links > 40:
+                raise JobError(f"Check the destination links at {path}.")
+            target = path.readlink()
+            path = Path("/") if target.is_absolute() else path.parent
+            parts.extend(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+    return path
+
+
+def _identity(*, write: bool, folder: Path | None) -> tuple[int, int, str]:
     """Only host layout can keep the original identity. Never retry a worker failure as root."""
     caller, group = os.geteuid(), os.getegid()
     if caller:
@@ -35,9 +55,11 @@ def _identity(*, write: bool) -> tuple[int, int, str]:
     uid, gid = data.st_uid, data.st_gid or data.st_uid
     if uid == 0:
         return caller, group, "root owns data"
-    for path in (HOME, *HOME.parents):
+    # The data owner can change its group. Never use it to select host privileges.
+    mount = (HOME / "data").resolve(strict=True)
+    for path in dict.fromkeys((HOME, *HOME.parents, *mount.parents)):
         info = path.stat()
-        search = 0o100 if info.st_uid == uid else 0o010 if info.st_gid == gid else 0o001
+        search = 0o100 if info.st_uid == uid else 0o001
         if not info.st_mode & search:
             return caller, group, f"uid={uid} cannot traverse {path}"
     for path in ((HOME, TEMP) if write else (HOME,)):
@@ -45,10 +67,20 @@ def _identity(*, write: bool) -> tuple[int, int, str]:
             info = path.lstat()
         except FileNotFoundError:
             continue  # The host creates the trash parent on the first write.
+        if stat.S_ISLNK(info.st_mode):
+            return caller, group, f"host directory {path} is a link"
         if not stat.S_ISDIR(info.st_mode):
             raise JobError(f"Use a real directory for {path}.")
-        if info.st_uid == uid or info.st_mode & 0o002 or (info.st_gid == gid and info.st_mode & 0o020):
-            return caller, group, f"uid={uid} can change entries in {path}"
+        # Only group zero is excluded for every possible worker group.
+        if info.st_uid == uid or info.st_mode & 0o002 or (info.st_gid and info.st_mode & 0o020):
+            return caller, group, f"check write permissions on {path}"
+    if folder is not None and folder.exists():
+        info = folder.lstat()
+        if folder == HOME / "backups":
+            if info.st_uid not in (0, uid):
+                return caller, group, f"another account owns {folder}"
+        elif info.st_uid != uid and info.st_mode & 0o003 != 0o003:
+            return caller, group, f"uid={uid} cannot write to {folder}"
     return uid, gid, ""
 
 
@@ -59,15 +91,13 @@ def _transfer(path: Path, uid: int, gid: int) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode):
         raise JobError(f"Use a real directory for {path}.")
-    if info.st_uid != uid:
+    if info.st_uid != uid and (info.st_uid == 0 or path == TEMP / "trashbin"):
         os.chown(path, uid, gid, follow_symlinks=False)
 
 
-def _prepare(uid: int, gid: int, destination: str | None) -> None:
-    if destination:
-        path = Path(destination)
-        if path.name == "backups" and path.parent.resolve() == HOME and not (HOME / "backups").is_symlink():
-            _transfer(HOME / "backups", uid, gid)
+def _prepare(uid: int, gid: int, folder: Path | None) -> None:
+    if folder == HOME / "backups":
+        _transfer(folder, uid, gid)
     with contextlib.suppress(FileExistsError):
         TEMP.mkdir(mode=0o711)
     info = TEMP.lstat()
@@ -90,12 +120,15 @@ def run(
     if os.name != "posix":
         return action()
     try:
-        uid, gid, reason = _identity(write=write)
+        folder = None
+        if write and destination and os.geteuid() == 0:
+            folder = _host_destination(destination, (HOME / "data").resolve())
+        uid, gid, reason = _identity(write=write, folder=folder)
         if reason:
             notice(f"Database job keeps uid={uid} ({reason})")
             return action()
         if write:
-            _prepare(uid, gid, destination)
+            _prepare(uid, gid, folder)
         sys.stdout.flush()
         sys.stderr.flush()
         reader, writer = os.pipe()

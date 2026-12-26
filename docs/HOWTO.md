@@ -170,7 +170,8 @@ Check `run/backup.log` for warnings:
 
 - If the job keeps root privileges, check access to the named directory. The data owner needs traversal access but must not control the deploy root or `000 temp`.
 - If root owns `data/backups`, stop the bot. Check that it is a real directory. Give it to the data owner.
-- Unreadable old files stay past the retention limit. Check them before granting the data owner read access. Rotation can need space for one more copy.
+- Unreadable old files stay past the retention limit. Check them before granting the data owner read access.
+- If the trash directory fills during rotation, the new backup stays valid. Free space for one more copy. The next job tries rotation again.
 
 To restore, `python3 ops/restore_db.py --help` shows the options. Choose a separate directory writable by the data owner. The program examines the backup and writes it to a new location. It does not write over the live database.
 

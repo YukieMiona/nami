@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import re
@@ -846,14 +847,21 @@ def _job(args: argparse.Namespace, alerts: list[str]) -> int:
         )
     target = backup_database(src, dest)
     if target is None:
-        alerts.append(
-            f"[Database Backup] No copy from {src} to {dest}. Check space and access. "
-            "If data/backups belongs to root, stop the bot, check the real directory and give it to the data owner."
-        )
+        message = f"[Database Backup] No copy from {src} to {dest}. Check space and access."
+        inner = backup_user.HOME / "data/backups"
+        if not inner.is_symlink() and Path(dest).resolve() == inner.resolve():
+            message += " If data/backups belongs to root, stop the bot and give the real directory to the data owner."
+        alerts.append(message)
         return 2
 
     cleaned_parts = cleanup_parts(dest)
-    deleted = prune_backups(dest)
+    try:
+        deleted = prune_backups(dest)
+    except QuarantineError as exc:
+        if not isinstance(exc.__cause__, OSError) or exc.__cause__.errno != errno.ENOSPC:
+            raise
+        alerts.append(f"[Database Backup] Published {target.name}. Old copy retained. Free space in the trash directory.")
+        return 0
     if any((NAME_RE.fullmatch(p.name) or p.name.endswith((PART_SUFFIX, *SIDECAR_SUFFIXES)))
            and p.is_file() and not os.access(p, os.R_OK) for p in Path(dest).iterdir()):
         alerts.append("[Database Backup] Old copies or sidecars are unreadable. Check them and grant the data owner read access for rotation.")
