@@ -1189,9 +1189,12 @@ class PlannerWorker:
         loc = normalize_locale(None)
         is_en = loc == "en"
         system_prompt = load_planner_prompt("planner_day")
-        # Leave the plan for the local schedule intact. Omit a reference with a muted name.
-        reference = json.dumps(blocks, ensure_ascii=False)
-        if mentions_muted(reference, self.muted_names):
+        # Filter the reference only. The local schedule still uses the original blocks.
+        shown = blocks
+        if self.muted_names and isinstance(blocks, list):
+            shown = [b for b in blocks if not mentions_muted(json.dumps(b, ensure_ascii=False), self.muted_names)]
+        reference = json.dumps(shown, ensure_ascii=False)
+        if not isinstance(shown, list) and mentions_muted(reference, self.muted_names):
             reference = "[]"
         holiday_flag, holiday_label = is_holiday(day_obj, region=region)
         if is_en:
