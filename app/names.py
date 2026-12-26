@@ -15,6 +15,9 @@ import functools
 import re
 from collections.abc import Iterable
 
+ANONYMOUS_BOT_ID = 1087968824
+TELEGRAM_SERVICE_USER_IDS = frozenset({777000, 136817688})
+
 # Common English words that do not stand for a member: a Latin name (or a part of a
 # Latin name with spaces) that is one of these is not matched.
 _COMMON_NAME_WORDS = frozenset({

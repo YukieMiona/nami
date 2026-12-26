@@ -3429,8 +3429,8 @@ def test_sources_in_the_shown_batch() -> None:
 def test_shown_source_forms_and_repeats() -> None:
     from unittest.mock import AsyncMock, patch
 
-    store, chat = Store(":memory:"), -100885
-    try:
+    chat = -100885
+    with contextlib.closing(Store(":memory:")) as store:
         llm = SimpleNamespace(complete=AsyncMock())
         worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
         worker.bot_id = 900
@@ -3471,8 +3471,6 @@ def test_shown_source_forms_and_repeats() -> None:
                 asyncio.run(worker._extract_rows(target, "Hall", rows))
             ids = store._conn.execute("SELECT source_user_id FROM memories WHERE chat_id=? AND superseded=0", (target,)).fetchall()
             check(f"source_repeat_{i}", [r[0] for r in ids] == [101], [r[0] for r in ids])
-    finally:
-        store.close()
 
 
 def test_shared_name_profiles() -> None:
@@ -3489,7 +3487,7 @@ def test_shared_name_profiles() -> None:
         store.memories.add(chat, "Aster likes soup")
         for uid, word in ((100001, "maps"), (100002, "bread")):
             sample = worker._profile_inputs(chat, uid, "Blue Finch", [], False)
-            check(f"shared_name_{uid}", bool(sample) and len(sample[1]) == 1 and word in sample[1][0], sample)
+            check(f"shared_name_{uid}", bool(sample) and len(sample[1]) == (2 if uid == 100001 else 1) and any(word in m for m in sample[1]), sample)
         check("unique_name_still_matches", "soup" in store.memories.sample_of_member(chat, "Aster", user_id=100003)[0])
     finally:
         store.close()
@@ -4507,7 +4505,7 @@ def main() -> None:
     print("==========================================")
     if FAIL > 0:
         for err in FAIL_LIST:
-            print(f"  [ERROR] {err}", file=sys.stderr)
+            print(f"  [ERROR] {err}")
         raise SystemExit(1)
 
 

@@ -6,13 +6,14 @@ from typing import TYPE_CHECKING, Any
 
 from aiogram.types import Message, MessageEntity, MessageOriginHiddenUser
 
+from . import names
 from .i18n import t as i18n_t
 from .quotes import user_name
 
 if TYPE_CHECKING:
     from .db.forgetme import Forgetme
 
-ANONYMOUS_BOT_ID = 1087968824
+ANONYMOUS_BOT_ID = names.ANONYMOUS_BOT_ID
 
 
 def is_anonymous_sender(message: Message) -> bool:
@@ -153,7 +154,7 @@ When channel posts enter discussion groups, Telegram pins them within seconds; m
 of older messages occur long after this window.
 """
 
-TELEGRAM_SERVICE_USER_IDS = frozenset({777000, 136817688})
+TELEGRAM_SERVICE_USER_IDS = names.TELEGRAM_SERVICE_USER_IDS
 """Telegram official system service and channel bot IDs.
 
 - 777000: Telegram Service Notifications / default system identity when auto-forwarding channel posts.
