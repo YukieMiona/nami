@@ -277,17 +277,20 @@ def mood_values(data: dict) -> tuple[float, list[dict]] | Refused:
     events = get_list(data, "events")
     if events is None or not _number(data.get("baseline"), -1, 1):
         return Refused("expected finite baseline and events")
+    usable = []
     for event in events:
         if not isinstance(event, dict) or not isinstance(event.get("desc", ""), str):
-            return Refused("event")
+            continue
         if not _number(event.get("weight", event.get("w")), -0.5, 0.5):
-            return Refused("weight")
+            continue
         if "time" in event:
             valid = _clock(event["time"])
         elif "slot" in event:
             valid = type(event["slot"]) is int and 0 <= event["slot"] < 48
         else:
             valid = _number(event.get("t"), 0, 24) and event["t"] < 24
-        if not valid:
-            return Refused("time")
-    return float(data["baseline"]), events
+        if valid:
+            usable.append(event)
+    if events and not usable:
+        return Refused("events")
+    return float(data["baseline"]), usable
