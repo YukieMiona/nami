@@ -13813,13 +13813,19 @@ def test_preview_address_authors() -> None:
                     args.update(settings=dataclasses.replace(cfg, history_window=1), script=[("", [search]), ("", [read])])
                 elif name in ("no_tools", "no_call", "reply_route", "join"):
                     args.update(script=[], settings=dataclasses.replace(cfg, tools_enabled=name != "no_tools"),
-                                line="爬山去吗 https://given.example/route", answer="See " + page + "|||Map https://given.example/route",
                                 direct=name != "join", model=ReplyRoute if name == "reply_route" else kit.FakeLLM)
             opened, previews, seen, out = answer(store, **args)
             visible = page in out.first_prompt
             if name == "search":
                 visible = not visible and any(m.get("role") == "tool" and page in str(m.get("content")) for m in out.llm.prompts[1])
-            expected = [None, "https://given.example/route"] if "line" in args else [None]
+            expected = [None]
+            if name in ("no_tools", "no_call", "reply_route", "join"):
+                with contextlib.closing(Store(":memory:")) as given:
+                    given.messages._add(chat, member, "Lin", "Map " + page + ".", message_id=11, ts=time.time() - 700)
+                    _, positive, _, control = answer(given, answer="See " + page + ".", **args)
+                    visible = visible and page in control.first_prompt
+                    previews.extend(positive)
+                    expected.append(page)
             check(f"preview_author_{name}", visible and opened == [] and previews == expected
                   and out.bot.sends[0].kwargs["link_preview_options"].is_disabled is True, (visible, opened, previews, out.bubbles))
 
@@ -13983,18 +13989,23 @@ def _preview_row_sources(answer, cfg, chat, owner, page, read, search):
                 want = ([], [None]) if uid == kit.BOT_ID else ([page], [page])
                 check(f"preview_{name}_{uid}", page in out.first_prompt and (opened, previews) == want, (opened, previews, out.bubbles))
 
-    for kind in ("text", "sticker", "made"):
+    from functools import partial
+    across_results = []
+    for kind in ("text", "sticker", "made", "web"):
         with contextlib.closing(Store(":memory:")) as store, patch.dict(say_across._LAST, clear=True):
             store.group_titles.remember(chat, "Hall")
             if kind == "sticker":
                 store.messages._add(owner, owner, "Lin", f"[Sticker {page} · pack]", kind=kind, message_id=11, ts=time.time() - 700)
             say = ToolCall(id="x1", name="say_in_chat", arguments={"chat": "Hall", "text": page})
             states = {}
-            from functools import partial
-            with patch.object(core, "AppContext", partial(core.AppContext, states=states)):
-                _, _, _, out = answer(store, chat_id=owner, line="Send " + page if kind == "text" else "Tell Hall", script=[("Done", [say])], answer="Done")
+            steps = [("Done", [say])]
+            if kind == "web":
+                steps.insert(0, ("", [ToolCall(id="w", name="web_search", arguments={"query": "news"})]))
+            with patch.object(core, "AppContext", partial(core.AppContext, states=states)), patch.object(tools, "web_search", AsyncMock(return_value=page)):
+                _, _, _, out = answer(store, chat_id=owner, line="Send " + page if kind == "text" else "Tell Hall", script=steps, answer="Done")
             sent = [(s.text, s.kwargs["link_preview_options"].url) for s in out.bot.sends if s.chat_id == chat]
-            check(f"preview_across_{kind}", sent == [(page, page if kind == "text" else None)] and not states[chat].shared_pages, sent)
+            across_results.append((sent, bool(sent and states[chat].shared_pages), kind != "sticker" or page in out.first_prompt))
+    check("preview_across_sources", across_results == [([(page, url)], False, True) for url in (page, None, None, page)], across_results)
 
     with contextlib.closing(Store(":memory:")) as store, patch.object(tools, "fetched_text", AsyncMock()):
         refused = asyncio.run(tools.run_tool(cfg, chat, "read_page", {"url": page}))
@@ -14113,6 +14124,10 @@ def test_preview_sources_at_delivery() -> None:
         check("preview_intermediate_edit_off", bot.options == [off], bot.options)
     out = reply("See " + known + " [[link:a1]]", line="What is new?", page=True)
     check("preview_written_activity", [(s.text, option(s.kwargs)) for s in out.bot.sends] == [("See " + known, on)], out.bot.sends)
+    written = _S44_PART + " " + known
+    bot = Edits()
+    reply("", llm=_s37_streams(written, written + " [[link:a1]]"), stream=True, page=True, line="News?", bot=bot)
+    check("preview_written_stream", [(s.text, option(s.kwargs)) for s in bot.sends] == [(written, on)] and not bot.options, bot.sends)
     marks = [option(reply("See " + known + mark, line="Here " + known + mark).bot.sends[-1].kwargs) for mark in ".,!?;:"]
     check("preview_clean_end", marks == [on] * 6, marks)
 
