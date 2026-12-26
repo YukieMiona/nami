@@ -1124,7 +1124,10 @@ class LLMClient:
         reply_cooldown = self._cooldown(self._cooldown_name("chat"))
         other = self._other_model("reply")
         cooldown_left = reply_cooldown.remaining() if other else 0.0
-        next_model = self._fallback_model if other.startswith("fallback ") else self._model_name(self._plan("reply").second)
+        # The plan of the replies can name another model of the same provider.
+        plan = self._plan("reply")
+        primary, fallback = plan.model or self._model, plan.fallback_model or self._fallback_model
+        next_model = fallback if other.startswith("fallback ") else self._model_name(plan.second)
         background_left = max(
             cd.remaining() for name, cd in self._cooldowns.items() if name.partition("/")[0] == "background"
         )
@@ -1133,10 +1136,10 @@ class LLMClient:
             "model": self._model,
             "fallback_configured": self._has_fallback,
             "fallback_model": self._fallback_model if self._has_fallback else "",
-            "active_model": next_model if primary_in_cooldown else self._model,
-            # The names that `ping_provider` tests: the plan of the replies can name another model of the same provider.
-            "probe_model": self._plan("reply").model or self._model,
-            "probe_fallback_model": (self._plan("reply").fallback_model or self._fallback_model) if self._has_fallback else "",
+            "active_model": next_model if primary_in_cooldown else primary,
+            # The names that `ping_provider` tests.
+            "probe_model": primary,
+            "probe_fallback_model": fallback if self._has_fallback else "",
             # The model that writes the direct replies first; "" when the primary does (no reply
             # model, or REPLY_MODEL_ORDER=second). `second_model`: the reply model in the order second.
             "reply_model": self._model_name(self._plan("reply").first),

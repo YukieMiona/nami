@@ -3570,11 +3570,16 @@ def test_s25_the_probe_tests_the_reply_key() -> None:
                 with patch.object(default._primary.client, "post", AsyncMock(side_effect=[result])):
                     error = await default.ping_reply(stream=False)
                 check("s25_setup_reason_" + label, error == expected, error, raise_on_fail=False)
-            client.set_plans({"reply": UsePlan(model="reply-model")})
-            with patch.object(client._primary.client, "post", AsyncMock(return_value=httpx.Response(500))) as post:
-                await client.ping_provider()
-            check("s25_probe_model", post.await_args.kwargs["json"]["model"] == "reply-model"
-                  and client.provider_status()["probe_model"] == "reply-model", raise_on_fail=False)
+            client.set_plans({"reply": UsePlan(model="reply-model", fallback_model="reply-backup")})
+            for backup, field, model in ((False, "probe_model", "reply-model"), (True, "probe_fallback_model", "reply-backup")):
+                target = client._get_fallback() if backup else client._primary
+                with patch.object(target.client, "post", AsyncMock(return_value=httpx.Response(500))) as post:
+                    await client.ping_provider(use_fallback=backup)
+                check("s25_" + field, post.await_args.kwargs["json"]["model"] == model
+                      and client.provider_status()[field] == model, raise_on_fail=False)
+            check("s25_active_route", client.provider_status()["active_model"] == "reply-model", raise_on_fail=False)
+            client._cooldown(client._cooldown_name("chat")).start_refusal(429, "", "fallback fb")
+            check("s25_active_route_in_cooldown", client.provider_status()["active_model"] == "reply-backup", raise_on_fail=False)
             check("s25_probe_safe_logs", not any("private marker" in m or "sk-test" in m for _, m in capture.lines))
         finally:
             await client.aclose()
