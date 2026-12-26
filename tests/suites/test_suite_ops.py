@@ -8897,6 +8897,79 @@ def test_s49_watchdog_state_lock_and_delivery() -> None:
               failed == 0 and "[FALLBACK_ALERT]" in fb_text and "alert text" in fb_text, fb_text)
 
 
+def test_s49b_watchdog_alerts_across_runs() -> None:
+    """Run the watchdog twice against the same state. A failed delivery must not start the quiet period."""
+    import ops.watchdog as wd
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        args = ["--lock", str(root / "lock"), "--log", str(root / "log"),
+                "--backup-dir", str(root / "missing"), "--heartbeat", str(root / "hb"),
+                "--env-file", str(root / "env")]
+        now = 10000.0
+        recipients = {"TG_BOT_TOKEN": "synthetic", "OWNER_IDS": "100123"}
+        with (
+            patch.object(wd, "container_health", return_value="unhealthy") as health,
+            patch.object(wd, "heartbeat_age", return_value=0.0),
+            patch.object(wd, "parse_env_file", return_value=recipients) as read_env,
+            patch.object(wd, "restart_container", return_value=True) as restart,
+            patch.object(wd, "send_owner_alerts") as send,
+            patch.object(wd.time, "time", return_value=now) as clock,
+        ):
+            # First delivery result, then expected sends, restarts and first saved delivery time.
+            for case, first, expected in (
+                ("undelivered", 0, (2, 1, 0.0)),
+                ("interrupted", InterruptedError(), (2, 0, 0.0)),
+                ("unconfigured", 0, (1, 1, now)),
+                ("delivered", 1, (1, 1, now)),
+            ):
+                state = root / case
+                run_args = [*args, "--state", str(state), "--no-backup-check"]
+                clock.return_value = now
+                send.reset_mock()
+                restart.reset_mock()
+                send.side_effect = [first, 1]
+                read_env.return_value = {} if case == "unconfigured" else recipients
+                # The interruption comes after the restart reservation, before delivery.
+                try:
+                    wd.run(run_args)
+                except InterruptedError:
+                    if case != "interrupted":
+                        raise
+                saved = wd.load_state(state)
+                read_env.return_value = recipients
+                clock.return_value = now + wd.ALERT_RETRY_INTERVAL_SECONDS + 1
+                wd.run(run_args)
+                got = (send.call_count, restart.call_count, saved.last_alert_at)
+                check(f"s49b_restart_alert_{case}", got == expected, got, raise_on_fail=False)
+
+            # A restart must preserve a pending backup retry, even if backup checks are off for that run.
+            state = root / "pending"
+            wd.save_state(state, wd.WatchState(last_backup_alert_at=now - 1800, last_backup_alert_attempt_at=now - 30))
+            clock.return_value = now
+            send.side_effect = None
+            send.return_value = 1
+            wd.run([*args, "--state", str(state), "--no-backup-check"])
+            saved = wd.load_state(state)
+            check("s49b_restart_keeps_backup_retry", wd.should_alert_backup(saved, now + 61), saved, raise_on_fail=False)
+
+            health.return_value = "healthy"
+            send.reset_mock()
+            backup_args = [*args, "--state", str(root / "backup")]
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                wd.run([*backup_args, "--dry-run"])
+            check("s49b_missing_backup_dry_run", "Backup directory does not exist" in output.getvalue()
+                  and not send.called, output.getvalue(), raise_on_fail=False)
+            skipped = wd.run([*backup_args, "--no-backup-check"])
+            check("s49b_explicit_skip", skipped == 0 and not send.called)
+            first_rc = wd.run(backup_args)
+            clock.return_value = now + 61
+            next_rc = wd.run(backup_args)
+            got = (first_rc, next_rc, send.call_count)
+            check("s49b_missing_backup_alert", got == (4, 0, 1)
+                  and "Backup directory does not exist" in send.call_args.args[1], got, raise_on_fail=False)
+
+
 def test_s50_watchdog_backup_validation() -> None:
     """Backup freshness rejects bad manifests, empty or small files, future times and corruption."""
     print("\n--- Section 50: watchdog backup validation ---")
@@ -10553,6 +10626,7 @@ def main() -> int:
     test_s48_cjk_text_in_comments_and_log_text()
     test_app_ui_check_finds_each_mistake()
     test_s49_watchdog_state_lock_and_delivery()
+    test_s49b_watchdog_alerts_across_runs()
     test_s50_watchdog_backup_validation()
     test_s51_watchdog_default_roots()
     test_s53b_the_installer_makes_the_first_backup()
