@@ -1416,6 +1416,28 @@ def test_birthday_uses_the_memory_body() -> None:
     assert not wrong, wrong
 
 
+def test_birthday_relative_to_the_record() -> None:
+    from datetime import datetime
+
+    from app.persona import find_upcoming_celebrations
+
+    wrong = []
+    for name, locale, body in (
+        ("today", "zh", "阿蓝今天过生日"), ("wish", "zh", "生日快乐阿蓝"),
+        ("traditional", "zh-tw", "今天是我的生日"), ("english", "en", "Today is my birthday."),
+        ("english_end", "en", "My birthday is today."), ("japanese", "ja", "今日は誕生日です。"),
+    ):
+        line = f"[2026-05-06] {body}"
+        for day, when in ((5, "tomorrow"), (6, "today"), (7, "past")):
+            got = find_upcoming_celebrations([line], datetime(2026, 5, day), locale)
+            if len(got) != (0 if day == 7 else 1):
+                wrong.append(f"birth_{name}_{when}")
+    for body in ("明天过生日", "今天不是我的生日", "今天讨论生日礼物", "Tomorrow is my birthday.",
+                 "誕生日は5月6日", "生日快乐，生日是5月6日", "阿蓝生日是5月6日"):
+        assert not find_upcoming_celebrations([f"[2026-04-12] {body}"], datetime(2026, 4, 12)), body
+    assert not wrong, wrong
+
+
 def test_section_23_price_hits_by_locale() -> None:
     from app.price_hook import match_hardware_benchmarks
 
@@ -2666,6 +2688,7 @@ def main() -> int:
     test_section_23_human_span_and_idle_prompt()
     test_section_23_celebrations_by_locale()
     test_birthday_uses_the_memory_body()
+    test_birthday_relative_to_the_record()
     test_section_23_price_hits_by_locale()
     test_section_23_celebration_date_formats()
     test_section_23_price_questions_in_english()
