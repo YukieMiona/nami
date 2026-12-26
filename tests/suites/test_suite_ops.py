@@ -8494,8 +8494,8 @@ def test_s45_the_model_settings() -> None:
     styled_plans, _styled = prov.plans_for(styled, env={"SYNTH_API_KEY": "synthetic-key"}, sdk=sdk, transport_error=fake.HTTPError)
     blocks = {}
     for use, plan in styled_plans.items():
-        plan.first[0]._client = fake.FakeClient([fake.message("an answer")])
-        blocks[use] = plan.first[0]._params([{"role": "system", "content": "persona"}, {"role": "user", "content": "q"}], 5.0)["system"]
+        # As `LLMClient` asks a model of a plan: `world` is True for each use that is not `reply`.
+        blocks[use] = plan.first[0]._params([{"role": "system", "content": "persona"}, {"role": "user", "content": "q"}], 5.0, world=use != "reply")["system"]
     check("s45_the_reply_style_is_for_each_messages_model_of_the_replies_only", {use: len(found) for use, found in blocks.items()}
           == {"reply": 2, "vision": 1, "background": 1, "world": 1} and blocks["reply"][1]["text"] == "persona", blocks)
     again, models_again = prov.plans_for(own, cache=models, env={"SYNTH_API_KEY": "synthetic-key"}, sdk=sdk, transport_error=fake.HTTPError)

@@ -980,7 +980,7 @@
     "choice_REPLY_MODEL_ORDER_second": "主モデルが先",
     "set_REPLY_MODEL_STYLE": "返信モデルのスタイル",
     "setshort_REPLY_MODEL_STYLE": "スタイル",
-    "set_REPLY_MODEL_STYLE_about": "会話の例を追加：Claude のモデルが返信を書くたびに、プロンプトの前にグループらしい口調の短いやり取りの例をいくつか加え、返信を短く、聞き返しを少なくします。ほかのモデルには効きません。",
+    "set_REPLY_MODEL_STYLE_about": "会話の例を追加：Anthropic 形式のプロバイダーのモデルが返信を書くたびに、プロンプトの前にグループらしい口調の短いやり取りの例をいくつか加え、返信を短く、聞き返しを少なくします。ほかの形式のプロバイダーには効きません。",
     "choice_REPLY_MODEL_STYLE_off": "オフ",
     "choice_REPLY_MODEL_STYLE_examples": "会話の例を追加",
     "set_REPLY_EFFORT": "返信モデルの思考量",
