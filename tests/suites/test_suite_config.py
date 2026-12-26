@@ -2653,7 +2653,7 @@ def test_s14_the_texts_and_the_language_of_the_page() -> None:
         check("s14_the_page_stores_its_own_language", stored_answer == (200, {"ok": True, "language": "zh"})
               and chat_rows == {("panel_locale", str(owner)): {"payload": "zh"}} and event.call_count == 1, [stored_answer, chat_rows])
         check("s14_the_stored_language_wins_over_the_client", after["language"] == "zh" and after["groups"][0]["title"] != "Conversation"
-              and after["texts"]["set"] != "Set", [after["language"], after["groups"][0]["title"]])
+              and after["texts"]["save"] != "Save", [after["language"], after["groups"][0]["title"]])
         chat_rows[("chat_locale", str(owner))] = {"payload": "ja"}
         check("s14_the_choice_of_the_page_wins_over_the_chat_language", lang_api.answer("GET", "/api/settings", english_client)[1]["language"] == "zh", "")
         del chat_rows[("panel_locale", str(owner))]

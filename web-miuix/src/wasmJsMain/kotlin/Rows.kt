@@ -105,12 +105,22 @@ fun PageCard(content: @Composable ColumnScope.() -> Unit) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), content = content)
 }
 
-/** The small title over a card, with the (i) button of the note of the card beside it. */
+/** The small title over a card, with the (i) button of the note of the card beside it, and `action` after it
+ * (a control of the whole card). */
 @Composable
-fun NotedTitle(title: String, note: String) {
+fun NotedTitle(title: String, note: String, action: (@Composable () -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallTitle(title, insideMargin = PaddingValues(start = 28.dp, top = 8.dp, end = 0.dp, bottom = 8.dp))
         InfoButton(title, note)
+        action?.invoke()
+    }
+}
+
+/** A sign beside the title of a card, in the size of the (i) button. */
+@Composable
+fun TitleAction(icon: VariableSymbol, onClick: () -> Unit) {
+    IconButton(onClick = onClick, minWidth = 30.dp, minHeight = 28.dp) {
+        Icon(painter = rememberSymbolPainter(icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
 
@@ -332,7 +342,7 @@ fun NumberRow(
             keyboardActions = KeyboardActions(onDone = { set() }),
             singleLine = true,
         )
-        DialogButtons(frame.texts["back"], frame.texts["set"], onBack = { show = false }, onDone = set)
+        DialogButtons(frame.texts["back"], frame.texts["save"], onBack = { show = false }, onDone = set)
     }
 }
 

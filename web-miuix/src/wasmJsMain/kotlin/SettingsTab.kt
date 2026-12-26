@@ -38,9 +38,13 @@ class Frame(
 fun SettingsTab(frame: Frame, page: String?) {
     val groups = frame.settings.list("groups")
     val group = groups.firstOrNull { it.text("name") == page }
+    // The page Models has its own column: it waits for its data first.
+    if (page == MODELS_PAGE) {
+        ModelsPage(frame)
+        return
+    }
     PageColumn {
         when {
-            page == MODELS_PAGE -> ModelsPage(frame)
             // The About text names the fonts of the app (their licenses ask for it).
             page == ABOUT_PAGE -> PageCard { Text(frame.texts["about_text"], Modifier.padding(16.dp)) }
             group != null -> GroupPage(frame, group)
