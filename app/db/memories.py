@@ -354,7 +354,7 @@ class Memories(TableGroup):
         with self._lock:
             # Prefer a live copy; otherwise the newest expired/superseded one.
             dup = self._conn.execute(
-                "SELECT id, privacy, invalid_at, superseded FROM memories"
+                "SELECT id, privacy, invalid_at, superseded, source_user_id FROM memories"
                 " WHERE chat_id = ? AND (hash = ? OR content = ?)"
                 " ORDER BY (superseded = 0 AND (invalid_at = 0 OR invalid_at > ?)) DESC, id DESC"
                 " LIMIT 1",
@@ -399,8 +399,13 @@ class Memories(TableGroup):
                         dup_id,
                     ),
                 )
-                self._commit()
-                return
+                # Only a transfer from the bot to a member can join two previously separate wordings.
+                transferred = bot_id and dup["source_user_id"] == bot_id and source_user_id != bot_id and self._conn.execute(
+                    "SELECT 1 FROM memories WHERE id=? AND source_user_id!=?", (dup_id, bot_id)
+                ).fetchone()
+                if not transferred or not reweight or (invalid_at and invalid_at <= now):
+                    self._commit()
+                    return
 
             # A statement whose own window already closed (a slow pass over old
             # messages) must neither resurrect a row nor retire live ones.
@@ -448,7 +453,11 @@ class Memories(TableGroup):
             if stale_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
                 privacy = "avoid"
 
-            if dup is not None:
+            if dup_live:
+                new_id = dup_id
+                if stale_avoid:
+                    self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (new_id,))
+            elif dup is not None:
                 # Revive the expired/superseded copy as a fresh statement.
                 new_id = int(dup["id"])
                 self._conn.execute(
@@ -563,7 +572,7 @@ class Memories(TableGroup):
         """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, chat_id, content, weight FROM memories"
+                "SELECT id, chat_id, content, weight, source_user_id, invalid_at FROM memories"
                 " WHERE superseded = 0 AND (? IS NULL OR chat_id = ?) ORDER BY id",
                 (chat_id, chat_id),
             ).fetchall()
@@ -573,6 +582,15 @@ class Memories(TableGroup):
         merged = 0
         if apply and plan:
             now = self._clock.now()
+            if bot_id:
+                # The plan visits each cluster in ID order. If the bot is newest, merge each side first.
+                # Compare the two survivors last so that an avoid label reaches both.
+                bots = {r["id"] for r in rows if r["source_user_id"] == bot_id}
+                live = {r["id"] for r in rows if not r["invalid_at"] or r["invalid_at"] > now}
+                members = {b: a for a, b in plan if b in bots and a not in bots and a in live}
+                plan = [(a, members[b] if b in members and a not in bots else b)
+                        for a, b in plan if a != members.get(b)]
+                plan.extend((a, b) for b, a in members.items())
             with self._lock:
                 # A row can change while the lock is free, so each step reads it now.
                 for spoke, survivor in plan:
