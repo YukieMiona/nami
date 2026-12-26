@@ -4184,7 +4184,7 @@ def _s18_watching_a_link(k) -> None:
     check("p36_link_watched_comment", "You watched this video" in text_l2 and "一个 CS 残局" in text_l2, text_l2[-300:])
 
     with patch("time.time", return_value=time.time()):
-        _, text_l3 = flush_with(-100973, link_turn(503, -100973, direct=True, posted_ago=20), seen)
+        _, text_l3 = flush_with(-100973, link_turn(503, -100973, direct=True, posted_ago=20.999), seen)
     check("p36_link_direct_partial", "started watching this video 20 seconds ago" in text_l3 and "一个 CS 残局" not in text_l3, text_l3[-300:])
 
     _, text_l4 = flush_with(-100974, link_turn(504, -100974, direct=False, posted_ago=301), None)

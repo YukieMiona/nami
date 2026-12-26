@@ -1137,7 +1137,7 @@ def test_w17_world_look() -> None:
         store = Store(":memory:")
         try:
             now = _time.time()
-            then = now - 20 * 60
+            then = now - 20 * 60 - 0.999  # an age counts complete units only
             llm = ScriptLLM([("", [call("set_goal", {"goal": "一个小花园", "wish": "看小树长大"})])],
                             json.dumps({"did": "我在家门口定了一个新目标。", "felt": "很期待。", "next": ""}))
             asyncio.run(worker(store, llm, on, [then]).visit(then))
@@ -1208,7 +1208,7 @@ def test_w19_notes_read() -> None:
             # Kept for 36 hours: one note of 2 hours ago, one of 40 hours ago (expired for the reply prompt).
             store.activities.add("world", "我给猫起了名字。", hours=36, now=now - 2 * 3600)
             store.activities.add("world", "我挖了一条很长的路。", hours=36, now=now - 40 * 3600)
-            with patch("time.time", return_value=now):
+            with patch("time.time", return_value=now + 0.999):
                 text = asyncio.run(tools.run_tool(s, GROUP, "world_look", {}, store=store)).text
             check("w19_live_note_shown", "- 2 hours ago: 我给猫起了名字。" in text, text[-400:])
             check("w19_expired_note_not_in_tool", "很长的路" not in text, text[-400:])
@@ -1271,7 +1271,7 @@ def test_w21_look_during_a_visit() -> None:
             tick(worker(store, ScriptLLM([look_now]), s, [now - 7200]))
             check("w21_first_visit_running", seen[-1:] == [world_chat.FIRST_VISIT], seen[-1:])
             check("w21_flag_cleared", her_record.visit_running() == 0.0)
-            with patch("time.time", return_value=now):
+            with patch("time.time", return_value=now + 0.999):
                 tick(worker(store, ScriptLLM([look_now]), s, [now - 120]))
             check("w21_second_visit_running", seen[-1].startswith(
                 "Your own world of blocks. You are there right now; this is how it was when you came.\n"

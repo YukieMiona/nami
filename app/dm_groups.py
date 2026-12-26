@@ -63,7 +63,7 @@ class GroupLine(NamedTuple):
         if room < len(words):
             for address in GIVEN_ADDRESS_RE.finditer(words):
                 if address.start() < room < address.end():
-                    # Keep a complete ASCII address before adjacent Chinese text, never a cut path.
+                    # The ASCII part before other text counts, as on a line with no cut. A cut inside that part gives nothing.
                     start = address.start()
                     room = next((i for i in range(start, room + 1) if not words[i].isascii()), start)
                     break
