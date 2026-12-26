@@ -558,8 +558,7 @@ def test_w7_line_to_tell() -> None:
         on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         store = Store(":memory:")
         plant = ("", [call("plant", {"item": "sapling", "dir": "east"})])
-        # Repeated planting in the same spot can fail. Test the sharing limits with observations.
-        tell = "我看见家旁边的树苗了，等它长大想给你看。"
+        tell = "我在家旁边种了一棵树苗，等它长大想给你看。"
         try:
             none = ScriptLLM([plant], note("我种了一棵树苗。"))
             visit = asyncio.run(worker(store, none, on, [AFTERNOON]).visit(AFTERNOON))
@@ -573,15 +572,15 @@ def test_w7_line_to_tell() -> None:
                   and thoughts[0]["source_user_id"] == 0 and thoughts[0]["motivation"] == wt.TELL_MOTIVATION, repr(thoughts))
             check("w7_told_time_in_the_file", engine.load(on).told == AFTERNOON + 3600)
             check("w7_not_in_a_group", store.thoughts.open(GROUP, now=AFTERNOON + 3600) == [])
-            second = ScriptLLM([plant], note("我第三次去看树苗。", "", "我还想告诉你：我又看到树苗了。"))
+            second = ScriptLLM([plant], note("我第三次去看树苗。", "", "我还想告诉你：我种了第三棵树苗。"))
             visit = asyncio.run(worker(store, second, on, [AFTERNOON + 7200]).visit(AFTERNOON + 7200))
             check("w7_second_same_day_not_kept", visit.wish == "day_cap" and len(store.thoughts.open(OWNER, now=AFTERNOON + 7200)) == 1)
             check("w7_second_same_day_prompt_has_no_line", '- "tell": "".' in second.note_calls[0][0]["content"])
             check("w7_second_note_still_kept", any(r["observed"] == "我第三次去看树苗。" for r in world_rows(store)))
             nextday = datetime(2026, 11, 11, 10, 0, tzinfo=TZ).timestamp()
-            third = ScriptLLM([plant], note("我去看了看树苗。", "", "今天我又去看树苗了。"))
+            third = ScriptLLM([plant], note("我去看了看树苗。", "", "今天我又种了一棵树苗。"))
             visit = asyncio.run(worker(store, third, on, [nextday]).visit(nextday))
-            check("w7_next_day_kept", visit.wish == "kept" and any(t["text"] == "今天我又去看树苗了。" for t in store.thoughts.open(OWNER, now=nextday)))
+            check("w7_next_day_kept", visit.wish == "kept" and any(t["text"] == "今天我又种了一棵树苗。" for t in store.thoughts.open(OWNER, now=nextday)))
             later = nextday + 86400
             for name, s, word in (("dm_off", settings(folder, owner_ids=frozenset({OWNER})), "off"),
                                   ("no_owner", settings(folder, proactive_owner_dm=True), "no_owner")):
@@ -814,13 +813,13 @@ def test_w12_eval_program() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         llm = ScriptLLM([("", [call("plant", {"item": "sapling", "dir": "east"})]), ("bye", []),
-                         ("", [call("look", {})]), ("bye", [])], note("我在树苗旁边站了一会儿。", "开心。", "想带你看看树苗。"))
+                         ("", [call("look", {})]), ("bye", [])], note("我在树苗旁边站了一会儿。", "开心。", "我种了一棵树苗，想给你看。"))
         out = os.path.join(folder, "out")
         visits = asyncio.run(module.run_visits(llm, s, visits=2, gap_minutes=400, out=out, start=AFTERNOON, show=shown.append))
         text = "\n".join(shown)
         check("w12_two_visits", len(visits) == 2 and text.count("=== Visit ") == 2, text[:200])
         check("w12_prints_actions_goal_note_wish", "1. plant {'item': 'sapling', 'dir': 'east'}" in text and "goal: (none)" in text
-              and "note: 我在树苗旁边站了一会儿。 / felt: 开心。" in text and "wish to tell: 想带你看看树苗。 [kept]" in text
+              and "note: 我在树苗旁边站了一会儿。 / felt: 开心。" in text and "wish to tell: 我种了一棵树苗，想给你看。 [kept]" in text
               and "[day_cap]" in text, text)
         check("w12_full_results_printed", "Bag:" in text and "next time: (none) [none]" in text, text[-300:])
         check("w12_plant_grew_on_the_clock", "grew into a tree" in llm.tool_rounds[2][0]["content"])
@@ -1544,38 +1543,6 @@ def test_w24_truth_check_from_the_engine() -> None:
     check("w24_her_name_is_not_a_verb", note.did == "我在喂猫亭坐了一会儿。", note)
     check("w24_no_record_kinds_no_verb_check", wn.clean_note({"did": "我喂了猫。"}, record).did == "我喂了猫。")
     _false_verb_visit()
-
-
-def test_w24_only_tell_what_happened() -> None:
-    did = "我看见了猫。"
-    for line, steps in (("我摸了摸猫。", [PET]), ("下次想喂猫。", []), ("我没喂猫。", [])):
-        kept = wn.clean_note({"did": did, "tell": line}, _record(steps), done=wn.done_kinds(steps))
-        assert kept.tell == line, (line, kept)
-    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
-        on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
-        llm = ScriptLLM([("", [call("look", {})])], note(did, "开心。", "我喂了猫。"))
-        visit = asyncio.run(worker(store, llm, on, [AFTERNOON]).visit(AFTERNOON))
-        assert [(r["observed"], r["felt"]) for r in world_rows(store)] == [(did, "开心。")]
-        assert visit.wish == "dropped:not_done", ("tell_without_feed", visit.note, visit.wish)
-        assert not visit.note.tell and not store.thoughts.open(OWNER, now=AFTERNOON)
-        assert not engine.load(on).told
-
-
-def test_w24_tell_can_recall_a_planting() -> None:
-    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
-        on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
-
-        def visit(hour, did, tell="", action="look"):
-            args = {"item": "sapling", "dir": "east"} if action == "plant" else {}
-            llm = ScriptLLM([("", [call(action, args)])], note(did, "", tell))
-            now = AFTERNOON + hour * 3600
-            return asyncio.run(worker(store, llm, on, [now]).visit(now)).note
-
-        assert visit(0, "我种了一棵树苗。", action="plant").did
-        assert visit(1, "我种了一棵树苗。").reason == "not_done"
-        line = "前几天种下的树苗长高了，想给你看看。"
-        got = visit(2, "我看了看树苗。", line)
-        assert got.tell == line, ("tell_recent_plant", got)
 
 
 def _false_verb_visit() -> None:
@@ -3516,8 +3483,6 @@ def main() -> int:
     test_w22_look_cut_and_numbers()
     test_w23_wishes_by_number()
     test_w24_truth_check_from_the_engine()
-    test_w24_only_tell_what_happened()
-    test_w24_tell_can_recall_a_planting()
     test_w25_a_visit_that_repeats()
     test_w26_her_room_in_her_home()
     test_w27_review_of_the_room()

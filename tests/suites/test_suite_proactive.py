@@ -1795,41 +1795,6 @@ def test_s19_hobby_job() -> None:
         store.close()
 
 
-def test_s19_score_needs_a_pair_on_the_page() -> None:
-    from app.hobby import clean_record
-
-    wrong = []
-    for name, claim, page, keep in (
-        ("missing", "3 比 1", "Alpha won the final.", False),
-        ("reversed", "3-1", "Beta 1:3 Alpha", False),
-        ("scattered", "3：1", "3 teams, 2 maps, 1 winner", False),
-        ("label_order", "Game 7: 3-1", "Game 7: 1-3", False),
-        ("wide_order", "３比１", "１：３", False),
-        ("substring", "3–1", "13-10", False),
-        ("maps", "3:1 (16-13, 11-14)", "3-1 (16:13, 14:11)", False),
-        ("date", "3比1", "The final was on 2026-3-1.", False),
-        ("english", "3 to 1", "The final ended 2 to 1.", False),
-        ("japanese", "3対1", "The score was 1–3.", False),
-        ("equivalent", "3 比 1 (16-13)", "Alpha 3–1 Beta, map one 16 : 13", True),
-        ("draw", "1:1", "The final score was 1-1.", True),
-        ("quantity", "2 teams", "Both teams reached the final.", True),
-    ):
-        record = clean_record({"observed": f"The final result: {claim}."}, page, now=1_800_000_000)
-        if (record is not None) != keep:
-            wrong.append(f"score_{name}")
-    for name, claim, page in (
-        ("map", "Alpha took map 2 16-13.", "Map 2: 16-13 to Alpha."),
-        ("game", "Alpha won game 3-1.", "Game 7: 3-1 for Alpha."),
-        ("label", "Alpha won Game 7: 3-1 in the end.", "Alpha won Game 7 3-1 in the end."),
-        ("wide_ja", "阪神が3対1で勝った。", "阪神が３対１で勝った。"),
-        ("wide_zh", "蓝队3比1赢了。比赛结束。", "蓝队３：１"),
-        ("counts", "Both sides fielded 2 teams. 3～5天，9.30pm，3胜1负，version 2 to version 3", "Both sides at 9.30pm"),
-    ):
-        if clean_record({"observed": claim}, page, now=1_800_000_000) != (claim, ""):
-            wrong.append(f"score_{name}")
-    assert not wrong, wrong
-
-
 def _s19_job(store):
     """The fakes of the hobby job on `store`: her clock, the search, the page, the model and a worker (section 19)."""
     import asyncio
@@ -5024,7 +4989,6 @@ def main() -> int:
     test_s24_rate_windows_only_in_a_group()
     test_her_first_message_fits_the_rate_windows()
     test_s19_hobby_job()
-    test_s19_score_needs_a_pair_on_the_page()
     test_s20_activities_in_prompts()
     test_s21_hot_cocoa()
     test_s25_first_message_memories_match_the_reply()

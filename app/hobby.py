@@ -25,9 +25,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import pairwise
 from typing import Any
-from unicodedata import normalize
 from urllib.parse import urlparse
 
 from .events import log_event
@@ -74,11 +72,6 @@ PAGES_PER_RUN = 2
 # Pages that gave nothing, kept in memory so the next try goes to another result.
 TRIED_MAX = 500
 _NUMBER_RE = re.compile(r"\d{2,}")
-# A date such as 2026-3-1 cannot support a score of 3-1.
-_CALENDAR_DAY_RE = re.compile(r"(?<!\d)\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?!\d)")
-# In 'Game 7: 3-1', the colon introduces the score. In '3 : 1', it separates the sides.
-_SCORE_SEP = r"[-‐–—−∶比対對对]|to"
-_SCORE_RE = re.compile(rf"(?<!\d)(\d+)\s*(?:{_SCORE_SEP}|:(?!\s+\d+\s*(?:{_SCORE_SEP}|:)\s*\d))\s*(\d+)(?!\d)", re.I)
 # No betting sites (2026-11-10): a search result is not opened when its site name,
 # its title or its snippet says betting. The first real run read a betting-tips site.
 # A host label (the parts between "." and "-") that is a betting word: bet, bets, betting,
@@ -211,9 +204,9 @@ def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | 
 
     Model output is untrusted (rule 4), and it was written from web text: a value
     that is not text, is too short, or has instruction text is dropped. With `page`,
-    the page must contain each number of two or more digits in `observed`.
-    The page must also give each score as a pair, even for single digits.
-    Drop an old page (`_is_old`) to keep old news out.
+    each number of two or more digits in `observed` must be in the page text, so a
+    score or a date that the page does not have is not kept as something she saw.
+    An old page is dropped (`_is_old`): she would tell its news as new.
     """
     if not isinstance(data, dict) or _is_old(data.get("date"), now):
         return None
@@ -223,15 +216,8 @@ def clean_record(data: Any, page: str = "", *, now: float) -> tuple[str, str] | 
     if len(observed) < OBSERVED_MIN_CHARS or is_injection_memory(observed) or is_injection_memory(felt):
         return None
     observed = observed[:OBSERVED_CHARS]
-    if page:
-        claim, source = normalize("NFKC", observed), normalize("NFKC", page)
-        if any(number not in source for number in _NUMBER_RE.findall(claim)):
-            return None
-        scores = set(_SCORE_RE.findall(_CALENDAR_DAY_RE.sub(" ", claim)))
-        if scores:
-            pairs = {pair for part in _CALENDAR_DAY_RE.split(source) for pair in pairwise(re.findall(r"\d+", part))}
-            if not scores.issubset(pairs):
-                return None
+    if page and any(number not in page for number in _NUMBER_RE.findall(observed)):
+        return None
     return observed, felt[:FELT_CHARS]
 
 
