@@ -3072,7 +3072,7 @@ def test_s23_turn_id_and_flight_recorder() -> None:
                 check("s23_second_error_of_the_turn_does_not_dump", len([line for line in read(folder, "errors.log") if "recorder:" in line]) == 3)
             # Another turn inside 60 seconds: no dump. After the gap: a dump.
             trace._last_dump = time.monotonic()  # a dump was made just now
-            with trace.turn("reply") as two:
+            with patch("time.monotonic", return_value=trace._last_dump), trace.turn("reply") as two:
                 trace.trace("reply", "other turn line")
                 log.error("An error in another turn")
                 check("s23_one_dump_in_60_seconds", len([line for line in read(folder, "errors.log") if "recorder:" in line]) == 3)
