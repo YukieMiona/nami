@@ -270,8 +270,10 @@ def decide(
     stale = not hb_fresh
 
     if healthy:
-        # A short outage with no alert needs no recovery notice.
-        recovered = not state.last_ok and state.last_alert_at >= state.bad_since
+        # A short outage that no alert was due for needs no recovery notice. An alert that could not be delivered does:
+        # the notice is then the only word of the outage. So does an outage before which the last notice did not arrive.
+        alerted = max(state.last_alert_at, state.last_alert_attempt_at) >= state.bad_since
+        recovered = not state.last_ok and (alerted or state.last_recovery_attempt_at > 0.0)
         if state.recovered_at:
             recovered = now - state.last_recovery_attempt_at >= alert_retry_interval
         return Decision(
@@ -1028,12 +1030,12 @@ def run(argv: list[str] | None = None) -> int:
                 state.bad_since = 0.0
                 persist()
         else:
-            # A new outage cancels any pending recovery notice and starts its own downtime.
+            # A new outage starts its own downtime. The time of a failed recovery notice stays: the next recovery sends one.
             new_failure = state.last_ok or not state.bad_since
             if new_failure:
                 state.last_ok = False
                 state.bad_since = now
-                state.recovered_at = state.last_recovery_attempt_at = 0.0
+                state.recovered_at = 0.0
             restarts_1h = len([t for t in state.restarts if 0 <= now - t < 3600.0])
             will_restart = decision.should_restart and not args.no_restart
 

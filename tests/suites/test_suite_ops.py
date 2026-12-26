@@ -9008,7 +9008,10 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
             tick("cancel", 0)
             tick("cancel", 120, True, 0)
             down, up = tick("cancel", 180), tick("cancel", 240, True)
-            expect("s49b_cancel_recovery", not down and not up, (down, up))
+            expect("s49b_notice_after_a_lost_notice", not down and "Watchdog Notice" in up, (down, up))
+            tick("unheard", 0, delivered=0)
+            up, after = tick("unheard", 120, True), tick("unheard", 240, True)
+            expect("s49b_notice_after_lost_alerts", "Watchdog Notice" in up and not after, (up, after))
 
             tick("cool", 0, delivered=0)
             text = tick("cool", 120)
