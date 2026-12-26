@@ -51,7 +51,9 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python ops/check_pr_body.py
 
+      # A finding of a step above must not skip the search for private data: `!cancelled()` runs it after a failure.
       - name: Open-source audit (ops/verify_open_source_clean.py)
+        if: ${{ !cancelled() }}
         env:
           OPEN_SOURCE_HMAC_SALT: ${{ secrets.OPEN_SOURCE_HMAC_SALT }}
           OPEN_SOURCE_DENYLIST_HASHES: ${{ secrets.OPEN_SOURCE_DENYLIST_HASHES }}
@@ -66,6 +68,7 @@ jobs:
       # The step above reads the last tree. This one reads each commit of the PR: a later commit does not remove data
       # from the history. It runs the scan of .githooks/pre-push, which `git push --no-verify` skips.
       - name: Open-source audit of each commit (ops/verify_open_source_clean.py --commits)
+        if: ${{ !cancelled() }}
         env:
           BASE_REF: ${{ github.base_ref }}
           OPEN_SOURCE_HMAC_SALT: ${{ secrets.OPEN_SOURCE_HMAC_SALT }}
@@ -78,6 +81,6 @@ jobs:
             python ops/verify_open_source_clean.py --commits "origin/$BASE_REF..HEAD"
           fi
 
-      # After the audits: a finding here must not skip the search for private data.
       - name: The pages of the control app (ops/check_app_ui.py)
+        if: ${{ !cancelled() }}
         run: python ops/check_app_ui.py
