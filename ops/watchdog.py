@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -509,7 +509,22 @@ def verify_backup_freshness(
     min_bytes: int = 0,
     check_integrity: bool = True,
 ) -> BackupCheckDetails:
-    """Comprehensive validation of backup freshness and integrity."""
+    """Read the manifest and database without the watchdog's host privileges."""
+    if __package__:
+        from . import backup_user
+    else:
+        import backup_user
+
+    def inspect():
+        return asdict(_inspect_backup(dest_dir, now, max_age_hours, min_bytes, check_integrity))
+
+    try:
+        return BackupCheckDetails(**backup_user.run(inspect))
+    except backup_user.JobError as exc:
+        return BackupCheckDetails(valid=False, stale=True, reason=str(exc))
+
+
+def _inspect_backup(dest_dir, now, max_age_hours, min_bytes, check_integrity) -> BackupCheckDetails:
     dest_path = Path(dest_dir)
     if not dest_path.is_dir():
         return BackupCheckDetails(

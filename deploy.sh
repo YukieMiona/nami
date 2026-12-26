@@ -84,7 +84,7 @@ fi
 # 2. Pre-deployment database hot backup and retention guard (abort deployment on backup failure)
 if [[ -f "./data/bot.db" && -f "./ops/backup_db.py" ]]; then
     echo "Performing pre-deployment database safety hot backup..."
-    mkdir -p "./data/backups"
+    # The database worker creates the destination as the data owner.
     BACKUP_OK=0
     for i in {1..10}; do
         BACKUP_RC=0

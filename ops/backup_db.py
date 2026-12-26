@@ -28,6 +28,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from . import backup_user
+else:
+    import backup_user
+
 try:
     from ops import db_validation  # type: ignore
 except ImportError:
@@ -728,7 +733,38 @@ def run(argv: list[str] | None = None) -> int:
     except Exception:
         return 1
 
-    # Verify and exit if --verify is specified
+    write = not (args.verify or args.dry_run)
+    lock = acquire_lock(args.lock) if write else False
+    if lock is None:
+        print("Previous backup still running (lock held); skipping this round")
+        return EXIT_BUSY
+
+    def work():
+        alerts: list[str] = []
+        code = _job(args, alerts)
+        return {"code": code, "alerts": alerts}
+
+    def notice(text: str) -> None:
+        # Existing cron entries discard stderr. Keep a local record even without Telegram.
+        print(text, file=sys.stderr)
+        if write and watchdog is not None:
+            watchdog.log_line(Path(args.lock).with_name("backup.log"), text)
+
+    try:
+        try:
+            result = backup_user.run(work, write=write, destination=args.dest, notice=notice)
+        except backup_user.JobError as exc:
+            result = {"code": 2, "alerts": [f"[Database Backup] {exc}"]}
+        for text in result["alerts"]:
+            notice(text)
+            if write:
+                _send_alert(args.env_file, text)
+        return result["code"]
+    finally:
+        release_lock(lock)
+
+
+def _job(args: argparse.Namespace, alerts: list[str]) -> int:
     if args.verify:
         result = verify_backup(args.verify)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
@@ -736,10 +772,7 @@ def run(argv: list[str] | None = None) -> int:
 
     src = args.src
     dest = args.dest
-    dry_run = args.dry_run
-    env_file = args.env_file
-
-    if dry_run:
+    if args.dry_run:
         now = datetime.now()
         target_name = now.strftime("bot-%Y%m%d-%H%M.db")
         # Dry-run pruning simulation
@@ -788,46 +821,35 @@ def run(argv: list[str] | None = None) -> int:
         print(f"Will delete from the trash folder: {trash_problem or old_trash}")
         return 0
 
-    lock = acquire_lock(args.lock)
-    if lock is None:
-        print("Previous backup still running (lock held); skipping this round")
-        return EXIT_BUSY
+    # Purge even when the disk is too full for another copy.
+    purged, stuck, problem = purge_trash()
+    if problem:
+        alerts.append(f"[Database Backup] The trash folder was not cleaned ({problem}); please check the host!")
+    else:
+        print(f"Deleted from the trash folder: {len(purged)} files older than {TRASH_KEEP_DAYS} days")
+    if stuck:
+        alerts.append(
+            f"[Database Backup] The trash folder has {len(stuck)} files older than {TRASH_KEEP_DAYS} days "
+            "that cannot be deleted; please check the host!"
+        )
+    target = backup_database(src, dest)
+    if target is None:
+        alerts.append(
+            f"[Database Backup] No copy from {src} to {dest}. Check space and access. "
+            "If data/backups belongs to root, stop the bot, check the real directory and give it to the data owner."
+        )
+        return 2
 
-    try:
-        # Before the backup, so that a run that fails (a full disk) still deletes the old copies.
-        # Retired backups are full copies of the database: they do not stay in the trash folder.
-        purged, stuck, problem = purge_trash()
-        if problem:
-            sys.stderr.write(f"Trash folder not cleaned: {problem}\n")
-            _send_alert(env_file, f"[Database Backup] The trash folder was not cleaned ({problem}); please check the host!")
-        else:
-            print(f"Deleted from the trash folder: {len(purged)} files older than {TRASH_KEEP_DAYS} days")
-        if stuck:
-            sys.stderr.write(f"Trash folder: {len(stuck)} old files cannot be deleted: {', '.join(stuck[:5])}\n")
-            _send_alert(
-                env_file,
-                f"[Database Backup] The trash folder has {len(stuck)} files older than {TRASH_KEEP_DAYS} days "
-                "that cannot be deleted; please check the host!",
-            )
-        target = backup_database(src, dest)
-        if target is None:
-            # Backup failed: dispatch alert and return rc=2
-            alert_text = (
-                f"[Database Backup Failed] Backup from {src} to {dest} failed; please check host status!"
-            )
-            _send_alert(env_file, alert_text)
-            return 2
-
-        # Backup succeeded: cleanup parts and prune old backups
-        cleaned_parts = cleanup_parts(dest)
-        deleted = prune_backups(dest)
-        print(f"Backup succeeded: {target.name}, pruned old backups: {deleted}, cleaned parts: {cleaned_parts}")
-        pruned_sidecars = prune_sidecars(dest)
-        sidecars_str = ", ".join(pruned_sidecars) if pruned_sidecars else "None"
-        print(f"Cleaned sidecars: {sidecars_str}")
-        return 0
-    finally:
-        release_lock(lock)
+    cleaned_parts = cleanup_parts(dest)
+    deleted = prune_backups(dest)
+    # An old private copy can still be retired by the directory owner.
+    if any(not os.access(Path(dest) / name, os.R_OK) for name, _ in list_backups(dest)):
+        alerts.append("[Database Backup] Old copies are unreadable. Check ownership before a restore.")
+    print(f"Backup succeeded: {target.name}, pruned old backups: {deleted}, cleaned parts: {cleaned_parts}")
+    pruned_sidecars = prune_sidecars(dest)
+    sidecars_str = ", ".join(pruned_sidecars) if pruned_sidecars else "None"
+    print(f"Cleaned sidecars: {sidecars_str}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

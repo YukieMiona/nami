@@ -164,9 +164,17 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 - One job makes a backup each day at 04:15, in `/opt/nami/backups`.
 - One job makes a GitHub issue for each kind of error. It is off until you set `ERROR_ISSUES_REPO`. Use a private repository. It needs the `gh` command, signed in for root.
 
-The jobs work only with the code in `/opt/nami`.
+The jobs work only with the code in `/opt/nami`. For an upgrade, update the full `ops/` folder together.
 
-To restore, `python3 ops/restore_db.py --help` shows the options. The program examines the backup and writes it to a new location. It does not write over the live database.
+When root starts a job, the database work runs as the owner of `data`. This includes restore, retention and the watchdog's backup check. If root owns `data` or the caller is not root, the job reports and keeps its current user. Keep the deploy root and `000 temp` under host control. The data owner needs access through both directories.
+
+The first backup transfers real root-owned `backups` and `000 temp/trashbin` directories to the data owner. It does not change file owners or follow links for this transfer. A link to `data/backups` can stay.
+
+If root owns `data/backups`, stop the bot. Check that it is a real directory. Give that directory to the data owner before the next backup.
+
+Check `run/backup.log` for warnings. Old private copies can still rotate. Before restoring one, grant the data owner read access to that copy after you check it.
+
+To restore, `python3 ops/restore_db.py --help` shows the options. Choose a separate directory writable by the data owner. The program examines the backup and writes it to a new location. It does not write over the live database.
 
 ## Choose a version
 

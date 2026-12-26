@@ -164,9 +164,19 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 - 一个任务每天 04:15 备份，备份在 `/opt/nami/backups` 里。
 - 一个任务为每类错误建一个 GitHub 议题。设置 `ERROR_ISSUES_REPO` 之前它是关闭的。使用私有仓库。它需要 `gh` 命令，并且已经用 root 登录。
 
-代码在 `/opt/nami` 时，这些任务才能工作。
+代码在 `/opt/nami` 时，这些任务才能工作。升级时，更新整个 `ops/` 文件夹。
 
-恢复时，`python3 ops/restore_db.py --help` 显示可用的选项。这个程序检查备份，并写到一个新位置。它不覆盖正在使用的数据库。
+如果 root 启动任务，数据库操作使用 `data` 的所有者身份。恢复、清理和看门狗的备份检查也遵循这条规则。如果 root 拥有 `data`，任务会报告并保留当前身份。如果启动者不是 root，任务也会这样处理。
+
+部署根目录和 `000 temp` 由宿主机管理。`data` 的所有者必须能进入这两个目录。
+
+首次备份会把 `backups` 和 `000 temp/trashbin` 交给 `data` 的所有者。仅当目录归 root 且不是链接时，任务才会变更归属。文件保留原所有者。指向 `data/backups` 的链接可以保留。
+
+如果 `data/backups` 归 root，先停止机器人。确认它是真实目录。下次备份前，把该目录交给 `data` 的所有者。
+
+警告记录在 `run/backup.log`。即使旧副本只有 root 能读，任务也能按期清理。恢复前，先检查所选副本。再授予 `data` 的所有者读取该副本的权限。
+
+恢复时，`python3 ops/restore_db.py --help` 显示可用的选项。另选一个 `data` 的所有者能写入的目录。这个程序检查备份，并写到一个新位置。它不覆盖正在使用的数据库。
 
 ## 选择版本
 
