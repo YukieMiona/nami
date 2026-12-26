@@ -913,7 +913,7 @@ def test_privacy_tiers_avoidance_and_injection_defense() -> None:
         try:
             inj_chat = -9001
             for mid in range(1, 15):
-                inj_store.messages._add(inj_chat, 1000 + mid, "User", f"群消息发言内容 {mid}", kind="chat", message_id=mid)
+                inj_store.messages._add(inj_chat, 1000 + mid, "User", f"群消息发言内容 {mid}", message_id=mid)
             inj_worker = MemoryWorker(store=inj_store, llm=MockInjectionLLM(), extract_every=10, profile_every=5, tz=8.0, quiet_seconds=0)
             extracted_count = asyncio.run(inj_worker.maybe_extract_memories(inj_chat, "测试群"))
             check("s7_worker_extracted_count_filtered", extracted_count == 1)
