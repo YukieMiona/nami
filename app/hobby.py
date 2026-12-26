@@ -36,6 +36,7 @@ from .link_digest import is_safe_public_url
 from .llm_types import LLMError
 from .model_json import parse_object
 from .own_view import OwnState, own_head, own_view
+from .page_url import without_tracking
 from .planner import asleep_for_own_time, her_day
 from .prompt_files import build_task
 from .web_text import page_text, search_items
@@ -324,7 +325,8 @@ class HobbyWorker:
             # The fixed site (HLTV) is not a betting site, also when an article there has a betting word.
             if not activity.allows(url) or (not activity.site and is_betting(item)):
                 continue
-            if url in self._tried or await store.run(store.activities.seen, url, since=now - SEEN_DAYS * 86400):
+            page_key = without_tracking(url)
+            if page_key in self._tried or await store.run(store.activities.seen, url, since=now - SEEN_DAYS * 86400):
                 continue
             if opened >= PAGES_PER_RUN:
                 break
@@ -332,7 +334,7 @@ class HobbyWorker:
             # A page that gives nothing is not opened again: the next try goes to another result.
             if len(self._tried) >= TRIED_MAX:
                 self._tried.clear()
-            self._tried.add(url)
+            self._tried.add(page_key)
             text = await page_text(url)
             if len(text) < PAGE_MIN_CHARS:
                 continue
