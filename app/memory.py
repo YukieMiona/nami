@@ -141,10 +141,12 @@ def _memory_source(item: object) -> tuple[str, int, int]:
     source = 0
     for key in ("msg_id", "message_id", "id"):
         if key in item:
-            raw = str(item[key]).strip()
-            if not re.fullmatch(r"[0-9]{1,19}", raw) or not int(raw):
+            raw = item[key]
+            if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,19}", raw.strip()):
+                raw = int(raw)
+            if type(raw) is not int or raw <= 0:
                 return "", 0, 0
-            source = int(raw)
+            source = raw
             break
     days = item.get("expires_in_days") or item.get("expires_in") or 0
     try:
@@ -940,7 +942,8 @@ class MemoryWorker:
 
         if slangs:
             # Only the body of one visible member line can attest a term. Names and bot replies cannot.
-            bodies = [" ".join(r["text"].split()) for r in lines if sender_of[int(r["id"])] not in (0, self.bot_id)]
+            bodies = [" ".join(r["text"].split()) for r in lines
+                      if (sender := sender_of[int(r["id"])]) > 0 and sender != self.bot_id]
             existing_slangs = self._store.plans.list_slangs(chat_id)
             slang_added = 0
             for s_item in slangs:

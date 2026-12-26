@@ -1277,7 +1277,11 @@ class Memories(TableGroup):
                 "SELECT user_id, name FROM profiles WHERE chat_id = ? UNION SELECT user_id, name FROM messages WHERE chat_id = ?",
                 (chat_id, chat_id),
             )
-            shared = len({uid for uid, other in owners if other.strip().casefold() == raw_name.casefold()} | ({user_id} if user_id else set())) > 1
+            key = " ".join(raw_name.split()).casefold()
+            same_name = {uid for uid, other in owners if " ".join(other.split()).casefold() == key}
+            if user_id:
+                same_name.add(user_id)
+            shared = len(same_name) > 1
             if shared and not user_id:
                 return []
             keys = [str(user_id)] if shared else tokens[:4]
