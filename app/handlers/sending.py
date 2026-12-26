@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..access import chat_allowed, is_private_chat
@@ -34,6 +34,7 @@ from .stream import Streamer, send_segments
 if TYPE_CHECKING:
     from aiogram import Bot
 
+    from ..tools import PageSources
     from . import AppContext, PendingTurn
     from .compose import ReplyPage
     from .core import ChatState
@@ -68,6 +69,7 @@ class Reply:
     early_read: bool
     voice: VoiceNote | None = None
     page: ReplyPage | None = None
+    sources: PageSources | None = field(default=None, repr=False)
 
 
 async def send_reply(
@@ -137,6 +139,8 @@ async def send_reply(
                     log_event(log, "Reply link added chat=%s link=%s", chat_id, page.link_id)
                 trace("reply", "link kept", chat=chat_id, link=page.link_id, bubble=index + 1, of=len(texts))
         if delivered:
+            if reply.sources is not None:
+                reply.sources.delivered(texts, page.url if page else "")
             after_delivery(texts)
 
     planned_bubbles = len(segments)
@@ -158,7 +162,7 @@ async def send_reply(
             if first != segments[0]:
                 added = first
         try:
-            first_done = await streamer.finish(first)
+            first_done = await streamer.finish(first, page=page.url if page else "")
         except asyncio.CancelledError:
             # The bubble stays on the screen, so what it told applies. `_on_cancel_restore` books it.
             if streamer.shown:
@@ -220,7 +224,7 @@ async def send_reply(
             max_messages=reply_cap,
             arousal=cur_arousal,
             report=(sent_report := {}),
-            voice=voice,
+            voice=voice, sources=reply.sources, page=page.url if page else "",
         )
     except asyncio.CancelledError:
         # Cancelled mid-delivery: some segments may be out. Count it, so a

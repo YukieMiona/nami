@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -584,7 +585,8 @@ def watch_thought_text(sharer: str, result: Watched) -> str:
 PAGE_HEAD = "This is a video page. What is known about it: "
 
 
-async def video_page_text(url: str, *, store: Store | None, locale: str | None) -> str:
+async def video_page_text(url: str, *, store: Store | None, locale: str | None,
+                          on_facts: Callable[[str], None] | None = None) -> str:
     """What `read_page` tells her for a watchable video link; "" when `url` is not one.
 
     The stored watch note if there is one. A watch of the same link that runs is
@@ -626,4 +628,6 @@ async def video_page_text(url: str, *, store: Store | None, locale: str | None) 
         looking.add_done_callback(lambda t: t.cancelled() or t.exception())
         return f"{PAGE_HEAD}nothing yet; the page could not be asked in time."
     facts = " ".join(p for p in (video_facts(info), video_description(info)) if p)
+    if facts and on_facts is not None:
+        on_facts(f"{PAGE_HEAD}{facts}")
     return f"{PAGE_HEAD}{facts}" if facts else f"{PAGE_HEAD}nothing; the page gave no facts."

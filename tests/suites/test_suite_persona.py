@@ -2406,6 +2406,14 @@ def test_bench_situations_reach_the_model() -> None:
     seen = prompt("group_link_to_a_post")
     check("bench_post_text_is_in_the_prompt", "Harbor Street" in seen, seen[-500:])
 
+    first, second = "https://news.example/a", "https://news.example/b"
+    k.cases["member_page"] = {"id": "member_page", "message": {"who": "owner", "text": "Read " + first},
+                              "settings": {"tools_enabled": True}, "web": {"pages": {first: "Related: " + second, second: "Harbor report"}}}
+    steps = [("", [ToolCall(id=str(i), name="read_page", arguments={"url": url})]) for i, url in enumerate((first, second))]
+    did = k.run("member_page", k.FakeLLM("OK", script=steps))
+    check("bench_page_result_supplies_next_address", not did["error"] and len(did["tools"]) == 2
+          and "Harbor report" in did["tools"][-1]["result"], (did["error"], did["tools"]))
+
     case = "dm_asks_to_hear_her"
     say = ToolCall(id="c1", name="send_voice", arguments={"text": "おやすみなさい、いい夢を見てね", "caption": "晚安，做个好梦", "style": "calm"})
     did = k.run(case, k.FakeLLM("晚安", script=[("", [say])], complete_answer="晚安，做个好梦"))

@@ -1998,8 +1998,13 @@ def test_s18b_read_page_on_a_video_link() -> None:
     # 11. read_page on a video link.
     tool_settings = NS(tools_enabled=True, searxng_base_url="http://search.invalid")
 
+    def supplied(address):
+        sources = tools.PageSources(999)
+        sources.member(111, address)
+        return sources
+
     async def page(store):
-        return (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url + "?p=1"}, given=tools.given_addresses([f"{url}?p=1"]), store=store)).text
+        return (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url + "?p=1"}, given=supplied(f"{url}?p=1"), store=store)).text
 
     st = Store(":memory:")
     try:
@@ -2016,7 +2021,7 @@ def test_s18b_read_page_on_a_video_link() -> None:
         try:
             with patch.object(watch_mod, "_fetch", side_effect=AssertionError("download")) as no_fetch, \
                  patch.object(watch_mod, "resolve_streams", lambda _u: dict(base_info)):
-                out = asyncio.run(tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=tools.given_addresses([url]), store=st2)).text
+                out = asyncio.run(tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=supplied(url), store=st2)).text
             check("s18b_read_page_gives_the_facts", "This is a video page. What is known about it: Title: 测试视频. Uploader: 某某."
                   in out and "Length: 61 minutes" in out and "Description: 这是" in out and not no_fetch.called, out[:300])
         finally:
@@ -2038,7 +2043,7 @@ def test_s18b_read_page_on_a_video_link() -> None:
                     stack.enter_context(patch.object(watch_mod, "_fetch", lambda i, o: (fetches.append(1), inner(i, o))[1]))
                     task = watch_mod.watch_task(url, store=st3, llm=slow, settings=settings, locale="en")
                     await asyncio.sleep(0.2)
-                    out = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=tools.given_addresses([url]), store=st3)).text
+                    out = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=supplied(url), store=st3)).text
                     await asyncio.wait([task], timeout=5)
                     return out
 
@@ -2062,7 +2067,7 @@ def test_s18b_read_page_on_a_video_link() -> None:
                     stack.enter_context(patch.object(watch_mod, "_PAGE_WAIT_SECONDS", 0.5))
                     task = watch_mod.watch_task(url, store=st4, llm=slow, settings=settings, locale="en")
                     await asyncio.sleep(0.2)
-                    out = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=tools.given_addresses([url]), store=st4)).text
+                    out = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=supplied(url), store=st4)).text
                     await asyncio.wait([task], timeout=5)
                     return out
 
@@ -2085,8 +2090,8 @@ def test_s18b_read_page_on_a_video_link() -> None:
     async def two_lookups():
         with patch.object(watch_mod, "resolve_streams", slow_resolve), patch.object(watch_mod, "_PAGE_FACTS_SECONDS", 0.2), \
              patch.object(watch_mod, "one_at_a_time", asyncio.Semaphore(1)):
-            first = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=tools.given_addresses([url]), store=Store(":memory:"))).text
-            second = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=tools.given_addresses([url]), store=Store(":memory:"))).text
+            first = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=supplied(url), store=Store(":memory:"))).text
+            second = (await tools.run_tool(tool_settings, -100123, "read_page", {"url": url}, given=supplied(url), store=Store(":memory:"))).text
             await asyncio.sleep(1.5)
             return first, second
 
@@ -2096,7 +2101,7 @@ def test_s18b_read_page_on_a_video_link() -> None:
 
     # Another link is read as before.
     with patch("app.web_text.fetch_public_html", new_callable=AsyncMock, return_value=None) as other:
-        out = asyncio.run(tools.run_tool(tool_settings, -100123, "read_page", {"url": "https://www.example.org/a"}, given=tools.given_addresses(["https://www.example.org/a"]))).text
+        out = asyncio.run(tools.run_tool(tool_settings, -100123, "read_page", {"url": "https://www.example.org/a"}, given=supplied("https://www.example.org/a"))).text
     check("s18b_read_page_other_links_unchanged", out == "The page could not be read (blocked or not HTML)." and other.called, out)
 
 

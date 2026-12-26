@@ -26,6 +26,14 @@ from .model_json import get_object, whole_text
 
 log = logging.getLogger(__name__)
 
+# An address in a text: one with a scheme, or the name of a site with or without a path. It ends at a space, a quote or a
+# Chinese mark, because the words of the next member can come after them.
+GIVEN_ADDRESS_RE = re.compile(
+    r"https?://(?:[^\s<>\"'`|\\，。！？；：、（）《》〈〉「」『』【】“”‘’…]|'(?=[a-z0-9]))+"
+    r"|(?<![a-z0-9_.@/-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![a-z0-9_-])(?::\d+)?(?:[/?][^\s<>\"'`|\\，。！？；：、（）《》〈〉「」『』【】“”‘’…]*)?",
+    re.IGNORECASE,
+)
+
 _URL_RE = re.compile(r"https?://[^\s<>\"'）)》】]+", re.IGNORECASE)
 
 _MAX_READ_BYTES = 32768
