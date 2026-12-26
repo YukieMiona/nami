@@ -320,6 +320,16 @@ _EN_WORD_DATE_RE = re.compile(
 )
 
 
+_BIRTHDAY_TODAY_RE = re.compile(
+    r"(?:今天|今日)\s*(?:过|過|是(?:\w{1,8}的)?|[はが](?:\w{1,8}の)?)?\s*(?:お?誕)?生日"
+    r"|生日\s*(?:是|は|就在)\s*(?:今天|今日)"
+    r"|^生日快[乐樂](?!歌)|^お?誕生日おめでとう"
+    r"|\btoday(?: is|'s)? (?:my |your |his |her |their |\w+['’]s )?(?:birthday|bday)\b"
+    r"|\b(?:birthday|bday) (?:is )?today\b|^happy birthday\b",
+    re.IGNORECASE,
+)
+
+
 def find_upcoming_celebrations(
     memories: Iterable[str], now: datetime, locale: str | None = None
 ) -> list[str]:
@@ -352,6 +362,7 @@ def find_upcoming_celebrations(
             continue
 
         clean_body = clean
+        hdr = ""
         if clean_body.startswith("[") and "]" in clean_body:
             b_end = clean_body.find("]")
             hdr = clean_body[1:b_end]
@@ -409,6 +420,13 @@ def find_upcoming_celebrations(
                             cand_d = int(w_m.group(3))
                             if 1 <= cand_d <= 31:
                                 m_month, m_day = _MONTH_NAME_MAP[mon_str], cand_d
+
+        # Only a relative birthday or a greeting without a date refers to the day of the record.
+        if (m_month is None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", hdr)
+                and _BIRTHDAY_TODAY_RE.search(clean_body) and not _MONTH_DAY_RE.search(clean_body)):
+            with contextlib.suppress(ValueError):
+                recorded = datetime.fromisoformat(hdr)
+                m_month, m_day = recorded.month, recorded.day
 
         if m_month is None or m_day is None:
             continue
