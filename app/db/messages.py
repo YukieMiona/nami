@@ -19,7 +19,7 @@ from itertools import islice, takewhile
 from typing import Any, NamedTuple
 
 from ..i18n import MEDIA_TAG_KEYS, bare_media_tags, media_tag_prefixes, template_variants
-from ..names import name_forms, names_in_text
+from ..names import mask_muted, name_forms, names_in_text
 from .forgetme import Forgetme
 from .plans import Plans
 from .profiles import Profiles
@@ -593,7 +593,7 @@ class Messages(TableGroup):
         return kept
 
     def recent_of_bot(
-        self, chat_id: int, bot_id: int, limit: int = 5, *, with_hidden: bool = False
+        self, chat_id: int, bot_id: int, limit: int = 5, *, with_hidden: bool = False, muted: tuple[str, ...] = ()
     ) -> list[str]:
         """Query recent text snippets sent by the bot in the chat (descending by id).
 
@@ -606,7 +606,7 @@ class Messages(TableGroup):
             rows = self.recent_of_user(chat_id, bot_id, limit)
         else:
             rows = self.visible(chat_id, limit, read="own_topics", sender=bot_id)
-        return [text[:40] for r in reversed(rows) if (text := str(r["text"] or "").strip())]
+        return [mask_muted(text, muted)[:40] for r in reversed(rows) if (text := str(r["text"] or "").strip())]
 
     def upto(
         self, chat_id: int, after_id: int, upto_id: int, limit: int

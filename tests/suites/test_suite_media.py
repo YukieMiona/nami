@@ -252,7 +252,7 @@ class FakeStore:
         self.random_sticker_called = False
         self.stickers = self  # this store is its own sticker group
 
-    def candidates(self, emojis: list[str], limit: int, sets=(), *, chat_id: int = 0) -> list[dict]:
+    def candidates(self, emojis: list[str], limit: int, sets=(), *, chat_id: int = 0, muted=()) -> list[dict]:
         self.sticker_candidates_called = True
         return [dict(r) for r in self._candidates[:limit]]
 

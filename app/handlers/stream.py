@@ -703,6 +703,7 @@ async def _send_sticker(
             locale=current_locale(),
             sets=settings.sticker_sets,
             chat_id=chat_id,
+            muted=settings.muted_names,
         )
         if sticker:
             if time.monotonic() - picking_from > STICKER_STATUS_REFRESH:

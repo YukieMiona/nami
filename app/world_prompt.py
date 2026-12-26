@@ -133,7 +133,7 @@ def visit_prompt(*, name: str, changed: str, look: str, goal: str, wishes: list[
     times = list(wished or [])
     wish_text = "\n".join(
         f"{n}. {w}" + (f" ({_ago(now - times[n - 1])})" if n <= len(times) and times[n - 1] > 0 else "")
-        for n, w in enumerate(wishes, 1)
+        for n, w in enumerate(wishes, 1) if w
     ) or "(none)"
     note_text = "\n".join(f"- {n}" for n in notes) or "(none: this is one of your first visits)"
     return build_task(
