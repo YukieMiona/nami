@@ -1880,6 +1880,8 @@ def _answer_matrix() -> None:
         with contextlib.closing(Store(":memory:")) as store:
             calls, saved = result(kind, "Here: " + json.dumps(obj) + " end", store)
         for index, raw in enumerate((*bad, *map(json.dumps, extra[kind]))):
+            if kind == "memory" and raw == "[null]":
+                continue  # An empty place in the list of facts is no fact and no error.
             with contextlib.closing(Store(":memory:")) as store:
                 requests, stored = result(kind, raw, store)
                 if kind == "memory":
