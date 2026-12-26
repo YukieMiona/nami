@@ -3986,12 +3986,13 @@ def test_opening_subjects() -> None:
         store.messages.record(chat, chat, "Oak", "Hm.", message_id=851, reply_to_id=801)
         check("opening_after_a_short_answer", sample in worker._idle_prompt(chat, now, "en"), raise_on_fail=False)
         # Her opening came from the words of a member who then used /forgetme, and it names nobody.
+        store.profiles.touch(group, 444, "Rowan", "")
         store.messages._add(group, 444, "Rowan", "My exam is on Friday.", ts=now - 60, message_id=860)
         worker.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=861))
         assert asyncio.run(worker._speak(group, "How did the exam go?")) is SpeakOutcome.SENT
-        assert "exam" in worker._idle_prompt(group, now, "en")
+        assert "exam" in worker._idle_prompt(group, now, "en").partition(header)[2]
         store.forgetme.set(444, True)
-        check("opening_from_a_hidden_line", "How did the exam go" not in worker._idle_prompt(group, now, "en"), raise_on_fail=False)
+        check("opening_from_a_hidden_line", "exam" not in worker._idle_prompt(group, now, "en").partition(header)[2], raise_on_fail=False)
         store.forgetme.set(444, False)
         store.messages.mark_context_reset(chat, now)
         assert header not in worker._idle_prompt(chat, now, "en")
