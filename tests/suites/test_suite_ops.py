@@ -3395,9 +3395,9 @@ def test_s24_a_refused_token_ends_the_start_with_one_line() -> None:
             url = "https://docs.example.org/entry"
             for method in (SendMessage(chat_id=111, text=url), EditMessageText(chat_id=111, message_id=12, text=url),
                            InputTextMessageContent(message_text=url)):
-                off = session.prepare_value(method, self, {}, _dumps_json=False)
+                off = session.prepare_value(method.model_dump(warnings=False), self, {}, _dumps_json=False)
                 method.link_preview_options = LinkPreviewOptions(url=url)
-                on = session.prepare_value(method, self, {}, _dumps_json=False)
+                on = session.prepare_value(method.model_dump(warnings=False), self, {}, _dumps_json=False)
                 check(f"preview_wire_{type(method).__name__}", off.get("link_preview_options") == {"is_disabled": True}
                       and on.get("link_preview_options") == {"url": url} and "disable_web_page_preview" not in on,
                       (off, on), raise_on_fail=False)

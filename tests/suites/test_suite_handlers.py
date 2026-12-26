@@ -13748,8 +13748,8 @@ def test_preview_sources_at_delivery() -> None:
     """Inspect the actual options on the text requests of a turn, including retries and edits."""
     from unittest.mock import AsyncMock, patch
     from aiogram.exceptions import TelegramBadRequest
-    from app import tools
-    from app.handlers import core
+    from app import tools, voice
+    from app.handlers import core, stream as stream_mod
     from app.llm_types import ToolCall
     from tests.doubles import replykit as kit
 
@@ -13778,7 +13778,7 @@ def test_preview_sources_at_delivery() -> None:
              ("root", "https://known.example", off)]
     bad = []
     for name, text, want in cases:
-        out = reply(text)
+        out = reply(text, line="See " + text) if name == "root" else reply(text)
         got = [(s.text, option(s.kwargs)) for s in out.bot.sends]
         if got != [(text, want)]:
             bad.append((name, got))
@@ -13791,6 +13791,9 @@ def test_preview_sources_at_delivery() -> None:
     with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)) as search:
         out = reply("", llm=kit.FakeLLM(known, script=[("", [call])]), lookup=True, line="Find news")
     check("preview_tool_source", search.await_count == 1 and [option(s.kwargs) for s in out.bot.sends] == [on], out.bot.sends)
+    with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)):
+        out = reply("", llm=kit.FakeLLM(other, script=[(other, [call])]), lookup=True, line="Find news")
+    check("preview_tool_draft_is_not_a_source", [option(s.kwargs) for s in out.bot.sends] == [off], out.bot.sends)
     bot = kit.FakeBot(script=[TelegramBadRequest, None], error="can't parse entities")
     out = reply(known + "|||" + other, bot=bot)
     check("preview_retry_and_next_bubble", [option(s.kwargs) for s in bot.tried] == [on, on, off], bot.tried)
@@ -13799,19 +13802,27 @@ def test_preview_sources_at_delivery() -> None:
     check("preview_partial_send", out.bubbles == [other] and [option(s.kwargs) for s in bot.tried] == [off, on], bot.tried)
 
     class Edits(kit.FakeBot):
-        def __init__(self):
+        def __init__(self, retry=False):
             super().__init__()
             self.options = []
+            self.retry = retry
 
         async def edit_message_text(self, **kwargs):
             self.options.append(option(kwargs))
-            raise _s44_error("cannot")
+            if self.retry and len(self.options) == 2:
+                return True
+            raise _s44_error("network" if self.retry else "cannot")
 
     bot = Edits()
     out = reply("", llm=_s37_streams(_S44_PART, _S44_PART + " " + known), stream=True, bot=bot)
     check("preview_stream_final_and_missing", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off, on], [on]),
           (bot.sends, bot.options))
-    from app.handlers import stream as stream_mod
+    bot = Edits(retry=True)
+    reply("", llm=_s37_streams(_S44_PART, _S44_PART + " " + other + " [[link:a1]]"), stream=True, page=True, line="News?", bot=bot)
+    check("preview_stream_retry", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off], [on, on]), bot.options)
+    bot = Edits()
+    reply("", llm=_s37_streams(_S44_PART + " " + known, _S44_PART + " " + known), stream=True, bot=bot)
+    check("preview_no_extra_edit", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off], []), (bot.sends, bot.options))
     bot = Edits()
     with contextlib.closing(Store(":memory:")) as store:
         draft = stream_mod.Streamer(bot, kit.fake_message("hi", kit.chat(111), 111, "Mio", message_id=41),
@@ -13827,7 +13838,7 @@ def test_preview_sources_at_delivery() -> None:
     check("preview_across_off", [(s.text, option(s.kwargs)) for s in bot.sends] == [(known, off)], bot.sends)
 
     for name, changes in (("refused", {"errors": [TelegramBadRequest]}), ("late", {"audio": None, "wait": 2})):
-        with contextlib.closing(Store(":memory:")) as store:
+        with contextlib.closing(Store(":memory:")) as store, patch.dict(voice._SENT), patch.dict(voice._ENGINE_REST):
             store.activities.add("cs_news", "Team Alpha won the cup", source_url=known, now=time.time() - 7200)
             out = _voice_answers().one(content="[[link:a1]]", hobby_enabled=True, store=store, **changes)
             check(f"preview_voice_{name}", [option(s.kwargs) for s in out.bot.sends] == [on]

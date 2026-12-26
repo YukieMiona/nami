@@ -4614,7 +4614,8 @@ def test_s921_her_first_message_links_the_page() -> None:
     page = "https://www.example.org/news/921"
     other_page = "https://news.example.net/b/7"
 
-    def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False, partial: bool = False):
+    def run(answer: str, *, muted: tuple[str, ...] = (), local: bool = False, two: bool = False, partial: bool = False,
+            member_line: str = "synthetic member line, an hour ago"):
         """(sent texts, the prompt of the model, the link IDs of the activities, the worker, the store)."""
         store = Store(":memory:")
         now = time.time()
@@ -4633,7 +4634,7 @@ def test_s921_her_first_message_links_the_page() -> None:
             ids["second"] = f"a{store.activities.add('tech_news', 'A new router has three antennas.', source_url=other_page, now=now - 3 * 3600)}"
         topic = "你的驾照考试考得怎么样了" if "驾照" in answer else "问问周末有没有人一起看比赛"
         ids["note"] = notes.add(store, chat, topic, motivation=4, now=now - 3600)
-        store.messages._add(chat, member, "Lin", "synthetic member line, an hour ago", message_id=9200, ts=int(now - 3600))
+        store.messages._add(chat, member, "Lin", member_line, message_id=9200, ts=int(now - 3600))
         worker.llm.complete = AsyncMock(return_value=answer.format(**ids))
         asyncio.run(worker._tick_chat(chat, now))
         sent = [c.args[1] for c in worker.bot.send_message.await_args_list]
@@ -4656,6 +4657,11 @@ def test_s921_her_first_message_links_the_page() -> None:
         check("s921_linked_activity_is_told", "Team Alpha beat" not in later, later[-400:])
     finally:
         store.close()
+
+    sent, prompt, _, worker, store, _ = run("这个 " + other_page, member_line="From a member: " + other_page)
+    store.close()
+    previews = [getattr(c.kwargs.get("link_preview_options"), "url", None) for c in worker.bot.send_message.await_args_list]
+    check("preview_own_prompt", other_page in prompt and previews == [other_page], (sent, previews), raise_on_fail=False)
 
     from unittest.mock import patch
     with patch("app.proactive.log_event") as events:
