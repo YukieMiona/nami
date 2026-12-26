@@ -16183,6 +16183,17 @@ def test_rate_join_odds_after_a_reply_rolls_the_hour() -> None:
     before, after = odds(0), odds(1)
     check("rate_join_odds_across_hour", after == before and min(before) > 0.15, (before, after))
 
+    with patch.object(time, "time", return_value=1_800_000_000) as clock:
+        pace = Pacing()
+        for _ in range(200):
+            pace.note_member_line()
+        pace.note_reply(direct=True)
+        for _ in range(3):
+            pace.note_member_line()
+        clock.return_value += 3600
+        pace.note_reply(direct=True)
+        check("rate_old_hour_does_not_hide_her_share", pace.self_ratio() == 1 / 4, pace.self_ratio())
+
 
 def test_rate_across_chats() -> None:
     """An invited line counts in the target group. Only delivery changes the time of the last send."""

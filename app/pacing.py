@@ -84,7 +84,7 @@ class Pacing:
 
     @property
     def hour_seen(self) -> int:
-        """Member lines for the join score. A reply across the hour keeps the previous lines."""
+        """Member lines for the join score: of this hour, and those that a reply across the hour answered."""
         return self._hour_seen
 
     @property
@@ -104,13 +104,12 @@ class Pacing:
 
     # The events.
 
-    def _roll_hour(self, now: float, *, keep_seen: bool = False) -> None:
+    def _roll_hour(self, now: float, *, seen: int = 0) -> None:
         if now - self._hour_start >= 3600:
             self._hour_start = now
             self._hour_count = 0
             self._direct_hour_count = 0
-            if not keep_seen:
-                self._hour_seen = 0
+            self._hour_seen = seen
 
     def note_member_line(self) -> None:
         """A member line reached the reply path."""
@@ -121,8 +120,9 @@ class Pacing:
     def note_reply(self, *, direct: bool = False) -> None:
         """She answered: a reply of the reply path, an echo or a game answer."""
         now = time.time()
-        # Charge the delivery hour, but keep the member lines behind this reply for the join score.
-        self._roll_hour(now, keep_seen=True)
+        # Charge the delivery hour. Of the hour before, the join score keeps only the lines that this reply answers:
+        # with all of them, her share of the new hour looks small, and she joins too much.
+        self._roll_hour(now, seen=min(self._since_reply, self._hour_seen))
         self._last_reply = now
         self._hour_count += 1
         self._since_reply = 0
