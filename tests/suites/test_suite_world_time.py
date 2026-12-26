@@ -1867,6 +1867,42 @@ def _w27_one_rule_for_words() -> None:
             store.close()
 
 
+from hypothesis import example, given, seed, settings as prop_settings
+from hypothesis import strategies as st
+
+from tests.suites._properties import PROPS, property_result
+
+
+@seed(6113)
+@prop_settings(PROPS, max_examples=12)
+@example(steps=["move", "migrate", "move", "forget", "restore"])
+@given(steps=st.lists(st.sampled_from(["move", "migrate", "forget", "restore"]), min_size=1, max_size=8))
+def test_order_room(steps):
+    """Moving a shared object never transfers its words to the moving chat (#95)."""
+    from app import room
+
+    other, moved, member = -100321, -100654, 505
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        cfg = SimpleNamespace(room_dir=folder, muted_names=frozenset(), moved_groups=())
+        hidden = room.opted_out_check(store)
+        item = dict(action="place", kind="desk", name="AmberDesk", note="AmberNote", x=1, y=1)
+        assert isinstance(room.change(cfg, item, chat_id=GROUP, user_id=member, hidden=hidden), str)
+        home, forgotten = GROUP, False
+        for i, op in enumerate(steps):
+            if op == "move":
+                result = room.change(cfg, dict(action="move", id=1, x=2 + i % 3), chat_id=other, user_id=606, hidden=hidden)
+                assert isinstance(result, str) and f"x={2 + i % 3}," in result and "Amber" not in result, ("move", i, result)
+            elif op == "migrate":
+                cfg.moved_groups, home = ((GROUP, moved),), moved
+            else:
+                forgotten = op == "forget"
+                store.forgetme.set(member, forgotten)
+            for chat in (GROUP, other, moved):
+                text = room.look(cfg, hidden, chat_id=chat)
+                show = chat == home and not forgotten
+                assert "#1 desk" in text and all((item[k] in text) == show for k in ("name", "note")), ("room_scope", i, chat, text)
+
+
 def test_room_words_follow_the_source_chat() -> None:
     """Exercise both chat tools, the world, the owner view and a group move on one shared room."""
     from app import control_api, group_moves, room, tools, world_room
@@ -3610,6 +3646,7 @@ def main() -> int:
     test_t2_a_fault_does_not_leave_her_busy()
     test_t3_another_thing_starts_during_a_gate()
     test_room_words_follow_the_source_chat()
+    check("order_room", *property_result(test_order_room), raise_on_fail=False)
     test_muted_case_in_prompts_and_actions()
     print(f"\nWORLD TIME SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
