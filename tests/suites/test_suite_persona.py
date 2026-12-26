@@ -1999,7 +1999,7 @@ and her laugh （草草 at an open bracket."""
     from app.reply_parse import stream_text
 
     for name, words in (("function", "f(x) 是函数"), ("laugh", "笑死（草草这也行")):
-        raw = f"Nami：{words}（低下头）|||好"
+        raw = f"Nami：{words}（她慢慢低下头）|||好"
         sent = parse_reply(raw, names=("Nami",))[0]
         shown = stream_text(raw, names=("Nami",))
         check(f"p16_{name}_without_name_or_action", (sent, shown) == ([words, "好"], words), (sent, shown), raise_on_fail=False)
