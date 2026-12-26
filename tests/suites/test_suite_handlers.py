@@ -7405,6 +7405,39 @@ def test_s37_the_prompt_builder_order() -> None:
           and "[Game Hall]" in last, last)
 
 
+def test_s38b_history_authors() -> None:
+    from tests.doubles import replykit as kit
+
+    from app.handlers import compose
+    from app.prompt_builder import ReplyState
+
+    settings = kit.settings(self_names=("Wave",), history_chars=90)
+    ctx = SimpleNamespace(settings=settings, bot_id=900)
+    message = SimpleNamespace(chat=SimpleNamespace(id=-100123), from_user=None)
+
+    def build(rows):
+        known = compose.ReplyContext("Hall", (), (), ReplyState(), False, "normal", None, (), "", tuple(rows), (), (), ())
+        return compose._build_prompt(ctx, message, known, bot_name="Tide", direct=True, quote=None, incoming="hi",
+                                     user_line="turn", self_title="", say=None)
+
+    # The name-only path is the old formatter. Include pauses, links, aliases, and both sides of the budget.
+    for count in range(1, 17):
+        ctx.settings = dataclasses.replace(settings, history_chars=90 if count % 2 == 0 else 2048)
+        rows = [dict(name=("Reed", "Tide", "Vale", "Wave")[i % 4], text=f"word {i}", message_id=10 + i,
+                     ts=1700000000 + i * 3600, link_note="[note]" * (i % 3)) for i in range(count)]
+        old = build(rows)
+        new = build([{**row, "user_id": 900 if i % 2 else 101 + i} for i, row in enumerate(rows)])
+        check(f"s38b_same_bytes_{count}", json.dumps(new.messages, ensure_ascii=False).encode() == json.dumps(old.messages, ensure_ascii=False).encode())
+    rows = [dict(name=name, user_id=uid, text=word) for name, uid, word in (
+        ("Tide", 101, "cabin"), ("Wave", 102, "tent"), ("Old", 900, "canoe"), ("Wave", 0, "camp"))]
+    sent = build(rows).messages[1:]
+    check("s38b_who_said_it", [m["role"] for m in sent] == ["user", "assistant", "user"]
+          and "Tide：cabin" in sent[0]["content"] and "Wave：tent" in sent[0]["content"]
+          and "canoe" in sent[1]["content"] and "camp" in sent[1]["content"], sent)
+    clipped = build([{**rows[0], "link_note": "x" * 120}])
+    check("s38b_author_budget", dict(clipped.sizes)["history"] <= 90 and "Tide：cabin" in clipped.messages[-1]["content"], clipped.sizes)
+
+
 def test_s38b_rendered_history_fits_after_a_pause() -> None:
     from tests.doubles import replykit as kit
 
@@ -16624,6 +16657,7 @@ def main() -> int:
     test_s36_the_prompt_stage()
     test_s37_the_prompt_builder_order()
     test_s38b_rendered_history_fits_after_a_pause()
+    test_s38b_history_authors()
     test_s38b_the_prompt_budgets()
     test_s38c_the_vibe_hint_and_the_quote_label()
     test_s37_the_prompt_builder_missing_blocks()

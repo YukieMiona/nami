@@ -3394,6 +3394,58 @@ def test_thoughts_keep_only_what_is_safe() -> None:
     check("s12_string_id_finds_the_member", args.kwargs["source_user_id"] == 7, repr(args))
     check("s12_bad_motivation_uses_default", args.kwargs["motivation"] == 3)
 
+def test_sources_in_the_shown_batch() -> None:
+    from unittest.mock import AsyncMock
+
+    store, chat = Store(":memory:"), -100887
+    try:
+        facts = [("A poll has options", 42), ("Reed hikes on Saturdays", 43), ("Tide promised Reed a map", 44),
+                 ("A hidden trip", 45), ("An empty message", 46), ("A made up source", 900), ("A fractional ID", 43.5)]
+        words = ("blue pass", "reedboat", "tidepool", "sunray", "phantom", "Vale")
+        answer = {"memories": [{"text": text, "msg_id": mid} for text, mid in facts] + ["Old trail notes"],
+                  "thoughts": [{"text": f"ask about the trip {mid}", "msg_id": mid} for mid in (42, 43, 44)],
+                  "slangs": [{"term": word, "meaning": "a club word"} for word in words]}
+        model = SimpleNamespace(complete=AsyncMock(return_value=json.dumps(answer)))
+        worker = MemoryWorker(store=store, llm=model, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        store.forgetme.set(103, True)
+        rows = [dict(id=mid, user_id=uid, name=name, kind=kind, text=text, ts=int(time.time()))
+                for mid, uid, name, kind, text in (
+                    (42, 101, "Sky", "poll", "reedboat"), (43, 102, "Vale", "text", "blue  pass for the club walk " * 4),
+                    (44, 900, "Tide", "text", "tidepool"), (45, 103, "Leaf", "text", "sunray"), (46, 101, "Sky", "text", ""))]
+        asyncio.run(worker._extract_rows(chat, "Hall", rows))
+        saved = dict(store._conn.execute("SELECT content, source_user_id FROM memories WHERE chat_id = ?", (chat,)))
+        check("shown_facts_only", saved == {facts[1][0]: 102, facts[2][0]: 900, "Old trail notes": 0}, saved)
+        notes = [t["source_user_id"] for t in store.thoughts.open(chat)]
+        check("shown_member_notes_only", notes == [102], notes)
+        terms = store.plans.list_slangs(chat)
+        check("shown_member_words_only", terms == {"blue pass": "a club word"}, terms)
+        samples = worker._profile_inputs(chat, 102, "Reed", rows, False)[1]
+        check("bot_fact_not_a_profile", not any("promised" in line for line in samples), samples)
+    finally:
+        store.close()
+
+
+def test_shared_name_profiles() -> None:
+    store, chat = Store(":memory:"), -100886
+    try:
+        worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=5)
+        for uid in (100001, 100002):
+            store.profiles.touch(chat, uid, "Blue Finch", "")
+        store.memories.add(chat, "Blue Finch collects stones", source_user_id=100001)
+        store.memories.add(chat, "Finch likes tea")
+        store.memories.add(chat, "Blue Finch UID: 100001 draws maps", source_user_id=100002)
+        store.memories.add(chat, "Blue Finch 用户100002 bakes bread")
+        store.memories.add(chat, "Blue Finch UID: 1000019 likes rice")
+        store.memories.add(chat, "Aster likes soup")
+        for uid, word in ((100001, "maps"), (100002, "bread")):
+            sample = worker._profile_inputs(chat, uid, "Blue Finch", [], False)
+            check(f"shared_name_{uid}", bool(sample) and len(sample[1]) == 1 and word in sample[1][0], sample)
+        check("unique_name_still_matches", "soup" in store.memories.sample_of_member(chat, "Aster", user_id=100003)[0])
+    finally:
+        store.close()
+
+
 def test_extract_rows_leave_out_a_poll() -> None:
     """The options of a poll are not the words of the member who sent it. (Synthetic IDs.)"""
     print("\n--- Section: _extract_rows leaves out a poll line ---")
@@ -4362,6 +4414,8 @@ def main() -> None:
     test_extraction_prompt_has_one_line_for_each_message()
     test_extract_rows_end_to_end_thought_persistence()
     test_extract_rows_leave_out_a_poll()
+    test_sources_in_the_shown_batch()
+    test_shared_name_profiles()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()
     test_vector_candidate_limit_contract()
