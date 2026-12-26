@@ -8906,7 +8906,7 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
 
     def expect(name: str, matches: bool, got: object) -> None:
         if not matches:
-            failures.append(f"{name}: {got}")
+            failures.append(f"{name}: {got!r}")
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -8975,6 +8975,62 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
             got = (first_rc, next_rc, send.call_count)
             expect("s49b_missing_backup_alert", got == (4, 0, 1)
                    and "Backup directory does not exist" in send.call_args.args[1], got)
+
+            def tick(case: str, seconds: int, healthy: bool = False, delivered: int = 1) -> str:
+                clock.return_value = now + seconds
+                health.return_value = "healthy" if healthy else "unhealthy"
+                send.reset_mock()
+                send.return_value = delivered
+                wd.run([*args, "--state", str(root / case), "--no-backup-check"])
+                return send.call_args.args[1] if send.called else ""
+
+            tick("again", 0)
+            tick("again", 240, True)
+            again = tick("again", 1200)
+            expect("s49b_new_outage", "Watchdog Alert" in again, again)
+            tick("short", 0)
+            tick("short", 120, True)
+            early, due = tick("short", 240), tick("short", 600)
+            expect("s49b_quiet_then_due", not early and "Watchdog Alert" in due, (early, due))
+
+            # A 3-hour trace: one check every 2 minutes, alternating down and up.
+            notices = [tick("flaps", minute * 60, minute % 4 == 2) for minute in range(0, 180, 2)]
+            counts = (sum("Watchdog Alert" in s for s in notices), sum("Watchdog Notice" in s for s in notices))
+            expect("s49b_bounded_flaps", counts == (15, 15), counts)
+
+            tick("recover", 0)
+            initial = tick("recover", 120, True, 0)
+            too_soon = tick("recover", 179, True)
+            retry = tick("recover", 180, True)
+            later = tick("recover", 240, True)
+            expect("s49b_retry_recovery", "Watchdog Notice" in initial and not too_soon and retry == initial
+                   and not later, (bool(initial), bool(too_soon), bool(retry), bool(later)))
+            tick("cancel", 0)
+            tick("cancel", 120, True, 0)
+            down, up = tick("cancel", 180), tick("cancel", 240, True)
+            expect("s49b_cancel_recovery", not down and not up, (down, up))
+
+            tick("cool", 0, delivered=0)
+            text = tick("cool", 120)
+            expect("s49b_cooldown_reason", "cooldown" in text and "2.0 min ago" in text, text.splitlines()[-1:])
+            wd.save_state(root / "cap", wd.WatchState(restarts=[now - 1800, now - 1200, now - 600]))
+            text = tick("cap", 0)
+            expect("s49b_hourly_reason", "hourly limit" in text, text.splitlines()[-1:])
+
+            with patch.object(wd, "restart_container", side_effect=InterruptedError()), contextlib.suppress(InterruptedError):
+                tick("saved", 0)
+            duplicate = tick("saved", 120)
+            expect("s49b_saved_before_restart", not duplicate, duplicate)
+            with patch.object(wd, "verify_backup_freshness", side_effect=InterruptedError()), contextlib.suppress(InterruptedError):
+                wd.run([*args, "--state", str(root / "before_backup"), "--no-restart"])
+            duplicate = tick("before_backup", 240)
+            expect("s49b_saved_before_backup", not duplicate, duplicate)
+
+            # The restart falls between a failed repeat notification and its retry deadline.
+            wd.save_state(root / "attempt", wd.WatchState(last_ok=False, bad_since=now - 2400,
+                          last_alert_at=now - 1800, last_alert_attempt_at=now - 30))
+            paused, resumed = tick("attempt", 0), tick("attempt", 30)
+            expect("s49b_restart_keeps_alert_retry", not paused and "Watchdog Alert" in resumed, (paused, resumed))
     check("s49b_watchdog_alerts_across_runs", not failures, "; ".join(failures))
 
 
