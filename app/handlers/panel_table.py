@@ -88,6 +88,12 @@ def _shown(value: Any) -> str:
     return str(value)
 
 
+def _row_value(row: table.Setting, value: Any) -> str:
+    """A value of the row `row` as text for a person: the label of a choice, as the control app shows it."""
+    key = table.choice_key(row, str(value))
+    return i18n_t(key) if key else _shown(value)
+
+
 def _button(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=data)
 
@@ -160,7 +166,7 @@ def build_group(ctx: Any, chat_id: int, group: str) -> tuple[str, InlineKeyboard
         if row.group != group:
             continue
         name = i18n_t(f"set_{row.key}")
-        value = _shown(getattr(ctx.settings, row.field, None))
+        value = _row_value(row, getattr(ctx.settings, row.field, None))
         lines.append(i18n_t(
             "panel_table_setting_line", mark="• " if row.key in changed else "", name=html.escape(name),
             value=html.escape(value),
@@ -214,7 +220,7 @@ def _value_buttons(chat_id: int, row: table.Setting, now: Any) -> list[list[Inli
     if row.kind == "bool":
         return [[one(i18n_t("btn_value_on"), "true", now is True), one(i18n_t("btn_value_off"), "false", now is False)]]
     if row.kind == "choice":
-        return _rows([one(choice, choice, str(now).lower() == choice.lower()) for choice in row.choices], _VALUES_PER_ROW)
+        return _rows([one(_row_value(row, choice), choice, str(now).lower() == choice.lower()) for choice in row.choices], _VALUES_PER_ROW)
     if row.kind in ("int", "float"):
         return [[one(label, f"{value:.10g}", value == now) for label, value in line] for line in _number_buttons(row, now)]
     # topics: a tap on a topic puts it in the list or takes it out. `all` in the value is each
@@ -243,11 +249,11 @@ def build_setting(
         f"<b>{html.escape(i18n_t(f'set_{row.key}'))}</b>  <code>{row.key}</code>",
         html.escape(i18n_t(f"set_{row.key}_about")),
         "",
-        i18n_t("panel_table_value_now", value=html.escape(_shown(now))),
+        i18n_t("panel_table_value_now", value=html.escape(_row_value(row, now))),
     ]
     stored = table.stored_value(ctx, row, new if new is not None else table.stored(ctx))
     if stored != now:
-        lines.append(i18n_t("panel_table_value_stored", value=html.escape(_shown(stored))))
+        lines.append(i18n_t("panel_table_value_stored", value=html.escape(_row_value(row, stored))))
     if row.kind in ("int", "float"):
         lines.append(i18n_t("panel_table_limits", low=f"{row.low:g}", high=f"{row.high:g}"))
     lines.append(i18n_t("panel_table_live") if row.live else i18n_t("panel_table_needs_restart"))

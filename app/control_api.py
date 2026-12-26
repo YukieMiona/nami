@@ -383,8 +383,16 @@ def page_view(data: dict[str, Any], locale: str) -> dict[str, Any]:
         for row in group["settings"]:
             row["name"] = _plain_text(i18n_t(f"set_{row['key']}", locale=locale))
             row["about"] = _plain_text(i18n_t(f"set_{row['key']}_about", locale=locale))
+            # The words for the values, in the order of `choices`: the page shows these and posts the value.
+            row["labels"] = [_value_label(table.BY_KEY[row["key"]], value, locale) for value in row["choices"]]
     data["texts"] = {name: _plain_text(i18n_t(key, locale=locale)) for name, key in PAGE_TEXTS.items()}
     return data
+
+
+def _value_label(row: table.Setting, value: str, locale: str) -> str:
+    """What the page shows for a value of a row (`settings_table.choice_key`)."""
+    key = table.choice_key(row, value)
+    return _plain_text(i18n_t(key, locale=locale)) if key else value
 
 
 def _feature(name: str, locale: str) -> dict[str, str]:
@@ -431,6 +439,8 @@ OLD_KEY_ENV = {
     model_settings.PRIMARY: "LLM_API_KEY", model_settings.FALLBACK: "LLM_FALLBACK_API_KEY",
     model_settings.ANTHROPIC: "ANTHROPIC_API_KEY",
 }
+#: The providers of the old settings that a person knows by their role. Each other provider keeps its name.
+PROVIDER_LABELS = {model_settings.PRIMARY: "app_provider_primary", model_settings.FALLBACK: "app_provider_fallback"}
 MODELS_PATH = "/api/models"
 MODEL_USE_PATH = "/api/models/use/"
 MODEL_NAMES_PATH = "/api/models/names/"
@@ -514,6 +524,10 @@ def models_view(ctx: Any, locale: str) -> dict[str, Any]:
     a provider of the control app can change in full."""
     settings = ctx.settings
     providers = provider_rows(settings)
+    for row in providers:
+        # `name` is what a change posts; `label` is what the page shows.
+        key = PROVIDER_LABELS.get(row["name"])
+        row["label"] = _plain_text(i18n_t(key, locale=locale)) if key else row["name"]
     uses = []
     for use in model_settings.USES:
         entries, own = order_of(settings, use)

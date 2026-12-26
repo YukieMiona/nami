@@ -176,7 +176,7 @@ internal fun ProvidersCard(page: ModelsFrame) {
                 }
             }
             val note = if (item.text("source") == "app") null else facts(texts, item)
-            ArrowRow(title = name, note = note, state = testWord(texts, tests[name] ?: ""), actions = end) {
+            ArrowRow(title = page.label(name), note = note, state = testWord(texts, tests[name] ?: ""), actions = end) {
                 sheet = SheetState(item)
                 shown = true
             }
@@ -248,7 +248,7 @@ private fun KeySheet(page: ModelsFrame, show: Boolean, provider: JsonElement, on
         }
     }
     GlassBottomSheet(
-        onDismissRequest = onClose, show = show, backdrop = LocalBackdrop.current, title = name, insideMargin = DpSize(12.dp, 0.dp),
+        onDismissRequest = onClose, show = show, backdrop = LocalBackdrop.current, title = page.label(name), insideMargin = DpSize(12.dp, 0.dp),
         startAction = {
             GlassIconButton(onClick = onClose, modifier = Modifier.padding(start = 12.dp)) {
                 Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1), contentDescription = texts["back"], tint = MiuixTheme.colorScheme.onSurface)

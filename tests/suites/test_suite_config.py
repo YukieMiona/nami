@@ -1521,8 +1521,13 @@ def test_s14_the_model_routes() -> None:
                   and names["primary"]["key_set"] is True and names["primary"]["built_in"] is True and names["primary"]["base_url"] == ""
                   and names["open"] == {"name": "open", "format": "openai-responses", "built_in": False, "source": "environment",
                                         "base_url": "https://o.mock/v1", "headers": {}, "key_env": "SYNTH_API_KEY", "key_env_set": True, "key_set": True,
-                                        "key_source": "environment", "key_end": "", "model": ""}
+                                        "key_source": "environment", "key_end": "", "model": "", "label": "open"}
                   and view["formats"] == ["openai-chat", "openai-responses", "anthropic-messages", "gemini-generate"], names)
+            chinese = ask("GET", "/api/models", head=f"tma {nami_cli.init_data(b.owner, now=b.now, lang='zh-hans')}")[1]
+            labels = [{p["name"]: p.get("label") for p in shown_view.get("providers", [])} for shown_view in (view, chinese)]
+            check("s14m_the_built_in_providers_show_by_their_role", labels == [
+                {"primary": "Main model", "fallback": "Backup model", "open": "open"},
+                {"primary": "主模型", "fallback": "备用模型", "open": "open"}], labels)
             check("s14m_a_member_gets_no_data", ask("GET", "/api/models", head=member) == (401, {"error": "unauthorized"})
                   and ask("GET", "/api/models", head="") == (401, {"error": "unauthorized"})
                   and ask("POST", "/api/models/use/reply", {"order": [{"provider": "primary"}]}, head=member)[0] == 401
@@ -2600,6 +2605,19 @@ def test_s14_the_texts_and_the_language_of_the_page() -> None:
         check("s14_the_page_texts_are_in_the_language_of_the_user", cocoa_en["name"] == "Hot cocoa" and cocoa_zh["name"] != "Hot cocoa"
               and en["groups"][0]["title"] == "Conversation" and zh["groups"][0]["title"] != "Conversation"
               and "cocoa" in cocoa_en["about"], [cocoa_en["name"], cocoa_zh["name"]])
+        # Each value of a choice has a word in each language; the log level shows the word of the log lines.
+        unnamed = []
+        for client in ("en", "zh-hans", "zh-hant", "ja"):
+            for row in (r for g in view(client)["groups"] for r in g["settings"] if r["kind"] == "choice"):
+                labels = row.get("labels", [])
+                if row["key"] == "LOG_LEVEL":
+                    ok = labels == row["choices"]
+                else:
+                    ok = len(labels) == len(row["choices"]) and all(
+                        label and label != value and not label.startswith("choice_") for label, value in zip(labels, row["choices"], strict=False))
+                if not ok:
+                    unnamed.append((client, row["key"], labels))
+        check("s14_each_choice_value_has_a_label_in_each_language", not unnamed, unnamed[:4])
         all_texts = list(en["texts"].values()) + [r[k] for g in en["groups"] for r in g["settings"] for k in ("name", "about")]
         check("s14_the_page_texts_have_no_tags", set(en["texts"]) == set(control_api.PAGE_TEXTS) and all(all_texts)
               and not any("<" in text or text.startswith(("set_", "btn_", "panel_", "toast_")) for text in all_texts),

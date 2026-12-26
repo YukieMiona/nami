@@ -13254,6 +13254,12 @@ def _s588_the_groups_and_the_first_page(p) -> None:
     check("s588_a_switch_has_on_and_off", [b.callback_data for b in buttons[:2]]
           == [f"pnl:tv:{owner}:{cocoa}:true", f"pnl:tv:{owner}:{cocoa}:false"] and buttons[1].text.startswith("✅"),
           [(b.text, b.callback_data) for b in buttons])
+    # A choice shows the words of its values, as the control app does; the tap still sends the value.
+    tone = panel_table.code("PERSONA_TONE")
+    text, buttons, _ = tap(ctx, f"pnl:ts:{owner}:{tone}")
+    check("s588_a_choice_shows_the_word_of_each_value", [b.text.removeprefix("✅ ") for b in buttons[:3]] == ["Normal", "Savage", "Mild"]
+          and [b.callback_data for b in buttons[:3]] == [f"pnl:tv:{owner}:{tone}:{value}" for value in ("normal", "savage", "mild")]
+          and "Value now: <code>Normal</code>" in text, [text, [(b.text, b.callback_data) for b in buttons[:3]]])
 
 
 def _s588_a_tap_changes_a_setting(p) -> None:

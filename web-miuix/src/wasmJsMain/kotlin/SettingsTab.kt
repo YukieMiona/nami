@@ -154,9 +154,11 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
         "choice" -> {
             // A value that is not the start value: the list has the start value as its last entry.
             val choices = setting.list("choices").map { (it as? JsonPrimitive)?.content ?: "" }
+            // The words of the values, in the same order: the row shows these and posts the value.
+            val labels = setting.list("labels").map { plain((it as? JsonPrimitive)?.content ?: "") }
             ChoiceRow(
                 title = setting.text("name"),
-                items = if (changed) choices + texts["start_value"] else choices,
+                items = if (changed) labels + texts["start_value"] else labels,
                 selected = choices.indexOfFirst { it.equals(setting.text("stored"), ignoreCase = true) }.coerceAtLeast(0),
                 note = note, state = state,
             ) { index ->

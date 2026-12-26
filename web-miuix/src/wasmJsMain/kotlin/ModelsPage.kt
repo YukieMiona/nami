@@ -45,7 +45,10 @@ internal class ModelsFrame(
     val post: (String, String) -> Unit,
     /** Load GET /api/models again (after a change of a provider: the orders then see it). */
     val reload: () -> Unit,
-)
+) {
+    /** What the page shows for a provider (`label` of GET /api/models); a change posts the name. */
+    fun label(name: String): String = data.list("providers").firstOrNull { it.text("name") == name }.text("label").ifEmpty { name }
+}
 
 @Composable
 fun ModelsPage(frame: Frame) {
@@ -102,7 +105,7 @@ private fun UseCard(page: ModelsFrame, use: JsonElement) {
         // and the signs up, down and remove.
         order.forEachIndexed { index, entry ->
             BasicComponent(
-                title = entry.text("provider"),
+                title = page.label(entry.text("provider")),
                 summary = entry.text("model").ifEmpty { null },
                 insideMargin = PaddingValues(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
                 endActions = {
@@ -119,7 +122,7 @@ private fun UseCard(page: ModelsFrame, use: JsonElement) {
         var provider by remember(providers) { mutableStateOf(0) }
         var model by remember(providers, provider) { mutableStateOf("") }
         val name = providers.getOrNull(provider) ?: ""
-        ChoiceRow(title = texts["models_provider"], items = providers, selected = provider) { provider = it }
+        ChoiceRow(title = texts["models_provider"], items = providers.map { page.label(it) }, selected = provider) { provider = it }
         val listed = page.names[name]
         if (!listed.isNullOrEmpty()) {
             ChoiceRow(title = texts["models_model"], items = listOf(texts["models_model_default"]) + listed, selected = listed.indexOf(model) + 1) {
