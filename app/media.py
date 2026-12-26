@@ -539,12 +539,8 @@ async def describe_animation(
         return ""
 
 
-def media_unique_id(message: Message, kind: str) -> str:
-    """Telegram's stable id for the picture behind a message.
-
-    Reposts and forwards keep the same `file_unique_id`, so it is a usable
-    cache key even though the `file_id` changes.
-    """
+def media_unique_id(message: Message, kind: str, *, locale: str | None = None) -> str:
+    """Key for a saved description or a call in progress. A repost keeps `file_unique_id` but can change the video prompt."""
     if kind == "photo":
         photos = getattr(message, "photo", None) or []
         if photos:
@@ -563,12 +559,12 @@ def media_unique_id(message: Message, kind: str) -> str:
         if video is None:
             return ""
         unique_id = getattr(video, "file_unique_id", "") or ""
-        caption = clip_context(message)[0]
-        if not unique_id or not caption:
-            return unique_id
-        # The description of a video uses its caption: the same clip with a different
-        # caption is described again.
-        return f"{unique_id}:{hashlib.sha256(caption.encode('utf-8')).hexdigest()[:12]}"
+        chat_id = _chat_id_of(message)
+        if not unique_id or not chat_id:
+            return ""
+        # Even a clip without a caption can answer a private line. Never reuse the old file or file-caption keys.
+        context = json.dumps([unique_id, chat_id, normalize_locale(locale), *clip_context(message)])
+        return "video:v2:" + hashlib.sha256(context.encode()).hexdigest()
     return ""
 
 
@@ -637,7 +633,7 @@ async def describe_cached(
     the same meme a second apart would both miss it, so the second caller awaits
     the first one's task to deduplicate paid token consumption.
     """
-    unique_id = media_unique_id(message, kind)
+    unique_id = media_unique_id(message, kind, locale=locale)
     if not unique_id:
         return await _describe_now(bot, llm, store, message, kind, "", locale=locale, settings=settings)
 
