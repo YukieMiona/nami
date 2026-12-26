@@ -26,6 +26,7 @@ from aiogram.exceptions import TelegramMigrateToChat
 
 from .access import BaseMiddleware, TelegramObject, chat_allowed
 from .config import Settings
+from .db.store import OWNER_GROUP, near_move
 from .events import log_event
 from .settings_table import share_settings
 
@@ -56,6 +57,12 @@ def with_added(settings: Settings, added: Mapping[int, int]) -> Settings:
     return replace(settings, allowed_chat_ids=named | more, added_groups=more)
 
 
+def restore_groups(settings: Settings, store: Any) -> Settings:
+    """Move the configured IDs first. The setting takes precedence over an earlier automatic grant."""
+    named = with_moves(with_added(settings, {}), store.group_moves())
+    return with_added(named, store.owner_groups(named=named.allowed_chat_ids, wildcard=named.allow_any_chat))
+
+
 def moved_ids(message: Any) -> tuple[int, int] | None:
     """(old ID, new ID) of a service message that tells a change from a basic group to a supergroup, else None."""
     chat = getattr(getattr(message, "chat", None), "id", None)
@@ -70,25 +77,29 @@ def _pair(old: Any, new: Any) -> tuple[int, int] | None:
     return (old, new) if new < _SUPERGROUP_BELOW < old < 0 else None
 
 
-def move(ctx: Any, old: int, new: int) -> bool:
+def move(ctx: Any, old: int, new: int, *, at: int | None = None) -> bool:
     """Go on in the supergroup `new` in place of the group `old`. True when that is done, now or before.
 
     False changes nothing: the group is not allowed, `new` has rows of its own, or the database gave an error."""
     try:
         if ctx.store.group_moves().get(old) == new:
             return True
-        left_by = ctx.store.owner_groups(left=True).get(old)
-        if not chat_allowed(ctx.settings, old, is_private=False) and left_by not in ctx.settings.owner_ids:
-            return False
-        rows = ctx.store.move_group(old, new)
-        moves, added = ctx.store.group_moves(), ctx.store.owner_groups()
+        if not chat_allowed(ctx.settings, old, is_private=False):
+            row = ctx.store.plans.get(OWNER_GROUP, str(old))
+            if not (row and row["status"] == "left" and int(row["source"]) in ctx.settings.owner_ids
+                    and near_move(at, row["updated_at"])):
+                return False
+        with ctx.store.transaction():
+            rows = ctx.store.move_group(old, new, at=at)
+            if rows is not None:
+                settings = restore_groups(ctx.settings, ctx.store)
     except sqlite3.Error as exc:
         log.error("Group not moved to its supergroup old=%s new=%s error=%s", old, new, type(exc).__name__)
         return False
     if rows is None:
         log.warning("Group not moved to its supergroup old=%s new=%s reason=new_chat_has_rows", old, new)
         return False
-    ctx.settings = with_added(with_moves(with_added(ctx.settings, {}), moves), added)
+    ctx.settings = settings
     share_settings(ctx)
     log_event(log, "Group became a supergroup old=%s new=%s rows=%d", old, new, rows)
     return True
@@ -126,6 +137,6 @@ class GroupMoveMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         ids = moved_ids(event)
-        if ids is not None and move(self._ctx, *ids):
+        if ids is not None and move(self._ctx, *ids, at=int(event.date.timestamp())):
             return None
         return await handler(event, data)

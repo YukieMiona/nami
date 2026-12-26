@@ -45,7 +45,7 @@ from .diary_evening import DiaryEvening
 from .dm_groups import startup_group_ids
 from .events import EVENT_MARK, raised_at
 from .follow_up import FOLLOW_UP_POLL_SECONDS, FollowUpWorker
-from .group_moves import GroupMoveMiddleware, move_on_refusal, with_added, with_moves
+from .group_moves import GroupMoveMiddleware, move_on_refusal, restore_groups
 from .handlers import (
     AppContext,
     CommandCatchupMiddleware,
@@ -909,7 +909,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         stack.callback(store.checkpoint)
         # The values of the old config page of /panel move from their rows into the override file once.
         settings = settings_table.move_old_rows(store, settings)
-        settings = with_added(with_moves(settings, store.group_moves()), store.owner_groups())
+        settings = restore_groups(settings, store)
 
         llm = build_llm(settings)
         stack.push_async_callback(llm.aclose)

@@ -56,13 +56,18 @@ from .thoughts import Thoughts
 log = logging.getLogger("tgbot")
 #: The kind of the `plans` rows of `Store.move_group`: the key is the old chat ID, the payload the new one.
 GROUP_MOVED = "group_moved"
-# A group that an owner added her to. Key: the chat ID. Status: `in` or `left`. Source: the owner. Payload: the chat ID
-# at the last change of her place; `move_group` changes the key only.
+# One membership event per group. updated_at and payload hold the Telegram timestamp and update ID.
+# Only status "in" gives access. Source is the owner ID, or 0 for a record that only prevents a replay.
 OWNER_GROUP = "owner_group"
 _T = TypeVar("_T")
 
 
 _LOCK_WAIT_WARN = 0.1
+
+
+def near_move(at: int | None, when: int) -> bool:
+    """Match a membership event only to a migration service message within 60 seconds."""
+    return at is not None and abs(at - when) <= 60
 
 
 class _TimedRLock:
@@ -646,41 +651,20 @@ class Store:
             rows = self._conn.execute("SELECT key, payload FROM plans WHERE kind = ?", (GROUP_MOVED,)).fetchall()
         return {int(row["key"]): int(row["payload"]) for row in rows}
 
-    def owner_groups(self, *, left: bool = False) -> dict[int, int]:
-        """Chat ID -> the owner who added her, of each group that she got this way (`app/handlers/joins.py`) and is in, or
-        with `left`, of each one that she left."""
-        with self._lock:
+    def owner_groups(self, *, named: frozenset[int] = frozenset(), wildcard: bool = False) -> dict[int, int]:
+        """Active grants by chat. A configured group loses its grant but keeps its last event for replay protection."""
+        with self.transaction():
+            clear = "UPDATE plans SET status = 'off', source = '0' WHERE kind = ? AND source <> '0'"
+            if wildcard:
+                self._conn.execute(clear, (OWNER_GROUP,))
+            elif named:
+                self._conn.executemany(clear + " AND key = ?", ((OWNER_GROUP, str(chat)) for chat in named))
             rows = self._conn.execute(
-                "SELECT key, source FROM plans WHERE kind = ? AND status = ?", (OWNER_GROUP, "left" if left else "in")
+                "SELECT key, source FROM plans WHERE kind = ? AND status = 'in'", (OWNER_GROUP,)
             ).fetchall()
         return {int(row["key"]): int(row["source"]) for row in rows}
 
-    def owner_added_her(self, chat_id: int, owner_id: int) -> None:
-        self.plans.put(OWNER_GROUP, str(chat_id), status="in", payload=str(chat_id), source=str(owner_id))
-
-    def she_left_group(self, chat_id: int) -> bool:
-        """She is not in the group now. False when no owner added her to it."""
-        known = self.plans.get(OWNER_GROUP, str(chat_id)) is not None
-        if known:
-            self.plans.put(OWNER_GROUP, str(chat_id), status="left", payload=str(chat_id))
-        return known
-
-    def another_user_added_her(self, chat_id: int) -> bool:
-        """End the permission of an owner for the group: she came back through another user. True when there was one.
-
-        After `move_group`, the payload is the old chat ID. Then the update can be a part of the change to a supergroup,
-        and the permission stays."""
-        with self.transaction():
-            row = self.plans.get(OWNER_GROUP, str(chat_id))
-            if row is None:
-                return False
-            if row["status"] == "in" and row["payload"] != str(chat_id):
-                self.plans.put(OWNER_GROUP, str(chat_id), status="in", payload=str(chat_id))
-                return False
-            self._conn.execute("DELETE FROM plans WHERE kind = ? AND key = ?", (OWNER_GROUP, str(chat_id)))
-        return True
-
-    def move_group(self, old: int, new: int) -> int | None:
+    def move_group(self, old: int, new: int, *, at: int | None = None) -> int | None:
         """Give each row of the group `old` the chat ID `new`, and record the move, in one transaction. Returns the
         number of the moved rows, or None with no change when `new` has rows or one of the two is in a move: two
         groups never become one.
@@ -716,14 +700,21 @@ class Store:
                 count += self._conn.execute(
                     f"UPDATE {table} SET chat_id = ?{''.join(ids)} WHERE chat_id = ?", (new, old)
                 ).rowcount
-            # An owner who makes the change can also count as the one who added her to the new chat: one record stays.
-            self._conn.execute("DELETE FROM plans WHERE kind = ? AND key = ?", (OWNER_GROUP, str(new)))
+            # Only the first arrival at the new ID can be part of a move. A removal there wins.
+            before = self.plans.get(OWNER_GROUP, str(old))
+            after = self.plans.get(OWNER_GROUP, str(new))
+            if before and after:
+                if (after["status"] == "arrival" and near_move(at, after["updated_at"]) and before["status"] in ("left", "in")
+                        and before["source"] != "0"):
+                    self.plans.put(OWNER_GROUP, str(new), status="in", source=before["source"], now=after["updated_at"])
+                self._conn.execute("DELETE FROM plans WHERE kind = ? AND key = ?", (OWNER_GROUP, str(old)))
+            elif before and before["source"] != "0" and at is not None:
+                # The first arrival can come later. Record the time of the service message until then.
+                self.plans.put(OWNER_GROUP, str(old), status="in", content_hash=str(at), now=before["updated_at"])
             count += self._conn.execute(
                 f"UPDATE plans SET key = ? || substr(key, ?) WHERE {by_key}",
                 (str(new), len(str(old)) + 1, str(old), len(f"{old}:"), f"{old}:"),
             ).rowcount
-            # "She left the old chat" is a part of the change.
-            self._conn.execute("UPDATE plans SET status = 'in' WHERE kind = ? AND key = ?", (OWNER_GROUP, str(new)))
             self.forgetme.move_stash(old, new)
             self.plans.put(GROUP_MOVED, str(old), payload=str(new))
         return count
