@@ -3426,6 +3426,55 @@ def test_sources_in_the_shown_batch() -> None:
         store.close()
 
 
+def test_shown_source_forms_and_repeats() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    store, chat = Store(":memory:"), -100885
+    try:
+        llm = SimpleNamespace(complete=AsyncMock())
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        for uid in (101, 102):
+            store.profiles.touch(chat, uid, "Finch", "")
+        rows = [dict(id=mid, user_id=uid, name="Finch", ts=int(time.time()), text="Party category RaId A1B on Saturday " * 3)
+                for mid, uid in ((12, 101), (13, 101), (14, 102), (15, 900))]
+        facts = [("Finch loves chess", "#12"), ("Finch sells cakes", "[#12]"), ("Finch grows tomatoes", 12.0),
+                 ("Finch plays piano", [12]), ("Finch keeps bees", [12, 13]), ("Finch repairs radios", 14),
+                 ("A quiet evening", None), ("A cold winter", 0), ("A steep hill", ""), ("A shared trip", [12, 14]),
+                 ("An unseen row", [12, 77]), ("A missing row", 78)]
+        llm.complete.return_value = json.dumps({"memories": [{"text": t, "msg_id": m} for t, m in facts],
+                                            "slangs": [{"term": t, "meaning": "club"} for t in ("arty", "cat", "raid", "A1")]})
+        asyncio.run(worker._extract_rows(chat, "Hall", rows))
+        got = dict(store._conn.execute("SELECT content, source_user_id FROM memories"))
+        check("source_forms", got == dict(zip([t for t, _ in facts[:10]], [101] * 5 + [102] + [0] * 4, strict=True)), got)
+        check("source_terms", store.plans.list_slangs(chat) == {"RaId": "club"}, store.plans.list_slangs(chat))
+        for uid, n in ((101, 5), (102, 1)):
+            sample = worker._profile_inputs(chat, uid, "Finch", rows, False)[1]
+            check(f"source_finch_{uid}", len(sample) == n, sample)
+        for uid in (0, -100888, 900, 1087968824, 136817688, 104):
+            store.messages._add(chat, uid, "Oak", "Hello")
+        store.profiles.touch(chat, 104, "Birch", "")
+        store.memories.add(chat, "Oak loves apples")
+        check("source_current_name", bool(store.memories.sample_of_member(chat, "Oak", user_id=103, bot_id=900)))
+        store.memories.add(chat, "Li Ming likes apples", source_user_id=104)
+        check("source_not_partial", not store.memories.sample_of_member(chat, "Li Hua", user_id=105))
+        for i, (first, second) in enumerate(((101, 900), (900, 101), (101, 900))):
+            target = chat - i - 1
+            text = "Finch plays the piano every Sunday morning at the music club"
+            store.memories.add(target, text, source_user_id=first)
+            if i == 2:
+                with patch("app.db.memories.near_duplicate", return_value=False):
+                    store.memories.add(target, text + "!", source_user_id=second)
+                asyncio.run(worker._dedupe_after_extract(target, 1))
+            else:
+                llm.complete.return_value = json.dumps([{"text": text if i else text + "!", "msg_id": 15 if i == 0 else 12}])
+                asyncio.run(worker._extract_rows(target, "Hall", rows))
+            ids = store._conn.execute("SELECT source_user_id FROM memories WHERE chat_id=? AND superseded=0", (target,)).fetchall()
+            check(f"source_repeat_{i}", [r[0] for r in ids] == [101], [r[0] for r in ids])
+    finally:
+        store.close()
+
+
 def test_shared_name_profiles() -> None:
     store, chat = Store(":memory:"), -100886
     try:
@@ -4416,6 +4465,7 @@ def main() -> None:
     test_extract_rows_leave_out_a_poll()
     test_sources_in_the_shown_batch()
     test_shared_name_profiles()
+    test_shown_source_forms_and_repeats()
     test_long_term_vector_recall_and_model_isolation()
     test_embedding_session_reuse_and_latency_budget()
     test_vector_candidate_limit_contract()
@@ -4457,7 +4507,7 @@ def main() -> None:
     print("==========================================")
     if FAIL > 0:
         for err in FAIL_LIST:
-            print(f"  [ERROR] {err}")
+            print(f"  [ERROR] {err}", file=sys.stderr)
         raise SystemExit(1)
 
 
