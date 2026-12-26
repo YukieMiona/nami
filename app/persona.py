@@ -467,19 +467,19 @@ def build_system_prompt(
 
     now = now or datetime.now(zone_of(tz))
 
+    muted = [name for name in muted_names if name]
     if self_look or self_title:
         look = i18n_t("persona_identity_look", locale=active_loc, look=self_look) if self_look else ""
         identity = "\n" + i18n_t("persona_identity_heading", locale=active_loc)
         identity += i18n_t("persona_identity_name", locale=active_loc, name=bot_name, look=look)
         if self_title:
-            identity += i18n_t("persona_identity_title", locale=active_loc, title=self_title)
+            identity += i18n_t("persona_identity_title", locale=active_loc, title=mask_muted(self_title, muted))
         identity += i18n_t("persona_identity_note", locale=active_loc)
         parts.append(("identity", identity))
 
     guidance = ("persona_atmosphere", "persona_referencing", "persona_context", "persona_remember")
     parts.append(("guidance", "\n".join("\n" + i18n_t(key, locale=active_loc) for key in guidance)))
 
-    muted = [name for name in muted_names if name]
     if muted:
         names = i18n_t("persona_muted_sep", locale=active_loc).join(muted)
         parts.append(("muted", "\n" + i18n_t("persona_muted", locale=active_loc, names=names)))
