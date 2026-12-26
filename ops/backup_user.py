@@ -1,4 +1,4 @@
-"""Run the database part of a host job with the credentials of the data directory."""
+"""Run the data part of a host job with the credentials of the data directory."""
 
 from __future__ import annotations
 
@@ -39,32 +39,33 @@ def _host_destination(destination: str, data: Path) -> Path | None:
     return path
 
 
-def _identity(*, write: bool, folder: Path | None) -> tuple[int, int, str]:
+def _identity(*, write: bool, folder: Path | None, home: Path) -> tuple[int, int, str]:
     """Only host layout can keep the original identity. Never retry a worker failure as root."""
     caller, group = os.geteuid(), os.getegid()
     if caller:
         return caller, group, "non-root caller"
+    mount = home / "data"
     try:
-        data = (HOME / "data").stat()
+        data = mount.stat()
     except FileNotFoundError:
-        if (HOME / "data").is_symlink():
-            raise JobError(f"Check the data link under {HOME}.") from None
-        return caller, group, f"no data directory at {HOME / 'data'}"
+        if mount.is_symlink():
+            raise JobError(f"Check the data link under {home}.") from None
+        return caller, group, f"no data directory at {mount}"
     if not stat.S_ISDIR(data.st_mode):
-        raise JobError(f"Use a directory for {HOME / 'data'}.")
+        raise JobError(f"Use a directory for {mount}.")
     uid, gid = data.st_uid, data.st_gid or data.st_uid
     if uid == 0:
         return caller, group, "root owns data"
     # The data owner can change its group. Never use it to select host privileges.
-    mount = (HOME / "data").resolve(strict=True)
+    mount = mount.resolve(strict=True)
     # The job makes a missing destination in the nearest folder that is there.
     place = next((p for p in (folder, *folder.parents) if p.exists()), None) if folder is not None else None
-    for path in dict.fromkeys((HOME, *HOME.parents, *mount.parents, *(place.parents if place else ()))):
+    for path in dict.fromkeys((home, *home.parents, *mount.parents, *(place.parents if place else ()))):
         info = path.stat()
         search = 0o100 if info.st_uid == uid else 0o001
         if not info.st_mode & search:
             return caller, group, f"uid={uid} cannot traverse {path}"
-    for path in ((HOME, TEMP) if write else (HOME,)):
+    for path in ((home, TEMP) if write else (home,)):
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -117,6 +118,7 @@ def _notice(text: str) -> None:
 def run(
     action: Callable[[], dict[str, Any]], *, write: bool = False,
     destination: str | None = None, notice: Callable[[str], None] = _notice,
+    max_bytes: int | None = None, read_home: Path = HOME,
 ) -> dict[str, Any]:
     """Fork after imports: the bot does not need permission to read the host scripts."""
     if os.name != "posix":
@@ -125,7 +127,7 @@ def run(
         folder = None
         if write and destination and os.geteuid() == 0:
             folder = _host_destination(destination, (HOME / "data").resolve())
-        uid, gid, reason = _identity(write=write, folder=folder)
+        uid, gid, reason = _identity(write=write, folder=folder, home=HOME if write else read_home)
         if reason:
             notice(f"Database job keeps uid={uid} ({reason})")
             return action()
@@ -168,8 +170,10 @@ def run(
     # Close our writer for EOF. Drain the pipe before waitpid, even for a long result.
     os.close(writer)
     try:
-        with os.fdopen(reader, encoding="utf-8") as pipe:
-            message = pipe.read()
+        with os.fdopen(reader, "rb") as pipe:
+            message = pipe.read() if max_bytes is None else pipe.read(max_bytes + 1)
+            if max_bytes is not None and len(message) > max_bytes:
+                raise JobError("The data worker response exceeds the size limit.")
     finally:
         _, status = os.waitpid(pid, 0)
     if status != 0:

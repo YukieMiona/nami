@@ -60,6 +60,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+try:
+    if __package__:
+        from . import backup_user
+    else:
+        import backup_user
+except ImportError:
+    backup_user = None
+
+# One active log and one rotated log (10 MiB each), plus JSON framing.
+MAX_READ_BYTES = 32 * 1024 * 1024
 REPO_KEY = "ERROR_ISSUES_REPO"
 REPO_NAME = re.compile(r"[a-z0-9][\w-]*/(?!\.\.?$)[\w.-]+", re.ASCII | re.IGNORECASE)
 LABEL = "production-error"
@@ -299,15 +309,47 @@ def save(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
+def _read(action, notice) -> dict:
+    if backup_user is None:
+        raise ValueError("copy the full ops/ folder")
+    try:
+        data = backup_user.run(action, max_bytes=MAX_READ_BYTES, notice=notice, read_home=_root())
+    except (backup_user.JobError, TypeError, RecursionError) as exc:
+        raise ValueError("invalid data worker response") from exc
+    # The caller can also run the action directly on a host without a separate data user.
+    if not isinstance(data, dict) or len(json.dumps(data)) > MAX_READ_BYTES:
+        raise ValueError("invalid data worker response")
+    return data
+
+
+def _read_log(log: Path, state: dict) -> dict:
+    if not log.exists():
+        return {}
+    lines, cursor = read_new(log, state)
+    return {"lines": lines, **cursor}
+
+
+def _strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(s, str) for s in value)
+
+
 def run_once(log: Path, state_path: Path, run: Callable[[list[str]], str], repo: str, *,
-             dry_run: bool = False, limit: int = MAX_POSTS) -> tuple[int, list[str]]:
+             dry_run: bool = False, limit: int = MAX_POSTS, notice=print) -> tuple[int, list[str]]:
     """One run: read, group, post. Returns the exit code and the lines to print. The state is saved
     after each post, with the classes that are not posted yet: a failure or the limit loses nothing,
     and nothing is posted two times."""
     state = load_state(state_path)
-    if not log.exists():
+    try:
+        packet = _read(lambda: _read_log(log, state), notice)
+    except (OSError, ValueError) as exc:
+        return 1, [f"error_issues: log not read error={type(exc).__name__}; check permissions and copy the full ops/ folder"]
+    if not packet:
         return 0, [f"error_issues: no log at {log} (set OPS_HOME, or give --log)"]
-    lines, offset = read_new(log, state)
+    lines = packet.pop("lines", None)
+    if (not _strings(lines) or packet.keys() != {"inode", "offset"}
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in packet.values())):
+        return 1, ["error_issues: invalid log data; state unchanged"]
+    offset = packet
     # The state of the reports (`run_reports`) stays as it is in each save of this function.
     offset = {**{k: state[k] for k in ("reports",) if k in state}, **offset}
     if "inode" not in state and not dry_run:
@@ -394,23 +436,31 @@ def env_values(root: Path, name: str) -> list[str]:
     """Each value of the key `name` in `<root>/.env`. No other key is read."""
     try:
         lines = (root / ".env").read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
     except OSError:
+        if name == "MUTED_NAMES":
+            raise  # An unreadable privacy filter cannot count as an empty one.
         return []
     pairs = [line.strip().removeprefix("export ").partition("=") for line in lines]
     return [value.strip().strip("'\"") for key, _, value in pairs if key.strip() == name]
 
 
-def muted_names(root: Path) -> frozenset[str]:
+def _split_names(raw: list[str]) -> frozenset[str]:
+    return frozenset(part for value in raw for chunk in value.split(",") for part in chunk.split() if part)
+
+
+def muted_names(root: Path, *, include_env: bool = True) -> frozenset[str]:
     """The names of MUTED_NAMES in `<root>/.env` and in `<root>/data/env_override.json` (both: a name
     in one of them is enough)."""
-    raw = env_values(root, "MUTED_NAMES")
+    raw = env_values(root, "MUTED_NAMES") if include_env else []
     try:
         override = json.loads((root / "data" / "env_override.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         override = {}
     if isinstance(override, dict) and isinstance(override.get("MUTED_NAMES"), str):
         raw.append(override["MUTED_NAMES"])
-    return frozenset(part for value in raw for chunk in value.split(",") for part in chunk.split() if part)
+    return _split_names(raw)
 
 
 def _name_forms(name: str) -> set[str]:
@@ -464,9 +514,10 @@ def report_refusal(item: dict, names: frozenset[str], forgotten: frozenset[str],
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             return "bad_row"
     ts = item.get("ts")
-    if (item.get("place") not in REPORT_PLACES or item.get("chat") not in ("group", "private", "none")
+    if (not isinstance(item.get("place"), str) or item["place"] not in REPORT_PLACES
+            or item.get("chat") not in ("group", "private", "none")
             or not isinstance(ts, int) or isinstance(ts, bool) or not 0 < ts < 2**40
-            or not re.fullmatch(r"[0-9a-f]{8}|", str(item.get("turn", "")))):
+            or not isinstance(item.get("turn", ""), str) or not re.fullmatch(r"[0-9a-f]{8}|", item.get("turn", ""))):
         return "bad_row"
     text = f"{item['what']}\n{item['expected']}"
     if URL.search(text):
@@ -523,22 +574,48 @@ def posted_reports(run: Callable[[list[str]], str], repo: str) -> dict[str, int]
     return out
 
 
+def _report_data(db: Path, done: dict, root: Path | None) -> dict:
+    if not db.exists():
+        return {}
+    fields = ("id", "what", "expected", "ts", "place", "chat", "turn")
+    items = [{key: row[key] for key in fields if key in row} for row in read_reports(db)
+             if isinstance(row.get("id"), str) and REPORT_ID.fullmatch(row["id"])]
+    names = forgotten = muted = frozenset()
+    if any(item["id"] not in done for item in items):
+        names, forgotten = read_names(db)
+        if root is not None:
+            muted = muted_names(root, include_env=False)
+            other = db.resolve().parent.parent
+            if other != root:
+                muted |= muted_names(other)
+    return {"items": items, "names": list(names), "forgotten": list(forgotten), "muted": list(muted)}
+
+
 def run_reports(db: Path, state_path: Path, run: Callable[[list[str]], str], repo: str, *,
                 muted: frozenset[str] = frozenset(), dry_run: bool = False, limit: int = MAX_POSTS,
-                scan: Callable[[str, str], list[str]] | None = None) -> tuple[int, list[str]]:
+                scan: Callable[[str, str], list[str]] | None = None, notice=print,
+                root: Path | None = None) -> tuple[int, list[str]]:
     """Post each new report of the database one time, or refuse it. Returns the exit code and the
     lines to print (no text of a report, except the issue body in a dry run). The state is saved
     after each post, so nothing is posted two times; a report that waits stays for the next run."""
-    if not db.exists():
-        return 0, []
     state = load_state(state_path)
     done = state.get("reports") if isinstance(state.get("reports"), dict) else {}
     try:
-        items = [item for item in read_reports(db) if REPORT_ID.match(str(item.get("id", "")))]
-        new = [item for item in items if item["id"] not in done]
-        names, forgotten = read_names(db) if new else (frozenset(), frozenset())
-    except sqlite3.Error as exc:
-        return 1, [f"error_issues: reports not read error={type(exc).__name__}"]
+        if root is not None:
+            muted |= _split_names(env_values(root, "MUTED_NAMES"))
+        packet = _read(lambda: _report_data(db, done, root), notice)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        return 1, [f"error_issues: reports not read error={type(exc).__name__}; check permissions and copy the full ops/ folder"]
+    if not packet:
+        return 0, []
+    items = packet.get("items")
+    if (not isinstance(items, list) or len(items) > 30  # app/report_bug.py: KEEP_REPORTS
+            or any(not isinstance(it, dict) or not isinstance(it.get("id"), str) or not REPORT_ID.fullmatch(it["id"]) for it in items)
+            or not all(_strings(packet.get(key)) for key in ("names", "forgotten", "muted"))):
+        return 1, ["error_issues: invalid report data; state unchanged"]
+    names, forgotten = frozenset(packet["names"]), frozenset(packet["forgotten"])
+    muted |= frozenset(packet["muted"])
+    new = [item for item in items if item["id"] not in done]
     # A report that is not in the database any more is not needed in the state.
     done = {key: value for key, value in done.items() if any(item["id"] == key for item in items)}
     scan = scan if scan is not None else _deny_scan()
@@ -598,11 +675,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not repo and not args.dry_run:
         return 0
-    code, lines = run_once(args.log, args.state, gh, repo, dry_run=args.dry_run)
+    notices: set[str] = set()
+
+    def notice(text: str) -> None:
+        if text not in notices:
+            print(text, file=sys.stderr)
+            notices.add(text)
+
+    code, lines = run_once(args.log, args.state, gh, repo, dry_run=args.dry_run, notice=notice)
     for line in lines:
         print(line, file=sys.stderr if code else sys.stdout)
-    muted = muted_names(_root()) | muted_names(args.db.resolve().parent.parent)
-    report_code, report_lines = run_reports(args.db, args.state, gh, repo, muted=muted, dry_run=args.dry_run)
+    report_code, report_lines = run_reports(args.db, args.state, gh, repo, root=_root(), dry_run=args.dry_run, notice=notice)
     for line in report_lines:
         print(line, file=sys.stderr if report_code else sys.stdout)
     return code or report_code
