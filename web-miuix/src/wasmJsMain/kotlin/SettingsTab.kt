@@ -37,7 +37,7 @@ const val ABOUT_PAGE = "about_page"
 class Question(val text: String, val button: String, val destroys: Boolean, val action: () -> Unit)
 
 /** What the frame gives a tab: the data of GET /api/settings, its texts,
- * and the calls of the frame (`name`: the name of the open chat, for the top bar). */
+ * and the calls of the frame (`name`: the name of the page, for the top bar). */
 class Frame(
     val settings: JsonElement?,
     val texts: Texts,

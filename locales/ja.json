@@ -687,7 +687,7 @@
     "btn_open_app": "🖥 アプリを開く",
     "app_notice_start_failed": "この端末では管理アプリが起動しませんでした。Telegram を更新するか、別の端末で開いてください。",
     "app_notice_no_connection": "ネットワークに接続できません。確認してから、もう一度試してください。",
-    "app_notice_sign_in_old": "サインインの期限が切れました。閉じてから、Telegram でもう一度開いてください。",
+    "app_notice_sign_in_old": "サインインできませんでした。閉じてから、Telegram でもう一度開いてください。",
     "app_notice_no_answer": "うまくいきませんでした。少し待ってから、もう一度試してください。",
     "app_retry": "もう一度試す",
     "app_save": "保存",

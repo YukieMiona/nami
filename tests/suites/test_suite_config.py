@@ -1415,9 +1415,9 @@ def test_s14_the_routes_of_the_api() -> None:
         check("s14_a_row_names_its_part_and_the_row_above_it", parts.get("DIARY_ENABLED") == ("days", "Her days")
               and parts.get("LOG_LEVEL") == ("", "") and rows["DIARY_EVENING_ENABLED"]["under"] == "DIARY_ENABLED"
               and rows["DIARY_ENABLED"]["under"] == "" and rows["PROACTIVE_OWNER_DM"]["under"] == "" and not any(title.startswith("setpart_") for _, title in parts.values()), parts)
-        check("s14_a_setting_can_have_a_shorter_name_on_its_page", rows["REPLY_MODEL_ORDER"]["short"] == "Order"
-              and rows["REPLY_MODEL_ORDER"]["name"] == "Order of the reply model" and rows["COCOA_ENABLED"]["short"] == ""
-              and not any(row["short"].startswith("setshort_") for row in rows.values()), rows["REPLY_MODEL_ORDER"])
+        check("s14_a_setting_can_have_a_shorter_name_on_its_page", rows["REPLY_MODEL_ORDER"].get("short") == "Order"
+              and rows["REPLY_MODEL_ORDER"]["name"] == "Order of the reply model" and rows["COCOA_ENABLED"].get("short") == ""
+              and not any(str(row.get("short")).startswith("setshort_") for row in rows.values()), rows["REPLY_MODEL_ORDER"])
         misplaced = []
         for group in body["groups"]:
             seen: dict[str, str] = {}

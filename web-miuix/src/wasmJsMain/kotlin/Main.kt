@@ -180,8 +180,9 @@ fun App() {
     }
     var message by remember { mutableStateOf("") }
     var loads by remember { mutableStateOf(0) }
-    // The name of the open chat or of the use of a model (the page gives it), for the top bar.
-    var chatName by remember { mutableStateOf("") }
+    // The name of a chat or of the use of a model, by page (the page gives it), for the top bar. Two pages are there
+    // during a motion, and a fast way back takes the old one again: each page has its own name.
+    var names by remember { mutableStateOf(mapOf<String?, String>()) }
     // True when Telegram shows its back button; else the top bar has one.
     var telegramBack by remember { mutableStateOf(true) }
     // The question of the open dialog.
@@ -218,8 +219,8 @@ fun App() {
         return
     }
     val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
-    val frame = Frame(
-        settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { chatName = it },
+    fun frameOf(shown: String?) = Frame(
+        settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { names = names + (shown to it) },
         ask = { asked -> question = asked; asking = true },
     )
     val tabs = listOf(
@@ -229,11 +230,11 @@ fun App() {
         texts["tab_settings"] to MiuixIcons.Symbol.Settings,
     )
     val title = when {
-        tab == 1 && page != null -> chatName.ifEmpty { null }
+        tab == 1 && page != null -> names[page]
         tab == 2 && page == ACTIVITY_PAGE -> texts["activity"]
         tab == 2 && page == ROOM_PAGE -> texts["room"]
         tab == 3 && page == MODELS_PAGE -> texts["models_row"]
-        tab == 3 && page?.startsWith("$MODELS_PAGE/") == true -> chatName.ifEmpty { null }
+        tab == 3 && page?.startsWith("$MODELS_PAGE/") == true -> names[page]
         tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
         tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
         else -> null
@@ -270,7 +271,7 @@ fun App() {
                 GlassNavigationBar(
                     items = tabs.map { (label, icon) -> GlassNavigationItem(remember(icon) { icon.toImageVector() }, label = label) },
                     selectedIndex = tab,
-                    onSelect = { index -> tab = index; page = null; message = ""; chatName = "" },
+                    onSelect = { index -> tab = index; page = null; message = "" },
                     backdrop = backdrop,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 12.dp),
                 )
@@ -287,6 +288,7 @@ fun App() {
                             targetState = tab to page,
                             transitionSpec = { pageMotion(initialState, targetState) },
                         ) { (shownTab, shownPage) ->
+                            val frame = frameOf(shownPage)
                             when {
                                 shownTab == 0 -> StatusTab(texts)
                                 shownTab == 1 -> ChatsTab(frame, shownPage)

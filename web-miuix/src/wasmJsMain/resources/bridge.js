@@ -23,11 +23,19 @@
   }
 
   // The notices of the app in each language: they are here before a request fails.
-  var notices = {};
-  fetch("/texts.json", { cache: "no-store" }).then(function (response) { return response.json(); }).then(function (got) {
-    notices = got || {};
-  }).catch(function () { return null; });
+  // A failed load starts again when a page asks for a notice, so the next failure has its words.
+  var notices = null;
+  var asking = false;
+  function loadNotices() {
+    if (notices || asking) { return; }
+    asking = true;
+    fetch("/texts.json", { cache: "no-store" }).then(function (response) { return response.json(); }).then(function (got) {
+      if (got && got.en) { notices = got; }
+    }).catch(function () { return null; }).then(function () { asking = false; });
+  }
+  loadNotices();
   window.namiNotice = function (name, chosen) {
+    if (!notices) { loadNotices(); return ""; }
     var mine = notices[chosen] || notices[language()] || notices.en || {};
     return String(mine[name] || "");
   };

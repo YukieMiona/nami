@@ -687,7 +687,7 @@
     "btn_open_app": "🖥 開啟控制頁面",
     "app_notice_start_failed": "控制應用沒有在這台裝置上啟動。請更新 Telegram，或者在其他裝置上開啟。",
     "app_notice_no_connection": "沒有連上網路。檢查網路後再試一次。",
-    "app_notice_sign_in_old": "登入已過期。關掉這裡，從 Telegram 重新開啟。",
+    "app_notice_sign_in_old": "登入沒有通過。關掉這裡，從 Telegram 重新開啟。",
     "app_notice_no_answer": "出了點問題。過一會兒再試。",
     "app_retry": "重試",
     "app_save": "儲存",

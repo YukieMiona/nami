@@ -687,7 +687,7 @@
     "btn_open_app": "🖥 Open the app",
     "app_notice_start_failed": "The control app did not start on this device. Update Telegram, or open the app on another device.",
     "app_notice_no_connection": "There is no connection. Check the network, then try again.",
-    "app_notice_sign_in_old": "This sign-in is too old. Close the app and open it from Telegram again.",
+    "app_notice_sign_in_old": "The sign-in was not accepted. Close the app and open it from Telegram again.",
     "app_notice_no_answer": "Something went wrong. Try again in a moment.",
     "app_retry": "Try again",
     "app_save": "Save",
