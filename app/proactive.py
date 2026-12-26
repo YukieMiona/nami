@@ -58,7 +58,7 @@ from .reply_parse import (
     said_thought,
     wake_hours,
 )
-from .tools import TOOLS_SECTION, ask_with_tools
+from .tools import TOOLS_SECTION, ask_with_tools, given_addresses, preview_options
 from .trace import forget_change, trace, trace_change
 from .trace import text as trace_text
 from .voice import (
@@ -214,8 +214,11 @@ class SendPause:
 
 
 @dataclasses.dataclass
-class _Delivery:
-    """Only the words and page that Telegram accepted, also on a partial send."""
+class Delivery:
+    """The preview sources for this turn and the words and page that Telegram accepted."""
+
+    sources: dict[str, str] = dataclasses.field(default_factory=dict, repr=False)
+    added_page: str = dataclasses.field(default="", repr=False)
 
     texts: list[str] = dataclasses.field(default_factory=list)
     linked: str = ""
@@ -420,6 +423,7 @@ class OwnMessages:
         links: list[tuple[str, str]] | None = None,
         shown: list[int] | None = None,
         voice: VoiceBox | None = None,
+        delivery: Delivery | None = None,
     ) -> str:
         """让模型写一句主动开口的话。失败返回空串，就当她没想好。
 
@@ -524,10 +528,13 @@ class OwnMessages:
                 if asked is not None:
                     text = await own_message(voice, *asked)
                 else:
+                    system = system.without(TOOLS_SECTION)
                     text = await self.llm.complete(
-                        system.without(TOOLS_SECTION), user, max_tokens=settings.proactive_max_tokens, thinking=False, kind=call_kind,
+                        system, user, max_tokens=settings.proactive_max_tokens, thinking=False, kind=call_kind,
                         request_id=request_id,
                     )
+            if delivery is not None:
+                delivery.sources = given_addresses((system, user))
             # The answer of the model, before the guards: it can be a pass, and it can be dropped.
             log_event(
                 self._log, "Proactive model answered chat=%s kind=%s model=%s fallback=%s chars=%d",
@@ -668,7 +675,7 @@ class OwnMessages:
         return segments, next((i for i, b in enumerate(bubbles) if b.linked), -1)
 
     async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None,
-                    delivery: _Delivery | None = None) -> tuple[SpeakOutcome, float]:
+                    delivery: Delivery | None = None) -> tuple[SpeakOutcome, float]:
         """The send step of her own messages: send the bubbles and record each one in the chat log.
         `voice` is the sound for the first bubble.
 
@@ -703,10 +710,13 @@ class OwnMessages:
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.info("Typing status unavailable chat=%s: %s", chat_id, type(exc).__name__)
             try:
+                options = preview_options(segment, delivery.sources, delivery.added_page) if delivery else preview_options(segment)
                 if index == 0 and voice is not None:
-                    message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False)
+                    message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False,
+                                                    link_preview_options=options)
                 else:
-                    message = await self.bot.send_message(chat_id, segment, disable_notification=index > 0)
+                    message = await self.bot.send_message(chat_id, segment, disable_notification=index > 0,
+                                                          link_preview_options=options)
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.warning("Proactive bubble not sent chat=%s bubble=%d: %s", chat_id, index + 1, exc)
                 trace("proactive", "bubble not sent", chat=chat_id, index=index, of=len(segments),
@@ -905,7 +915,8 @@ class ProactiveWorker(OwnMessages):
         voice = voice_box(
             self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id), bot_name=self.ctx.bot_name,
         )
-        raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice)
+        delivery = Delivery()
+        raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice, delivery=delivery)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.
         passed = is_pass(raw) or (wake is not None and not self._parse(chat_id, raw))
@@ -966,7 +977,6 @@ class ProactiveWorker(OwnMessages):
                     self._let_go(thoughts[0])
                 return _stopped(chat_id, "note_withdrawn")
             quiet_until = state.told_quiet_until
-            delivery = _Delivery()
             outcome = await self._speak(chat_id, raw, links=links, voice=voice, delivery=delivery)
             if outcome in (SpeakOutcome.SENT, True):
                 # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
@@ -1381,7 +1391,7 @@ class ProactiveWorker(OwnMessages):
         return None
 
     async def _speak(self, chat_id: int, raw: str, *, links: list[tuple[str, str]] | None = None,
-                     voice: VoiceBox | None = None, delivery: _Delivery | None = None) -> SpeakOutcome:
+                     voice: VoiceBox | None = None, delivery: Delivery | None = None) -> SpeakOutcome:
         """Send her first message: the parse, the topic check, then the send step.
 
         A sent first message in a private chat waits for an answer. The follow-up
@@ -1431,7 +1441,9 @@ class ProactiveWorker(OwnMessages):
                                chat_id, len(segments), max(room, 0))
                 return SpeakOutcome.DEFERRED
         if delivery is None:
-            delivery = _Delivery()
+            delivery = Delivery()
+        if segments != words:
+            delivery.added_page = url
         outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
         if outcome is SpeakOutcome.SENT:
             if url:

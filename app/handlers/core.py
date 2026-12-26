@@ -108,7 +108,7 @@ from ..speech import ja_style, synthesize_ja, synthesize_speech, transcribe_voic
 from ..sticker_note import StickerNow, talking_about
 from ..textutil import emoji_of, first_pause
 from ..tg_errors import TELEGRAM_ERRORS
-from ..tools import TOOLS_RAN
+from ..tools import TOOLS_RAN, preview_options
 from ..trace import in_turn, trace
 from ..trace import text as trace_text
 from ..voice import VoiceNote, caption_of
@@ -483,7 +483,7 @@ def _say_elsewhere(ctx: AppContext, bot: Bot) -> SaySender:
 
     async def send(chat_id: int, text: str) -> bool:
         try:
-            sent = await bot.send_message(chat_id, text)
+            sent = await bot.send_message(chat_id, text, link_preview_options=preview_options(text))
         except TELEGRAM_ERRORS as exc:
             log.warning("Line for another chat not sent chat=%s: %s", chat_id, type(exc).__name__)
             return False
@@ -1603,6 +1603,7 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
             answered_by=answer.answered_by, by_fallback=answer.by_fallback, taken_at=run.taken_at, took=run.took,
             early_read=run.read is not None, voice=answer.voice,
             page=run.composed.page if run.composed is not None else None,
+            sources=run.composed.sources if run.composed is not None else None,
         ),
         sent_marker=run.sent_marker, after_delivery=run.after_delivery,
     )
@@ -1878,6 +1879,7 @@ async def _check_instant_interceptors(
                     sent_echo = await bot.send_message(
                         chat_id,
                         echo_text,
+                        link_preview_options=preview_options(echo_text),
                         message_thread_id=getattr(message, "message_thread_id", None),
                     )
                 except TELEGRAM_ERRORS as exc:

@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..access import chat_allowed, is_private_chat
@@ -68,6 +68,7 @@ class Reply:
     early_read: bool
     voice: VoiceNote | None = None
     page: ReplyPage | None = None
+    sources: dict[str, str] | None = field(default=None, repr=False)
 
 
 async def send_reply(
@@ -158,7 +159,7 @@ async def send_reply(
             if first != segments[0]:
                 added = first
         try:
-            first_done = await streamer.finish(first)
+            first_done = await streamer.finish(first, sources=reply.sources, page=page.url if page and added else "")
         except asyncio.CancelledError:
             # The bubble stays on the screen, so what it told applies. `_on_cancel_restore` books it.
             if streamer.shown:
@@ -220,7 +221,7 @@ async def send_reply(
             max_messages=reply_cap,
             arousal=cur_arousal,
             report=(sent_report := {}),
-            voice=voice,
+            voice=voice, sources=reply.sources, page=page.url if page and added else "",
         )
     except asyncio.CancelledError:
         # Cancelled mid-delivery: some segments may be out. Count it, so a

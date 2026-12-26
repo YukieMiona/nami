@@ -86,7 +86,7 @@ from ..textutil import (
     trim_roster,
     trim_rows,
 )
-from ..tools import answer_with_tools, tool_specs, turn_texts
+from ..tools import answer_with_tools, given_addresses, message_texts, tool_specs, turn_texts
 from ..trace import text as trace_text
 from ..trace import trace, tracing
 from ..voice import VoiceBox, VoiceNote, for_first_bubble, voice_box
@@ -619,6 +619,7 @@ class Composed:
     # The sound for the first bubble, when she chose a voice message (app/voice.py).
     voice: VoiceNote | None = None
     page: ReplyPage | None = None
+    sources: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 async def _raise_if_plan(raw: str, direct: bool, settings: Any, chat_id: int, store: Any) -> None:
@@ -1384,6 +1385,7 @@ class ModelAnswer:
     raw: str
     model: str = ""
     fallback: bool = False
+    sources: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 async def _ask_model(
@@ -1415,6 +1417,7 @@ async def _ask_model(
     """
     settings = ctx.settings
     messages = list(prompt.messages)
+    sources = {} if prompt.tools else given_addresses(message_texts(messages))
     in_scope = direct or reply_model_for_all(settings)
     reply_scope = direct_reply() if in_scope else contextlib.nullcontext()
     # `route` records the provider that answers the calls of this task only.
@@ -1423,7 +1426,7 @@ async def _ask_model(
         with chat_scope(chat_id), reply_scope, answer_route() as route:
             raw = await answer_with_tools(
                 ctx.llm, messages, list(prompt.tools), settings, chat_id,
-                on_text=on_text, store=ctx.store, user_id=note_owner, say=say, voice=voice,
+                on_text=on_text, store=ctx.store, user_id=note_owner, say=say, voice=voice, sources=sources,
             )
     elif on_text is not None:
         # Streaming entry point yielding progressive generation chunks to caller.
@@ -1437,7 +1440,7 @@ async def _ask_model(
     note_decision(Decision("model", "go", "model_answer", "model answered", {
         "chars": len(raw or ""), "answer": trace_text(raw or ""), "via": via, "model": route.model or "",
     }), chat_id=chat_id)
-    return ModelAnswer(raw, route.model, route.fallback)
+    return ModelAnswer(raw, route.model, route.fallback, sources)
 
 
 async def _guard_answer(
@@ -1908,6 +1911,7 @@ async def compose_reply(
         quiet=parsed.quiet,
         answered=answered,
         page=page,
+        sources=answer.sources,
         notes_shown=tuple(known.passed),
         voice=for_first_bubble(note, segments, chat_id),
     )

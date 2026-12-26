@@ -31,6 +31,7 @@ from .cocoa import MAKE_COCOA, NOT_MADE, make_cocoa
 from .config import local_zone
 from .diary import READ_DIARY, WRITE_DIARY, chat_source, read_entries, write_entry
 from .events import log_event
+from .her_state import is_front_page
 from .i18n import stored_locale
 from .jev import is_sensitive_note
 from .link_digest import is_safe_public_url
@@ -251,6 +252,21 @@ def given_addresses(texts: Iterable[str]) -> dict[str, str]:
                     given.setdefault(_address_key(whole[:end]), whole[:end] if "://" in whole else f"https://{whole[:end]}")
     given.pop("", None)
     return given
+
+
+def preview_options(text: str, given: Mapping[str, str] | None = None, page: str = "") -> Any:
+    """Pin the preview to a supplied address. The final words can select a source but cannot change its URL."""
+    from aiogram.types import LinkPreviewOptions
+
+    if page and (text == page or text.endswith("\n" + page)) and is_safe_public_url(page) and not is_front_page(page):
+        return LinkPreviewOptions(url=page)
+    if given:
+        for found in _GIVEN_ADDRESS_RE.findall(text):
+            for candidate in (found, found.rstrip(_ADDRESS_END)):
+                source = given.get(_address_key(candidate))
+                if source and is_safe_public_url(source) and not is_front_page(source):
+                    return LinkPreviewOptions(url=source)
+    return LinkPreviewOptions(is_disabled=True)
 
 
 def address_to_open(url: str, given: Mapping[str, str]) -> str | None:
@@ -764,6 +780,7 @@ async def answer_with_tools(
     user_id: int = 0,
     say: SaySender | None = None,
     voice: VoiceBox | None = None,
+    sources: dict[str, str] | None = None,
 ) -> str:
     """Reply text after at most MAX_TOOL_ROUNDS rounds of tool calls.
 
@@ -781,6 +798,8 @@ async def answer_with_tools(
     found: list[tuple[str, ToolResult]] = []
     convo = list(messages)
     given = given_addresses(message_texts(messages))
+    if sources is not None:
+        sources.update(given)
     clock = asyncio.get_running_loop().time
     left = TOOLS_DEADLINE
     for round_no in range(MAX_TOOL_ROUNDS):
@@ -839,6 +858,8 @@ async def answer_with_tools(
             results = [unheard if call.name == "send_voice" else result for call, result in zip(calls, results, strict=True)]
         # Only what others wrote: her own calls, and an action that repeats her words, give no address.
         given |= given_addresses(result.text for call, result in zip(calls, results, strict=True) if call.name in SOURCE_TOOLS)
+        if sources is not None:
+            sources.update(given)
         convo += tool_messages(calls, [result.text for result in results], content)
         # An action that worked now: its refusals from an earlier round are no longer true.
         done_now = {

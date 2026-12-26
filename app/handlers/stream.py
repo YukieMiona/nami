@@ -34,6 +34,7 @@ from ..media import choose_sticker, sticker_line
 from ..messages import actor_id
 from ..reply_parse import pick_auto_emotion, reply_units
 from ..tg_errors import TELEGRAM_ERRORS
+from ..tools import preview_options
 from ..trace import text as trace_text
 from ..trace import trace
 from ..voice import VoiceNote, send_voice_note
@@ -127,6 +128,8 @@ class Streamer:
         self._chat_id = message.chat.id
         self._thread_id = getattr(message, "message_thread_id", None)
         self._shown = ""
+        self._sources: dict[str, str] | None = None
+        self._page = ""
         self._sent_at = 0.0
         self._stopped = False
         self.message_id = 0
@@ -233,6 +236,7 @@ class Streamer:
         if self._quote and target.shown:
             quote = "" if is_synthetic_quote_label(self._quote) else self._quote
         payload = reply_kwargs(target.shown, quote, message_thread_id=self._thread_id)
+        payload["link_preview_options"] = preview_options(text)
         try:
             sent = await self._bot.send_message(self._chat_id, text, **payload)
         except TELEGRAM_ERRORS as exc:
@@ -242,6 +246,7 @@ class Streamer:
                     retry_kw = {
                         "message_thread_id": self._thread_id,
                         "allow_sending_without_reply": True,
+                        "link_preview_options": payload["link_preview_options"],
                     }
                     sent = await self._bot.send_message(self._chat_id, text, **retry_kw)
                 except TELEGRAM_ERRORS as inner_exc:
@@ -271,7 +276,7 @@ class Streamer:
     async def _edit(self, text: str) -> bool:
         try:
             await self._bot.edit_message_text(
-                text=text, chat_id=self._chat_id, message_id=self.message_id
+                text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text),
             )
         except TelegramBadRequest as exc:
             if "not modified" in str(exc).lower():
@@ -280,7 +285,7 @@ class Streamer:
                 log.warning("Stream edit entities refused chat=%s; plain text is tried", self._chat_id)
                 try:
                     await self._bot.edit_message_text(
-                        text=text, chat_id=self._chat_id, message_id=self.message_id
+                        text=text, chat_id=self._chat_id, message_id=self.message_id, link_preview_options=preview_options(text),
                     )
                     return True
                 except TELEGRAM_ERRORS:
@@ -313,7 +318,10 @@ class Streamer:
     async def _edit_error(self, text: str) -> Exception | None:
         """One edit of the streamed bubble to `text`, with no log line: None when the bubble shows `text`."""
         try:
-            await self._bot.edit_message_text(text=text, chat_id=self._chat_id, message_id=self.message_id)
+            await self._bot.edit_message_text(
+                text=text, chat_id=self._chat_id, message_id=self.message_id,
+                link_preview_options=preview_options(text, self._sources, self._page),
+            )
         except TELEGRAM_ERRORS as exc:
             if isinstance(exc, TelegramBadRequest) and "not modified" in str(exc).lower():
                 return None
@@ -343,6 +351,7 @@ class Streamer:
         try:
             sent = await self._bot.send_message(
                 self._chat_id, missing, message_thread_id=self._thread_id, disable_notification=True,
+                link_preview_options=preview_options(missing, self._sources, self._page),
             )
         except TELEGRAM_ERRORS as exc:
             return type(exc).__name__
@@ -352,7 +361,7 @@ class Streamer:
         )
         return ""
 
-    async def finish(self, text: str) -> bool:
+    async def finish(self, text: str, *, sources: dict[str, str] | None = None, page: str = "") -> bool:
         """Finalize the first segment into the edited message; returns whether bubble 1 is done.
 
         True: the streamed bubble is bubble 1, and the caller sends only the bubbles after it.
@@ -368,6 +377,7 @@ class Streamer:
         """
         if not self.message_id:
             return False
+        self._sources, self._page = sources, page
         final = (text or "").strip()
         missing = cut_by = ""
         if final and final != self._shown:
@@ -539,6 +549,8 @@ async def _send_bubble(
     anchor: int,
     failures: int,
     voice: VoiceNote | None = None,
+    sources: dict[str, str] | None = None,
+    page: str = "",
 ) -> tuple[Message | None, _BubbleStep, int]:
     """Send one bubble with its fallbacks: a refused quote, one second try after a transient
     error, a lost reply target, refused entities. With `voice`, the bubble is the caption of that
@@ -547,6 +559,7 @@ async def _send_bubble(
     sent_msg = None
 
     async def send(**kwargs: Any) -> Message:
+        kwargs["link_preview_options"] = preview_options(text, sources, page)
         if voice is not None:
             return await send_voice_note(bot, chat_id, voice, text, **kwargs)
         return await bot.send_message(chat_id, text, **kwargs)
@@ -798,6 +811,8 @@ async def send_segments(
     arousal: float = 0.30,
     report: dict[str, Any] | None = None,
     voice: VoiceNote | None = None,
+    sources: dict[str, str] | None = None,
+    page: str = "",
 ) -> bool:
     """Deliver a multi-part reply the way a human types it. `voice` is the sound for the first bubble.
 
@@ -882,7 +897,7 @@ async def send_segments(
             cur_target_mid, quote_arg, message_thread_id=thread_id, disable_notification=(index > 0),
         )
         sent_msg, step, failures = await _send_bubble(
-            bot, chat_id, text, payload, index=index, thread_id=thread_id,
+            bot, chat_id, text, payload, index=index, thread_id=thread_id, sources=sources, page=page,
             cur_target_mid=cur_target_mid, anchor=anchor, failures=failures, voice=voice if index == 0 else None,
         )
         if step is _BubbleStep.STOP:
