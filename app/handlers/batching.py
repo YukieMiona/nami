@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .. import chat_settings
+from ..db.messages import VISION_NOTE_MARK, authored_text
 from ..events import log_event
 from ..i18n import set_context_locale
 from ..i18n import t as i18n_t
@@ -30,9 +31,9 @@ from ..media import (
     sticker_line,
     sticker_picture,
 )
-from ..messages import display_name
+from ..messages import display_name, page_author
 from ..names import mask_muted
-from ..quotes import build_user_message, forward_label
+from ..quotes import MAX_DEPTH, build_user_message, forward_label
 from ..sticker_note import StickerNow
 from ..trace import PROMPT_CHARS
 from ..trace import text as trace_text
@@ -45,6 +46,7 @@ from .reply_trace import note as note_decision
 if TYPE_CHECKING:
     from aiogram import Bot
 
+    from ..tools import PageSources
     from . import AppContext, PendingTurn
     from .core import ChatState
 
@@ -167,6 +169,8 @@ async def _watch_links(
     for turn in turns:
         url = watchable_link(turn.text)
         if not url or id(turn) in watched or id(turn) in tried:
+            continue
+        if getattr(ctx, "bot_id", 0) and page_author(turn.message) == ctx.bot_id:
             continue
         if not unprompted:
             # A direct batch waits for a download once, not again after a merge.
@@ -507,6 +511,26 @@ async def merge_after_pause(
     return Batch(turns, direct, frozenset(seen_mids), frozenset(held_ids))
 
 
+def _quote_sources(message: Any, sources: PageSources) -> None:
+    """Use the author of each quoted message, never the label or the rendered chain."""
+    selected = getattr(getattr(message, "quote", None), "text", "")
+    origin = getattr(message, "reply_to_message", None)
+    if origin is None:
+        external = getattr(message, "external_reply", None)
+        writer = getattr(getattr(external, "origin", None), "sender_user", None)
+        author = int(getattr(writer, "id", 0) or 0)
+        raw = selected or getattr(external, "text", "") or getattr(external, "caption", "")
+        sources.member(author, authored_text(raw, "text"))
+        return
+    for _ in range(MAX_DEPTH):
+        raw = selected or getattr(origin, "text", "") or getattr(origin, "caption", "")
+        sources.member(page_author(origin), authored_text(raw, "text"))
+        selected = ""
+        origin = getattr(origin, "reply_to_message", None)
+        if origin is None:
+            break
+
+
 async def build_batch_lines(
     ctx: AppContext,
     bot: Bot,
@@ -519,6 +543,7 @@ async def build_batch_lines(
     link_watch: dict[int, Watched],
     link_partial: dict[int, tuple[int, int]],
     link_running: dict[int, tuple[str, asyncio.Task]] | None = None,
+    sources: PageSources | None = None,
 ) -> list[str]:
     """The lines of the user turn for a batch, in the order of the prompt (part of the `prompt` stage).
 
@@ -539,6 +564,11 @@ async def build_batch_lines(
     numbered = len(turns) > 1
     for pos, turn in enumerate(turns, start=1):
         message = turn.message
+        author = page_author(message)
+        if sources is not None:
+            sources.member(author, authored_text(turn.text, "text"))
+            if turn.quote:
+                _quote_sources(message, sources)
         note = ""
         if turn.media_kind and settings.vision_enabled:
             # Vision is the expensive step, so it only runs once we have
@@ -551,7 +581,7 @@ async def build_batch_lines(
                 # With no caption the saved tag ("[图]") stays in front. The closure
                 # check reads only the part before the mark: a description that
                 # stood alone went to Jev as the member's words.
-                merged = " ｜ ".join(p for p in (turn.text or turn.stored, note) if p)
+                merged = VISION_NOTE_MARK.join(p for p in (turn.text or turn.stored, note) if p)
                 ctx.store.messages.update_text(turn.row_id, merged or turn.stored)
         line = build_user_message(
             speaker=display_name(message),
@@ -609,11 +639,13 @@ async def build_batch_lines(
                 )
                 if recent_note:
                     lines.append(f"(Recent image in chat: {recent_note})")
-        if turn.text and "http" in turn.text.lower():
+        if turn.text and "http" in turn.text.lower() and author != getattr(ctx, "bot_id", None):
             url_note = await digest_urls_cached(
                 ctx.store, turn.text, bilibili_titles=watch_links_on, tweet_text=settings.tweet_text_enabled,
                 tweet_fallback=settings.tweet_text_fallback_enabled,
             )
+            if sources is not None and url_note:
+                sources.member(author, url_note)
             seen_link = link_watch.get(id(turn))
             running_now = (link_running or {}).get(id(turn))
             if seen_link is None and running_now is not None and running_now[1].done():

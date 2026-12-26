@@ -46,9 +46,10 @@ from .config import zone_of
 from .dm_groups import (
     CONTEXT_CHARS,
     CONTEXT_HOURS,
-    LINE_CHARS,
     ROWS_PER_GROUP,
+    GroupLine,
     fit_lines,
+    group_line,
 )
 from .names import mask_muted, mentions_muted
 
@@ -76,12 +77,11 @@ def quoted(name: Any) -> str:
     return f'"{clean or "?"}"'
 
 
-def _line(row: dict, tz: float, own: bool) -> str:
+def _line(row: dict, tz: float, own: bool) -> GroupLine:
     """One line, at most LINE_CHARS: the time, `you` or the quoted name, and the text."""
-    text = " ".join(str(row.get("text") or "").split())
     when = datetime.fromtimestamp(float(row.get("ts") or 0), zone_of(tz))
     who = "you" if own else quoted(row.get("name"))
-    return f"{when:%H:%M} {who}: {text}"[:LINE_CHARS]
+    return group_line(row, f"{when:%H:%M} {who}: ")
 
 
 def _label(chat_id: int, rows: list[dict], titles: dict[int, str], bot_id: int, untitled: int) -> str:
@@ -103,7 +103,8 @@ def _shares(needs: list[int], budget: int) -> list[int]:
     return [n if n <= share else share + extra for n in needs]
 
 
-def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, now: float) -> tuple[str, str]:
+def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, now: float,
+                     group_lines: list[GroupLine] | None = None) -> tuple[str, str]:
     """(system note, text for the user turn) about her other chats. It reads the store.
 
     Both are "" when the setting is off, when this chat is not one of her
@@ -129,7 +130,7 @@ def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, no
     muted = getattr(settings, "muted_names", ()) or ()
     tz = float(getattr(settings, "tz_offset", 8) or 0)
     titles = store.group_titles.known(c for c, _, _ in found)
-    blocks = _fit_blocks(_chats_shown(found, titles, tz=tz, muted=muted, bot_id=int(bot_id)))
+    blocks = _fit_blocks(_chats_shown(found, titles, tz=tz, muted=muted, bot_id=int(bot_id)), group_lines)
     if not blocks:
         return "", ""
     body = "\n".join(blocks)
@@ -139,7 +140,7 @@ def other_chats_note(store: Any, settings: Any, *, chat_id: int, bot_id: int, no
     )
 
 
-def _shown(rows: list[dict], *, tz: float, muted: Iterable[str], bot_id: int) -> list[str]:
+def _shown(rows: list[dict], *, tz: float, muted: Iterable[str], bot_id: int) -> list[GroupLine]:
     """The lines of `rows` that can be shown: a line with a muted name is left out."""
     lines = []
     for row in rows:
@@ -156,9 +157,9 @@ def _chats_shown(
     tz: float,
     muted: Iterable[str],
     bot_id: int,
-) -> list[tuple[str, list[str], list[str]]]:
-    """(head, earlier lines, newest lines) of the first MAX_CHATS chats that have a line to show."""
-    chats_shown: list[tuple[str, list[str], list[str]]] = []
+) -> list[tuple[int, str, list[GroupLine], list[GroupLine]]]:
+    """(chat ID, head, earlier lines, newest lines) of the first MAX_CHATS chats that have a line to show."""
+    chats_shown: list[tuple[int, str, list[GroupLine], list[GroupLine]]] = []
     untitled = 0
     for other, earlier, rows in found:
         before = _shown(earlier, tz=tz, muted=muted, bot_id=bot_id)
@@ -168,27 +169,31 @@ def _chats_shown(
         if is_group_chat(other) and other not in titles:
             untitled += 1
         head = f"[{mask_muted(_label(other, rows or earlier, titles, bot_id, untitled), muted)}]"
-        chats_shown.append((head, before, newest))
+        chats_shown.append((other, head, before, newest))
         if len(chats_shown) >= MAX_CHATS:
             break
     return chats_shown
 
 
-def _fit_blocks(chats_shown: list[tuple[str, list[str], list[str]]]) -> list[str]:
+def _fit_blocks(chats_shown: list[tuple[int, str, list[GroupLine], list[GroupLine]]], group_lines: list[GroupLine] | None) -> list[str]:
     """One block for each chat, in its share of CONTEXT_CHARS. A chat with earlier lines (up to the
     owner's newest message) gives a third of its share to them, and a `GAP` line after them."""
     if not chats_shown:
         return []
-    needs = [len(head) + 1 + sum(len(line) + 1 for line in (*before, *newest)) + (2 if before else 0)
-             for head, before, newest in chats_shown]
+    needs = [len(head) + 1 + sum(len(line.shown) + 1 for line in (*before, *newest)) + (2 if before else 0)
+             for _, head, before, newest in chats_shown]
     blocks: list[str] = []
-    for (head, before, newest), share in zip(chats_shown, _shares(needs, CONTEXT_CHARS), strict=True):
+    for (other, head, before, newest), share in zip(chats_shown, _shares(needs, CONTEXT_CHARS), strict=True):
         room = share - len(head) - 1
         first = fit_lines(before, room // 3) if before else []
         if first:
-            room -= sum(len(line) + 1 for line in first) + len(GAP) + 1
+            room -= sum(len(line.shown) + 1 for line in first) + len(GAP) + 1
         last = fit_lines(newest, room)
-        lines = [*first, *([GAP] if first and last else []), *last]
-        if lines:
+        if first or last:
+            if group_lines is not None and is_group_chat(other):
+                group_lines.extend(first + last)
+            lines = [line.shown for line in first + last]
+            if first and last:
+                lines.insert(len(first), GAP)
             blocks.append("\n".join([head, *lines]))
     return blocks

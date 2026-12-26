@@ -29,11 +29,12 @@ from .. import chat_settings
 from ..access import is_group_chat, is_private_chat
 from ..across_chats import other_chats_note
 from ..config import local_zone
-from ..dm_groups import dm_group_note
+from ..db.messages import authored_text
+from ..dm_groups import GroupLine, dm_group_note
 from ..events import log_event
 from ..feelings import feel_reply, get_mood_tint_prompt, quiet_choice
 from ..her_state import absence as absence_of
-from ..her_state import attach_link, drive_notes
+from ..her_state import attach_link, drive_notes, has_page
 from ..her_state import build as build_state
 from ..i18n import (
     bare_media_tags,
@@ -51,6 +52,7 @@ from ..llm_types import OnText
 from ..messages import (
     display_name,
     is_anonymous_sender,
+    page_author,
 )
 from ..names import mask_muted, mentions_muted
 from ..near_text import alike, repeats_topic
@@ -85,7 +87,7 @@ from ..textutil import (
     trim_roster,
     trim_rows,
 )
-from ..tools import answer_with_tools, tool_specs, turn_texts
+from ..tools import PageSources, answer_with_tools, tool_specs, turn_texts
 from ..trace import text as trace_text
 from ..trace import trace, tracing
 from ..voice import VoiceBox, VoiceNote, for_first_bubble, voice_box
@@ -608,6 +610,7 @@ class Composed:
     notes_shown: tuple[int, ...] = ()
     # The sound for the first bubble, when she chose a voice message (app/voice.py).
     voice: VoiceNote | None = None
+    selected_page: str = field(default="", repr=False)
 
 
 async def _raise_if_plan(raw: str, direct: bool, settings: Any, chat_id: int, store: Any) -> None:
@@ -785,6 +788,7 @@ class ReplyContext:
     summaries: tuple[dict, ...]
     rules: tuple[str, ...]
     around: tuple[str, ...]
+    group_lines: tuple[GroupLine, ...] = field(default=(), repr=False)
     passed: tuple[int, ...] = ()
     took_ms: dict[str, int] = field(default_factory=dict)
     # The IDs of the recalled memories in `memories`, and how the recall searched: `vector` (with the query
@@ -965,7 +969,7 @@ async def _her_state(
     return state, her.asleep, passed
 
 
-async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], list[str]]:
+async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], list[str], list[GroupLine]]:
     """The `rules` and the `around` texts of the `context` stage: her other chats, and in a private chat her groups.
 
     A failed read gives an INFO line, and the reply goes on without that note.
@@ -978,6 +982,8 @@ async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], li
     around: list[str] = []
     rules: list[str] = []
     other_note, other_text = "", ""
+    group_lines: list[GroupLine] = []
+    owner_dm = is_private_chat(chat_id) and chat_id in settings.owner_ids
     if settings.self_across_chats:
         # One Nami across her chats (2026-11-10): what she saw and said
         # in her other allowed chats. On the store thread: one read for each chat.
@@ -988,11 +994,12 @@ async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], li
                 settings,
                 chat_id=chat_id,
                 bot_id=int(getattr(ctx, "bot_id", 0) or 0),
-                now=time.time(),
+                now=time.time(), group_lines=group_lines if owner_dm else None,
             )
         except (sqlite3.Error, RuntimeError) as exc:
             # sqlite3 from the store; RuntimeError from a store that is closing.
             log.info("Note about her other chats unavailable chat=%s: %s", chat_id, type(exc).__name__)
+            group_lines.clear()
             other_note, other_text = "", ""
         if other_note and other_text:
             rules.append(other_note)
@@ -1009,17 +1016,19 @@ async def _other_chats(ctx: AppContext, message: Message) -> tuple[list[str], li
                 user_id=int(getattr(sender, "id", 0) or 0),
                 user_name=display_name(message),
                 now=time.time(),
-                with_rows=not other_text,
+                with_rows=not other_text, group_lines=group_lines if owner_dm else None,
             )
         except sqlite3.Error as exc:
             log.info("Group note for a private chat unavailable chat=%s: %s", chat_id, type(exc).__name__)
+            if not other_text:
+                group_lines.clear()
             dm_note, dm_text = "", ""
         if dm_note:
             rules.append(dm_note)
         if dm_text:
             # The group names first, then her other chats.
             around.insert(0, dm_text)
-    return rules, around
+    return rules, around, group_lines
 
 
 # A link in a context line of the last CONTEXT_LINK_SECONDS gets its digest, as a link of her turn
@@ -1038,10 +1047,10 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     error leaves the rows without notes, with a WARN line."""
     settings = ctx.settings
     linked = [
-        row for row in rows
-        if "http" in str(row.get("text") or "").lower()
-        and int(row.get("user_id") or 0) != ctx.bot_id
+        (row, text) for row in rows
+        if int(row.get("user_id") or 0) != ctx.bot_id
         and now - float(row.get("ts") or 0) <= CONTEXT_LINK_SECONDS
+        and "http" in (text := authored_text(row.get("text"), row.get("kind"))).lower()
     ]
     if not linked:
         return
@@ -1050,9 +1059,9 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     # The URL that each row waits for, in the order of the rows; a URL once only.
     waits: dict[str, list[dict]] = {}
     try:
-        for row in linked:
+        for row, text in linked:
             got, url = await digest_without_request(
-                ctx.store, str(row["text"]), bilibili_titles=bilibili, tweet_text=settings.tweet_text_enabled,
+                ctx.store, text, bilibili_titles=bilibili, tweet_text=settings.tweet_text_enabled,
             )
             found[id(row)] = got
             if url:
@@ -1061,7 +1070,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
         fetch, skipped = urls[-CONTEXT_LINK_FETCHES:], urls[:-CONTEXT_LINK_FETCHES]
         fetched = await asyncio.gather(*(
             digest_urls_cached(
-                ctx.store, str(waits[url][-1]["text"]), bilibili_titles=bilibili,
+                ctx.store, url, bilibili_titles=bilibili,
                 tweet_text=settings.tweet_text_enabled, tweet_fallback=settings.tweet_text_fallback_enabled,
             )
             for url in fetch
@@ -1072,7 +1081,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
     for url, got in zip(fetch, fetched, strict=True):
         for row in waits[url]:
             found[id(row)] = got
-    for row in linked:
+    for row, _ in linked:
         if found[id(row)]:
             row["link_note"] = digest_note(found[id(row)])
             row["link_digest"] = found[id(row)]
@@ -1080,7 +1089,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
         log.info("Context links not fetched chat=%s count=%s limit=%s", chat_id, len(skipped), CONTEXT_LINK_FETCHES)
     if tracing("reply"):
         trace("reply", "context links", chat=chat_id, links=len(linked), fetched=len(fetch), skipped=len(skipped),
-              no_digest=sum(1 for row in linked if not found[id(row)]))
+              no_digest=sum(1 for row, _ in linked if not found[id(row)]))
 
 
 async def read_context(
@@ -1192,7 +1201,7 @@ async def read_context(
             chat_id, settings.summary_keep, since_ts=boundary.ts, after_message_id=boundary.max_id
         )
         since = time.monotonic()
-        rules, around = await _other_chats(ctx, message)
+        rules, around, group_lines = await _other_chats(ctx, message)
         lap("other", since)
         query_vec = await query
     finally:
@@ -1220,7 +1229,7 @@ async def read_context(
         rows=tuple(trimmed),
         summaries=tuple(summaries),
         rules=tuple(rules),
-        around=tuple(around),
+        around=tuple(around), group_lines=tuple(group_lines),
         passed=passed,
         took_ms=took,
         memory_ids=memory_ids,
@@ -1385,6 +1394,7 @@ async def _ask_model(
     say: Callable[[int, str], Awaitable[bool]] | None,
     voice: VoiceBox | None = None,
     direct: bool = False,
+    sources: PageSources,
 ) -> ModelAnswer:
     """The `model` stage: one call of the model, in the scope of the chat.
 
@@ -1412,7 +1422,7 @@ async def _ask_model(
         with chat_scope(chat_id), reply_scope, answer_route() as route:
             raw = await answer_with_tools(
                 ctx.llm, messages, list(prompt.tools), settings, chat_id,
-                on_text=on_text, store=ctx.store, user_id=note_owner, say=say, voice=voice,
+                on_text=on_text, store=ctx.store, user_id=note_owner, say=say, voice=voice, sources=sources,
             )
     elif on_text is not None:
         # Streaming entry point yielding progressive generation chunks to caller.
@@ -1644,7 +1654,7 @@ def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
 
 def _stream_sink(
     on_text: Callable[[str], Awaitable[None]], *, on_screen: Callable[[], bool], bot_name: str, options: dict[str, Any],
-    asleep: bool,
+    asleep: bool, links: tuple[tuple[str, str], ...] = (),
 ) -> OnText:
     """The `on_text` of the model call: the streamer gets the text of `stream_reader` for the answer so far, the
     start of the first bubble that the reply sends. In her sleep time the streamer gets nothing: a `[[pass]]` anywhere in the answer
@@ -1655,7 +1665,8 @@ def _stream_sink(
 
     async def sink(raw: str) -> bool:
         text = "" if asleep else read(raw)
-        if text:
+        # The selection can follow a written activity URL. Leave that bubble for the final send or edit.
+        if text and not any(url in text and has_page(text, url) for _, url in links):
             await on_text(text)
         return on_screen()
 
@@ -1751,7 +1762,7 @@ def _with_link(
     ctx: AppContext, parsed: Parsed, raw: str, links: tuple[tuple[str, str], ...], *, chat_id: int, whole_first: bool = False,
 ) -> tuple[Parsed, str, str]:
     """`parsed` with the page of her [[link:ID]] under its bubble (`her_state.attach_link`), the link ID and
-    the text of the bubble with the page ("" and "" when no page was added).
+    the changed bubble (empty when she wrote the selected address herself).
 
     `links` are the activities of her prompt (`HerState.links`); with none, `parsed` is unchanged. The bubbles
     keep their number, so the quote IDs and the prefixes stay index for index. The guards run after this:
@@ -1770,7 +1781,7 @@ def _with_link(
     segments, linked = attach_link(list(parsed.segments), raw, links, bubbles=bubbles, topic="reply", chat_id=chat_id)
     changed = [new for old, new in zip(parsed.segments, segments, strict=True) if old != new]
     if not changed:
-        return parsed, "", ""
+        return parsed, linked, ""
     return dataclasses.replace(parsed, segments=tuple(segments)), linked, changed[0]
 
 
@@ -1779,7 +1790,7 @@ def _link_outcome(chat_id: int, linked: str, bubble: str, kept: Sequence[str] | 
 
     `kept` is the list of bubbles after the guards; None when the guards dropped the whole answer (`why` is the
     rule). The INFO line `Reply link added` comes here, after the guards: a page that a guard dropped is not added."""
-    if not linked:
+    if not linked or not bubble:
         return
     if kept is not None and bubble in kept:
         log_event(log, "Reply link added chat=%s link=%s", chat_id, linked)
@@ -1813,6 +1824,7 @@ async def compose_reply(
     topic_texts: Sequence[str] = (),
     own_lines: Sequence[dict[str, Any]] = (),
     shown: set[int],
+    sources: PageSources | None = None,
 ) -> Composed:
     """One reply from the model: the stages `context`, `prompt`, `model`, `guards` (the answer),
     `parse` and `guards` (the bubbles).
@@ -1851,17 +1863,26 @@ async def compose_reply(
         ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, incoming=incoming,
         user_line=user_line, self_title=self_title, say=say, voice=voice, members=tuple(topic_texts),
     )
+    if sources is None:
+        sources = PageSources.for_chat(ctx, chat_id)
+        raw = getattr(message, "text", "") or getattr(message, "caption", "")
+        sources.member(page_author(message), authored_text(raw, "text"))
+    for line in known.group_lines:
+        sources.member(line.author, line.words)
+    for row in known.rows:
+        sources.member(int(row.get("user_id") or 0), authored_text(row.get("text"), row.get("kind")), str(row.get("link_note") or ""))
     began = time.monotonic()
     if took is not None:
         took["model_start"] = time.time()
     hour = datetime.now(local_zone(ctx.settings)).hour
     options = _parse_options(ctx, prompt, hour)
     if on_text is not None:
-        on_text = _stream_sink(on_text, on_screen=on_screen, bot_name=bot_name, options=options, asleep=known.asleep)
+        on_text = _stream_sink(on_text, on_screen=on_screen, bot_name=bot_name, options=options,
+                               asleep=known.asleep, links=known.state.her.links)
     try:
         answer = await _ask_model(
             ctx, prompt, chat_id=chat_id, on_text=on_text, note_owner=note_owner, say=say, voice=voice,
-            direct=direct,
+            direct=direct, sources=sources,
         )
     finally:
         if took is not None:
@@ -1920,4 +1941,5 @@ async def compose_reply(
         answered=parsed.answered,
         notes_shown=tuple(known.passed),
         voice=for_first_bubble(note, segments, chat_id),
+        selected_page=dict(known.state.her.links).get(linked, "") if linked else "",
     )

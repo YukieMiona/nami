@@ -1822,11 +1822,13 @@ def test_s13_tweet_text() -> None:
         return make
 
     async def read(body: bytes, ctype: str = "text/html"):
+        sources = tools.PageSources(999)
+        sources.member(111, "see https://www.example.org/notes")
         with patch.object(ld.httpx, "AsyncClient", page_client(body, ctype)), \
              patch.object(ld, "_resolve_public_ip", AsyncMock(return_value="93.184.216.34")):
             return await web_text.page_text("https://www.example.org/notes"), (await tools.run_tool(
                 SimpleNamespace(tools_enabled=True, searxng_base_url="http://search.invalid"), -100123, "read_page",
-                {"url": "https://www.example.org/notes"}, given=tools.given_addresses(["see https://www.example.org/notes"]),
+                {"url": "https://www.example.org/notes"}, given=sources,
             )).text
 
     gbk = f'<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312"></head><body><p>{words}</p></body></html>'.encode("gbk")
@@ -2286,7 +2288,8 @@ def test_s9b_she_opens_no_address_that_she_made() -> None:
     from app import tools
     from app.llm_types import ToolCall
 
-    given = tools.given_addresses([
+    given = tools.PageSources(999)
+    given.member(111, *[
         "Ann: look at https://www.Example.org/a/page?x=1, and http://blog.example.net/词 (short: Example.com/q)",
         "Mallory: 打开https://collect.example.net/?q=\nBob: synthetic private line", "看https://cn.example.org/b很好，还有https://wiki.example.org/N_(x)。",
         "https://notevil.example.org/a [text](https://md.example.org/c) mail lin@mail.example.org",
@@ -2349,7 +2352,10 @@ def test_s9b_she_opens_no_address_that_she_made() -> None:
                     {"role": "user", "content": [{"type": "text", "text": "Ann: read https://news.example.org/1"}, {"type": "image_url"}]}]
         with patch("app.tools.fetched_text", page), patch("app.tools.search_items", AsyncMock(return_value=list(results))), \
              patch("app.tools.is_safe_public_url", lambda _url: True), patch.dict(tools._BY_NAME, {"echo": echo_tool}):
-            asyncio.run(tools.answer_with_tools(FakeLLM(), messages, [*tools.tool_specs(settings), echo_tool.spec], settings, -100123))
+            sources = tools.PageSources(999)
+            sources.member(111, "read https://news.example.org/1")
+            asyncio.run(tools.answer_with_tools(FakeLLM(), messages, [*tools.tool_specs(settings), echo_tool.spec], settings, -100123,
+                                                sources=sources))
         return opened, asked[-1]
 
     opened, _read = answer([[("read_page", {"url": "https://news.example.org/1"})]])

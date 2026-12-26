@@ -27,6 +27,7 @@ from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
 from .cost import background_limit, day_start
 from .db import Store
+from .db.messages import authored_text
 from .events import log_event
 from .her_record import activities_on, take
 from .her_state import attach_link, chosen_link, notes_for_prompt, recent_activities
@@ -55,7 +56,7 @@ from .reply_parse import (
     said_thought,
     wake_hours,
 )
-from .tools import TOOLS_SECTION, ask_with_tools
+from .tools import TOOLS_SECTION, PageSources, ask_with_tools, preview_options
 from .trace import forget_change, trace, trace_change
 from .trace import text as trace_text
 from .voice import (
@@ -208,6 +209,14 @@ class SendPause:
     outages: int = 0
     first_outage: float = 0.0
     until: float = 0.0
+
+
+@dataclasses.dataclass
+class Delivery:
+    """The page sources and selected activity of one message that she starts."""
+
+    sources: PageSources = dataclasses.field(repr=False)
+    selected_page: str = dataclasses.field(default="", repr=False)
 
 
 class OwnMessages:
@@ -408,6 +417,7 @@ class OwnMessages:
         links: list[tuple[str, str]] | None = None,
         shown: list[int] | None = None,
         voice: VoiceBox | None = None,
+        delivery: Delivery | None = None,
     ) -> str:
         """让模型写一句主动开口的话。失败返回空串，就当她没想好。
 
@@ -472,7 +482,8 @@ class OwnMessages:
                 chat_id=chat_id,
                 bot_name=self.ctx.bot_name,
                 task=prompt or self._idle_prompt(
-                    chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did, where=state.where),
+                    chat_id, now, locale=chat_loc, thoughts=thoughts, did=state.did, where=state.where,
+                    sources=delivery.sources if delivery else None),
                 tool_note="" if voice is None else VOICE_NOTE,
                 chat_title=self._private_title(chat_id) if private else "",
                 tone=settings.persona_tone,
@@ -512,8 +523,9 @@ class OwnMessages:
                 if asked is not None:
                     text = await own_message(voice, *asked)
                 else:
+                    system = system.without(TOOLS_SECTION)
                     text = await self.llm.complete(
-                        system.without(TOOLS_SECTION), user, max_tokens=settings.proactive_max_tokens, thinking=False, kind=call_kind,
+                        system, user, max_tokens=settings.proactive_max_tokens, thinking=False, kind=call_kind,
                         request_id=request_id,
                     )
             # The answer of the model, before the guards: it can be a pass, and it can be dropped.
@@ -557,12 +569,13 @@ class OwnMessages:
 
     def _idle_prompt(
         self, chat_id: int, now: float, locale: str | None = None, thoughts: list[dict] | None = None,
-        did: str = "",
+        did: str = "", where: str = "", sources: PageSources | None = None,
     ) -> str:
         """The task of a first message (`ProactiveWorker`). A follow-up gives its own `prompt`."""
         raise NotImplementedError
 
-    def _recent_lines(self, chat_id: int, rows_max: int = _RECENT_LINES, chars: int = _RECENT_CHARS) -> list[str]:
+    def _recent_lines(self, chat_id: int, rows_max: int = _RECENT_LINES, chars: int = _RECENT_CHARS,
+                      *, sources: PageSources | None = None) -> list[str]:
         """最近几条对话，拼成提示词里的「近况」。
 
         Her own lines are marked "(you)", so she does not take her unanswered question
@@ -591,6 +604,8 @@ class OwnMessages:
             name = str(row.get("name") or NO_NAME)
             if bot_id and user_id == bot_id:
                 name = f"{name} (you)"
+            if sources is not None and mask_muted(text[:chars], muted) == text[:chars]:
+                sources.member(user_id, authored_text(text, row.get("kind"))[:chars])
             shown_names.add(mask_muted(name, muted))
             lines.append(mask_muted(f"{name}：{text[:chars]}", muted))
         return lines
@@ -654,7 +669,8 @@ class OwnMessages:
             trace("proactive", "discarded", chat=chat_id, reason="empty after the parse", answer=trace_text(raw or ""))
         return segments
 
-    async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None) -> tuple[SpeakOutcome, float]:
+    async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None,
+                    delivery: Delivery | None = None) -> tuple[SpeakOutcome, float]:
         """The send step of her own messages: send the bubbles and record each one in the chat log.
         `voice` is the sound for the first bubble.
 
@@ -689,10 +705,13 @@ class OwnMessages:
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.info("Typing status unavailable chat=%s: %s", chat_id, type(exc).__name__)
             try:
+                options = preview_options(segment, delivery.sources, delivery.selected_page) if delivery else preview_options(segment)
                 if index == 0 and voice is not None:
-                    message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False)
+                    message = await send_voice_note(self.bot, chat_id, voice, segment, disable_notification=False,
+                                                    link_preview_options=options)
                 else:
-                    message = await self.bot.send_message(chat_id, segment, disable_notification=index > 0)
+                    message = await self.bot.send_message(chat_id, segment, disable_notification=index > 0,
+                                                          link_preview_options=options)
             except (TelegramAPIError, TimeoutError, OSError) as exc:
                 self._log.warning("Proactive bubble not sent chat=%s bubble=%d: %s", chat_id, index + 1, exc)
                 trace("proactive", "bubble not sent", chat=chat_id, index=index, of=len(segments),
@@ -718,6 +737,8 @@ class OwnMessages:
                 kind="voice" if index == 0 and voice is not None and voice.sent else "text",
                 message_id=message_id,
             )
+            if delivery is not None:
+                delivery.sources.delivered([segment], delivery.selected_page)
             sent += 1
         if not sent:
             return (SpeakOutcome.SEND_FAILED if send_failed else SpeakOutcome.DISCARDED), started
@@ -887,7 +908,8 @@ class ProactiveWorker(OwnMessages):
         voice = voice_box(
             self.settings, chat_id, llm=self.llm, locale=get_chat_locale(self.store, chat_id), bot_name=self.ctx.bot_name,
         )
-        raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice)
+        delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
+        raw = await self._compose(chat_id, now, thoughts, links=links, shown=shown, voice=voice, delivery=delivery)
         wake = wake_hours(raw)
         # A wake with no words is a pass too.
         passed = is_pass(raw) or (wake is not None and not self._parse(chat_id, raw))
@@ -948,7 +970,7 @@ class ProactiveWorker(OwnMessages):
                     self._let_go(thoughts[0])
                 return _stopped(chat_id, "note_withdrawn")
             quiet_until = state.told_quiet_until
-            outcome = await self._speak(chat_id, raw, links=links, voice=voice)
+            outcome = await self._speak(chat_id, raw, links=links, voice=voice, delivery=delivery)
             if outcome in (SpeakOutcome.SENT, True):
                 # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
                 # sends after it counts on the new day, so that day has no extra message.
@@ -1292,7 +1314,7 @@ class ProactiveWorker(OwnMessages):
 
     def _idle_prompt(
         self, chat_id: int, now: float, locale: str | None = None, thoughts: list[dict] | None = None,
-        did: str = "", where: str = "",
+        did: str = "", where: str = "", sources: PageSources | None = None,
     ) -> str:
         """给模型说清楚「现在是什么情况」：没人叫她，她可以说话，也可以不说。
 
@@ -1302,7 +1324,7 @@ class ProactiveWorker(OwnMessages):
         """
         loc = normalize_locale(locale) if locale else current_locale()
         silence = now - self._last_human_ts(chat_id)
-        lines = self._recent_lines(chat_id)
+        lines = self._recent_lines(chat_id, sources=sources)
         recent_bot = self._recent_bot_topics(chat_id)
         recent = self._member_lines_recent(chat_id, now)
 
@@ -1363,7 +1385,7 @@ class ProactiveWorker(OwnMessages):
         return len(self._parse(chat_id, text))
 
     async def _speak(self, chat_id: int, raw: str, *, links: list[tuple[str, str]] | None = None,
-                     voice: VoiceBox | None = None) -> SpeakOutcome:
+                     voice: VoiceBox | None = None, delivery: Delivery | None = None) -> SpeakOutcome:
         """Send her first message: the parse, the topic check, then the send step.
 
         A sent first message in a private chat waits for an answer. The follow-up
@@ -1396,6 +1418,7 @@ class ProactiveWorker(OwnMessages):
                   age_seconds=age, window_seconds=OWN_REPEAT_SECONDS, line=trace_text(text), her_message=trace_text(earlier))
             return SpeakOutcome.REPEATED
         note = voice.note_for(segments, **self._parse_options(chat_id)) if voice is not None else None
+        linked = ""
         if links:
             linked_segments, linked = attach_link(
                 segments, raw, links, bubbles=lambda text: self._bubble_count(text, chat_id), topic="proactive",
@@ -1413,7 +1436,10 @@ class ProactiveWorker(OwnMessages):
                 self._log.info("Proactive round deferred chat=%s reason=rate_window bubbles=%d room=%d",
                                chat_id, len(segments), max(room, 0))
                 return SpeakOutcome.DEFERRED
-        outcome, started = await self._send(chat_id, segments, voice=note)
+        if delivery is None:
+            delivery = Delivery(PageSources.for_chat(self.ctx, chat_id))
+        delivery.selected_page = dict(links).get(linked, "") if links and linked else ""
+        outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
         if outcome is SpeakOutcome.SENT:
             self._mark_dm_sent(chat_id, started)
         return outcome

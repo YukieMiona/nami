@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..access import chat_allowed, is_private_chat
@@ -32,6 +32,7 @@ from .stream import Streamer, send_segments
 if TYPE_CHECKING:
     from aiogram import Bot
 
+    from ..tools import PageSources
     from . import AppContext, PendingTurn
     from .core import ChatState
 
@@ -64,6 +65,8 @@ class Reply:
     took: dict[str, float]
     early_read: bool
     voice: VoiceNote | None = None
+    selected_page: str = field(default="", repr=False)
+    sources: PageSources | None = field(default=None, repr=False)
 
 
 async def send_reply(
@@ -131,7 +134,7 @@ async def send_reply(
             segments, seg_quote_ids = list(fit_before.texts), list(fit_before.quote_ids)
             seg_reply_prefixes = list(fit_before.prefixes)
         try:
-            first_done = await streamer.finish(segments[0] if segments else "")
+            first_done = await streamer.finish(segments[0] if segments else "", page=reply.selected_page)
         except asyncio.CancelledError:
             # The bubble stays on the screen, so what it told applies. `_on_cancel_restore` books it.
             if streamer.shown:
@@ -186,7 +189,7 @@ async def send_reply(
             max_messages=reply_cap,
             arousal=cur_arousal,
             report=(sent_report := {}),
-            voice=voice,
+            voice=voice, sources=reply.sources, page=reply.selected_page,
         )
     except asyncio.CancelledError:
         # Cancelled mid-delivery: some segments may be out. Count it, so a
