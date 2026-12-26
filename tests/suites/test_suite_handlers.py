@@ -14357,11 +14357,11 @@ def _outbound_records():
         sources = bot.sources = tools.PageSources.for_chat(ctx, chat)
         sources.member(222, _OUT_PAGE)
         try:
-            if case in ("stream", "lost", "flood", "suffix", "entities"):
+            if case in ("stream", "lost", "flood", "suffix", "entities", "edit_retry"):
                 draft = stream.Streamer(bot, msg, store=store, bot_name="Nami", anchor=41, quote="Which pier?", sources=sources)
                 start = _S44_PART + (" " + _OUT_PAGE if case in ("lost", "entities") else "")
                 await draft._create(start)
-                if case == "stream":
+                if case in ("stream", "edit_retry"):
                     await draft._edit(start + " " + _OUT_PAGE)
                 await draft.finish(start + " " + _OUT_PICK, page=_OUT_PICK)
             elif case in ("own", "partial"):
@@ -14381,7 +14381,7 @@ def _outbound_records():
                 await core._say_elsewhere(ctx, bot, sources)(chat, _OUT_PICK)
             elif case == "echo":
                 for uid in (201, 202, 203):
-                    await _instant(ctx, bot, ctx.state(chat), chat, uid, "冲冲冲")
+                    await _instant(ctx, bot, ctx.state(chat), chat, uid, "冲冲冲", message_thread_id=8, is_topic_message=True)
             else:
                 sound = voice.VoiceNote(b"OggS-test", "cute", asked=True) if case == "voice" else None
                 await stream.send_segments(bot, msg, settings=cfg, store=store, llm=llm, bot_name="Nami", emotion=None,
@@ -14395,6 +14395,7 @@ def _outbound_records():
             await bot.session.close()
 
     cases = {"plain": [], "stream": [], "lost": ["reply not found"], "entities": ["can't parse entities"],
+             "edit_retry": [None, "can't parse entities"],
              "retry": [_s44_error("network")], "flood": [None, _s44_error("flood", 2)],
              "voice": ["voice forbidden"], "suffix": [None, _s44_error("cannot")], "own": [], "follow": [],
              "across": [], "partial": [None, TimeoutError()], "echo": []}
@@ -14422,6 +14423,9 @@ def test_outbound_requests() -> None:
     off, known, picked = {"is_disabled": True}, {"url": _OUT_PAGE}, {"url": _OUT_PICK}
     check("out_plain", previews("plain") == [(send, known)], records["plain"])
     check("out_edits", previews("stream") == [(send, off), (edit, known), (edit, picked)], records["stream"])
+    calls = records["edit_retry"]["requests"]
+    check("out_edit_retry", previews("edit_retry") == [(send, off), (edit, known), (edit, known), (edit, picked)]
+          and calls[1] == calls[2], calls)
     for case in ("lost", "entities"):
         calls = records[case]["requests"]
         check(f"out_create_{case}", previews(case) == [(send, known), (send, known), (edit, picked)]
@@ -14430,10 +14434,12 @@ def test_outbound_requests() -> None:
     check("out_retry", previews("retry") == [(send, known)] * 2 and calls[0] == calls[1], calls)
     check("out_flood", previews("flood") == [(send, off), (edit, picked), (edit, picked)], records["flood"])
     check("out_suffix", previews("suffix") == [(send, off), (edit, picked), (send, picked)]
+          and records["suffix"]["requests"][-1][1].get("disable_notification") is True
           and [row[2] for row in records["suffix"]["rows"]] == [_S44_PART, _OUT_PICK], records["suffix"])
     check("out_voice", previews("voice") == [("SendVoice", None), (send, known)]
           and [r[:3] for r in records["voice"]["rows"]] == [(702, "text", _OUT_PAGE)], records["voice"])
     check("out_own", previews("own") == [typing, (send, picked), typing, (send, off)]
+          and records["own"]["requests"][-1][1].get("disable_notification") is True
           and records["own"]["pages"] == [_OUT_PICK] and not records["own"]["notes"], records["own"])
     check("out_follow", previews("follow") == [typing, (send, known)], records["follow"])
     check("out_across", previews("across") == [(send, picked)] and not records["across"]["pages"], records["across"])
@@ -14441,7 +14447,8 @@ def test_outbound_requests() -> None:
     check("out_partial", previews("partial") == [typing, (send, off), typing, (send, picked)]
           and [r[:3] for r in partial["rows"]] == [(702, "text", "下雨啦")]
           and not partial["pages"] and partial["notes"] == [(1, 0)], partial)
-    check("out_echo", previews("echo") == [(send, off)], records["echo"])
+    check("out_echo", previews("echo") == [(send, off)]
+          and records["echo"]["requests"][0][1].get("message_thread_id") == 8, records["echo"])
 
 
 def test_preview_sources_at_delivery() -> None:
@@ -14802,12 +14809,12 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           len(lines) == 1 and f"line=<{len(_S920_SAID)} chars>" in lines[0] and _S920_SAID not in lines[0], str(lines))
 
 
-async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: str) -> bool:
+async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: str, **fields: Any) -> bool:
     """A group line of member `uid` as `_handle` gives it to the instant answers: noted when it comes, then checked."""
     from app.handlers import core
     from tests.doubles import replykit as kit
 
-    message = kit.fake_message(text, kit.chat(chat), uid)
+    message = kit.fake_message(text, kit.chat(chat), uid, **fields)
     core._note_newest(state, message)
     return await core._check_instant_interceptors(
         bot, message, state, ctx, text=text, chat_id=chat, is_group=True, direct=False, user=message.from_user, now=time.time(),
