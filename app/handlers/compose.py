@@ -1345,6 +1345,7 @@ def _build_prompt(
     chat_id = message.chat.id
     parts = ReplyParts(
         chat_id=chat_id,
+        bot_id=int(getattr(ctx, "bot_id", 0) or 0),
         bot_name=bot_name,
         chat_title=known.chat_title,
         speaker=display_name(message),

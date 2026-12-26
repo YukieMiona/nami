@@ -1245,6 +1245,8 @@ class Memories(TableGroup):
         name: str,
         limit: int = 28,
         user_id: int | None = None,
+        *,
+        bot_id: int = 0,
     ) -> list[str]:
         """Sample member long-term memories using MMR (Maximal Marginal Relevance) diversity ranking across periods.
 
@@ -1269,15 +1271,24 @@ class Memories(TableGroup):
         if not tokens:
             return []
 
-        clauses = " OR ".join("lower(content) LIKE ?" for _ in tokens[:4])
-        params: list[object] = [int(chat_id), self._clock.now()] + [f"%{t}%" for t in tokens[:4]]
         with self._lock:
+            # A speaker can describe someone else. A shared name needs an explicit subject ID in the fact.
+            owners = self._conn.execute(
+                "SELECT user_id, name FROM profiles WHERE chat_id = ? UNION SELECT user_id, name FROM messages WHERE chat_id = ?",
+                (chat_id, chat_id),
+            )
+            shared = len({uid for uid, other in owners if other.strip().casefold() == raw_name.casefold()} | ({user_id} if user_id else set())) > 1
+            if shared and not user_id:
+                return []
+            keys = [str(user_id)] if shared else tokens[:4]
+            clauses = " OR ".join("lower(content) LIKE ?" for _ in keys)
+            params: list[object] = [int(chat_id), self._clock.now(), bot_id, bot_id, *(f"%{t}%" for t in keys)]
             # The rows of `_live()` that have no end date (`invalid_at = 0`): a row with an end date
             # was never in the sample of a member (the first version of this read).
             rows = self._conn.execute(
                 f"SELECT content, COALESCE(NULLIF(valid_from, 0), ts) AS m_ts FROM memories"
                 f" WHERE chat_id = ? AND {_live()} AND invalid_at = 0"
-                f" AND ({clauses}) ORDER BY id ASC",
+                f" AND (? = 0 OR source_user_id != ?) AND ({clauses}) ORDER BY id ASC",
                 tuple(params),
             ).fetchall()
 
@@ -1289,6 +1300,10 @@ class Memories(TableGroup):
             txt = str(r["content"] or "").strip()
             if not txt:
                 continue
+            if shared:
+                subjects = re.findall(r"(?:(?<![a-z])(?:user\s*id|uid|id)|(?:用户|用戶|ユーザー)\s*(?:id)?)\s*[:：]?\s*(\d+)", txt, re.I)
+                if set(subjects) != {str(user_id)}:
+                    continue
             txt = self._profiles.resolve_uid_mentions(chat_id, txt)
             m_ts = int(r["m_ts"] or 0)
             if m_ts > 0:

@@ -7352,7 +7352,7 @@ def test_s37_the_prompt_builder_order() -> None:
     notes = tool_notes(list(spec))
     parts = pb.ReplyParts(
         chat_id=hall, bot_name="Nami", chat_title="Game Hall", speaker="Mio", direct=True,
-        user_line="USER LINE s37", rows=rows, rules=("RULE1 s37", "RULE2 s37"),
+        user_line="USER LINE s37", bot_id=999, rows=rows, rules=("RULE1 s37", "RULE2 s37"),
         summaries=({"day": "2026-11-11", "text": "SUMMARY s37"},), around=("AROUND1 s37", "AROUND2 s37"),
         memories=("MEMORY s37",), tools=spec,
     )

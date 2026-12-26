@@ -573,7 +573,7 @@ def test_s6_profile_refresh_interval_and_the_extraction_lock() -> None:
             async def complete(self, *args, **kwargs):
                 self.calls += 1
                 await asyncio.sleep(0.06)
-                return '{"memories": [{"text": "Extracted async memory fact", "msg_id": 1005}]}'
+                return '{"memories": [{"text": "Extracted async memory fact", "msg_id": 6}]}'
 
         llm = AsyncSlowLLM()
         worker = MemoryWorker(
@@ -623,7 +623,7 @@ def test_s6_shard_retry_keeps_the_weights() -> None:
             async def complete(self, *args, **kwargs):
                 self.calls += 1
                 if self.calls == 1:
-                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 6010}]}'
+                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 11}]}'
                 from app.llm_types import LLMError
                 raise LLMError("Simulated LLMError on shard 2")
 
@@ -680,7 +680,7 @@ def test_s6_shard_retry_keeps_the_weights() -> None:
 
                 async def complete(self, *args, **kwargs):
                     self.calls += 1
-                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 6100}]}'
+                    return '{"memories": [{"text": "Alice performs shard extraction test", "msg_id": 100}]}'
 
             worker_shard._llm = NewExtractLLM()
             await worker_shard.maybe_extract_memories(chat_shard, "Shard Group")

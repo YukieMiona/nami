@@ -138,11 +138,14 @@ def _memory_source(item: object) -> tuple[str, int, int]:
     text = item.get("text") or item.get("fact") or item.get("memory") or item.get("content") or ""
     if not isinstance(text, str):
         return "", 0, 0
-    source = item.get("msg_id") or item.get("message_id") or item.get("id") or 0
-    try:
-        source = int(source)
-    except (TypeError, ValueError, OverflowError):
-        source = 0
+    source = 0
+    for key in ("msg_id", "message_id", "id"):
+        if key in item:
+            raw = str(item[key]).strip()
+            if not re.fullmatch(r"[0-9]{1,19}", raw) or not int(raw):
+                return "", 0, 0
+            source = int(raw)
+            break
     days = item.get("expires_in_days") or item.get("expires_in") or 0
     try:
         days = int(float(days))
@@ -818,8 +821,8 @@ class MemoryWorker:
 
         # One date per batch is what made every memory of a slow pass claim the
         # same day. Each line is stamped with the message it came from instead.
-        by_id = {int(r["id"]): int(r.get("ts") or 0) for r in rows}
-        sender_of = {int(r["id"]): int(r.get("user_id") or 0) for r in rows}
+        by_id = {int(r["id"]): int(r.get("ts") or 0) for r in lines}
+        sender_of = {int(r["id"]): int(r.get("user_id") or 0) for r in lines}
 
         # An answer that does not parse, or parses into something other
         # than the expected schema, is malformed and spends retry budget.
@@ -871,9 +874,11 @@ class MemoryWorker:
                 continue
             # Only a message the model named says whose fact this is; a guessed
             # line is close enough to date the memory but not to attribute it.
+            if source and source not in by_id:
+                continue
             sender = sender_of.get(source, 0)
-            if source not in by_id:
-                source = _closest_row(text, rows)
+            if not source:
+                source = _closest_row(text, lines)
             # Privacy tier determination: honor model's privacy tag while preserving keyword avoidance fallback.
             raw_priv = str(item.get("privacy") if isinstance(item, dict) else "").strip().lower()
             if raw_priv in ("avoid", "private"):
@@ -933,8 +938,9 @@ class MemoryWorker:
             )
             added += 1
 
-        # 自动术语与缩写发现入库：仅在尚未收录时自动写入
-        if isinstance(slangs, list):
+        if slangs:
+            # Only the body of one visible member line can attest a term. Names and bot replies cannot.
+            bodies = [" ".join(r["text"].split()) for r in lines if sender_of[int(r["id"])] not in (0, self.bot_id)]
             existing_slangs = self._store.plans.list_slangs(chat_id)
             slang_added = 0
             for s_item in slangs:
@@ -942,7 +948,8 @@ class MemoryWorker:
                     continue
                 term = str(s_item.get("term") or "").strip()
                 meaning = str(s_item.get("meaning") or "").strip()
-                if 2 <= len(term) <= 16 and 2 <= len(meaning) <= 80 and term not in existing_slangs:
+                if (2 <= len(term) <= 16 and 2 <= len(meaning) <= 80 and term not in existing_slangs
+                        and any(term in body for body in bodies)):
                     self._store.plans.set_slang(chat_id, term, meaning)
                     existing_slangs[term] = meaning
                     slang_added += 1
@@ -1085,7 +1092,7 @@ class MemoryWorker:
             if user_rows:
                 mine = user_rows
         long_mems = self._store.memories.sample_of_member(
-            chat_id, name, limit=28, user_id=user_id
+            chat_id, name, limit=28, user_id=user_id, bot_id=self.bot_id
         )
         if not mine and not long_mems:
             return None
