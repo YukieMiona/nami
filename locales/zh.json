@@ -414,6 +414,7 @@
     "prompt_batch_single": "（上面每行开头的 #数字 是那条消息的号。请挑选你最感兴趣或最新的一件事接话，专注单点交流，不要把大家聊的几件事混在一起回答。如果这句话其实是接上面某一条说的，就在回答末尾加 [[reply:#号]]，号照抄那一行开头的数字；注意仅针对当前活跃对话接话，回刚刚这句就不用加。）",
     "prompt_batch_images": "（本批包含 {count} 张连续分享的图片/截图，可综合对比多图情境进行回应。）",
     "say_usage": "用法：<code>/say &lt;文本内容&gt;</code>\n例如：<code>/say 你好呀，今天天气真不错</code>",
+    "say_muted": "/say：文字里有禁用的名字，语音没发出。",
     "say_usage_ja": "日语文本可以选声音：<code>/say calm こんばんは</code>（cute 可爱，calm 平静）。",
     "say_too_long": "单次朗读长度不能超过 {limit} 字。",
     "say_cooldown": "语音合成调用太频繁啦，请等待 {seconds} 秒后再试。",
