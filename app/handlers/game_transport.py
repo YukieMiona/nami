@@ -63,8 +63,11 @@ _RPS_INVITE_RE = re.compile(
     re.IGNORECASE,
 )
 _RPS_REFUSE_RE = re.compile(
-    r"不玩|不猜|不来|不來|不想|不要|不了|别玩|別玩|别再|別再|算了|下次吧|改天|没兴趣|沒興趣|才不|\b(?:no thanks|no way|nope|nah|not now|don't|later)\b|^no$|しない|やめ|無理|また今度", re.IGNORECASE
+    r"不玩|不猜|不来|不來|不想|不要|不了|别玩|別玩|别再|別再|算了|下次吧|改天|没兴趣|沒興趣|才不|\b(?:no thanks|no way|nope|nah|not now|don't|later)\b|^no\b(?! (?:problem|worries))|しない|やめ|無理|また今度", re.IGNORECASE
 )
+# A mood sign at the end is no part of a clause: an emoji, or a word in brackets. The pattern reads the reversed clause:
+# with "$" behind the repeat, a line of 50 brackets took 20 seconds.
+_RPS_MOOD_RE = re.compile(r"(?:[）)][^（）()]*[（(]|\W)*")
 # An invitation holds for the next lines of the chat and for some minutes.
 _RPS_INVITE_LINES = 4
 _RPS_INVITE_SECONDS = 300.0
@@ -82,8 +85,10 @@ def _rps_open(ctx: Any, chat_id: int, message_id: int, now: float) -> bool:
         # The form "want not want" (X, the negation, X) is a question, and no refusal.
         line = re.sub(r"(\w)不\1", r"\1", str(row.get("text") or "").replace("’", "'"))
         for clause in reversed(re.split(r"[。，！？!?~～\n]+|, (?!paper|scissors)|\. ", line)):
-            # A mood sign at the end is no part of the clause: an emoji, or a word in brackets.
-            clause = re.sub(r"(?:[（(][^（）()]*[）)]|[^\w])+$", "", clause).strip(" 、…")
+            end = len(clause) - len(_RPS_MOOD_RE.match(clause[::-1]).group())
+            clause, mood = clause[:end].strip(" 、…"), clause[end:]
+            if _RPS_REFUSE_RE.search(mood):
+                return False
             if _RPS_INVITE_RE.fullmatch(clause):
                 return True
             if _RPS_REFUSE_RE.search(clause):

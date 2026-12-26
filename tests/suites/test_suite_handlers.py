@@ -2822,15 +2822,20 @@ def _s16_waited_private_messages() -> None:
         *(("石头", [(111, line)], True) for line in ("要不要猜拳？", "玩不玩猜拳", "石头剪刀布？", "來玩石頭剪刀布", "无聊，来猜拳吧",
                                                     "Why not play rock paper scissors?", "じゃんけんしない？")),
         *(("布", [(111, line)], False) for line in ("我讨厌猜拳", "昨天我们一起猜拳决定谁洗碗", "别再猜拳了", "来猜拳吧，算了",
-                                                   "How do you play rock paper scissors?", "子供のころよくじゃんけんする")),
+                                                   "How do you play rock paper scissors?", "子供のころよくじゃんけんする", "来猜拳吧（算了）",
+                                                   "()" * 24 + "a")),
+        ("布", [(111, "来猜拳吧 (≧▽≦)（笑）")], True), ("rock", [(BOT_ID, "rock paper scissors?"), (111, "no i'm busy")], False),
     )):
         with contextlib.closing(Store(":memory:")) as store:
             for mid, (uid, words) in enumerate(earlier, 1):
                 store.messages._add(111, uid, "Player", words, message_id=mid, ts=time.time() - (600 if index == 13 else 2))
             move = said(word, 111, 0, 10)
+            began = time.perf_counter()
             got = run(move, store=store)
-            check(f"s16_private_move_{index}", (move.reply.await_count, got.calls) == (int(game), int(not game)),
-                  (word, move.reply.await_count, got.calls), raise_on_fail=False)
+            took = time.perf_counter() - began
+            # A line of brackets held the process for 20 seconds: one pattern tried each split of it.
+            check(f"s16_private_move_{index}", (move.reply.await_count, got.calls) == (int(game), int(not game)) and took < 5,
+                  (word, move.reply.await_count, got.calls, round(took, 1)), raise_on_fail=False)
 
 
 def _s16_waited_group_messages() -> None:
