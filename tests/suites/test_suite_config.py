@@ -1410,6 +1410,23 @@ def test_s14_the_routes_of_the_api() -> None:
         rows = {row["key"]: row for group in body["groups"] for row in group["settings"]} if status == 200 else {}
         check("s14_the_list_has_each_setting", status == 200 and sorted(rows) == sorted(names)
               and [g["name"] for g in body["groups"]] == list(table.GROUPS), status)
+        # The page puts the rows of a part in one card, and a row under the one that it needs.
+        parts = {key: (row["part"], row["part_title"]) for key, row in rows.items()}
+        check("s14_a_row_names_its_part_and_the_row_above_it", parts.get("DIARY_ENABLED") == ("days", "Her days")
+              and parts.get("LOG_LEVEL") == ("", "") and rows["DIARY_EVENING_ENABLED"]["under"] == "DIARY_ENABLED"
+              and rows["DIARY_ENABLED"]["under"] == "" and not any(title.startswith("setpart_") for _, title in parts.values()), parts)
+        misplaced = []
+        for group in body["groups"]:
+            seen: dict[str, str] = {}
+            order = [row["part"] for row in group["settings"]]
+            if [part for at, part in enumerate(order) if part not in order[:at]] != [part for at, part in enumerate(order) if at == 0 or order[at - 1] != part]:
+                misplaced.append((group["name"], order))
+            for row in group["settings"]:
+                above = rows.get(row["under"])
+                if row["under"] and (seen.get(row["under"]) != row["part"] or above["under"] or above["kind"] not in ("bool", "int", "float")):
+                    misplaced.append((row["key"], row["under"]))
+                seen[row["key"]] = row["part"]
+        check("s14_each_part_is_in_one_place_and_a_row_comes_after_the_one_that_it_needs", not misplaced, misplaced)
         check("s14_a_row_has_its_facts", rows.get("LLM_MAX_TOKENS", {}).get("live") is True and rows["LLM_MAX_TOKENS"]["kind"] == "int"
               and rows["LLM_MAX_TOKENS"]["low"] == 64 and rows["COCOA_ENABLED"]["value"] is False and rows["DEBUG_TOPICS"]["value"] == []
               and rows["PERSONA_TONE"]["choices"] == ["normal", "savage", "mild"], rows.get("LLM_MAX_TOKENS"))

@@ -132,7 +132,7 @@ private fun askRestart(frame: Frame) {
 @Composable
 fun GroupPage(frame: Frame, group: JsonElement?) {
     val settings = group.list("settings")
-    val on = settings.filter { it.text("stored") != "false" && it.number("stored") != 0.0 || it.text("stored") == "true" }.map { it.text("key") }
+    val on = settings.filter { it.text("stored") == "true" || it.number("stored") > 0 }.map { it.text("key") }
     for ((_, rows) in settings.groupBy { it.text("part") }) {
         if (rows.first().text("part").isNotEmpty()) SmallTitle(rows.first().text("part_title"))
         PageCard {
