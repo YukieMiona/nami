@@ -199,7 +199,8 @@ def parse_extraction(raw: Any) -> Extraction | Refused:
     One bad item, or one bad field beside a good one, is dropped and counted: a refused answer is asked again, and after
     three of them the lines are skipped, so a hard check here loses the good facts.
     """
-    data = parse_value(raw, null_non_finite=True)
+    # A number that is not finite refuses the answer: as null, a label would mean public.
+    data = parse_value(raw)
     if isinstance(data, Refused):
         return data
     if isinstance(data, list):
@@ -212,11 +213,12 @@ def parse_extraction(raw: Any) -> Extraction | Refused:
     facts, terms, notes = (get_list(data, k) or [] for k in fields)
     dropped = sum(1 for k in fields if data.get(k) and not isinstance(data[k], list))
     memories = [item for item in facts if (item.strip() if isinstance(item, str) else isinstance(item, dict) and memory_text(item).strip())]
-    if facts and not memories:
-        return Refused("no_usable_facts")
     thoughts = [item for item in notes if isinstance(item, dict) and memory_text(item).strip()]
-    slangs = [(t["term"].strip(), t["meaning"].strip()) for t in terms
-              if isinstance(t, dict) and isinstance(t.get("term"), str) and isinstance(t.get("meaning"), str)]
+    # A term can be a number: 666.
+    slangs = [(str(t["term"]).strip(), str(t["meaning"]).strip()) for t in terms
+              if isinstance(t, dict) and all(isinstance(t.get(k), str) or type(t.get(k)) is int for k in ("term", "meaning"))]
+    if any(facts) and not (memories or slangs or thoughts):
+        return Refused("no_usable_facts")
     # A list or an unknown word as the label was stored as public before.
     restricted = sum(_restrict(item) for item in (*memories, *thoughts) if isinstance(item, dict))
     dropped += len(facts) + len(notes) + len(terms) - len(memories) - len(thoughts) - len(slangs)

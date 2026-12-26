@@ -1843,7 +1843,8 @@ def _answer_matrix() -> None:
         "week": [{"days": None}, {"days": {k: v for k, v in days.items() if k != key}}],
         "day": [{"slots": slots[:39]}, {"slots": None}],
         "mood": [{"baseline": 0.1, "events": None}, {"baseline": 2, "events": []}],
-        "memory": [{"memories": None}, {"slangs": "x"}, {"thoughts": {}}, {"memories": [False]}],
+        "memory": [{"memories": None}, {"slangs": "x"}, {"thoughts": {}}, {"memories": [{"text": 3}]},
+                   {"memories": [{"text": "Mio plays the cello", "msg_id": 1, "privacy": float("inf")}]}],
     }
 
     def result(kind, raw, store):
@@ -1899,6 +1900,7 @@ def _answer_matrix() -> None:
         *(("memory", {"memories": [fact], "slangs": none, "thoughts": other}, (12, {}, [fact_row]))
           for none, other in ((None, None), ("", {}), ("none", {"text": "x"}))),
         ("memory", {"memories": None, "slangs": terms}, (12, {"flint": "a club"}, [])),
+        ("memory", {"memories": [{"text": ""}, None], "slangs": terms}, (12, {"flint": "a club"}, [])),
         ("week", {"days": {k: {"blocks": blocks} for k in days}}, None),
         ("week", loose, None),
         ("day", {"slots": day_answer}, day_saved),
