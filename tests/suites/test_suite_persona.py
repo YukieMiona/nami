@@ -1413,6 +1413,7 @@ def test_feelings_eval_runner_execution_with_mock_client() -> None:
     """Run the feelings evaluation runner with a mock client to verify signatures and execution."""
     print("\n--- Section: Feelings eval runner mock execution ---")
     import asyncio
+    import io
     import os
     from unittest.mock import AsyncMock, patch
     from tests.eval import run_feelings_eval
@@ -1422,9 +1423,20 @@ def test_feelings_eval_runner_execution_with_mock_client() -> None:
 
     with patch.dict(os.environ, {"LLM_API_KEY": "fake_test_key"}), \
          patch("tests.eval.run_feelings_eval.LLMClient", return_value=mock_client):
-        rc = asyncio.run(run_feelings_eval.run_evaluation())
+        # The fixed warm answer misses other feelings. Keep unexpected diagnostics visible.
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            rc = asyncio.run(run_feelings_eval.run_evaluation())
+        before = FAIL
         check("n2_mock_runner_executed_cleanly", rc in (0, 1), f"rc={rc}")
         check("n2_mock_runner_called_complete", mock_client.complete.await_count == 11, f"calls={mock_client.complete.await_count}")
+        lines = output.getvalue().splitlines()
+        unexpected = [line for line in lines if line.startswith("[ERROR]") or (line.startswith("[FAIL]") and " got=warm " not in line)]
+        check("n2_mock_runner_parsed_replies", not unexpected, unexpected[:3])
+        if FAIL > before:
+            for line in lines:
+                print(f"Mock evaluation: {line}")
+
+
 def test_reasoning_leak_is_not_sent() -> None:
     """Plain planning text must not reach the group (2026-11-01). (Synthetic text.)"""
     from app.reply_parse import drop_reasoning_lines, is_reasoning_leak

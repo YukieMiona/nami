@@ -137,8 +137,7 @@ def check(name: str, cond: bool, detail: object = "", *, raise_on_fail: bool | N
         elif "FAIL_LIST" in caller_locals and isinstance(caller_locals["FAIL_LIST"], list):
             caller_locals["FAIL_LIST"].append(msg)
 
-        marker = caller.get("_CHECK_FAIL_MARKER", "  [FAIL]")
-        print(f"{marker} {msg}")
+        print(f"  [FAIL] {msg}")
 
         if should_raise:
             raise AssertionError(msg)
