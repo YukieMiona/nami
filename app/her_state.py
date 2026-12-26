@@ -262,65 +262,39 @@ def activities_block(rows: list[dict], *, now: float) -> str:
     )
 
 
-_BUBBLE_END_RE = re.compile(r"\|\||\n")
-
-
-def _link_marks(raw: str) -> list[tuple[str, int]]:
-    """(link ID, end of the directive) of each [[link:ID]] of `raw`, in order."""
-    return [(m.group(1).strip().lower(), m.end()) for m in LINK_DIRECTIVE_RE.finditer(raw or "")]
-
-
-def chosen_link(raw: str, links: Iterable[tuple[str, str]]) -> str:
-    """The link ID that `attach_link` links for `raw`: its first [[link:ID]] with an address of `links` that
-    `is_safe_public_url` accepts, or ""."""
+def chosen_link(raw: str, links: Iterable[tuple[str, str]], *, topic: str = "", chat_id: int = 0) -> str:
+    """The first page that the prompt offered and the public address check accepts."""
     known = dict(links)
-    return next((w for w, _ in _link_marks(raw) if is_safe_public_url(known.get(w, ""))), "")
-
-
-def attach_link(
-    segments: list[str], raw: str, links: Iterable[tuple[str, str]], *, bubbles: Callable[[str], int],
-    topic: str, chat_id: int,
-) -> tuple[list[str], str]:
-    """`segments` with the page of the first valid [[link:ID]] of `raw` under its bubble, and that link ID.
-
-    The parse (`reply_parse`) removes each [[link:...]] from the bubbles; this puts the address back. Only an
-    ID of `links` counts: the activities that her prompt showed (`activity_links`, after `pick_activities` and
-    the muted names). A second address check (`is_safe_public_url`) refuses an address that is not http(s) or
-    has a private or loopback host. One link at most: each ID after the first valid one is dropped. Each refused
-    or dropped ID gives one DEBUG line of `topic`. `bubbles(text)` is the number of bubbles of `text` in the
-    same parse: the link goes under bubble number `bubbles(text up to the end of the bubble of the directive)`. An address
-    that is in a bubble already (she wrote it herself) is not added again. Returns `segments` unchanged and ""
-    when nothing is linked.
-    """
-    if not segments:
-        return segments, ""
-    known = dict(links)
-    chosen, end = "", 0
-    for wanted, at in _link_marks(raw):
+    chosen = ""
+    for mark in LINK_DIRECTIVE_RE.finditer(raw or ""):
+        wanted = mark[1].strip().lower()
         url = known.get(wanted, "")
         if chosen:
-            trace(topic, "link dropped", chat=chat_id, link=wanted, reason="one link in a message")
+            reason = "one link in a message"
         elif not url or not is_safe_public_url(url):
             reason = "address refused" if url else "not an activity of the prompt"
-            trace(topic, "link dropped", chat=chat_id, link=wanted, reason=reason)
         else:
-            chosen, end = wanted, at
-    if not chosen:
-        return segments, ""
-    url = known[chosen]
-    host = activity_source(url)
-    if any(without_tracking(found.rstrip(".,!?;:)）。，！？")) == url
-           for segment in segments for found in _ADDRESS_RE.findall(segment)):
-        trace(topic, "link dropped", chat=chat_id, link=chosen, host=host, reason="the address is in the message")
-        return segments, chosen
-    # The bubble of the directive ends at the next bubble mark (`|||`, `||`) or line end after it.
-    stop = _BUBBLE_END_RE.search(raw, end)
-    head = LINK_DIRECTIVE_RE.sub(" ", raw[: stop.start() if stop else len(raw)])
-    index = min(max(bubbles(head) - 1, 0), len(segments) - 1)
+            chosen = wanted
+            continue
+        if topic:
+            trace(topic, "link dropped", chat=chat_id, link=wanted, reason=reason)
+    return chosen
+
+
+def has_page(segment: str, url: str) -> bool:
+    """An attached page is a line of its own. She can also have written it in her text."""
+    return url in segment.splitlines() or any(
+        without_tracking(found.rstrip(".,!?;:)）。，！？")) == url for found in _ADDRESS_RE.findall(segment)
+    )
+
+
+def attach_link(segments: list[str], url: str, index: int) -> list[str]:
+    """Add the address from `chosen_link` to its fitted bubble unless she wrote it herself."""
+    if index < 0 or any(has_page(segment, url) for segment in segments):
+        return segments
     out = list(segments)
     out[index] = f"{out[index]}\n{url}"
-    trace(topic, "link added", chat=chat_id, link=chosen, host=host, bubble=index + 1)
-    return out, chosen
+    return out
 
 
 # Her feelings about a group (`drive_notes`): after this long without speaking, or this many lines.

@@ -6782,6 +6782,12 @@ def test_s34_the_anchor_from_bubble_1() -> None:
     check("s34_history_match_reply_sent_line", " anchor=570 source=history_match:" in got.sent, got.sent)
     check("s34_history_match_bubble_quotes_it", got.shown == [570], str(got.shown))
 
+    # A message number that equals her user ID is not a reply to her.
+    other = SimpleNamespace(message_id=999, text="今天降温", from_user=SimpleNamespace(id=708, is_bot=False, full_name="Lin"))
+    got = _anchor_reply(hall, [kit.turn("周末呢", 222, "Mio", message_id=571, reply_to_message=other)], answer,
+                        earlier=older)
+    check("s34_message_id_is_not_a_user_id", got.shown == [570], str(got.anchor))
+
     # The newest turn replies to the older message: she answers the newest turn.
     origin = SimpleNamespace(message_id=570, text="周末去哪里爬山比较好",
                              from_user=SimpleNamespace(id=707, is_bot=False, full_name="Ren"))
@@ -8614,7 +8620,7 @@ def test_s37_guards_echo_kept_direct() -> None:
 
 def test_s37_guards_echo_dropped() -> None:
     """Exit `echo_dropped`. The bubble that repeats a line of the batch is dropped, the other
-    is sent. The quote mark of the dropped bubble stays the anchor of the reply. (Synthetic IDs and text.)"""
+    is sent. The dropped bubble cannot set the anchor of the reply. (Synthetic IDs and text.)"""
     print("\n--- Section 37: one echo bubble of two ---")
     from tests.doubles import replykit as kit
 
@@ -8625,9 +8631,9 @@ def test_s37_guards_echo_dropped() -> None:
     got = _stage_reply(_S37_HALL, turns, answer="[[reply:#40]] 周末去哪里爬山比较好……|||我觉得西山不错 s37", earlier=earlier)
     check("s37_echo_dropped_rest_is_sent", got.out.bubbles == ["我觉得西山不错 s37"], str(got.out.bubbles))
     check("s37_echo_dropped_log_line", f"Echo bubble dropped chat={_S37_HALL} bubbles=1" in got.info, str(got.info))
-    # known defect; a later change turns this check around: the bubble quotes the line of the echo.
-    check("s37_today_echo_dropped_quotes_the_echo_line", _quoted_ids(got.out.bot.sends) == [40],
-          str(_quoted_ids(got.out.bot.sends)))
+    # The remaining answer names a mountain. The batch match selects the hike, independently of the discarded tag.
+    check("s37_echo_dropped_uses_batch_match", _quoted_ids(got.out.bot.sends) == [40]
+          and any(" anchor=40 source=batch_match " in line for line in got.info), str(got.info))
     check("s37_echo_dropped_decision",
           _guard_decision(got, "the bubbles", "change", "echo_dropped", "bubbles=2 ", "echoes=[0]"), str(got.stage("guards")))
     # The quote mark of each kept bubble goes with it: the quote IDs are dropped with their bubble. (The
@@ -8748,7 +8754,8 @@ def test_s920_repeat_bubble_dropped() -> None:
         f"{_S37_SAID}……|||{_S920_AGAIN}|||{old}，下次还去", jev_api_key="k", earlier=[_s920_her(_S920_SAID, 30)]))
     check("s920_echo_and_repeat_dropped", got.out.bubbles == [f"{old}，下次还去"], str(got.out.bubbles))
     check("s920_echo_and_repeat_decision",
-          _guard_decision(got, "the bubbles", "change", "repeat_dropped", "echoes=[0]", "repeats=[1]"),
+          all(_stage_decision(got.stage("guards"), "guards", "change", rule, "echoes=[0]", "repeats=[1]")
+              for rule in ("repeat_dropped", "echo_dropped")),
           str(got.stage("guards")))
 
 
@@ -13857,6 +13864,7 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
     DEBUG_TEXT off the text values are lengths. (Synthetic IDs, text and address.)"""
     print("\n--- Section 930: the reply logs its context, its repeat scores, its link and its typing ---")
     from app import notes
+    from app.reply_parse import stream_text
     from tests.doubles import replykit as kit
 
     hall = _S37_HALL
@@ -13887,7 +13895,60 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           any("typing shown" in line and "site=keep" in line for line in typing)
           and any("typing stopped" in line and "site=keep" in line and "actions=" in line for line in typing), str(typing))
 
-    # A bubble that repeats her line of 10 s before carries the link: the guard drops it, and the link is lost.
+    for name, raw, first, last in (("line", "周末有空吗\n[[link:a1]] 刚读到这个比赛", "周末有空吗", "刚读到这个比赛"),
+                                    ("pipes", "好||[[link:a1]]这个", "好", "这个"),
+                                    ("alone", "周末有空吗\n[[link:a1]]\n刚读到这个比赛", "周末有空吗\n" + page, "刚读到这个比赛"),
+                                    ("aside", "周末有空吗|||刚读到这个比赛【思考：[[link:a1]]秘密】", "周末有空吗", "刚读到这个比赛")):
+        got = _s37_direct(raw, setup=setup, hobby_enabled=True)
+        want = [first, last if name == "alone" else last + "\n" + page]
+        check(f"s930_page_position_{name}", got.out.bubbles == want, got.out.bubbles)
+    for name, raw, want in (("open", "今天降温了|||记得带伞哦\n[内心: 发链接 [[link:a1]]", ["今天降温了", "记得带伞哦"]),
+                            ("broken", "好的 [[reply:2|||这个新闻你看了吗|||【思考：[[link:a1]]】晚饭吃什么",
+                             ["好的", "这个新闻你看了吗", "晚饭吃什么"])):
+        got = _s37_direct(raw, setup=setup, hobby_enabled=True)
+        shown = stream_text(raw + "|||", names=("Nami",))
+        check(f"s930_note_page_{name}", got.out.bubbles == [*want[:-1], want[-1] + "\n" + page]
+              and shown == want[0], (got.out.bubbles, shown))
+    lead = "对，就是那句。你要是想让我看，就把截图发过来，我认真看一遍再告诉你我的想法好不好呀。"
+    raw = lead + "\n[[link:a1]][[reply:12]] 刚读到这个比赛"
+    got = _s37_direct(raw, setup=setup, hobby_enabled=True, stream=True, llm=_s37_streams(lead, raw))
+    check("s930_stream_page_on_second_line", _her_rows(got, _S37_OWNER) == [lead, "刚读到这个比赛\n" + page]
+          and any(" streamed=True " in line for line in got.info), _her_rows(got, _S37_OWNER))
+    got = _s37_direct("【思考：[[link:a1]]秘密】", setup=setup, hobby_enabled=True)
+    check("s930_no_page_bubble_logged", any("link lost" in line for line in got.lines) and page not in str(got.out.bubbles), got.info)
+    got = _s37_direct(f"看这里 {page} [[link:a1]]", setup=setup, hobby_enabled=True)
+    check("s930_own_page_not_added", got.out.bubbles == [f"看这里 {page}"] and not any(line.startswith("Reply link added") for line in got.info), got.info)
+
+    got = _s37_join(f"{_S37_SAID} [[link a1]]|||最后一局真刺激", setup=setup, hobby_enabled=True)
+    check("s930_link_does_not_hide_an_echo", got.out.bubbles == ["最后一局真刺激\n" + page], got.out.bubbles)
+
+    # A bare label is not a name. Removing it in a second parse made the next word a repeat.
+    got = _s37_direct("提醒：好|||好 [[link:a1]]", setup=setup, hobby_enabled=True)
+    check("s930_link_follows_the_real_parse", got.out.bubbles == ["提醒：好", "好\n" + page], got.out.bubbles)
+
+    first, last = "长" * 96 + "。", "短" * 89 + "。"
+    got = _s37_join(f"{first} [[link:a1]]|||{last}", setup=setup, hobby_enabled=True, interject_segments_max=1)
+    check("s930_link_after_merge", got.out.bubbles == [first + last + "\n" + page], got.out.bubbles)
+    earlier = [kit.Row(999, "Nami", f"an earlier line {i}", message_id=780 + i, ago=50 - i) for i in range(5)]
+    got = _stage_reply(hall, turns, llm=_s37_streams(first, f"{first}|||{last} [[link:a1]]"), stream=True,
+                       setup=setup, hobby_enabled=True, earlier=earlier, reply_window_short=60, reply_window_short_cap=2,
+                       reply_window_long=600, reply_window_long_cap=4)
+    check("s930_link_after_stream_merge", _her_rows(got, hall)[-1:] == [first + last + "\n" + page]
+          and any(" streamed=True " in line for line in got.info), _her_rows(got, hall))
+    store = Store(":memory:")
+    try:
+        setup(store)
+        lost = _anchor_reply(hall, turns, "刚刚看到|||最后一局真刺激 [[link:a1]]", store=store, hobby_enabled=True,
+                             bot=kit.FakeBot(bot_id=999, fail_from=2))
+        check("s930_unsent_page_not_logged", lost.out.bubbles == ["刚刚看到"]
+              and not any(line.startswith("Reply link added") for line in lost.out.log), lost.out.log)
+    finally:
+        store.close()
+    first = "长" * 140 + "。"
+    got = _s37_join(f"{first}|||{last} [[link:a1]]", setup=setup, hobby_enabled=True, interject_segments_max=1)
+    check("s930_link_survives_cut", got.out.bubbles == [first + "\n" + page], got.out.bubbles)
+
+    # A bubble that repeats her line of 10 s before carries the link. Only the page moves to the kept bubble.
     her = kit.Row(999, "Nami", _S920_SAID, message_id=9301, ago=10)
     got, _states = _s920_with(0.9, lambda: _s37_join(
         f"{_S920_AGAIN} [[link:a1]]|||那家店的抹茶蛋糕下次还去", jev_api_key="k", earlier=[her], hobby_enabled=True,
@@ -13897,9 +13958,9 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
           len(candidate) == 1 and "index=0 " in candidate[0] and "score=0.9 " in candidate[0] and "matched=9301 " in candidate[0]
           and "age_seconds=10 " in candidate[0] and "verdict=repeat" in candidate[0] and _S920_SAID in candidate[0],
           str(candidate))
-    check("s930_link_lost_with_its_bubble",
-          any("link lost" in line and "reason=guard_dropped_its_bubble" in line for line in got.lines)
-          and not any(x.startswith("Reply link added") for x in got.info), "\n".join(got.lines) + str(got.info))
+    check("s930_link_survives_repeat",
+          got.out.bubbles == ["那家店的抹茶蛋糕下次还去\n" + page]
+          and any(x.startswith("Reply link added") for x in got.info), str(got.out.bubbles) + str(got.info))
 
     # DEBUG_TEXT off: the same candidate line with the lengths only.
     got, _states = _s920_with(0.9, lambda: _s37_join(_S920_AGAIN, jev_api_key="k", earlier=[her]))
@@ -16580,9 +16641,9 @@ def main() -> int:
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
-        print("FAILURES:")
+        print("FAILURES:", file=sys.stderr)
         for f in FAILURES:
-            print(f"  - {f}", file=sys.stderr)
+            print(f"  [FAIL] {f}", file=sys.stderr)
         return 1
     return 0
 

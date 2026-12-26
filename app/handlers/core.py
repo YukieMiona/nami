@@ -1602,6 +1602,7 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
             anchor=Anchor(anchor, anchor_quote, anchor_source), reacted=reacted, reply_cap=run.reply_cap,
             answered_by=answer.answered_by, by_fallback=answer.by_fallback, taken_at=run.taken_at, took=run.took,
             early_read=run.read is not None, voice=answer.voice,
+            page=run.composed.page if run.composed is not None else None,
         ),
         sent_marker=run.sent_marker, after_delivery=run.after_delivery,
     )
