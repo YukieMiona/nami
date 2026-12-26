@@ -456,6 +456,11 @@ def main(argv: list[str] | None = None) -> int:
             print("App UI check: the staged change does not touch the app")
             return 0
         names = _git(["ls-files"], root).splitlines()
+        # The hook gives the newest program also to a worktree of an old branch, and this check reads
+        # the whole tree: a branch from before it has old findings that its change did not add.
+        if "ops/check_app_ui.py" not in names:
+            print("App UI check: this branch is older than the check")
+            return 0
 
         def read(path: str) -> str:
             return _git(["show", f":{path}"], root)
