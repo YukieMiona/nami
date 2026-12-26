@@ -437,10 +437,12 @@ class Memories(TableGroup):
                     if dup is not None and int(row["id"]) == int(dup["id"]):
                         continue
                     if near_duplicate(str(row["content"]), content):
-                        if bot_id and source_user_id == bot_id and row["source_user_id"] > 0:
-                            source_user_id = row["source_user_id"]
-                        stale.append(int(row["id"]))
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
+                        if bot_id and source_user_id == bot_id and row["source_user_id"] != bot_id:
+                            if privacy == "avoid":
+                                self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (row["id"],))
+                            continue
+                        stale.append(int(row["id"]))
 
             # A rewording of an avoid row must not make that fact public.
             if stale_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
@@ -574,16 +576,23 @@ class Memories(TableGroup):
             with self._lock:
                 # A row can change while the lock is free, so each step reads it now.
                 for spoke, survivor in plan:
+                    # A near match can reverse the meaning. Keep both texts with their original authors.
+                    if bot_id and (pair := self._conn.execute(
+                        "SELECT a.privacy, b.privacy FROM memories a, memories b WHERE a.id=? AND b.id=?"
+                        " AND a.source_user_id != ? AND b.source_user_id = ? AND a.superseded=0 AND b.superseded=0",
+                        (spoke, survivor, bot_id, bot_id),
+                    ).fetchone()):
+                        if "avoid" in tuple(pair):
+                            self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id IN (?, ?)", (spoke, survivor))
+                        continue
                     grown = self._conn.execute(
                         "UPDATE memories SET"
-                        " source_user_id = CASE WHEN ? > 0 AND source_user_id = ? THEN COALESCE("
-                        " (SELECT NULLIF(source_user_id, 0) FROM memories WHERE id = ?), source_user_id) ELSE source_user_id END,"
                         " weight = weight + COALESCE((SELECT m.weight FROM memories m WHERE m.id = ?), 0),"
                         " privacy = CASE WHEN (SELECT m.privacy FROM memories m WHERE m.id = ?) = 'avoid'"
                         " THEN 'avoid' ELSE privacy END"
                         " WHERE id = ? AND superseded = 0 AND (invalid_at = 0 OR invalid_at > ?)"
                         " AND EXISTS (SELECT 1 FROM memories m WHERE m.id = ? AND m.superseded = 0)",
-                        (bot_id, bot_id, spoke, spoke, spoke, survivor, now, spoke),
+                        (spoke, spoke, survivor, now, spoke),
                     )
                     if grown.rowcount:
                         self._conn.execute(
@@ -1313,7 +1322,7 @@ class Memories(TableGroup):
             if not txt:
                 continue
             sender = r["source_user_id"]
-            if shared or (user_id and sender and sender != user_id and key not in txt.casefold()):
+            if shared:
                 subjects = re.findall(r"(?:(?<![a-z])(?:user\s*id|uid|id)|(?:用户|用戶|ユーザー)\s*(?:id)?)\s*[:：]?\s*(\d+)", txt, re.I)
                 if (set(subjects) if subjects else {str(sender)}) != {str(user_id)}:
                     continue

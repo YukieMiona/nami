@@ -138,7 +138,10 @@ def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple
     text = item.get("text") or item.get("fact") or item.get("memory") or item.get("content") or ""
     if not isinstance(text, str):
         return "", 0, 0
-    raw = next((item[k] for k in ("msg_id", "message_id", "id") if k in item), None)
+    for key in ("msg_id", "message_id", "id"):
+        raw = item.get(key)
+        if isinstance(raw, bool) or raw not in (None, "", 0):
+            break
     ids = []
     for value in raw if isinstance(raw, list) else [raw]:
         if value is None or value == "" or (type(value) in (int, float) and value == 0):
@@ -956,7 +959,9 @@ class MemoryWorker:
                 if not (2 <= len(term) <= 16 and 2 <= len(meaning) <= 80) or term.casefold() in existing_slangs:
                     continue
                 word = re.escape(term.casefold())
-                pattern = rf"(?<![a-z0-9]){word}(?![a-z0-9])" if term.isascii() and term.isalnum() else word
+                left = r"(?<![a-z0-9])" if term[0].isascii() and term[0].isalnum() else ""
+                right = r"(?![a-z0-9])" if term[-1].isascii() and term[-1].isalnum() else ""
+                pattern = left + word + right
                 for body in bodies:
                     if match := re.search(pattern, body.casefold()):
                         positions = [i for i, ch in enumerate(body) for _ in ch.casefold()]

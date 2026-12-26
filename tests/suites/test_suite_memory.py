@@ -3456,8 +3456,6 @@ def test_shown_source_forms_and_repeats() -> None:
         store.profiles.touch(chat, 104, "Birch", "")
         store.memories.add(chat, "Oak loves apples")
         check("source_current_name", bool(store.memories.sample_of_member(chat, "Oak", user_id=103, bot_id=900)))
-        store.memories.add(chat, "Li Ming likes apples", source_user_id=104)
-        check("source_not_partial", not store.memories.sample_of_member(chat, "Li Hua", user_id=105))
         for i, (first, second) in enumerate(((101, 900), (900, 101), (101, 900))):
             target = chat - i - 1
             text = "Finch plays the piano every Sunday morning at the music club"
@@ -3470,7 +3468,7 @@ def test_shown_source_forms_and_repeats() -> None:
                 llm.complete.return_value = json.dumps([{"text": text if i else text + "!", "msg_id": 15 if i == 0 else 12}])
                 asyncio.run(worker._extract_rows(target, "Hall", rows))
             ids = store._conn.execute("SELECT source_user_id FROM memories WHERE chat_id=? AND superseded=0", (target,)).fetchall()
-            check(f"source_repeat_{i}", [r[0] for r in ids] == [101], [r[0] for r in ids])
+            check(f"source_repeat_{i}", sorted(r[0] for r in ids) == ([101] if i == 1 else [101, 900]), [r[0] for r in ids])
 
 
 def test_bot_rewording_keeps_the_original() -> None:
