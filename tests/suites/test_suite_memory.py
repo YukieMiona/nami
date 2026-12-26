@@ -1903,6 +1903,7 @@ def _answer_matrix() -> None:
           for none, other in ((None, None), ("", {}), ("none", {"text": "x"}))),
         ("memory", {"memories": None, "slangs": terms}, (12, {"flint": "a club"}, [])),
         ("memory", {"memories": [{"text": ""}, None], "slangs": terms}, (12, {"flint": "a club"}, [])),
+        ("memory", {"memories": [fact], "slangs": [{"term": 11, "meaning": 100}, {"term": 1.5, "meaning": "x y"}]}, (12, {"11": "100"}, [fact_row])),
         ("week", {"days": {k: {"blocks": blocks} for k in days}}, None),
         ("week", loose, None),
         ("day", {"slots": day_answer}, day_saved),
