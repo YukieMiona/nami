@@ -4,24 +4,17 @@
 // It writes /tmp/settings-0.png after the load, then one picture after each wheel step (pixels down). It prints the
 // path of the page at the end and each start error of the page.
 import { writeFileSync } from "node:fs";
-import { openChrome } from "./chrome.mjs";
+import { firstPage, openChrome } from "./chrome.mjs";
 
 const [url, out, ...steps] = process.argv.slice(2);
 if (!url || !out) {
   console.error("usage: node app_shots.mjs <address> <out prefix> [wheel pixels ...]");
   process.exit(2);
 }
-const port = 9333;
-const { close } = openChrome([`--remote-debugging-port=${port}`, "--hide-scrollbars"]);
+const browser = openChrome(["--remote-debugging-port=0", "--hide-scrollbars"]);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 try {
-  let target;
-  for (let i = 0; i < 50 && !target; i++) {
-    await sleep(200);
-    try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch { /* not up yet */ }
-  }
-  if (!target) throw new Error("chrome did not start");
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  const ws = new WebSocket(await firstPage(browser));
   await new Promise((done) => ws.addEventListener("open", done));
   let id = 0;
   const waiting = new Map();
@@ -59,5 +52,5 @@ try {
   console.log("page:", where.result.result.value);
   ws.close();
 } finally {
-  close();
+  browser.close();
 }

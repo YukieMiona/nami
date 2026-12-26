@@ -33,10 +33,10 @@
 // Environment: CHROME (default google-chrome), PYTHON (default python3).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openChrome } from "./chrome.mjs";
+import { firstPage, openChrome } from "./chrome.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
@@ -105,24 +105,10 @@ async function startServer() {
 async function startChrome() {
   // The app draws with WebGL2. A machine for checks has no GPU, and Chrome 159 uses the software WebGL only with
   // --enable-unsafe-swiftshader (openChrome gives it). Without it the page has no canvas, and no tap has an effect.
-  const { chrome, profile, close } = openChrome(["--disable-gpu", "--no-first-run", "--no-default-browser-check",
+  const browser = openChrome(["--disable-gpu", "--no-first-run", "--no-default-browser-check",
     "--remote-debugging-port=0", "--window-size=412,915"]);
-  closeChrome = close;
-  const portFile = join(profile, "DevToolsActivePort");
-  // The first start on a busy machine for checks can take longer than 15 s.
-  for (let i = 0; i < 600; i++) {
-    if (existsSync(portFile)) {
-      const port = readFileSync(portFile, "utf8").split("\n")[0].trim();
-      if (port) {
-        const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-        const page = targets.find((target) => target.type === "page");
-        if (page) { return page.webSocketDebuggerUrl; }
-      }
-    }
-    if (chrome.exitCode !== null) { throw new Error(`Chrome stopped with exit code ${chrome.exitCode}`); }
-    await sleep(100);
-  }
-  throw new Error("Chrome did not start in 60 s");
+  closeChrome = browser.close;
+  return firstPage(browser);
 }
 
 async function main() {
