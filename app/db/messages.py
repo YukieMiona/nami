@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from itertools import islice, takewhile
 from typing import Any, NamedTuple
 
-from ..i18n import media_tag_prefixes
+from ..i18n import MEDIA_TAG_KEYS, bare_media_tags, media_tag_prefixes, template_variants
 from ..names import name_forms, names_in_text
 from .forgetme import Forgetme
 from .plans import Plans
@@ -28,14 +28,36 @@ from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
 VISION_NOTE_MARK = " ｜ "
 
 
+def forward_kind(kind: str | None, *, store: bool = False) -> str:
+    """Encode a member forward, or return the original kind of a forward. Empty for an ordinary row."""
+    prefix = "member_forward:"
+    if store:
+        return prefix + (kind or "media")
+    if kind == "own_forward":
+        return kind
+    return kind[len(prefix):] if kind and kind.startswith(prefix) else ""
+
+
+def forward_mark(row: dict) -> str:
+    """Identify forwarded content without guessing who wrote it."""
+    return "[forwarded] " if forward_kind(row.get("kind")) else ""
+
+
+def shared_text(row: dict) -> str:
+    text = str(row.get("text") or "")
+    return forward_mark(row) + text if text else ""
+
+
 def before_description(text: str | None, kind: str | None) -> str:
     """Media rows have no separate caption length. Only plain text and polls keep a literal separator."""
     value = text or ""
+    kind = forward_kind(kind) or kind
     return value if kind in ("text", "poll") else value.partition(VISION_NOTE_MARK)[0]
 
 
 def authored_text(text: str | None, kind: str | None) -> str:
-    """Only words from the sender can supply a page. A sticker note or a pin can repeat the bot's words."""
+    """A member can supply a page by forwarding it, without being the author of the words."""
+    kind = forward_kind(kind) or kind
     if kind not in ("text", "poll", "photo", "video", "animation", "document", "media", "voice"):
         return ""
     # Without a caption, these rows can start with a generated label, even before the description.
@@ -43,6 +65,23 @@ def authored_text(text: str | None, kind: str | None) -> str:
     if kind in ("animation", "media", "document") and (text or "").lstrip().startswith(media_tag_prefixes()):
         return ""
     return before_description(text, kind)
+
+
+def member_parts(row: dict) -> tuple[str, str]:
+    """Return the member's words and the visual description separately, even for old media rows."""
+    kind, text = row.get("kind", "text"), row.get("text") or ""
+    if forward_kind(kind) or kind == "poll":
+        return "", ""
+    if kind not in ("photo", "video", "animation", "media", "document"):
+        return authored_text(text, kind).strip(), ""
+    visual = kind in ("photo", "video", "animation")
+    words = (before_description(text, kind) if visual else text).strip()
+    if words.startswith("[") and words.endswith("]") and (words in bare_media_tags() or any(
+        "{" in tag and words.startswith(tag.split("{", 1)[0]) and words.endswith(tag.rsplit("}", 1)[1])
+        for key in (*MEDIA_TAG_KEYS, "quote_video_dur") for tag in template_variants(key)
+    )):
+        words = ""
+    return words, text.partition(VISION_NOTE_MARK)[2].strip() if visual else ""
 
 
 class ContextResetBoundary(NamedTuple):
@@ -100,7 +139,8 @@ def _parse_context_reset(payload: str) -> tuple[float, int | None, bool]:
 # answer to its message, and a reader gets 0, because no message of the chat has it now. Such a row is `moved`.
 _LINE_COLUMNS = (
     "m.id, m.user_id, m.name, m.text, m.kind, MAX(m.reply_to_id, 0) AS reply_to_id, m.reply_to_name,"
-    " m.reply_to_text, m.ts, MAX(m.message_id, 0) AS message_id, m.message_id < 0 AS moved, COALESCE(o.user_id, 0) AS reply_to_user_id FROM messages m"
+    " m.reply_to_text, m.ts, MAX(m.message_id, 0) AS message_id, m.message_id < 0 AS moved, COALESCE(o.user_id, 0) AS reply_to_user_id,"
+    " o.kind AS reply_to_kind FROM messages m"
     " LEFT JOIN messages o ON m.reply_to_id <> 0 AND o.id = (SELECT p.id FROM messages p"
     " WHERE p.chat_id = m.chat_id AND p.message_id = m.reply_to_id ORDER BY p.id LIMIT 1)"
 )

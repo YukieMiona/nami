@@ -29,7 +29,7 @@ from urllib.parse import unquote
 from .access import her_chats, is_group_chat
 from .cocoa import MAKE_COCOA, NOT_MADE, make_cocoa
 from .config import local_zone
-from .db.messages import authored_text
+from .db.messages import VISION_NOTE_MARK, authored_text, forward_kind, forward_mark
 from .diary import READ_DIARY, WRITE_DIARY, chat_source, read_entries, write_entry
 from .events import log_event
 from .her_state import has_page, is_front_page
@@ -172,7 +172,16 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
             # The excerpt can start inside the description, after the separator.
             words = one_line(authored_text(row.get("text"), row.get("kind")), 20_000)
             found.member(int(row.get("user_id") or 0), words[start:start + SEARCH_CHAT_LINE_CHARS])
-        picked.append(f"{when:%m-%d %H:%M} {name}: {excerpt}")
+        # Label after clipping so a hit inside a long description still has its origin.
+        kind = row.get("kind")
+        original = forward_kind(kind)
+        media = original or kind
+        if media in ("photo", "video", "animation") and VISION_NOTE_MARK in full:
+            if start > full.index(VISION_NOTE_MARK):
+                excerpt = f"[{media} description] {excerpt}"
+            else:
+                excerpt = excerpt.replace(VISION_NOTE_MARK, f" [{media} description] ", 1)
+        picked.append(f"{when:%m-%d %H:%M} {name}: {forward_mark(row)}{excerpt}")
         if len(picked) >= SEARCH_CHAT_LINES:
             break
     lines = list(reversed(picked))

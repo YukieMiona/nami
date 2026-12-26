@@ -11805,7 +11805,7 @@ def _forward_kit(*, forgotten: bool = True) -> SimpleNamespace:
 
 
 def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
-    """Bea forwards words of Mio. When Mio used /forgetme, no later read has them; else each read has them as before."""
+    """A visible forward stays in the chat but never becomes a fact or profile sample of the sender."""
     print("\n--- A forwarded message of a member who used /forgetme ---")
     words = "I start a new job at the harbor on Monday"
     plain = [f"my own line number {n} about bread with rye flour" for n in range(6)]
@@ -11818,7 +11818,8 @@ def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
                     k.handle(k.message(10 + n, FORWARDER, line))
                 k.handle(k.message(20, FORWARDER, words, forward_origin=origin))
                 for name, text in k.reads().items():
-                    check(f"forward_{kind}_{who}_{name}", ("harbor" in text) is not forgotten and "Mio" not in text
+                    visible = not forgotten and name not in ("memory", "profile")
+                    check(f"forward_{kind}_{who}_{name}", ("harbor" in text) == visible and "Mio" not in text
                           and (name == "search" or "rye flour" in text), text)
                 row = k.row(20)
                 check(f"forward_{kind}_{who}_row", row["text"] == (i18n_t("tag_forward_hidden") if forgotten else words)
@@ -11832,6 +11833,132 @@ def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
                       prompt[-600:])
             finally:
                 k.close()
+
+
+def test_member_words_and_shared_material() -> None:
+    from app import summaries, tools
+    from app.closure import lines_for_hint, local_hint
+    from app.i18n import current_locale, set_context_locale
+    from app.persona import format_transcript
+
+    k, saved = _forward_kit(forgotten=False), current_locale()
+    try:
+        set_context_locale("en")
+        k.handle(k.message(9, NORMAL, "bye"), k.message(10, FORWARDER, "I play cello at Harbor Pier?", forward_origin=k.origin(NORMAL)))
+        hint = local_hint(lines_for_hint(k.store, k.group, 999))
+        check("words_closure", hint.open_question and hint.label == "continue", hint)
+        def add(mid, kind, text):
+            k.store.messages._add(k.group, FORWARDER, "Bea", text, kind=kind, message_id=mid)
+
+        add(11, "photo", "Sat ｜ Bluefin wins")
+        card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
+        check("words_card", '"Sat"' in card and "Bluefin" not in card and "Catwalk" not in card and "cello" not in card
+              and "forwarded a message" in card, card)
+        for locale, action in (("zh", "转发了一条消息"), ("zh-tw", "轉發了一則訊息"), ("ja", "メッセージを転送しました")):
+            translated = summaries.build_group_digest(k.store, k.group, "Hall", locale)
+            check(f"words_card_{locale}", action in translated and "cello" not in translated and "Bluefin" not in translated, translated)
+        rows = k.store.messages.recent(k.group, 10)
+        history = str(format_transcript(rows, "Nami"))
+        check("words_history", "[forwarded] I play cello" in history and "Sat ｜ Bluefin wins" in history, history)
+        check("words_japanese", "Beaがメッセージを転送しました" in translated, translated)
+        add(12, "video", "[Video] ｜ Catwalk rehearsal")
+        for term, label in (("Bluefin", "[photo description] Bluefin wins"), ("cello", "[forwarded] I play cello")):
+            found = tools.search_chat(k.store, k.ctx.settings, k.group, term)
+            check(f"words_search_{term}", label in found, found)
+        add(13, "animation", "[GIF] ｜ Foxglove parade")
+        add(14, "media", "[File Privatepaper]")
+        add(15, "text", "Coralbay ｜ Sunset is my favorite place for a long weekend by the ocean")
+        k.llm.complete_answer = json.dumps({"memories": [], "slangs": [
+            {"term": term, "meaning": "local name"} for term in ("Bluefin", "cello", "Coralbay")]})
+        reads = k.reads()
+        for name in ("memory", "profile"):
+            text = reads[name]
+            check(f"words_{name}", "Sat [photo shows: Bluefin wins]" in text and "[video shows: Catwalk rehearsal]" in text
+                  and "[animation shows: Foxglove parade]" in text and "Coralbay ｜ Sunset" in text
+                  and all(word not in text for word in ("cello", "Privatepaper", "[Video]")), text)
+        check("words_summary", "[forwarded] I play cello" in reads["summary"] and "Sat ｜ Bluefin wins" in reads["summary"], reads["summary"])
+        terms = k.store.plans.list_slangs(k.group)
+        check("words_terms", set(terms) == {"Coralbay"}, terms)
+        add(16, "photo", "[Photo] ｜ Cat naps")
+        add(17, "photo", "Rain ｜ Wind ｜ Clouds")
+        card = summaries.build_group_digest(k.store, k.group, "Hall", "en")
+        samples = [line for line in card.splitlines() if line.startswith("• Bea")]
+        check("words_literal_mark", len(samples) == 3 and '"Coralbay ｜ Sunset' in samples[1]
+              and samples[0] == '• Bea: "Sat"' and samples[-1] == '• Bea: "Rain"', samples)
+        add(18, "photo", "Summer ｜ " + "sand " * 70 + "Lighthouse")
+        snippet = tools.search_chat(k.store, k.ctx.settings, k.group, "Lighthouse")
+        check("words_late_hit", "[photo description]" in snippet and "Lighthouse" in snippet, snippet)
+        k.handle(k.message(19, FORWARDER, forward_origin=k.origin(NORMAL), caption="My red scarf https://page.example/silk",
+                           photo=[dict(file_id="p", file_unique_id="pu", width=8, height=8)]))
+        sources = tools.PageSources(999)
+        found = tools.search_chat(k.store, k.ctx.settings, k.group, "scarf", found=sources)
+        check("words_forward_photo", "[forwarded] My red scarf" in found and "scarf" not in k.reads()["profile"]
+              and tools.address_to_open("https://page.example/silk", sources) == "https://page.example/silk", found)
+    finally:
+        set_context_locale(saved)
+        k.close()
+
+
+def test_own_words_after_sharing() -> None:
+    from unittest.mock import AsyncMock, patch
+    from aiogram.types import Chat, MessageOriginChannel
+    from app.handlers import core
+    from app.memory import MemoryWorker
+    from app.persona import format_transcript
+    from app.quotes import poll_line
+    from app.summaries import build_group_digest
+
+    k = _forward_kit(forgotten=False)
+    try:
+        store, chat = k.store, k.group
+        worker = MemoryWorker(store=store, llm=k.llm, extract_every=10, profile_every=5)
+        def add(mid, text, kind="text", **kw):
+            return store.messages._add(chat, FORWARDER, "Bea", text, kind=kind, message_id=mid, **kw)
+        def card():
+            return build_group_digest(store, chat, "Hall", "en")
+        channel = Chat(id=-100321, type="channel", title="Daily")
+        origin = MessageOriginChannel(date=datetime.now(UTC), chat=channel, message_id=1)
+        with patch.object(core, "maybe_unpin_channel_post", AsyncMock()):
+            k.handle(k.message(1, FORWARDER, "Morning walk", forward_origin=k.origin(FORWARDER)),
+                     k.message(2, NORMAL, "Market opens", sender_chat=channel, forward_origin=origin, is_automatic_forward=True))
+        check("words_self_and_channel", '"Morning walk"' in card() and '"Market opens"' in card(), card())
+        for mid in range(3, 6):
+            k.handle(k.message(mid, FORWARDER, "A relay", forward_origin=k.origin(NORMAL)))
+        check("words_card_priority", '"Morning walk"' in card() and card().count("forwarded a message") == 1, card())
+        add(6, "Good idea", reply_to_id=5, reply_to_name="Bea", reply_to_text="A relay")
+        quote = str(format_transcript([k.row(6)], "Nami"))
+        check("words_forward_quote", "[forwarded] A relay" in quote, quote)
+        add(7, poll_line(SimpleNamespace(question="[Sat] go?", options=[SimpleNamespace(text="OptionA")])), "poll")
+        check("words_poll", '"[Sat] go?"' in card() and "OptionA" not in card(), card())
+        store.messages._add(-100988, FORWARDER, "Bea", "[Voice]", kind="media", message_id=8)
+        other = build_group_digest(store, -100988, "Hall", "ja")
+        check("words_media_label", "Beaがメッセージを送りました" in other, other)
+        mine = [k.row(1), k.row(6)]
+        for mid in range(9, 21):
+            add(mid, "noise", "sticker")
+        add(21, "Latest")
+        asyncio.run(worker._refresh_from_rows(chat, FORWARDER, "Bea", mine))
+        check("words_profile_more", "Morning walk" in k.llm.completes[-1][1], k.llm.completes[-1][1])
+        add(22, "Bluefin season and a boat in the harbor. " * 3, ts=1700000000)
+        add(23, "[Dan joined]", "event")
+        caption = "[图1] before and after"
+        rid = add(24, caption, "photo", ts=1700086400)
+        turn = core.PendingTurn(k.message(24, FORWARDER, caption=caption), rid, True, None, "photo", caption, caption)
+        k.ctx.settings = dataclasses.replace(k.ctx.settings, vision_enabled=True)
+        fact = "Bluefin wins the sailing trophy"
+        with patch.object(batching, "describe_cached", AsyncMock(return_value=fact)):
+            asyncio.run(batching.build_batch_lines(k.ctx, None, chat, k.ctx.state(chat), [turn], direct=True, watch_links_on=False, link_watch={}, link_partial={}))
+        check("words_writeback", k.row(24)["text"] == caption + " ｜ " + fact and caption in card() and fact not in card(), card())
+        add(25, "I typed [photo shows: nothing] in items[shows:] of code")
+        k.llm.complete_answer = json.dumps({"memories": [fact], "slangs": [{"term": "joined", "meaning": "a greeting"}]})
+        asyncio.run(worker._extract_rows(chat, "Hall", store.messages.after(chat, 0, 50)))
+        text = k.llm.completes[-1][1]
+        check("words_event", "Dan joined" in text and "joined" not in store.plans.list_slangs(chat), text)
+        check("words_typed_label", "[photo shows: nothing]" not in text and "items[shows:] of code" in text and f"{caption} [photo shows: {fact}]" in text, text)
+        dated = store.memories.list_admin(chat)
+        check("words_image_date", [r["observed"] for r in dated if r["content"] == fact] == [1700086400], dated)
+    finally:
+        k.close()
 
 
 def test_what_a_forward_of_a_forgotten_member_does_not_change() -> None:
@@ -17035,6 +17162,8 @@ def _check_echo_voice_inline_and_forwards() -> None:
     test_sticker_each_word_in_a_line_can_be_taken_back()
     test_inline_search_is_for_an_owner_and_shows_public_memories()
     test_a_forward_of_a_forgotten_member_keeps_no_words()
+    test_member_words_and_shared_material()
+    test_own_words_after_sharing()
     test_what_a_forward_of_a_forgotten_member_does_not_change()
     test_a_forwarded_file_of_a_forgotten_member_goes_to_no_service()
     test_an_answer_to_the_words_of_a_forgotten_member()
