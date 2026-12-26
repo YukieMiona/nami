@@ -21,6 +21,8 @@ The pages follow the example app of miuix (https://github.com/compose-miuix-ui/m
 - A provider of the control app opens a sheet (`Providers.kt`). The sheet that adds a provider has two steps. Step one has a grid of the presets and one row for each request format. Step two has the key, the name and the connect button (a saved provider has the button Save). The format, the base URL and the headers are under "Advanced". The base URL follows the format until the owner edits it. A choice in a sheet is a `WindowSpinnerPreference`: its list is in a window-level dialog, above the sheet. A list in the popup host is drawn under the sheet. The sheet keeps the content of its first composition, so a value that arrives later reaches it through a state (`rememberUpdatedState`). In the content of the sheet, a step is a branch of `if`/`else`. With an early `return@Column` there, the preset grid stayed empty after the presets arrived (the cause was not examined).
 - The row "Add a model" on the page of a use opens a sheet with the provider, the model and one button.
 - A number opens a dialog with a field (`component/ArrowSection.kt` of the example). A restart and a change that takes something away ask in a dialog. The button has the error color only for the second: delete a memory, reset a feeling, remove a key or a provider.
+- A deeper page comes in from the right, and leaves to the right when the owner goes back. A tab fades. The leaving page is gone before the new one is at its place (`pageMotion` in `Main.kt`). With less motion on the device, each change fades.
+- On the page of its group, a setting can have a shorter name (`setshort_<KEY>` in the catalogs). The other places show the full name.
 - A page scrolls under the top bar, moves its big title, and has the spring of miuix at its two ends (`utils/PageUtils.kt`, `pageScrollModifiers`).
 - `loading.js` and the `.wait` styles of `app.css` are the loading screen of `example/web` (`index.html`, `styles.css`): a bar that fills with the downloaded bytes of the wasm. `bridge.js` ends it in `namiStarted()`; the start check of `bridge.js` does not use it.
 
@@ -46,7 +48,7 @@ These rules need judgment:
 - Put a control beside the thing that it changes.
 - Give each view one filled button.
 - Give each row that opens something the arrow of `ArrowRow`.
-- While a page loads, show `Waiting()`: the sign, or the status of the request that failed.
+- While a page loads, show `Waiting()`: the sign, or what went wrong with a button that asks again. `failure()` gives the words for a status. Show no status number.
 - Hide what does not apply: a row with a count of 0, a card with no row.
 - Use color only for meaning. The signs on the first page of the tab Settings have a color each, to find a row fast.
 - Look at a picture of the page (`tests/eval/app_shots.mjs`), then delete more.

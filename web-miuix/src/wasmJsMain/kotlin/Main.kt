@@ -2,9 +2,13 @@
 // for the result of a change) and its tabs. The two bars are glass: they blur the page that scrolls behind
 // them (Glass.kt). The data comes from the JSON API of app/control_api.py.
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -116,6 +120,20 @@ fun Themed(content: @Composable () -> Unit) {
     MiuixTheme(colors = if (namiDark()) darkColorScheme() else lightColorScheme(), textStyles = styles, content = content)
 }
 
+/** The place of a page inside its tab: 0 for the home of the tab, then one more for each page that opened it. */
+private fun depth(page: String?): Int = if (page == null) 0 else 1 + page.count { it == '/' }
+
+/** The motion between two pages. A deeper page comes in from the right over the page that opened it, and leaves to
+ * the right again: the way back is where it came from. The other changes (a tab) fade. The leaving page is gone first. */
+private fun pageMotion(from: Pair<Int, String?>, to: Pair<Int, String?>): ContentTransform {
+    val step = depth(to.second) - depth(from.second)
+    if (from.first != to.first || step == 0 || namiStill()) return fadeIn(tween(220)) togetherWith fadeOut(tween(120))
+    val deeper = step > 0
+    val enter = slideInHorizontally(tween(280, easing = LinearOutSlowInEasing)) { width -> if (deeper) width else -width / 4 } + fadeIn(tween(200))
+    val exit = slideOutHorizontally(tween(220, easing = LinearOutSlowInEasing)) { width -> if (deeper) -width / 4 else width } + fadeOut(tween(140))
+    return (enter togetherWith exit).apply { targetContentZIndex = if (deeper) 1f else -1f }
+}
+
 @Composable
 fun App() {
     var settings by remember { mutableStateOf<JsonElement?>(null) }
@@ -161,10 +179,11 @@ fun App() {
             when {
                 answer.status == 200 -> {
                     settings = answer.body
+                    appLanguage = answer.body.text("language")
                     problem = null
                 }
                 // A reload after a change failed: the data that is on the page stays.
-                settings != null -> message = "(${answer.status})"
+                settings != null -> message = failure(answer.status)
                 else -> problem = answer.status
             }
         }
@@ -181,7 +200,7 @@ fun App() {
     }
     // The names of the tabs come with the settings: no bar before them.
     if (settings == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
@@ -244,7 +263,7 @@ fun App() {
             },
         ) { padding ->
             // The page scrolls under the two bars (PageColumn has their heights as its padding and moves the big
-            // title), as the lists of the miuix example do. A change of the tab or of the page fades.
+            // title), as the lists of the miuix example do. A change of the page moves with pageMotion().
             Box(Modifier.fillMaxSize()) {
                 // The recording is outside the spring of a page (PageColumn), so the picture that the bars blur
                 // does not move with the spring (KeiHome, playbook section 5).
@@ -252,7 +271,7 @@ fun App() {
                     CompositionLocalProvider(LocalPagePadding provides padding, LocalPageScroll provides scroll) {
                         AnimatedContent(
                             targetState = tab to page,
-                            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
+                            transitionSpec = { pageMotion(initialState, targetState) },
                         ) { (shownTab, shownPage) ->
                             when {
                                 shownTab == 0 -> StatusTab(texts)

@@ -43,14 +43,15 @@ fun ActivityPage(frame: Frame) {
     var open by remember { mutableStateOf<JsonElement?>(null) }
     var shown by remember { mutableStateOf(false) }
     var count by remember { mutableStateOf(TURNS_STEP) }
-    LaunchedEffect(Unit) {
+    var loads by remember { mutableStateOf(0) }
+    LaunchedEffect(loads) {
         call("GET", "/api/turns") { answer -> if (answer.status == 200) turns = answer.body else problem = answer.status }
         // The names only: with no answer, a row shows the chat ID.
         call("GET", "/api/chats") { answer -> if (answer.status == 200) chats = answer.body }
     }
     val all = turns
     if (all == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val names = chats.list("chats").associate { it.long("id") to chatName(texts, it) }
@@ -70,7 +71,7 @@ fun ActivityPage(frame: Frame) {
                                 open = answer.body
                                 shown = true
                             } else {
-                                frame.tell("(${answer.status})")
+                                frame.tell(failure(answer.status))
                             }
                         }
                     },

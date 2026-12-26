@@ -41,13 +41,13 @@ fun ChatsTab(frame: Frame, page: String?) {
             when {
                 answer.status == 200 -> chats = answer.body
                 chats == null -> problem = answer.status
-                else -> frame.tell("(${answer.status})")
+                else -> frame.tell(failure(answer.status))
             }
         }
     }
     val all = chats
     if (all == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val chat = all.list("chats").firstOrNull { page != null && it.long("id").toString() == page }
@@ -99,7 +99,7 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
             when {
                 answer.status == 200 -> detail = answer.body
                 detail == null -> problem = answer.status
-                else -> frame.tell("(${answer.status})")
+                else -> frame.tell(failure(answer.status))
             }
         }
     }
@@ -116,7 +116,7 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
         // The settings come with the list of chats: they stay when the request for the counts fails.
         ChatSettings(frame, all, chat) { body -> send(body) }
         val now = detail
-        if (now != null) ChatFacts(frame, id, now) { body -> send(body) } else problem?.let { Problem(it) }
+        if (now != null) ChatFacts(frame, id, now) { body -> send(body) } else problem?.let { Problem(it) { problem = null; detailLoads += 1 } }
     }
 }
 

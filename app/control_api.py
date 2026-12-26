@@ -243,7 +243,10 @@ PAGE_TEXTS = {
 }
 #: The notices that the page shows when it has no answer of the API (`GET /texts.json`): the
 #: loading screen of the app shows `start_failed` when the app does not start (`bridge.js`).
-PAGE_NOTICES = {"start_failed": "app_notice_start_failed"}
+PAGE_NOTICES = {
+    "start_failed": "app_notice_start_failed", "no_connection": "app_notice_no_connection",
+    "sign_in_old": "app_notice_sign_in_old", "no_answer": "app_notice_no_answer", "retry": "app_retry",
+}
 #: If the app started on a device, or why it did not: the value of `GET /ui.json?seen=<value>`
 #: that `bridge.js` sends. Only these fixed words are logged; any other value is not.
 UI_SEEN = frozenset({"started", "start_timeout", "old_browser", "memory", "download", "graphics", "script_error", "rejection"})
@@ -378,6 +381,7 @@ def page_view(data: dict[str, Any], locale: str) -> dict[str, Any]:
         for row in group["settings"]:
             row["name"] = _plain_text(i18n_t(f"set_{row['key']}", locale=locale))
             row["about"] = _plain_text(i18n_t(f"set_{row['key']}_about", locale=locale))
+            row["short"] = _short_name(row["key"], locale)
             row["part_title"] = _plain_text(i18n_t(f"setpart_{row['part']}", locale=locale)) if row["part"] else ""
             # The words for the values, in the order of `choices`: the page shows these and posts the value.
             row["labels"] = [_value_label(table.BY_KEY[row["key"]], value, locale) for value in row["choices"]]
@@ -389,6 +393,13 @@ def _value_label(row: table.Setting, value: str, locale: str) -> str:
     """What the page shows for a value of a row (`settings_table.choice_key`)."""
     key = table.choice_key(row, value)
     return _plain_text(i18n_t(key, locale=locale)) if key else value
+
+
+def _short_name(name: str, locale: str) -> str:
+    """The name of a setting on the page of its group, or "" when it has only its full name."""
+    key = f"setshort_{name}"
+    text = i18n_t(key, locale=locale)
+    return "" if text == key else _plain_text(text)
 
 
 def _feature(name: str, locale: str) -> dict[str, str]:

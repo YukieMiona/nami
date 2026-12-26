@@ -92,12 +92,12 @@ fun ModelsPage(frame: Frame, name: String) {
                     lastModels = answer.body
                 }
                 data == null -> problem = answer.status
-                else -> frame.tell("(${answer.status})")
+                else -> frame.tell(failure(answer.status))
             }
         }
     }
     if (data == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val page = ModelsFrame(
@@ -119,7 +119,7 @@ fun ModelsPage(frame: Frame, name: String) {
                     when (answer.status) {
                         200 -> texts["changed"]
                         400, 422 -> texts["models_refused"]
-                        else -> "(${answer.status})"
+                        else -> failure(answer.status)
                     },
                 )
                 loads += 1
@@ -304,7 +304,7 @@ private fun AddModelSheet(page: ModelsFrame, use: JsonElement, show: Boolean, on
                         when (status) {
                             200 -> onClose()
                             400, 422 -> problem = texts["models_refused"]
-                            else -> problem = "($status)"
+                            else -> problem = failure(status)
                         }
                     }
                 },

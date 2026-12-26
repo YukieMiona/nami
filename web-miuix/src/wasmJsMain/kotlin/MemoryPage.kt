@@ -63,7 +63,7 @@ fun MemoryPage(frame: Frame, chat: String) {
     }
     val page = found
     if (page == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     PageColumn {

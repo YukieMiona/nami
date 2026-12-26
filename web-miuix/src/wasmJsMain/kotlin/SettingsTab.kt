@@ -124,7 +124,7 @@ fun Pending(frame: Frame) {
 
 private fun askRestart(frame: Frame) {
     frame.ask(Question(frame.texts["restart_ask"], frame.texts["row_restart"], destroys = false) {
-        call("POST", "/api/restart") { answer -> frame.tell(if (answer.status == 200) frame.texts["restarting"] else "(${answer.status})") }
+        call("POST", "/api/restart") { answer -> frame.tell(if (answer.status == 200) frame.texts["restarting"] else failure(answer.status)) }
     })
 }
 
@@ -161,7 +161,7 @@ private fun send(frame: Frame, key: String, body: String) {
 fun result(texts: Texts, answer: Answer): String = when (answer.status) {
     200 -> texts["changed"]
     400, 422 -> texts["refused"]
-    else -> "(${answer.status})"
+    else -> failure(answer.status)
 }
 
 @Composable
@@ -169,6 +169,8 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
     val texts = frame.texts
     val key = setting.text("key")
     val kind = setting.text("kind")
+    // On the page of its group a setting can have a shorter name: the title of the page says the rest.
+    val title = setting.text("short").ifEmpty { setting.text("name") }
     // The note of the row, behind its (i) button: what the setting does, and a restart that it needs. The
     // limits of a number are in its dialog.
     val note = listOf(setting.text("about"), if (setting.flag("live")) "" else texts["needs_restart"]).filter { it.isNotEmpty() }.joinToString("\n")
@@ -179,7 +181,7 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
     val resetAction: (@Composable RowScope.() -> Unit)? = if (changed) ({ IconAction(MiuixIcons.Symbol.Reset, onClick = reset) }) else null
     when (kind) {
         "bool" -> SwitchRow(
-            title = setting.text("name"), checked = setting.text("stored") == "true", note = note, state = state, actions = resetAction,
+            title = title, checked = setting.text("stored") == "true", note = note, state = state, actions = resetAction,
         ) { on -> send(frame, key, buildJsonObject { put("value", on) }.toString()) }
         "choice" -> {
             // A value that is not the start value: the list has the start value as its last entry.
@@ -187,7 +189,7 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
             // The words of the values, in the same order: the row shows these and posts the value.
             val labels = setting.list("labels").map { plain((it as? JsonPrimitive)?.content ?: "") }
             ChoiceRow(
-                title = setting.text("name"),
+                title = title,
                 items = if (changed) labels + texts["start_value"] else labels,
                 selected = choices.indexOfFirst { it.equals(setting.text("stored"), ignoreCase = true) }.coerceAtLeast(0),
                 note = note, state = state,
@@ -197,7 +199,7 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
         }
         "int", "float" -> NumberRow(
             frame = frame,
-            title = setting.text("name"),
+            title = title,
             stored = setting.text("stored"),
             decimal = kind == "float",
             note = note, state = state,
@@ -214,7 +216,7 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
             }
         }
         "topics" -> {
-            HeadRow(title = setting.text("name"), note = note, state = state, actions = resetAction)
+            HeadRow(title = title, note = note, state = state, actions = resetAction)
             // The stored value of a topics setting is a list of names.
             val have = setting.list("stored").map { (it as? JsonPrimitive)?.content ?: "" }
             val all = "all" in have

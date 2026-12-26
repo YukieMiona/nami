@@ -28,7 +28,7 @@ KOTLIN = "web-miuix/src/wasmJsMain/kotlin/"
 API = "app/control_api.py"
 LANGUAGES = ("en", "zh", "zh-tw", "ja")
 #: The catalog keys that the app can show, beside the values of PAGE_TEXTS and PAGE_NOTICES.
-SERVED_PREFIXES = ("set_", "setgroup_", "setpart_", "choice_", "app_", "btn_tone_", "stats_kind_", "ago_")
+SERVED_PREFIXES = ("set_", "setshort_", "setgroup_", "setpart_", "choice_", "app_", "btn_tone_", "stats_kind_", "ago_")
 #: The catalog keys that a model reads, not a person: the words of the app do not apply to them.
 MODEL_KEYS = ("persona_", "quote_", "tag_")
 #: Stands in the text of a Kotlin literal for each template part (`$name`, `${...}`).
@@ -322,7 +322,7 @@ def labels(tree: Tree) -> Iterator[Item]:
     """The names of settings, groups, tabs and choice values."""
     keys = [k for k in tree.catalogs["en"]
             if (k.startswith("set_") and not k.endswith("_about"))
-            or k.startswith(("setgroup_", "setpart_", "app_tab_", "choice_"))]
+            or k.startswith(("setshort_", "setgroup_", "setpart_", "app_tab_", "choice_"))]
     yield from _catalog_items(tree, keys)
 
 
