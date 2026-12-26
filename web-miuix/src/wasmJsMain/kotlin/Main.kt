@@ -194,6 +194,8 @@ fun App() {
             when {
                 answer.status == 200 -> {
                     settings = answer.body
+                    // Some names are texts of the app: with a new language each page gives its name again.
+                    if (appLanguage != answer.body.text("language")) names = emptyMap()
                     appLanguage = answer.body.text("language")
                     problem = null
                 }
