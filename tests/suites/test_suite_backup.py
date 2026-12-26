@@ -477,12 +477,13 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
           and saved.stat().st_gid == gid and lock.stat().st_uid == 0 and verify_backup(saved)["ok"], result.stderr)
     retired = list(trash.glob("bot-*.retired-*"))
     check("job_retire_root_files", trash.stat().st_uid == uid and not expired.exists()
-          and any(p.stat().st_uid == 0 for p in retired))
+          and bool(retired) and all(p.stat().st_uid == uid and verify_snapshot_match(old, p)[0] for p in retired))
     # Test the retention clock independently of the host's choice of identity.
     ops.chmod(0o755)
     os.chown(trash, uid, gid)
     aged = data / "aged.db"
-    aged.touch(mode=0o600)
+    aged.write_bytes(b"legacy copy")
+    aged.chmod(0o644)
     os.utime(aged, (1, 1))
     age_probe = ("import db_validation as db,sys,time; "
                  "p=db.quarantine_file(sys.argv[1],prefix='retired'); "
@@ -491,6 +492,12 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     age = subprocess.run([sys.executable, "-B", "-c", age_probe, aged], cwd=ops, env=env,
                          user=uid, group=gid, extra_groups=[], capture_output=True, text=True, timeout=20)
     check("job_retired_age_starts_at_move", age.returncode == 0 and age.stdout.split() == ["True", "False"], age.stderr)
+    aged.write_bytes(b"keep on a short copy")
+    short = "import shutil; shutil.copyfileobj=lambda src,dst: None; " + age_probe
+    failed = subprocess.run([sys.executable, "-B", "-c", short, aged], cwd=ops, env=env,
+                            user=uid, group=gid, extra_groups=[], capture_output=True, text=True, timeout=20)
+    check("job_short_copy_keeps_original", failed.returncode != 0 and "QuarantineError" in failed.stderr
+          and aged.read_bytes() == b"keep on a short copy" and not list(trash.glob("aged.db.*")))
     ops.chmod(0o700)
     check("job_unreadable_old_copy_warning", old.exists() and "unreadable" in result.stderr, result.stderr)
     target = output / "copy.db"

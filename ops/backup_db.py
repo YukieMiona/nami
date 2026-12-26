@@ -524,6 +524,8 @@ def prune_backups(
     for fname in to_delete:
         target = dest_path / fname
         if target.is_file():
+            if not os.access(target, os.R_OK):
+                continue  # Keep an unreadable copy in place and report it after rotation.
             _quarantine_file(target, prefix="retired")
         remove_sidecars(target)
         deleted.append(fname)
@@ -741,7 +743,11 @@ def run(argv: list[str] | None = None) -> int:
 
     def work():
         alerts: list[str] = []
-        code = _job(args, alerts)
+        try:
+            code = _job(args, alerts)
+        except QuarantineError:
+            alerts.append("[Database Backup] File retained. Check read access and free space in the trash directory.")
+            code = 2
         return {"code": code, "alerts": alerts}
 
     def notice(text: str) -> None:
@@ -842,9 +848,8 @@ def _job(args: argparse.Namespace, alerts: list[str]) -> int:
 
     cleaned_parts = cleanup_parts(dest)
     deleted = prune_backups(dest)
-    # An old private copy can still be retired by the directory owner.
     if any(not os.access(Path(dest) / name, os.R_OK) for name, _ in list_backups(dest)):
-        alerts.append("[Database Backup] Old copies are unreadable. Check ownership before a restore.")
+        alerts.append("[Database Backup] Old copies are unreadable. Check them and grant the data owner read access for rotation.")
     print(f"Backup succeeded: {target.name}, pruned old backups: {deleted}, cleaned parts: {cleaned_parts}")
     pruned_sidecars = prune_sidecars(dest)
     sidecars_str = ", ".join(pruned_sidecars) if pruned_sidecars else "None"

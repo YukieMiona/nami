@@ -105,7 +105,8 @@ def run(
             print(f"Database worker stopped: {type(exc).__name__}", file=sys.stderr, flush=True)
         finally:
             os._exit(code)
-    # Read before waitpid so even a long result can drain. Never unpickle a worker result as root.
+    # Close our writer for EOF. Drain the pipe before waitpid, even for a long result.
+    os.close(writer)
     try:
         with os.fdopen(reader, encoding="utf-8") as pipe:
             message = pipe.read()

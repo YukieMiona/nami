@@ -172,7 +172,7 @@ The first backup transfers real root-owned `backups` and `000 temp/trashbin` dir
 
 If root owns `data/backups`, stop the bot. Check that it is a real directory. Give that directory to the data owner before the next backup.
 
-Check `run/backup.log` for warnings. Old private copies can still rotate. Before restoring one, grant the data owner read access to that copy after you check it.
+Check `run/backup.log` for warnings. When the job cannot reset the timestamp of an old copy, it copies the file to the trash directory. This needs space for one more copy. The job checks its size before removing the original. Unreadable copies stay in place beyond the retention limit. After you check those copies, grant the data owner read access for rotation and restore.
 
 To restore, `python3 ops/restore_db.py --help` shows the options. Choose a separate directory writable by the data owner. The program examines the backup and writes it to a new location. It does not write over the live database.
 
