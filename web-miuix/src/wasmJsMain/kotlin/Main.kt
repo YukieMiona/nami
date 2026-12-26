@@ -25,6 +25,7 @@ import androidx.compose.ui.window.ComposeViewport
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.font.FontFamily
 import kotlinx.browser.document
+import kotlinx.browser.window
 import nami.app.res.Res
 import nami.app.res.misans_regular
 import nami.app.res.nami_emoji
@@ -63,13 +64,16 @@ fun main() {
     }
 }
 
-/** How long the loading screen waits for the font. The start check of bridge.js ends after 60 s. */
+/** How long the loading screen waits for the font, and the time after the load of the page when this wait ends
+ * in each case: the start check of bridge.js reports a failed start at 60 s, and a slow line can use most of it
+ * for the wasm. */
 private const val FONT_WAIT_MS = 20_000L
+private const val FONT_END_MS = 50_000L
 
 /** The theme of miuix with the font MiSans for each text style. The canvas of Compose has no font of
  * the device, so the text of the catalogs (Chinese, Japanese) needs this font: without it, each letter is a box.
  * The canvas covers the loading screen as soon as it draws, so it draws nothing until the font is there, for at
- * most FONT_WAIT_MS. */
+ * most FONT_WAIT_MS and not after FONT_END_MS. */
 @OptIn(ExperimentalResourceApi::class)
 @Composable
 fun Themed(content: @Composable () -> Unit) {
@@ -85,7 +89,7 @@ fun Themed(content: @Composable () -> Unit) {
     }
     // The font did not come: a page with boxes is better than none.
     LaunchedEffect(Unit) {
-        delay(FONT_WAIT_MS)
+        delay(minOf(FONT_WAIT_MS, FONT_END_MS - window.performance.now().toLong()))
         ready = true
     }
     // The emoji font (Fluent UI Emoji): a preloaded font is a fallback for each glyph that MiSans has not.

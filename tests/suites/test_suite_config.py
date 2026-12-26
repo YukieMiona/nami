@@ -2618,6 +2618,11 @@ def test_s14_the_texts_and_the_language_of_the_page() -> None:
                 if not ok:
                     unnamed.append((client, row["key"], labels))
         check("s14_each_choice_value_has_a_label_in_each_language", not unnamed, unnamed[:4])
+        # A value of .env that is not a choice has no label: a panel shows the value, not the name of a catalog key.
+        from app.handlers import panel_table
+        tone = panel_table.table.BY_KEY["PERSONA_TONE"]
+        shown = [panel_table._row_value(tone, value) for value in ("unlisted", "normal")]
+        check("s14_an_unknown_choice_value_shows_as_it_is", shown[0] == "unlisted" and shown[1] not in ("normal", ""), shown)
         all_texts = list(en["texts"].values()) + [r[k] for g in en["groups"] for r in g["settings"] for k in ("name", "about")]
         check("s14_the_page_texts_have_no_tags", set(en["texts"]) == set(control_api.PAGE_TEXTS) and all(all_texts)
               and not any("<" in text or text.startswith(("set_", "btn_", "panel_", "toast_")) for text in all_texts),

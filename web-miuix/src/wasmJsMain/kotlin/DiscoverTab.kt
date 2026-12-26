@@ -39,8 +39,11 @@ fun DiscoverTab(frame: Frame, page: String?) {
         }
         // A count of 0 has no row, and a card with no row is not there.
         val today = buildList {
-            for ((label, key) in listOf("today_requests" to "requests", "today_failed" to "failed", "today_tokens" to "output_tokens")) {
-                if (total.number(key) > 0) add(texts[label] to whole(total.number(key)))
+            // A request has an attempt at each model that it went to: the attempts have a row when they are more.
+            val retried = total.number("attempts") > total.number("requests")
+            for ((label, key) in listOf("today_requests" to "requests", "today_attempts" to "attempts", "today_failed" to "failed",
+                "today_tokens" to "output_tokens")) {
+                if (total.number(key) > 0 && (key != "attempts" || retried)) add(texts[label] to whole(total.number(key)))
             }
             if (total.text("cost") != "0") add(texts["today_cost"] to total.text("cost"))
         }

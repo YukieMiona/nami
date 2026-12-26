@@ -221,7 +221,7 @@ PAGE_TEXTS = {
     "chat_language": "app_chat_language", "chat_language_about": "app_chat_language_about", "default": "app_default",
     "chat_changed": "app_chat_changed", "chat_untitled": "app_chat_untitled",
     "tab_discover": "app_tab_discover", "today": "app_today", "today_requests": "app_today_requests",
-    "today_failed": "app_today_failed", "today_tokens": "app_today_tokens",
+    "today_attempts": "app_today_attempts", "today_failed": "app_today_failed", "today_tokens": "app_today_tokens",
     "today_cost": "app_today_cost", "by_kind": "app_by_kind", "by_model": "app_by_model",
     "count_requests": "app_count_requests", "count_attempts": "app_count_attempts", "count_failed": "app_count_failed",
     "mean_time": "app_mean_time", "failures": "app_failures", "attempt_number": "app_attempt_number",

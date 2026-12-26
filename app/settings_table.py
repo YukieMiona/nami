@@ -165,8 +165,9 @@ LITERAL_CHOICES = frozenset({"LOG_LEVEL"})
 
 
 def choice_key(row: Setting, value: str) -> str:
-    """The catalog key of the label of `value` of a `choice` row, or "" when a panel shows the value itself."""
-    if row.kind != "choice" or row.key in LITERAL_CHOICES:
+    """The catalog key of the label of `value` of a `choice` row, or "" when a panel shows the value itself:
+    a word of the logs, or a value of .env that is not one of the choices."""
+    if row.kind != "choice" or row.key in LITERAL_CHOICES or value not in row.choices:
         return ""
     return f"choice_{row.key}_{value}"
 

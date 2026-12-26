@@ -23,7 +23,7 @@ The pages follow the example app of miuix (https://github.com/compose-miuix-ui/m
 
 ### Rules of a page
 
-`python ops/check_app_ui.py` checks these rules. CI and the pre-commit hook run it. Each rule is one entry of its `RULES`, with the exempt names and their reasons.
+`python ops/check_app_ui.py` checks these rules, and `checks.yml` runs it on each PR. Each rule is one entry of its `RULES`, with the exempt names and their reasons.
 
 - Give each fact its own line, or the right side of its row. Put no "·", "|" or "・" between facts.
 - Name the action on a button. Do not use OK, Submit, Confirm, Yes or Done.
@@ -41,7 +41,7 @@ These rules need judgment:
 - Say one fact one time.
 - Put a note behind (i).
 - Put a control beside the thing that it changes.
-- Give each view one filled button. The check sees only two in one function.
+- Give each view one filled button.
 - Give each row that opens something the arrow of `ArrowRow`.
 - While a page loads, show `Waiting()`: the sign, or the status of the request that failed.
 - Hide what does not apply: a row with a count of 0, a card with no row.

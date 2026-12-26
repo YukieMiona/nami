@@ -112,14 +112,11 @@ private fun ChatPage(frame: Frame, all: JsonElement, chat: JsonElement, reload: 
     }
     val name = chatName(texts, chat)
     LaunchedEffect(name) { frame.name(name) }
-    val now = detail
-    if (now == null) {
-        Waiting(problem)
-        return
-    }
     PageColumn {
+        // The settings come with the list of chats: they stay when the request for the counts fails.
         ChatSettings(frame, all, chat) { body -> send(body) }
-        ChatFacts(frame, id, now) { body -> send(body) }
+        val now = detail
+        if (now != null) ChatFacts(frame, id, now) { body -> send(body) } else problem?.let { Problem(it) }
     }
 }
 

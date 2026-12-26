@@ -10119,7 +10119,7 @@ def test_app_ui_check_finds_each_mistake() -> None:
             for lang in ui.LANGUAGES:
                 catalogs[lang][key] = value.get(lang, "x") if isinstance(value, dict) else value
         out = {ui.KOTLIN + file: code, "app/other.py": python,
-               "app/control_api.py": f"PAGE_TEXTS = {page or {}!r}\nPAGE_NOTICES = {{}}\n"}
+               "app/control_api.py": f"PAGE_TEXTS: dict[str, str] = {page or {}!r}\nPAGE_NOTICES = {{'n': 'notice_x'}}\n"}
         out.update({f"locales/{lang}.json": json.dumps(catalogs[lang], ensure_ascii=False) for lang in ui.LANGUAGES})
         return out
 
@@ -10142,9 +10142,6 @@ def test_app_ui_check_finds_each_mistake() -> None:
         "emoji": ({"texts": {"app_x": "🔄 Restart her"}}, {"texts": {"app_x": "Restart her"}}),
         "gradient": ({"code": "fun A() { val b = Brush.linearGradient(colors) }"},
                      {"code": "fun A() { val b = Brush.radialGradient(colors) }", "file": "RoomPage.kt"}),
-        "two-primary": (
-            {"code": "fun A() {\n    B(textButtonColorsPrimary())\n    B(textButtonColorsPrimary())\n}"},
-            {"code": "fun A() {\n    B(textButtonColorsPrimary())\n}\n\nfun C() {\n    B(textButtonColorsPrimary())\n}"}),
         "border": ({"code": "fun A() { Box(Modifier.border(1.dp, c)) }"}, {"code": "fun A() { Box(Modifier.padding(1.dp)) }"}),
         "badge": ({"code": 'fun A() { Badge("new") }'}, {"code": 'fun A() { Value("new") }'}),
         "monospace": ({"code": "fun A() { Text(t, fontFamily = FontFamily.Monospace) }"}, {"code": "fun A() { Text(t) }"}),
@@ -10164,6 +10161,37 @@ def test_app_ui_check_finds_each_mistake() -> None:
                      {"texts": {"panel_x": {"zh": "表情包", "en": "{spent} proactively"}, "persona_x": {"zh": "贴纸"},
                                 "set_DEBUG_TOPICS_about": {"en": "proactive"}}}),
     }
+    def kotlin(code: str) -> dict:
+        return {"code": "fun A() { " + code + " }"}
+
+    # Other forms of a mistake that a rule also finds.
+    more_bad = {
+        "separator": [kotlin('Text(a + " | " + b)'), kotlin('Text("$a ・ $b")'), kotlin('Text("""a · "b"""")'),
+                      kotlin('/* a /* b */ " */ val c = \'"\'; Text("${f("x")} · ")'), {"texts": {"notice_x": "a · b"}}],
+        "vague-button": [kotlin('Question(asked, "OK") { }'), kotlin('DialogButtons("Back", done = "Yes", onBack = f)')],
+        "all-caps": [kotlin("Text(name.uppercase())"), {"texts": {"setgroup_x": "MODELS"}}, {"texts": {"choice_x_y": "ON"}},
+                     {"texts": {"stats_kind_x": "REPLY"}}],
+        "emoji": [kotlin('Text("\\uD83D\\uDD04")')],
+        "weight-by-selection": [kotlin("Text(t, fontWeight = when { on -> a else -> b })")],
+        "unread-page-text": [{"code": 'fun A() { when (x) { "title" -> f("($n)") } }', "page": {"title": "app_title"}}],
+        "unread-catalog-key": [{"texts": {"app_gone": "Old"}, "python": 'key = f"app_{a}_title"'}],
+    }
+    # Correct code that looks like a mistake.
+    more_good = {
+        "separator": [kotlin('s.split("|", ",") + Regex("[,;|]")'), {"texts": {"app_x": {"ja": "ジョン・スミス"}}}],
+        "vague-button": [kotlin('TextButton(text = if (state == "done") a else b)'), kotlin('TextButton(text = when (s) { "ok" -> a else -> b })')],
+        "all-caps": [kotlin("name.replaceFirstChar { it.uppercase() }")],
+        "unread-page-text": [
+            {"code": 'fun A() { val key = "felt_$kind"; Text(texts[key]) }', "page": {"felt_warm": "app_felt_warm"}},
+            {"code": 'fun A() { Text(texts["use_${u}_title"]) }', "page": {"use_reply_title": "app_use"}}],
+        "unread-catalog-key": [{"texts": {"app_feature_x": "X"}, "python": 'key = "app_feature_" + name'},
+                               {"texts": {"app_use_reply_title": "X"}, "python": 'key = f"app_use_{use}_title"'}],
+        "one-term": [{"texts": {"panel_x": {"en": "She spent the evening at home"}}}],
+    }
+    missed = [(rule, sample) for rule, samples in more_bad.items() for sample in samples if not found(rule, sample)]
+    check("app_ui_other_forms_of_a_mistake_are_found", not missed, missed)
+    wrong = [hits for rule, samples in more_good.items() for sample in samples if (hits := found(rule, sample))]
+    check("app_ui_correct_code_passes", not wrong, wrong)
     check("app_ui_each_rule_has_a_sample", set(cases) == {rule.name for rule in ui.RULES},
           set(cases) ^ {rule.name for rule in ui.RULES})
     for rule, (bad, good) in cases.items():
@@ -10171,10 +10199,14 @@ def test_app_ui_check_finds_each_mistake() -> None:
         check(f"app_ui_{rule}_is_found", bool(hits) and not passed, (hits, passed))
 
     # The program: one line for each finding with its place and its fix, and the exit status.
+    # A tree that it cannot read ends with 2 and the name of the file, not with a pass.
     outcomes = []
-    for sample in (cases["separator"][0], cases["separator"][1]):
+    good = files(**cases["separator"][1])
+    trees = [files(**cases["separator"][0]), good, {**good, "locales/zh.json": "{"},
+             {**good, "app/control_api.py": "PAGE_TEXTS = {}\n"}, {}]
+    for tree in trees:
         with tempfile.TemporaryDirectory() as root:
-            for path, text in files(**sample).items():
+            for path, text in tree.items():
                 Path(root, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(root, path).write_text(text, encoding="utf-8")
             out = io.StringIO()
@@ -10184,6 +10216,9 @@ def test_app_ui_check_finds_each_mistake() -> None:
     check("app_ui_a_finding_gives_its_line_and_status_1", outcomes[0][0] == 1
           and f"{ui.KOTLIN}App.kt:1: [separator] · -> give each fact" in outcomes[0][1], outcomes[0])
     check("app_ui_no_finding_gives_status_0", outcomes[1][0] == 0 and "no finding" in outcomes[1][1], outcomes[1])
+    names = ("locales/zh.json", "app/control_api.py: no table PAGE_NOTICES", "no file in web-miuix/")
+    check("app_ui_an_unreadable_tree_gives_status_2_and_its_file",
+          all(status == 2 and name in out for (status, out), name in zip(outcomes[2:], names, strict=True)), outcomes[2:])
 
 
 from hypothesis import given

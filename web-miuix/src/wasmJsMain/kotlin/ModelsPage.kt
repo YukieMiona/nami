@@ -29,6 +29,7 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
@@ -54,7 +55,8 @@ internal class ModelsFrame(
     /** The model names of each provider that the page asked for; an empty list: the provider gave none. */
     val names: Map<String, List<String>>,
     val askNames: (String) -> Unit,
-    val post: (String, String) -> Unit,
+    /** Send a change; the last argument gets the status of the answer. */
+    val post: (String, String, (Int) -> Unit) -> Unit,
     /** Load GET /api/models again (after a change of a provider: the orders then see it). */
     val reload: () -> Unit,
 ) {
@@ -99,7 +101,7 @@ fun ModelsPage(frame: Frame) {
                 if (got.none { it.isNotEmpty() }) frame.tell(texts["models_names_failed"])
             }
         },
-        post = { path, body ->
+        post = { path, body, done ->
             call("POST", path, body) { answer ->
                 frame.tell(
                     when (answer.status) {
@@ -109,6 +111,7 @@ fun ModelsPage(frame: Frame) {
                     },
                 )
                 loads += 1
+                done(answer.status)
             }
         },
         reload = { loads += 1 },
@@ -136,10 +139,10 @@ private fun UseCard(page: ModelsFrame, use: JsonElement, onAdd: () -> Unit) {
     val texts = page.texts
     val order = use.list("order")
     val path = usePath(use)
-    val send = { next: List<JsonElement> -> page.post(path, orderBody(next)) }
+    val send = { next: List<JsonElement> -> page.post(path, orderBody(next)) {} }
     // An order that was set here: the sign beside the title puts the order of the old settings back.
     val reset: (@Composable () -> Unit)? = if (use.flag("own")) {
-        ({ TitleAction(MiuixIcons.Symbol.Reset) { page.post(path, """{"reset": true}""") } })
+        ({ TitleAction(MiuixIcons.Symbol.Reset) { page.post(path, """{"reset": true}""") {} } })
     } else {
         null
     }
@@ -161,12 +164,26 @@ private fun UseCard(page: ModelsFrame, use: JsonElement, onAdd: () -> Unit) {
                 },
             )
         }
-        if (order.size < page.data.long("order_max")) ArrowRow(title = texts["models_add"], onClick = onAdd)
+        // No row when the order is full, or when each provider is in it as often as it can be.
+        if (order.size < page.data.long("order_max") && freeProviders(page, use).isNotEmpty()) ArrowRow(title = texts["models_add"], onClick = onAdd)
+    }
+}
+
+/** The providers that a new entry of `use` can name (the rules of `model_settings.parse_order`): the main and the
+ * backup model are in an order one time at most, the backup only behind the main one and not for images. */
+private fun freeProviders(page: ModelsFrame, use: JsonElement): List<JsonElement> {
+    val used = use.list("order").map { it.text("provider") }
+    return page.data.list("providers").filter {
+        when (val name = it.text("name")) {
+            "primary" -> name !in used
+            "fallback" -> name !in used && "primary" in used && use.text("use") != "vision"
+            else -> true
+        }
     }
 }
 
 /** The sheet that adds a model to a use: the provider, then its model (from the model list of the provider when
- * it gave one, else a text field). */
+ * it gave one, else a text field). It stays open until the server takes the change. */
 @Composable
 private fun AddModelSheet(page: ModelsFrame, use: JsonElement, show: Boolean, onClose: () -> Unit) {
     val texts = page.texts
@@ -174,8 +191,10 @@ private fun AddModelSheet(page: ModelsFrame, use: JsonElement, show: Boolean, on
     // (the model names arrive after the sheet is open).
     val pageNow by rememberUpdatedState(page)
     val useNow by rememberUpdatedState(use)
-    var provider by remember { mutableStateOf(0) }
-    var model by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf("") }
+    var typed by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
     GlassBottomSheet(
         onDismissRequest = onClose, show = show, backdrop = LocalBackdrop.current, title = texts["models_add"], insideMargin = DpSize(12.dp, 0.dp),
         startAction = {
@@ -184,31 +203,48 @@ private fun AddModelSheet(page: ModelsFrame, use: JsonElement, show: Boolean, on
             }
         },
     ) { padding ->
-        val providers = pageNow.data.list("providers").map { it.text("name") }
-        val name = providers.getOrNull(provider) ?: ""
+        val providers = freeProviders(pageNow, useNow)
+        val at = providers.indexOfFirst { it.text("name") == picked }.coerceAtLeast(0)
+        val provider = providers.getOrNull(at)
+        val name = provider.text("name")
         val listed = pageNow.names[name]
+        // The choices of a list: "" is the model of the provider (when it has one), and a name that was typed stays one.
+        val models = if (listed.isNullOrEmpty()) emptyList() else buildList {
+            if (provider.text("model").isNotEmpty()) add("")
+            if (typed.isNotBlank() && typed.trim() !in listed) add(typed.trim())
+            addAll(listed)
+        }
+        // The one value that the sheet shows and sends.
+        val model = if (models.isEmpty() || typed.trim() in models) typed.trim() else models.first()
+        val order = useNow.list("order")
+        val ready = !busy && provider != null && (model.isNotEmpty() || provider.text("model").isNotEmpty()) &&
+            order.size < pageNow.data.long("order_max") && order.none { it.text("provider") == name && it.text("model") == model }
         Column(Modifier.fillMaxWidth().padding(padding).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (problem.isNotEmpty()) {
+                Text(problem, color = MiuixTheme.colorScheme.error, fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.padding(horizontal = 16.dp))
+            }
             GlassCard(Modifier.fillMaxWidth()) {
                 // A window spinner: its list is above the sheet (a list in the popup host is drawn under it).
                 WindowSpinnerPreference(
-                    items = providers.map { DropdownItem(text = pageNow.label(it)) },
-                    selectedIndex = provider,
+                    items = providers.map { DropdownItem(text = pageNow.label(it.text("name"))) },
+                    selectedIndex = at,
                     title = texts["models_provider"],
                     onSelectedIndexChange = {
-                        provider = it
-                        model = ""
+                        picked = providers[it].text("name")
+                        typed = ""
+                        problem = ""
                     },
                 )
-                if (!listed.isNullOrEmpty()) {
+                if (models.isNotEmpty()) {
                     WindowSpinnerPreference(
-                        items = (listOf(texts["models_model_default"]) + listed).map { DropdownItem(text = it) },
-                        selectedIndex = listed.indexOf(model) + 1,
+                        items = models.map { DropdownItem(text = it.ifEmpty { texts["models_model_default"] }) },
+                        selectedIndex = models.indexOf(model),
                         title = texts["models_model"],
-                        onSelectedIndexChange = { model = if (it == 0) "" else listed[it - 1] },
+                        onSelectedIndexChange = { typed = models[it] },
                     )
                 } else {
                     TextField(
-                        value = model, onValueChange = { model = it.take(120) }, label = texts["models_model"],
+                        value = typed, onValueChange = { typed = it.take(120) }, label = texts["models_model"],
                         useLabelAsPlaceholder = true, singleLine = true,
                         // The model list of the provider was not asked for yet: the sign of a list asks for it, and a
                         // list of names takes the place of this field.
@@ -219,15 +255,21 @@ private fun AddModelSheet(page: ModelsFrame, use: JsonElement, show: Boolean, on
             }
             TextButton(
                 text = texts["models_add_confirm"],
-                enabled = name.isNotEmpty(),
+                enabled = ready,
                 onClick = {
-                    val order = useNow.list("order")
                     // The fallback stays the last entry (the check of the server wants it there).
-                    val at = if (order.lastOrNull().text("provider") == "fallback") order.size - 1 else order.size
+                    val place = if (order.lastOrNull().text("provider") == "fallback") order.size - 1 else order.size
                     val next = order.toMutableList()
-                    next.add(at, buildJsonObject { put("provider", name); put("model", model.trim()) })
-                    pageNow.post(usePath(useNow), orderBody(next))
-                    onClose()
+                    next.add(place, buildJsonObject { put("provider", name); put("model", model) })
+                    busy = true
+                    pageNow.post(usePath(useNow), orderBody(next)) { status ->
+                        busy = false
+                        when (status) {
+                            200 -> onClose()
+                            400, 422 -> problem = texts["models_refused"]
+                            else -> problem = "($status)"
+                        }
+                    }
                 },
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),

@@ -129,6 +129,9 @@ private fun TurnSheet(texts: Texts, turn: JsonElement, modifier: Modifier) {
                 )
             }
             if (steps && turn.number("more_steps") > 0) ValueRow("…", "+" + whole(turn.number("more_steps")))
+            // An end that no step tells (`cancelled`, `error`).
+            val end = turn.text("rule")
+            if (steps && end.isNotEmpty() && turn.list("steps").none { it.text("rule") == end }) FactRow(title = end, summary = null, value = "")
         }
     }
 }

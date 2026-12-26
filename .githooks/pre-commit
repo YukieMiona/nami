@@ -1,10 +1,9 @@
 #!/bin/sh
-# Three checks of the staged change before a commit leaves the computer: private data and keys, CJK text in comments,
-# and the rules of the control app. The CI runs them again, and ruff and all suites. Turn it on: see pre-push.
+# Two checks of the staged change that must run before a commit leaves the computer: private data and keys, and CJK
+# text in comments. The CI runs both again, and ruff and all suites. Turn it on: see pre-push.
 # The programs are the ones next to this hook. With an absolute hooksPath, a worktree of an old branch gets them too.
 set -e
 hooks=$(dirname "$(readlink -f "$0")")
 . "$hooks/find-python.sh"
 "$python" "$hooks/../ops/verify_open_source_clean.py" --staged
 "$python" "$hooks/../ops/check_cjk_comments.py" --staged
-"$python" "$hooks/../ops/check_app_ui.py" --staged
