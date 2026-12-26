@@ -4683,6 +4683,12 @@ def test_s921_her_first_message_links_the_page() -> None:
     with patch("app.proactive.log_event") as events:
         sent, _, _, _, store, _ = run("看这里 " + page + " [[link:{first}]]")
     store.close()
+    check("preview_own_written_activity", sent == ["看这里 " + page] and worker.bot.send_message.await_args.kwargs["link_preview_options"].url == page,
+          sent, raise_on_fail=False)
+    sent_sticker, prompt, _, other_worker, other_store, _ = run("这个 " + other_page, member_line="[Sticker " + other_page + " · pack]", kind="sticker")
+    other_store.close()
+    check("preview_own_sticker", other_page in prompt and len(sent_sticker) == 1
+          and other_worker.bot.send_message.await_args.kwargs["link_preview_options"].is_disabled is True, sent_sticker, raise_on_fail=False)
     check("s921_own_page_not_added", sent == ["看这里 " + page] and "Proactive link added" not in str(events.call_args_list),
           (sent, events.call_args_list), raise_on_fail=False)
     sent, _, _, _, store, _ = run("看呀|||刚读到这个比赛 [[link:{first}]]|||周末有没有空")
