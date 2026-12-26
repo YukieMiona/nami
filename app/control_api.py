@@ -182,10 +182,10 @@ PAGE_HEADERS = {
 MIUIX_HEADERS = PAGE_HEADERS
 #: The texts of the page: the name in the answer, and the key of the locale catalogs.
 PAGE_TEXTS = {
-    "title": "panel_table_title", "on": "btn_value_on", "off": "btn_value_off", "start_value": "btn_reset_setting",
-    "restart": "btn_restart_her", "restart_ask": "panel_table_restart_ask",
+    "title": "panel_table_title", "on": "btn_value_on", "off": "btn_value_off", "start_value": "app_start_value",
+    "restart_ask": "panel_table_restart_ask",
     "live": "panel_table_live", "needs_restart": "panel_table_needs_restart", "overridden": "panel_table_overridden",
-    "pending": "panel_table_pending", "stored": "panel_table_value_stored", "limits": "panel_table_limits",
+    "pending": "app_pending", "stored": "panel_table_value_stored", "limits": "panel_table_limits",
     "changed": "toast_setting_changed", "stored_for_restart": "toast_setting_restart", "refused": "panel_table_refused",
     "reset_done": "toast_setting_reset", "restarting": "toast_restarting", "save": "app_save", "language": "app_language",
     "tab_status": "app_tab_status", "tab_settings": "app_tab_settings", "sec_behavior": "app_sec_behavior",
@@ -205,7 +205,7 @@ PAGE_TEXTS = {
     "models_names_failed": "app_models_names_failed", "models_key_set": "app_models_key_set",
     "models_key_missing": "app_models_key_missing", "models_key_here": "app_models_key_here", "models_key_remove": "app_models_key_remove",
     "models_key_remove_ask": "app_models_key_remove_ask",
-    "models_refused": "app_models_refused", "replaced": "panel_table_replaced",
+    "models_refused": "app_models_refused", "replaced": "app_replaced",
     "models_providers_note": "app_models_providers_note", "models_provider_add": "app_models_provider_add",
     "models_name": "app_models_name",
     "models_format": "app_models_format", "models_base_url": "app_models_base_url", "models_key": "app_models_key",

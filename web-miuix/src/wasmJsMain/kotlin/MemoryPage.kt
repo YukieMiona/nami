@@ -76,7 +76,8 @@ fun MemoryPage(frame: Frame, chat: String) {
             for (row in rows) {
                 BasicComponent(endActions = {
                     IconAction(MiuixIcons.Symbol.Close1) {
-                        frame.ask(texts.fill("memory_delete_ask", "text" to plain(row.text("text")).let { if (it.length > 100) start(it) + "…" else it }), texts["memory_delete"]) {
+                        val asked = texts.fill("memory_delete_ask", "text" to plain(row.text("text")).let { if (it.length > 100) start(it) + "…" else it })
+                        frame.ask(Question(asked, texts["memory_delete"], destroys = true) {
                             call("DELETE", "$path/${row.long("id")}") { answer ->
                                 // 404: a newer wording took the place of the row; the reload shows it.
                                 frame.tell(when (answer.status) {
@@ -86,7 +87,7 @@ fun MemoryPage(frame: Frame, chat: String) {
                                 })
                                 loads += 1
                             }
-                        }
+                        })
                     }
                 }) {
                     Text(plain(row.text("text")))

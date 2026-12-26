@@ -47,9 +47,9 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Messages
-import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
@@ -132,8 +132,8 @@ fun App() {
     var chatName by remember { mutableStateOf("") }
     // True when Telegram shows its back button; else the top bar has one.
     var telegramBack by remember { mutableStateOf(true) }
-    // The open dialog with a question: its text, the text of its button, and what the button does.
-    var question by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+    // The question of the open dialog.
+    var question by remember { mutableStateOf<Question?>(null) }
     var asking by remember { mutableStateOf(false) }
     var pageNote by remember { mutableStateOf(false) }
     LaunchedEffect(loads) {
@@ -162,12 +162,12 @@ fun App() {
     val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
     val frame = Frame(
         settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { chatName = it },
-        ask = { text, button, action -> question = Triple(text, button, action); asking = true },
+        ask = { asked -> question = asked; asking = true },
     )
     val tabs = listOf(
         texts["tab_status"] to MiuixIcons.Symbol.Info,
         texts["tab_chats"] to MiuixIcons.Symbol.Messages,
-        texts["tab_discover"] to MiuixIcons.Symbol.Search,
+        texts["tab_discover"] to MiuixIcons.Symbol.DigitalStatistics,
         texts["tab_settings"] to MiuixIcons.Symbol.Settings,
     )
     val title = when {
@@ -241,13 +241,13 @@ fun App() {
                 // The result of a change: a card over the top of the page.
                 if (message.isNotEmpty()) Column(Modifier.padding(padding)) { PageCard { Text(message, Modifier.padding(16.dp)) } }
                 TextSheet(pageNote, title, texts["models_about"]) { pageNote = false }
-                // A question before a change that cannot be undone: a glass dialog, with its action in the error color.
-                PageDialog(show = asking, title = question?.first, onDismiss = { asking = false }) {
+                // A question before a change: a glass dialog.
+                PageDialog(show = asking, title = question?.text, onDismiss = { asking = false }) {
                     DialogButtons(
-                        texts["back"], question?.second ?: "", risk = true, onBack = { asking = false },
+                        texts["back"], question?.button ?: "", risk = question?.destroys == true, onBack = { asking = false },
                         onDone = {
                             asking = false
-                            question?.third?.invoke()
+                            question?.action?.invoke()
                         },
                     )
                 }

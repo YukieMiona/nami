@@ -21,6 +21,10 @@ import top.yukonga.miuix.kmp.icon.symbol.Reset
 /** The name of the page About in the frame (no group of the settings table has this name). */
 const val ABOUT_PAGE = "about_page"
 
+/** A question before a change: its text, the text of the button that does it, and `destroys`: the change
+ * takes something away for good (the button is then in the error color). */
+class Question(val text: String, val button: String, val destroys: Boolean, val action: () -> Unit)
+
 /** What the frame gives a tab: the data of GET /api/settings, its texts,
  * and the calls of the frame (`name`: the name of the open chat, for the top bar). */
 class Frame(
@@ -30,8 +34,8 @@ class Frame(
     val tell: (String) -> Unit,
     val open: (String?) -> Unit,
     val name: (String) -> Unit,
-    /** A dialog with a question: the text of its button, and what a tap on that button does. */
-    val ask: (String, String, () -> Unit) -> Unit,
+    /** A dialog with a question, the text of its button and what a tap on it does. */
+    val ask: (Question) -> Unit,
 )
 
 @Composable
@@ -93,14 +97,14 @@ fun Pending(frame: Frame) {
             frame.texts.fill("pending", "count" to waiting.size, "names" to waiting.joinToString(", ") { names[it] ?: it }),
             Modifier.padding(16.dp),
         )
-        TextButton(text = frame.texts["restart"], onClick = { askRestart(frame) }, modifier = Modifier.padding(16.dp))
+        TextButton(text = frame.texts["row_restart"], onClick = { askRestart(frame) }, modifier = Modifier.padding(16.dp))
     }
 }
 
 private fun askRestart(frame: Frame) {
-    frame.ask(frame.texts["restart_ask"], frame.texts["restart"]) {
+    frame.ask(Question(frame.texts["restart_ask"], frame.texts["row_restart"], destroys = false) {
         call("POST", "/api/restart") { answer -> frame.tell(if (answer.status == 200) frame.texts["restarting"] else "(${answer.status})") }
-    }
+    })
 }
 
 @Composable
@@ -137,7 +141,7 @@ private fun SettingRow(frame: Frame, setting: JsonElement) {
     // limits of a number are in its dialog.
     val note = listOf(setting.text("about"), if (setting.flag("live")) "" else texts["needs_restart"]).filter { it.isNotEmpty() }.joinToString("\n")
     // A model setting that has no effect now (the page Models gives the order): this stays on the page.
-    val state = setting.text("replaced_by").let { if (it.isEmpty()) null else texts.fill("replaced", "by" to it) }
+    val state = if (setting.text("replaced_by").isEmpty()) null else texts["replaced"]
     val changed = setting.flag("overridden")
     val reset = { send(frame, key, """{"reset": true}""") }
     val resetAction: (@Composable RowScope.() -> Unit)? = if (changed) ({ IconAction(MiuixIcons.Symbol.Reset, onClick = reset) }) else null

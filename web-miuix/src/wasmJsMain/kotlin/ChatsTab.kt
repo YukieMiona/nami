@@ -189,9 +189,10 @@ private fun ChatFacts(frame: Frame, id: Long, now: JsonElement, send: (String) -
                 endActions = {
                     Column(Modifier.align(Alignment.CenterVertically).padding(end = 12.dp)) { Value(member.long("affinity").toString()) }
                     TextButton(text = texts["chat_reset_feeling"], onClick = {
-                        frame.ask(texts.fill("chat_reset_ask", "name" to plain(member.text("name"))), texts["chat_reset_feeling"]) {
+                        val asked = texts.fill("chat_reset_ask", "name" to plain(member.text("name")))
+                        frame.ask(Question(asked, texts["chat_reset_feeling"], destroys = true) {
                             send(buildJsonObject { put("reset_feeling", member.long("user_id")) }.toString())
-                        }
+                        })
                     })
                 },
             )
