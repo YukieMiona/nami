@@ -3974,6 +3974,7 @@ def test_opening_subjects() -> None:
               worker.bot.send_message.await_args.args[1], raise_on_fail=False)
         check("opening_dated_update", event in prompt and "new dated development" in prompt, detail, raise_on_fail=False)
         assert sample not in worker._idle_prompt(group, now, "en")
+        check("opening_three_days", sample in worker._idle_prompt(chat, start + 3 * day, "en"), raise_on_fail=False)
         assert sample not in worker._idle_prompt(chat, start + 3 * day + 1, "en")
         masked = _private_rules_worker(store, muted_names=("kestrel",))._idle_prompt(chat, now, "en")
         check("opening_masked", "Kestrel" not in masked and "◯◯ spent fifty years" in masked, raise_on_fail=False)
@@ -3989,7 +3990,10 @@ def test_opening_subjects() -> None:
         # Each pair is one opening. The seventh pair displaces the oldest pair as a unit.
         worker.bot.send_message = AsyncMock(side_effect=[SimpleNamespace(message_id=900 + i) for i in range(16)])
         for first, last in zip("甲乙丙丁戊己庚", "子丑寅卯辰巳午", strict=True):
-            assert asyncio.run(worker._speak(group, first + "|||" + last)) is SpeakOutcome.SENT
+            now += 601
+            store.clock.set(now)
+            outcome = asyncio.run(worker._speak(group, first + "|||" + last))
+            assert outcome is SpeakOutcome.SENT, (first, outcome)
         view = worker._idle_prompt(group, now, "en")
         check("opening_bound", "甲 子" not in view and "乙 丑" in view and "庚 午" in view, raise_on_fail=False)
         store.clock.set(now + 3 * day + 1)
