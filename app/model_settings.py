@@ -27,12 +27,13 @@ This module has no dependency on the bot: `config.Settings.validate` and `app/pr
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -507,7 +508,7 @@ class ModelDefaults:
 
     orders: Mapping[str, tuple[Entry, ...]]
     model: str
-    key: str = field(repr=False)
+    key: str = dataclasses.field(repr=False)
     workspace: str
     effort: str
     style: str
