@@ -23,7 +23,7 @@ from .own_prompts import follow_up_task
 from .proactive import HUMAN_LOOKBACK, Delivery, OwnMessages, SendPause, SpeakOutcome
 from .reply_parse import is_pass, is_reasoning_leak, said_thought
 from .tools import PageSources
-from .trace import forget_change, trace, trace_change
+from .trace import forget_change, trace, trace_poll
 from .trace import text as trace_text
 from .watch import WATCH_THOUGHT_HEAD, watch_thought_waiting
 
@@ -113,7 +113,7 @@ def repeats_her_line(line: str, recent: list[str]) -> bool:
 
 
 def _waiting(chat_id: int, reason: str, **values: Any) -> None:
-    trace_change("proactive", "Follow-up waiting", chat_id, reason, chat=chat_id, reason=reason, **values)
+    trace_poll("Follow-up waiting", chat_id, reason, chat=chat_id, **values)
 
 
 class FollowUpWorker(OwnMessages):
@@ -189,7 +189,7 @@ class FollowUpWorker(OwnMessages):
             # 2026-11-11: 10 waits of 109 to 195 ms in 20 minutes after the first deploy).
             last_reply = float(getattr(self.ctx.state(chat_id), "last_reply", 0.0) or 0.0)
             if current - last_reply > FOLLOW_UP_BEFORE_SECONDS + 2 * FOLLOW_UP_POLL_SECONDS:
-                _waiting(chat_id, "no_recent_reply")
+                forget_change("proactive", "Follow-up waiting", chat_id)
                 continue
             try:
                 if not self._chat_allowed(chat_id):

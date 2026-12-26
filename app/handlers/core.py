@@ -722,7 +722,7 @@ async def _flush_later(ctx: AppContext, bot: Bot, chat_id: int, delay: float) ->
         try:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
-            note_decision(Decision("batch", "wait", "timer_cancelled", "Flush timer cancelled"), chat_id=chat_id)
+            trace("reply", "Flush timer cancelled", chat=chat_id)
             return
     try:
         await _flush_and_assess(ctx, bot, chat_id)

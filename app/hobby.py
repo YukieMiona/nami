@@ -39,7 +39,7 @@ from .own_view import OwnState, own_head, own_view
 from .page_url import without_tracking
 from .planner import asleep_for_own_time, her_day
 from .prompt_files import build_task
-from .trace import trace, trace_change
+from .trace import trace, trace_poll
 from .web_text import page_text, search_items
 
 log = logging.getLogger(__name__)
@@ -258,14 +258,14 @@ class HobbyWorker:
     async def tick(self) -> str:
         settings = self.settings
         if not getattr(settings, "hobby_enabled", False):
-            trace_change("proactive", "Hobby gate", 0, "off", reason="off")
+            trace_poll("Hobby gate", 0, "off")
             return "off"
         if not getattr(settings, "searxng_base_url", ""):
-            trace_change("proactive", "Hobby gate", 0, "no_search", reason="no_search")
+            trace_poll("Hobby gate", 0, "no_search")
             return "no_search"
         now = self.clock()
         if now < self._next_try:
-            trace_change("proactive", "Hobby gate", 0, "retry_wait", reason="retry_wait", left=self._next_try - now)
+            trace_poll("Hobby gate", 0, "retry_wait", left=self._next_try - now)
             return "wait"
         # A search that is down, pages with nothing in them, or an error: not again on each
         # tick. Set first, so it also holds when the run raises an error that is not listed here.
@@ -281,7 +281,7 @@ class HobbyWorker:
             # Only a run that did something (a saved one has its own line): the gates
             # would write a line on each tick.
             log_event(log, "Hobby outcome=%s", outcome)
-        trace_change("proactive", "Hobby gate", 0, outcome, reason=outcome)
+        trace_poll("Hobby gate", 0, outcome)
         return outcome
 
     def _asleep(self, now: float) -> bool:

@@ -339,7 +339,7 @@ async def she_joins(ctx: AppContext, chat_id: int, state: ChatState, now: float)
     joined = score >= JOIN_MIN
     state.join_open = joined
     log_event(log, "Join check chat=%s score=%.2f odds=%.2f joined=%s", chat_id, score, odds, joined)
-    return joined
+    return _admit(chat_id, "join_score", joined, score=score, threshold=JOIN_MIN, odds=odds)
 
 
 # Bounds on pacing retry wait timers avoiding busy spin cycles.

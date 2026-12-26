@@ -62,7 +62,7 @@ from .reply_parse import (
     wake_hours,
 )
 from .tools import TOOLS_SECTION, PageSources, ask_with_tools
-from .trace import forget_change, trace, trace_change
+from .trace import forget_change, trace, trace_change, trace_poll
 from .trace import text as trace_text
 from .voice import (
     VOICE_CALL_TOKENS,
@@ -791,10 +791,10 @@ class ProactiveWorker(OwnMessages):
         单条聊天里的异常只记日志：一个群读不出来，不该连累后面的群。
         """
         if not self.settings.proactive_enabled:
-            trace_change("proactive", "First message worker", 0, "off", reason="off")
+            trace_poll("First message worker", 0, "off")
             return 0
         if self._lock.locked():
-            trace_change("proactive", "First message worker", 0, "busy", reason="busy")
+            trace_poll("First message worker", 0, "busy")
             return 0
         forget_change("proactive", "First message worker", 0)
         async with self._lock:
@@ -1054,8 +1054,8 @@ class ProactiveWorker(OwnMessages):
         own = [t for t in ready if "home" not in t]
         picked = (own + [t for t in ready if "home" in t][:GROUP_NOTES_MAX])[:limit]
         if len(picked) < len(ready):
-            trace_change("proactive", "Note selection", chat_id, "limited", chat=chat_id, ready=len(ready),
-                         kept=len(picked), limit=limit, group_limit=GROUP_NOTES_MAX)
+            trace_poll("Note selection", chat_id, "limited", chat=chat_id, ready=len(ready),
+                       kept=len(picked), limit=limit, group_limit=GROUP_NOTES_MAX)
         else:
             forget_change("proactive", "Note selection", chat_id)
         return picked
