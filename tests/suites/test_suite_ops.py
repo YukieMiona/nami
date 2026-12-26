@@ -5762,10 +5762,21 @@ def _error_job_install(home):
     print("posts", digest, "opens", sorted(seen))
     expected = {f"{p}:{uid}" for p in ("bot.db", "errors.log", "errors.log.1", "env_override.json")}
     expected.update({"gh:0", ".env:0", "error_issues.tmp:0"})
-    check("s35_data_reader_and_host", seen == expected and state.stat().st_uid == 0, seen, raise_on_fail=False)
+    # The complete gh argument vectors on this fixture before the credential change.
+    same_posts = digest == "4392844eb5b49932ea14ad32e449477909ba7208b0aab6c8cec8ca85f3d74995"
+    check("s35_data_reader_and_host", seen == expected and state.stat().st_uid == 0 and same_posts,
+          (seen, digest), raise_on_fail=False)
     before = state.read_bytes(), len(calls)
     with patch.object(backup_user, "run", return_value={"inode": True, "offset": -1, "lines": [7]}):
         check("s35_invalid_worker_response", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    with patch.object(job, "backup_user", None, create=True), contextlib.redirect_stderr(io.StringIO()) as warning:
+        check("s35_partial_upgrade", job.main([]) == 1 and "copy the full ops/ folder" in warning.getvalue()
+              and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
+    home.chmod(0o700)
+    with contextlib.redirect_stderr(io.StringIO()) as warning:
+        check("s35_host_layout_notice", job.main([]) == 0 and warning.getvalue().count("keeps uid=0") == 1,
+              raise_on_fail=False)
+    home.chmod(0o755)
     job.MAX_READ_BYTES = 8
     check("s35_worker_response_limit", job.main([]) == 1 and before == (state.read_bytes(), len(calls)), raise_on_fail=False)
     raise SystemExit(int(FAIL > 0))
