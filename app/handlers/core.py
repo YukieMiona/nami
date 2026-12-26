@@ -83,6 +83,7 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
+    page_author,
     topic_of,
     without_forgotten_answered,
     without_forgotten_forward,
@@ -2636,7 +2637,8 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         display,
         stored,
         username=username,
-        kind=kind,
+        # A later turn has no forward metadata. Keep sticker rows available to the sticker cleanup.
+        kind="own_forward" if kind != "sticker" and ctx.bot_id and page_author(message) == ctx.bot_id else kind,
         profile=not is_anon,
         **msg_kwargs,
     )

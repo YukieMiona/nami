@@ -30,6 +30,7 @@ from typing import Any, NamedTuple
 from .access import her_groups
 from .config import zone_of
 from .db.messages import authored_text
+from .link_digest import GIVEN_ADDRESS_RE
 from .names import mask_muted, mentions_muted
 
 log = logging.getLogger(__name__)
@@ -60,8 +61,12 @@ class GroupLine(NamedTuple):
         room = max(0, limit - self.prefix)
         words = self.words
         if room < len(words):
-            # A partial address is not the address the member supplied.
-            words = words[:room] if words[room].isspace() else words[:room].rpartition(" ")[0]
+            # A Chinese sentence can continue without a space after the address.
+            for address in GIVEN_ADDRESS_RE.finditer(words):
+                if address.start() < room < address.end():
+                    room = address.start()
+                    break
+            words = words[:room]
         return self._replace(shown=self.shown[:limit], words=words)
 
 

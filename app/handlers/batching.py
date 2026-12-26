@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ from ..db.messages import VISION_NOTE_MARK, authored_text
 from ..events import log_event
 from ..i18n import set_context_locale
 from ..i18n import t as i18n_t
-from ..link_digest import digest_note, digest_urls_cached
+from ..link_digest import GIVEN_ADDRESS_RE, digest_note, digest_urls_cached
 from ..llm import reply_model_for_all
 from ..llm_types import Picture
 from ..media import (
@@ -511,7 +512,7 @@ async def merge_after_pause(
     return Batch(turns, direct, frozenset(seen_mids), frozenset(held_ids))
 
 
-def _quote_sources(message: Any, sources: PageSources) -> None:
+def _quote_sources(message: Any, sources: PageSources, ctx: AppContext, chat_id: int) -> None:
     """Use the author of each quoted message, never the label or the rendered chain."""
     selected = getattr(getattr(message, "quote", None), "text", "")
     origin = getattr(message, "reply_to_message", None)
@@ -524,7 +525,14 @@ def _quote_sources(message: Any, sources: PageSources) -> None:
         return
     for _ in range(MAX_DEPTH):
         raw = selected or getattr(origin, "text", "") or getattr(origin, "caption", "")
-        sources.member(page_author(origin), authored_text(raw, "text"))
+        author = page_author(origin)
+        mid = int(getattr(origin, "message_id", 0) or 0)
+        if author != sources.bot_id and GIVEN_ADDRESS_RE.search(raw or ""):
+            try:
+                if not mid or not ctx.store.messages.is_own_forward(chat_id, mid):
+                    sources.member(author, authored_text(raw, "text"))
+            except sqlite3.Error as exc:
+                log.warning("Quote source not read chat=%s mid=%s error=%s", chat_id, mid, type(exc).__name__)
         selected = ""
         origin = getattr(origin, "reply_to_message", None)
         if origin is None:
@@ -568,7 +576,7 @@ async def build_batch_lines(
         if sources is not None:
             sources.member(author, authored_text(turn.text, "text"))
             if turn.quote:
-                _quote_sources(message, sources)
+                _quote_sources(message, sources, ctx, chat_id)
         note = ""
         if turn.media_kind and settings.vision_enabled:
             # Vision is the expensive step, so it only runs once we have
