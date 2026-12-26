@@ -13903,6 +13903,21 @@ def test_s930_the_reply_logs_its_context_and_guards() -> None:
     first, last = "长" * 96 + "。", "短" * 89 + "。"
     got = _s37_join(f"{first} [[link:a1]]|||{last}", setup=setup, hobby_enabled=True, interject_segments_max=1)
     check("s930_link_after_merge", got.out.bubbles == [first + last + "\n" + page], got.out.bubbles)
+    earlier = [kit.Row(999, "Nami", f"an earlier line {i}", message_id=780 + i, ago=50 - i) for i in range(5)]
+    got = _stage_reply(hall, turns, llm=_s37_streams(first, f"{first}|||{last} [[link:a1]]"), stream=True,
+                       setup=setup, hobby_enabled=True, earlier=earlier, reply_window_short=60, reply_window_short_cap=2,
+                       reply_window_long=600, reply_window_long_cap=4)
+    check("s930_link_after_stream_merge", _her_rows(got, hall)[-1:] == [first + last + "\n" + page]
+          and any(" streamed=True " in line for line in got.info), _her_rows(got, hall))
+    store = Store(":memory:")
+    try:
+        setup(store)
+        lost = _anchor_reply(hall, turns, "刚刚看到|||最后一局真刺激 [[link:a1]]", store=store, hobby_enabled=True,
+                             bot=kit.FakeBot(bot_id=999, fail_from=2))
+        check("s930_unsent_page_not_logged", lost.out.bubbles == ["刚刚看到"]
+              and not any(line.startswith("Reply link added") for line in lost.out.log), lost.out.log)
+    finally:
+        store.close()
     first = "长" * 140 + "。"
     got = _s37_join(f"{first}|||{last} [[link:a1]]", setup=setup, hobby_enabled=True, interject_segments_max=1)
     check("s930_link_survives_cut", got.out.bubbles == [first + "\n" + page], got.out.bubbles)
