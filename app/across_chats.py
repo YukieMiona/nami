@@ -144,7 +144,7 @@ def _shown(rows: list[dict], *, tz: tzinfo, muted: Iterable[str], bot_id: int) -
     """The lines of `rows` that can be shown: a line with a muted name is left out."""
     lines = []
     for row in rows:
-        if mentions_muted(str(row.get("text") or "") + str(row.get("name") or ""), muted):
+        if mentions_muted(str(row.get("text") or "") + "\n" + str(row.get("name") or ""), muted):
             continue
         lines.append(_line(row, tz, bool(bot_id) and int(row.get("user_id") or 0) == bot_id))
     return lines
