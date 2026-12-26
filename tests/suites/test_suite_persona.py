@@ -1732,10 +1732,154 @@ def test_a_new_address_is_never_a_repeat() -> None:
         check(f"address_{name}", got == want, f"got {got!r}")
 
 
-from hypothesis import example, given, settings as prop_settings
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import CJK, PROPS, cjk_text, property_result
+
+
+# Each word has its own bigram. The repeat filter has no reason to drop any of them.
+_SPLIT_WORDS = st.sampled_from(("荷塘", "纸船", "山茶", "石桥", "夜空", "白鹭", "松林", "溪水"))
+_SPLIT_PAIR = st.lists(_SPLIT_WORDS, min_size=2, max_size=2, unique=True)
+_SPLIT_BREAK = st.sampled_from(("|||", "||||", "\n", "\n  ", "\n\n", "||"))
+
+
+@seed(4101)
+@prop_settings(PROPS, max_examples=64)
+@given(_SPLIT_PAIR, st.integers(1, 999), st.sampled_from(("每人 {} 元", "周六", "19:30")), _SPLIT_BREAK)
+def test_generated_bracket_details(words, price, form, sep):
+    """A price, day or time stays after a word. A plan around the same detail goes as a whole (#41)."""
+    from app.reply_parse import parse_reply
+
+    detail = "（" + form.format(price) + "）"
+    first, last = words
+    raw = first + detail + sep + last + "【思考：车票" + detail + "】"
+    got = parse_reply(raw)[0]
+    assert got == [first + detail, last], (raw, got)
+
+
+@seed(6501)
+@prop_settings(PROPS, max_examples=48)
+@given(_SPLIT_PAIR, _SPLIT_BREAK, st.booleans(), st.text(alphabet="abcxyz", min_size=1, max_size=9))
+def test_generated_thought_stream(words, sep, opening, hidden):
+    """A server can omit the opening tag. No prefix of the hidden text can reach the stream (#65)."""
+    from app.llm_types import ThoughtsInText
+    from app.reply_parse import parse_reply, stream_reader
+
+    thoughts, read = ThoughtsInText(), stream_reader()
+    prefix = ("<think>" if opening else "") + hidden + sep + "inside</think>"
+    raw = prefix + sep.join(words)
+    for end in range(1, len(raw) + 1):
+        visible = thoughts.so_far(raw[:end], clean=None)
+        assert visible == raw[len(prefix):end], (raw[:end], visible)
+        shown = read(visible)
+        assert words[0].startswith(shown), (raw[:end], shown)
+    final = thoughts.words(raw, complete=True, clean=None)
+    assert parse_reply(final)[0] == words, (raw, final)
+
+
+@seed(9201)
+@prop_settings(PROPS, max_examples=100)
+@given(_SPLIT_PAIR, _SPLIT_BREAK, st.integers(1, 999), st.sampled_from(("before", "after", "both", "alone")))
+def test_generated_quote_and_page(words, sep, target, layout):
+    """A quote starts the second bubble. A page on its own line points back, a leading page points ahead (#92)."""
+    from app.reply_parse import parse_reply_bubbles
+
+    left, right = words
+    quote, page = f"[[reply:#{target}]]", "[[link:a1]]"
+    if layout == "alone":
+        raw = left + "\n" + page + "\n" + quote + right
+    elif layout == "both":
+        raw = left + sep + page + quote + right
+    elif layout == "before":
+        raw = left + page + sep + quote + right
+    else:
+        raw = left + sep + quote + right + page
+    before = layout in ("before", "alone")
+    bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
+    got = [(b.text, b.quote_id, b.linked) for b in bubbles]
+    assert got == [(left, 0, before), (right, target, not before)], (raw, got)
+
+
+@seed(9202)
+@prop_settings(PROPS, max_examples=64)
+@given(_SPLIT_PAIR, _SPLIT_BREAK, st.integers(1, 3), st.sampled_from(("|||", "\n", "\n\n")))
+def test_generated_note_page(words, inside, depth, between):
+    """Nested notes keep the page at its words without exposing a note, a tag or a slot (#92)."""
+    from app.reply_parse import parse_reply_bubbles, stream_reader
+
+    note = "【思考：" * depth + "inside" + inside + "[[link:a1]]hidden" + "】" * depth
+    raw = words[0] + note + between + words[1]
+    bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
+    assert [(b.text, b.linked) for b in bubbles] == [(words[0], True), (words[1], False)], (raw, bubbles)
+    read = stream_reader()
+    for end in range(len(words[0]), len(raw) + 1):
+        shown = read(raw[:end])
+        assert words[0].startswith(shown), (raw[:end], shown)
+    assert shown == words[0], (raw, shown)
+
+
+@seed(9203)
+@prop_settings(PROPS, max_examples=64)
+@given(st.lists(st.text(alphabet="abcd", min_size=1, max_size=4), min_size=2, max_size=5, unique=True),
+       st.integers(3, 7))
+def test_generated_table_borders(cells, bars):
+    """The separator between two table rows must not eat their outer bars, including in a stream (#92)."""
+    from app.reply_parse import parse_reply, stream_text
+
+    rows = [f"| {cell} | data |" for cell in cells]
+    raw = ("|" * bars).join(rows)
+    got = parse_reply(raw)[0]
+    assert got == rows, (raw, got)
+    assert stream_text(raw) == rows[0], raw
+
+
+@seed(9204)
+@prop_settings(PROPS, max_examples=72)
+@given(st.sampled_from(("f", "P", "measure")), st.lists(st.sampled_from(tuple("abcxyz")), min_size=2, max_size=5),
+       st.sampled_from(("|||", "\n", "\n\n")))
+def test_generated_argument_order(function, arguments, sep):
+    """Only equal arguments can make these answers repeats. Keep each first occurrence in order (#92)."""
+    from app.reply_parse import parse_reply, stream_text
+
+    parts = [f"{function}({arg}) = 0" for arg in arguments]
+    raw = sep.join(parts)
+    got = parse_reply(raw)[0]
+    assert got == list(dict.fromkeys(parts)), (raw, got)
+    assert stream_text(raw) == parts[0], raw
+
+
+@seed(9205)
+@prop_settings(PROPS, max_examples=96)
+@given(st.lists(_SPLIT_WORDS, min_size=2, max_size=7, unique=True), _SPLIT_BREAK, st.data())
+def test_generated_page_through_merges(words, sep, data):
+    """Both the parse and the final limit must keep the page on the bubble with its words (#92)."""
+    from app.reply_parse import fit_bubbles, parse_reply_bubbles
+
+    page = data.draw(st.integers(0, len(words) - 1), label="page")
+    limit = data.draw(st.integers(1, len(words)), label="parse limit")
+    cap = data.draw(st.integers(1, limit), label="send limit")
+    raw = sep.join(word + ("[[link:a1]]" if i == page else "") for i, word in enumerate(words))
+    bubbles, _ = parse_reply_bubbles(raw, link_id="a1", max_segments=limit)
+    texts = [b.text for b in bubbles]
+    linked = [i for i, b in enumerate(bubbles) if b.linked]
+    assert linked == [i for i, text in enumerate(texts) if words[page] in text], (raw, bubbles)
+    assert len(linked) == 1 and len(texts) == limit, (raw, bubbles)
+    fitted = fit_bubbles(texts, [], cap, link_index=linked[0])
+    assert len(fitted.texts) == cap and "，".join(fitted.texts) == "，".join(words), (raw, fitted)
+    assert 0 <= fitted.link_index < cap and words[page] in fitted.texts[fitted.link_index], (raw, fitted)
+
+
+@seed(9206)
+@prop_settings(PROPS, max_examples=40)
+@given(st.lists(_SPLIT_WORDS, min_size=3, max_size=3, unique=True), st.integers(51, 95))
+def test_generated_page_after_cut(words, repeats):
+    """If no pair fits, the middle bubble goes but its page stays with the preceding one (#92)."""
+    from app.reply_parse import fit_bubbles
+
+    texts = [word * repeats for word in words]
+    got = fit_bubbles(texts, [], 2, link_index=1)
+    assert got.texts == [texts[0], texts[2]] and got.link_index == 0, (words, repeats, got.link_index)
 
 
 def test_n75_the_clean_up_keeps_her_words() -> None:
@@ -2362,6 +2506,14 @@ def test_bench_judge_of_another_model_and_votes() -> None:
 
 
 def main() -> int:
+    test_generated_bracket_details()
+    test_generated_thought_stream()
+    test_generated_quote_and_page()
+    test_generated_note_page()
+    test_generated_table_borders()
+    test_generated_argument_order()
+    test_generated_page_through_merges()
+    test_generated_page_after_cut()
     test_n75_the_clean_up_keeps_her_words()
     test_n75_each_word_stays_or_a_change_tells_it()
     test_n85_a_face_with_a_colon_takes_no_words()
