@@ -26,7 +26,7 @@ This page tells which data goes where. It is for the owner, who runs the bot, an
 |---|---|---|
 | A second model (`LLM_FALLBACK_*`, `REPLY_PROVIDER`, `MODEL_PROVIDERS`) | that company | the same as for the first model |
 | Speech to text (`STT_*`) | the speech service | voice messages, audio files, and the sound of videos |
-| Her own voice (`TTS_JA_*`) | the speech service | the text that she says |
+| Her own voice (`TTS_JA_*`) | the speech service, then the AI model | the text that she says, and the text after `/say`. In a chat that is not in Japanese, the AI model gets that text for the translation under the voice message. |
 | Memories by meaning (`EMBEDDING_BASE_URL`) | the embedding service | her memories, and the message that she compares with them |
 | Web search (`SEARXNG_BASE_URL`) | your SearXNG, the search engines behind it, and the websites that she opens | her search words. Email addresses, handles and most phone numbers are removed first. |
 | The backup search (`SEARCH_BACKUP_ENABLED`) | api.keenable.ai, only when SearXNG gives no result | the same search words, and the IP address of your computer. The service logs both with no fixed end date. Its terms let it use the words, also for AI models. |
@@ -75,5 +75,7 @@ What she remembers from one chat stays in that chat, with these exceptions:
 - **Her diary** (`DIARY_ENABLED`, off by default). In a group, she can read entries that she wrote about the private chat of the owner or about another group on her list. For 36 hours after an evening entry, she also knows in each chat that she wrote in her diary and when, but not what.
 - **Her room** (`ROOM_ENABLED`, off by default). All chats see the same room, with the names and notes that she gives to her things.
 - **What was said in her other chats** (`SELF_ACROSS_CHATS`, off by default). She then knows what was said in her other groups and in the private chat of the owner.
+- **The groups of the owner, in the private chat of the owner** (always on). There, she reads messages of each group where the owner wrote in the last 24 hours. She reads at most 12 for each group, up to the newest message of the owner. The messages of members who used `/forgetme` stay out. Another member with a private chat gets only the names of the groups where that member wrote.
+- **What the owner tells her about a sticker.** She knows it in every chat. What another member tells her about a sticker stays in that chat.
 
 She chooses what to bring up. No filter stops her from repeating it: only her instructions do.
