@@ -387,6 +387,67 @@ fun NumberRow(
     }
 }
 
+/** A row of a text: its value at the right, and a tap opens a dialog with a field for it, as for a number. `start` is
+ * the text of the field when nothing is stored. `submit` gets the typed text and tells what is wrong with it, or null:
+ * the dialog closes only then, so a text that the server refuses stays in the field with the reason under it. */
+@Composable
+fun TextRow(
+    frame: Frame,
+    title: String,
+    stored: String,
+    shown: String,
+    start: String,
+    note: String? = null,
+    state: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    submit: (String, (String?) -> Unit) -> Unit,
+) {
+    var show by remember { mutableStateOf(false) }
+    ArrowRow(
+        title = title, note = note, state = state,
+        actions = {
+            actions()
+            Column(Modifier.align(Alignment.CenterVertically)) { Value(shown) }
+        },
+        onClick = { show = true },
+    )
+    PageDialog(show = show, title = title, onDismiss = { show = false }) {
+        val first = stored.ifEmpty { start }
+        var typed by remember(first) { mutableStateOf(TextFieldValue(first, TextRange(0, first.length))) }
+        var problem by remember { mutableStateOf<String?>(null) }
+        var sending by remember { mutableStateOf(false) }
+        val focus = remember { FocusRequester() }
+        val set = {
+            // A second tap before the answer sends nothing.
+            if (!sending) {
+                sending = true
+                submit(typed.text.trim()) { wrong ->
+                    sending = false
+                    problem = wrong
+                    // The button took the cursor: back into the field, to correct the text at once.
+                    if (wrong == null) show = false else focus.requestFocus()
+                }
+            }
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        TextField(
+            value = typed,
+            onValueChange = { next ->
+                if (next.text != typed.text) problem = null
+                typed = next
+            },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).focusRequester(focus),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { set() }),
+            singleLine = true,
+        )
+        problem?.let {
+            Text(it, color = MiuixTheme.colorScheme.error, fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.padding(bottom = 16.dp))
+        }
+        DialogButtons(frame.texts["back"], frame.texts["save"], onBack = { show = false }, onDone = set)
+    }
+}
+
 /** A page with no data yet: the sign that it waits, or what went wrong (`problem`, the status of the answer that failed). */
 @Composable
 fun Waiting(problem: Int?, retry: () -> Unit) {

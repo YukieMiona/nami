@@ -74,7 +74,7 @@ def settings(**overrides: Any) -> Settings:
 
     At noon she is awake. On the real clock a test of a streamed reply failed each night: in her sleep time
     nothing is streamed. A test of another hour gives its `tz_offset`."""
-    return dataclasses.replace(Settings.load(), **{**NO_PAUSES, "tz_offset": noon_offset(), **overrides})
+    return dataclasses.replace(Settings.load(), **{**NO_PAUSES, "tz_name": "", "tz_offset": noon_offset(), **overrides})
 
 
 def chat(chat_id: int, title: str | None = None, kind: Any = None) -> SimpleNamespace:

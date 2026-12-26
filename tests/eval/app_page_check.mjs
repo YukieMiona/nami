@@ -24,7 +24,8 @@
 //   the base URL of that format and the headers of the preset;
 //   23. the page Activity does not ask for /api/turns and /api/chats, a tap on its first row asks for
 //   no turn or opens no sheet, or a tap over the sheet does not close it;
-//   24. the sheet of a provider of the environment sends no key, or its removal button (with its dialog) sends no DELETE.
+//   24. the sheet of a provider of the environment sends no key, or its removal button (with its dialog) sends no DELETE;
+//   27. the dialog of the time zone has no field, or its key Done does not send the zone of the device.
 // It prints one line for each step and `PAGE CHECK passed` or `PAGE CHECK failed` at the end.
 //
 // The script of Telegram is not loaded from the network: Chrome gets a small double of
@@ -482,6 +483,29 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
       problems.push(`miuix key: a typed key, the connect button and the removal sent ${JSON.stringify(sent)}`);
     }
     console.log(`step miuix key: sent=${JSON.stringify(sent)}`);
+  }
+  // 27. The time zone, the first row of the part "Her days" of the group "abilities": its dialog has a field with the zone of
+  // the device, and a typed zone goes to the server.
+  if (await open("miuix time zone", "?group=abilities")) {
+    let field = "";
+    const zone = await evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone");
+    await touch([{ x: 240, y: 653 }]);
+    for (let i = 0; i < 20 && !field; i++) {
+      await sleep(300);
+      field = await focused();
+    }
+    if (!field) { problems.push("miuix time zone: no text field takes the focus"); }
+    const save = async () => {
+      const before = posts.length;
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", windowsVirtualKeyCode: 13 });
+      await sleep(1500);
+      await settle();
+      return posts.slice(before);
+    };
+    const own = await save();
+    if (own[0] !== `/api/settings/TZ_NAME {"value":"${zone}"}`) { problems.push(`miuix time zone: the zone of the device was not sent: ${JSON.stringify(own)}`); }
+    console.log(`step miuix time zone: sent=${JSON.stringify(own)}`);
   }
   // 13 and 14. A number of the group "conversation" (LLM_MAX_TOKENS, a whole number): the last row of the
   // second part (each row is one line of 56 pixels). A tap on the row opens the dialog of the number, with

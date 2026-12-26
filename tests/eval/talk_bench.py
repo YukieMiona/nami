@@ -246,6 +246,7 @@ async def run_case(case: dict, base: Settings, llm: LLMClient, room_dir: str) ->
     if any("photo" in one for one in new):
         wanted["vision_enabled"] = True
     if "clock_hour" in case:
+        wanted["tz_name"] = ""
         wanted["tz_offset"] = float((int(case["clock_hour"]) - datetime.now(UTC).hour + 11) % 24 - 11)
     wanted.update(case.get("settings", {}))
     if wanted.get("voice_reply_enabled"):

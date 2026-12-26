@@ -131,7 +131,7 @@ def own_view(store: Any, settings: Any, *, now: float, did: bool = True) -> OwnS
     """Read her own view at `now` (epoch seconds). Call it on the store worker: it reads the store.
 
     Each part has its own `try`: a part that fails is empty, with a WARN line, and the other parts stay.
-    - `now`: always (her clock and `TZ_OFFSET`).
+    - `now`: always (her local clock).
     - `mood`: with PLANNER_ENABLED and PLANNER_MOOD, from the mood curve of her day.
     - `did`: when the hobby job, her world or her diary writes activities; her last RECENT_ACTIVITIES rows that are not
       visits to her world and not a cup of cocoa (it has its own line in a reply), each as its age and its
