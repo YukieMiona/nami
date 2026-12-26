@@ -63,9 +63,9 @@ private fun SettingsHome(frame: Frame, groups: List<JsonElement>) {
     Pending(frame)
     SmallTitle(texts["sec_behavior"])
     PageCard {
-        // The models of each use: its own page, as the first row.
+        // The models of each use: its own page, as the first row. The group of the reply model is the next one.
         ArrowRow(title = texts["models_row"], onClick = { frame.open(MODELS_PAGE) })
-        for (group in groups) ArrowRow(title = group.text("title"), onClick = { frame.open(group.text("name")) })
+        for (group in groups.sortedByDescending { it.text("name") == "models" }) ArrowRow(title = group.text("title"), onClick = { frame.open(group.text("name")) })
     }
     SmallTitle(texts["sec_application"])
     PageCard {

@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.JsonElement
-import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
 
 @Composable
@@ -54,14 +53,12 @@ fun DiscoverTab(frame: Frame, page: String?) {
             SmallTitle(texts[title])
             PageCard {
                 for (row in rows) {
-                    val facts = buildList {
-                        if (row.number("failed") > 0) add(texts.fill("count_failed", "n" to whole(row.number("failed"))))
-                        if (row.number("mean_ms") >= 100) add(texts.fill("mean_time", "n" to seconds(row.number("mean_ms"))))
-                    }
-                    BasicComponent(
+                    FactRow(
                         title = row.text(name).ifEmpty { "—" },
-                        summary = facts.joinToString("\n").ifEmpty { null },
-                        endActions = { Value(texts.fill(count, "n" to whole(row.number(number)))) },
+                        summary = if (row.number("mean_ms") >= 100) texts.fill("mean_time", "n" to seconds(row.number("mean_ms"))) else null,
+                        value = texts.fill(count, "n" to whole(row.number(number))),
+                        under = if (row.number("failed") > 0) texts.fill("count_failed", "n" to whole(row.number("failed"))) else null,
+                        alert = 2,
                     )
                 }
             }
@@ -75,10 +72,9 @@ fun DiscoverTab(frame: Frame, page: String?) {
         if (failures.isNotEmpty()) PageCard {
             for (item in failures) {
                 val attempt = item.number("attempt")
-                BasicComponent(
-                    title = item.text("model").ifEmpty { "—" },
-                    summary = item.text("kind") + if (attempt > 1) "\n" + texts.fill("attempt_number", "n" to whole(attempt)) else "",
-                    endActions = { Value(item.text("time")) },
+                FactRow(
+                    title = item.text("model").ifEmpty { "—" }, summary = item.text("kind"),
+                    value = item.text("time"), under = if (attempt > 1) texts.fill("attempt_number", "n" to whole(attempt)) else null,
                 )
             }
         }

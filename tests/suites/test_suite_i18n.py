@@ -109,7 +109,7 @@ TAG_RE = _re.compile(r"</?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?>")
 # 道 is written the same in Traditional Chinese (知道), so it is not listed.
 SIMPLIFIED_ONLY = set("这们个说时会对发么还经里后现过动问题样种实头间应开关见观东车长门马鱼鸟书买卖钱价语话谁请认让给觉记读写听讲选择响边远进运钟铁银")
 # Keys whose value may legitimately equal English in every locale (codes, names, symbols).
-SAME_AS_EN_OK = {"lang_choose_prompt", "panel_feelings_event", "app_chat_feeling_line", "quote_animation", "tag_animation",
+SAME_AS_EN_OK = {"lang_choose_prompt", "panel_feelings_event", "quote_animation", "tag_animation",
                  "tag_animation_tags", "tag_label_animation", "panel_cfg_budget_val", "bot_name_fallback", "btn_language", "btn_switch_language", "stats_list_sep",
                  "persona_roster_line", "panel_table_group_title",
                  # Names of an API and of a product: the same in each locale.

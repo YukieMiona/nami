@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -63,16 +64,31 @@ fun main() {
     }
 }
 
+/** How long the loading screen waits for the font. The start check of bridge.js ends after 60 s. */
+private const val FONT_WAIT_MS = 20_000L
+
 /** The theme of miuix with the font MiSans for each text style. The canvas of Compose has no font of
- * the device, so the text of the catalogs (Chinese, Japanese) needs this font. Until it is loaded, the
- * text uses the font of Compose. */
+ * the device, so the text of the catalogs (Chinese, Japanese) needs this font: without it, each letter is a box.
+ * The loading screen stays until the font is there, for at most FONT_WAIT_MS. */
 @OptIn(ExperimentalResourceApi::class)
 @Composable
 fun Themed(content: @Composable () -> Unit) {
     val font by preloadFont(Res.font.misans_regular)
     val family = font?.let { FontFamily(it) }
     val resolver = LocalFontFamilyResolver.current
-    LaunchedEffect(family) { family?.let { resolver.preload(it) } }
+    // `namiStarted` ends the loading screen and the start check of bridge.js.
+    LaunchedEffect(family) {
+        if (family != null) {
+            resolver.preload(family)
+            withFrameNanos { }
+            namiStarted()
+        }
+    }
+    // The font did not come: a page with boxes is better than none.
+    LaunchedEffect(Unit) {
+        delay(FONT_WAIT_MS)
+        namiStarted()
+    }
     // The emoji font (Fluent UI Emoji): a preloaded font is a fallback for each glyph that MiSans has not.
     val emoji by preloadFont(Res.font.nami_emoji)
     LaunchedEffect(emoji) {
@@ -91,8 +107,6 @@ fun Themed(content: @Composable () -> Unit) {
         title1 = base.title1.copy(fontFamily = family), title2 = base.title2.copy(fontFamily = family),
         title3 = base.title3.copy(fontFamily = family), title4 = base.title4.copy(fontFamily = family),
     )
-    // After the first composition is applied: the start check of bridge.js stops.
-    LaunchedEffect(Unit) { namiStarted() }
     MiuixTheme(colors = if (namiDark()) darkColorScheme() else lightColorScheme(), textStyles = styles, content = content)
 }
 

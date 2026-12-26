@@ -229,7 +229,7 @@ PAGE_TEXTS = {
     "own_passed": "app_own_passed", "own_dropped": "app_own_dropped", "own_failed": "app_own_failed",
     "chat_feelings": "app_chat_feelings", "chat_cool": "app_chat_cool",
     "chat_reset_feeling": "app_chat_reset_feeling",
-    "chat_reset_ask": "app_chat_reset_ask", "chat_feeling_line": "app_chat_feeling_line",
+    "chat_reset_ask": "app_chat_reset_ask", "chat_affinity": "app_chat_affinity",
     "felt_warm": "app_felt_warm", "felt_tease": "app_felt_tease", "felt_rude": "app_felt_rude",
     "felt_hurt": "app_felt_hurt", "felt_other": "app_felt_other", "chat_counts": "app_chat_counts",
     "chat_messages": "app_chat_messages", "chat_memories": "app_chat_memories", "chat_stickers": "app_chat_stickers",

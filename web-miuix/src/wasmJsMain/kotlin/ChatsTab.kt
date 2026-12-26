@@ -171,11 +171,9 @@ private fun ChatFacts(frame: Frame, id: Long, now: JsonElement, send: (String) -
     if (events.isNotEmpty()) PageCard {
         for (event in events) {
             val delta = event.long("delta")
-            BasicComponent(
-                title = plain(event.text("name")),
-                summary = texts.fill("chat_feeling_line", "delta" to (if (delta > 0) "+$delta" else "$delta"),
-                    "affinity" to event.long("affinity"), "ago" to event.text("ago")),
-                endActions = { Value(texts["felt_" + event.text("felt")]) },
+            FactRow(
+                title = plain(event.text("name")), summary = texts["felt_" + event.text("felt")],
+                value = if (delta > 0) "+$delta" else "$delta", under = event.text("ago"),
             )
         }
     }
@@ -185,9 +183,9 @@ private fun ChatFacts(frame: Frame, id: Long, now: JsonElement, send: (String) -
         for (member in cool) {
             BasicComponent(
                 title = plain(member.text("name")),
+                summary = texts.fill("chat_affinity", "n" to member.long("affinity")),
                 insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 endActions = {
-                    Column(Modifier.align(Alignment.CenterVertically).padding(end = 12.dp)) { Value(member.long("affinity").toString()) }
                     TextButton(text = texts["chat_reset_feeling"], onClick = {
                         val asked = texts.fill("chat_reset_ask", "name" to plain(member.text("name")))
                         frame.ask(Question(asked, texts["chat_reset_feeling"], destroys = true) {

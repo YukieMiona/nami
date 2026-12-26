@@ -126,11 +126,25 @@ fun TitleAction(icon: VariableSymbol, onClick: () -> Unit) {
 
 /** The value at the right of a row, in the color and the size that miuix gives the text beside an arrow. */
 @Composable
-fun Value(text: String) {
+fun Value(text: String, alert: Boolean = false) {
     Text(
-        text, color = MiuixTheme.colorScheme.onSurfaceVariantActions, fontSize = MiuixTheme.textStyles.body2.fontSize,
+        text, color = if (alert) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions, fontSize = MiuixTheme.textStyles.body2.fontSize,
         textAlign = TextAlign.End,
     )
+}
+
+/** One row of a list of events: what it is at the left (a name, and one fact under it), and what came of it at the
+ * right (the result, and one fact under it). `alert`: the line at the right that tells of a failure, in the error
+ * color (1: the result, 2: the fact under it). With `onClick` the row has the arrow of ArrowRow. */
+@Composable
+fun FactRow(title: String, summary: String?, value: String, under: String? = null, alert: Int = 0, onClick: (() -> Unit)? = null) {
+    val result: @Composable RowScope.() -> Unit = {
+        Column(Modifier.align(Alignment.CenterVertically), horizontalAlignment = Alignment.End) {
+            Value(value, alert == 1)
+            if (!under.isNullOrEmpty()) Value(under, alert == 2)
+        }
+    }
+    if (onClick == null) HeadRow(title, state = summary, actions = result) else ArrowRow(title, state = summary, actions = result, onClick = onClick)
 }
 
 /** One row with a name and a value at the right. */
