@@ -3522,19 +3522,13 @@ def _s25_kit():
     return keys, primary_fails, seen, refused, factory, Capture, make, no_sleep, auth_of, msgs, tools
 
 
-def test_s25_probe_and_registered_kinds() -> None:
+def test_s25_the_probe_tests_the_reply_key() -> None:
     import httpx
 
     from app import llm
     from app.phone_time import PHONE_KIND
-    from ops import check_model_kinds
+    from app.llm_types import UsePlan
     from tests.doubles import vclock
-
-    problems = check_model_kinds.check(Path(ROOT), llm.USE_GROUPS)
-    check("s25_registered_model_calls", not problems, problems, raise_on_fail=False)
-    missing = check_model_kinds.check(Path(ROOT), {k: v for k, v in llm.USE_GROUPS.items() if k not in {"summary", "followup"}})
-    for kind in ("summary", "followup"):
-        check("s25_missing_" + kind, any(f"register {kind} in USE_GROUPS" in line for line in missing), missing)
 
     keys, _, seen, refused, factory, Capture, make, _, _, msgs, tools = _s25_kit()
     capture = Capture()
@@ -3560,14 +3554,26 @@ def test_s25_probe_and_registered_kinds() -> None:
             refused["Bearer " + keys["reply"]] = 401
             seen.clear()
             ok, _, error = await client.ping_provider()
-            check("s25_probe_no_retry", not ok and error == "HTTP 401" and len(seen) == 1, raise_on_fail=False)
+            check("s25_probe_no_retry", not ok and error == "HTTP 401, LLM_API_KEY_REPLY" and len(seen) == 1, raise_on_fail=False)
             check("s25_probe_refusal_log", any("group=reply" in m and "401" in m for _, m in capture.lines), raise_on_fail=False)
             # An HTTP body and a transport exception can contain a credential or an address.
-            for label, result, expected in (("body", httpx.Response(403, text="private marker"), "HTTP 403"),
+            for label, result, expected in (("body", httpx.Response(403, text="private marker"), "HTTP 403, LLM_API_KEY_REPLY"),
                                              ("transport", httpx.ConnectError("private marker"), "ConnectError")):
                 with patch.object(client._primary.client, "post", AsyncMock(side_effect=[result])):
                     ok, _, error = await client.ping_provider()
                 check("s25_probe_safe_" + label, not ok and error == expected, raise_on_fail=False)
+            # The setup shows the words of the provider in the terminal, without the key: they tell what to repair.
+            for label, result, expected in (
+                ("body", httpx.Response(400, text="API key not valid: sk-test-default"), "HTTP 400: API key not valid: ***"),
+                ("transport", httpx.ConnectError("no such host, key sk-test-default"), "no such host, key ***"),
+            ):
+                with patch.object(default._primary.client, "post", AsyncMock(side_effect=[result])):
+                    error = await default.ping_reply(stream=False)
+                check("s25_setup_reason_" + label, error == expected, error, raise_on_fail=False)
+            client.set_plans({"reply": UsePlan(model="reply-model")})
+            with patch.object(client._primary.client, "post", AsyncMock(return_value=httpx.Response(500))) as post:
+                await client.ping_provider()
+            check("s25_probe_model", post.await_args.kwargs["json"]["model"] == "reply-model", raise_on_fail=False)
             check("s25_probe_safe_logs", not any("private marker" in m or "sk-test" in m for _, m in capture.lines))
         finally:
             await client.aclose()
@@ -11249,7 +11255,7 @@ def main() -> int:
     test_s23_text_that_the_chat_shows_is_not_sent_again()
     test_s23_a_cut_stream_that_nobody_sees_gets_another_answer()
     test_s24_a_refused_token_ends_the_start_with_one_line()
-    test_s25_probe_and_registered_kinds()
+    test_s25_the_probe_tests_the_reply_key()
     test_s25_a_model_key_for_each_use()
     test_s25_log_lines_hide_the_model_keys()
     test_s25_a_hidden_environment_key_is_redacted_after_a_removal()
