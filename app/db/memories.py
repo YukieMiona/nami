@@ -447,6 +447,9 @@ class Memories(TableGroup):
 
             # An anonymous repeat keeps the stored author when it revives a row.
             author = source_user_id or (dup["source_user_id"] if dup is not None else 0)
+            # Use the stored lifetime on an exact repeat. A temporary wording cannot retire a permanent fact.
+            ends = new_inv if dup_live else invalid_at
+            protected: list[int] = []
             stale: list[int] = []
             stale_avoid = False
             if len(content) >= 8:
@@ -475,17 +478,16 @@ class Memories(TableGroup):
                         continue
                     if near_duplicate(str(row["content"]), content):
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
-                        if (bot_id and author == bot_id and row["source_user_id"] != bot_id) or (
-                            dup_live and new_inv and not row["invalid_at"]
-                        ):
-                            if privacy == "avoid" or (dup_live and dup["privacy"] == "avoid"):
-                                self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (row["id"],))
-                            continue
-                        stale.append(int(row["id"]))
+                        if (bot_id and author == bot_id and row["source_user_id"] != bot_id) or (ends and not row["invalid_at"]):
+                            protected.append(int(row["id"]))
+                        else:
+                            stale.append(int(row["id"]))
 
             # A rewording of an avoid row must not make that fact public.
             if stale_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
                 privacy = "avoid"
+            if protected and privacy == "avoid":
+                self._conn.executemany("UPDATE memories SET privacy='avoid' WHERE id=?", [(i,) for i in protected])
 
             if dup_live:
                 new_id = dup_id
