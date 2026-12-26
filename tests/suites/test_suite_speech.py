@@ -1036,7 +1036,7 @@ def test_say_refuses_muted_names_before_speech() -> None:
     settings = SimpleNamespace(owner_ids={owner}, muted_names=("Zed", "トワ", "枫"),
                                tts_ja_base_url="https://voice.invalid", tts_ja_calm="calm")
 
-    async def run(chat, user, lang, text, *, quoted=None, caption=None):
+    async def run(chat, user, lang, text, *, quoted=None, caption=None, translated="caption"):
         fields = dict(message_id=2, date=1800000000, chat=dict(id=chat, type="private" if chat > 0 else "supergroup"),
                       from_user=dict(id=user, is_bot=False, first_name="Tester"))
         parent = Message(**fields, text=quoted) if quoted else None
@@ -1047,12 +1047,14 @@ def test_say_refuses_muted_names_before_speech() -> None:
                 patch.object(Message, "reply", AsyncMock()) as reply, patch.object(Message, "reply_voice", AsyncMock()) as voice, \
                 patch.object(core, "synthesize_speech", AsyncMock(return_value=b"audio")) as speech, \
                 patch.object(core, "synthesize_ja", AsyncMock(return_value=b"audio")) as ja, \
-                patch.object(core, "caption_of", AsyncMock(return_value="caption")) as translate:
+                patch.object(core, "caption_of", AsyncMock(return_value=translated)) as translate:
             chat_settings.set_locale(store, chat, lang)
             ctx = SimpleNamespace(store=store, settings=settings, llm=None)
             if await Command("say")(message, bot):
                 await ChatLocaleMiddleware(store)(lambda event, data: core.on_say_command(event, ctx, bot), message, {})
             effects = {"answer": [c.args[0] for c in answer.await_args_list], "reply": reply.await_count,
+                       "options": [c.kwargs for c in answer.await_args_list if c.kwargs],
+                       "captions": [c.kwargs["caption"] for c in voice.await_args_list if c.kwargs["caption"]],
                        "voice": voice.await_count, "speech": speech.await_count, "ja": ja.await_count,
                        "translation": translate.await_count, "cooldown": chat in core._SAY_LAST_INVOKED,
                        "count": len(core._SAY_TIMES.get(chat, ())), "history": store.messages.recent(chat, 1),
@@ -1071,6 +1073,10 @@ def test_say_refuses_muted_names_before_speech() -> None:
               and not any(name.casefold() in note.casefold() for name in settings.muted_names), got)
     clean = asyncio.run(run(-100784, 12346, "en", "/say Hello", quoted="Zed"))
     check("say_reads_only_the_argument", clean == {"voice": 1, "speech": 1, "cooldown": True, "count": 1}, clean)
+    spoken = {"voice": 1, "ja": 1, "translation": 1}
+    for kind, translated, captions in (("clean", "Good evening", {"captions": ["Good evening"]}), ("muted", "Good evening, ZED!", {})):
+        got = asyncio.run(run(-100786, owner, "en", "/say calm こんばんは", translated=translated))
+        check(f"say_{kind}_translation", got == {**spoken, **captions}, got)
     for kind, text, caption in (("no_argument", "/say", None), ("caption", None, "/say Zed")):
         got = asyncio.run(run(-100785, owner, "en", text, quoted="Zed", caption=caption))
         check(f"say_usage_{kind}", got == {"reply": 1}, got)
