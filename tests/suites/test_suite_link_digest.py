@@ -1273,6 +1273,40 @@ def test_s13b_post_link_forms_and_paragraphs() -> None:
     check("s13b_paragraphs_share_the_limit", len(long) == 1500 and long.endswith("y…"), f"{len(long)} {long[-5:]}")
 
 
+def test_s14_clock_change_reminders() -> None:
+    """A gap ends at the first real minute. A repeated time uses the next eligible occurrence."""
+    from datetime import UTC, datetime
+
+    from app import reminders
+    from app.config import local_zone
+
+    settings = SimpleNamespace(tz_name="Europe/Berlin", tz_offset=0)
+    zone = local_zone(settings)
+    failed = []
+    for month, day, expected, label in ((3, 29, 3600, "03:00"), (10, 25, 1800, "02:30")):
+        now = datetime(2026, month, day, tzinfo=UTC).timestamp()
+        date = f"2026-{month:02d}-{day}"
+        first = reminders.parse_when(date + " 02:30", now=now, tz=zone)
+        if first != now + expected:
+            failed.append(f"absolute_{month}")
+        if reminders.parse_when(90, now=now, tz=zone) != now + 5400:
+            failed.append(f"relative_{month}")
+        if month == 10 and reminders.parse_when(date + " 02:30", now=now + 2700, tz=zone) != now + 5400:
+            failed.append("second_occurrence")
+        store = Store(":memory:")
+        try:
+            answer = reminders.save_reminder(store, settings, -100123, 111, "ask about the walk", int(now + expected), now=now)
+            if not str(answer).startswith(f"Saved for {date} {label}."):
+                failed.append(f"actual_time_{month}")
+            settings.tz_name = "Asia/Tokyo"
+            if store.thoughts.open(-100123, now=now + expected - 1) or not store.thoughts.open(-100123, now=now + expected):
+                failed.append(f"saved_{month}")
+            settings.tz_name = "Europe/Berlin"
+        finally:
+            store.close()
+    check("s14_clock_change_reminders", not failed, failed)
+
+
 def test_s14_set_reminder() -> None:
     """Set_reminder keeps her own note for a later time."""
     print("\n--- Section 14: set_reminder ---")
@@ -3255,6 +3289,7 @@ def main() -> int:
     test_s13_the_note_of_a_quoted_post()
     test_s13b_post_link_forms_and_paragraphs()
     test_s14_set_reminder()
+    test_s14_clock_change_reminders()
     test_s15_her_room()
     test_s15b_room_tools_only_in_a_turn_about_her_room()
     test_s16_changes_have_a_line()

@@ -629,6 +629,32 @@ def test_s9_plants_grow() -> None:
 # ---- 10. time, weather, light ---------------------------------------------------------------------------
 
 
+def test_s10_zone_changes() -> None:
+    """Weather boundaries are local hours. The first span of a short or long day changes length."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.config import local_zone
+
+    failed = []
+    for month, day, length in ((3, 29, 23), (10, 25, 25)):
+        midnight = datetime(2026, month, day, tzinfo=ZoneInfo("Europe/Berlin"))
+        zone = local_zone(SimpleNamespace(tz_name="Europe/Berlin", tz_offset=0))
+        before = midnight.timestamp() + 1800
+        after = (midnight + timedelta(hours=3)).timestamp()
+        if life.clock(before, zone).minute != 30 or life.clock(after, zone).minute != 180:
+            failed.append(f"clock_{length}")
+        view = act(fresh(now=before), "look", {}, now=after, tz_offset=zone)
+        if "03:00" not in view:
+            failed.append(f"action_{length}")
+        with patch.object(life, "day_weather", return_value=((0, 3, "rain"), (3, 24, "clear"))):
+            first = life.weather_part(SEED, before, zone)
+            second = life.weather_part(SEED, after, zone)
+            if first != (midnight.timestamp(), after, "rain") or second != (after, midnight.timestamp() + length * 3600, "clear"):
+                failed.append(f"weather_{length}")
+    check("s10_zone_changes", not failed, failed)
+
+
 def test_s10_time_and_weather() -> None:
     from app.config import local_zone
 
@@ -2178,6 +2204,7 @@ def main() -> int:
     test_s8_crafting()
     test_s9_plants_grow()
     test_s10_time_and_weather()
+    test_s10_zone_changes()
     test_s11_animals()
     test_s12_what_changed()
     test_s13_limits_and_words()

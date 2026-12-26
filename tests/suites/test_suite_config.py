@@ -3880,6 +3880,106 @@ def test_s18_the_files_of_the_miuix_app() -> None:
           and "default-src 'none'" in policy and "form-action 'none'" in policy, policy)
 
 
+def test_s20_clock_changes() -> None:
+    """The same local date and hour can have different offsets. Compare fixed clocks with the former arithmetic too."""
+    import tempfile
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import patch
+    from zoneinfo import ZoneInfo
+
+    from app.chat_settings import next_4am
+    from app.config import local_zone
+    from app.cost import day_start
+    from app.db import Store
+    from app.handlers.gates import _night
+    from app.local_time import zone_of
+    from app.planner import her_day, render_state
+    from app.textutil import trim_rows
+
+    failed = []
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DATA_DIR": tmp, "TZ_OFFSET": "0"}, clear=True):
+        os.environ["TZ_NAME"] = "Europe/Berlin"
+        settings = Settings.load()
+        zone = local_zone(settings)
+        berlin = ZoneInfo("Europe/Berlin")
+        for month, day, length in ((3, 29, 23), (10, 25, 25)):
+            start = datetime(2026, month, day, tzinfo=berlin)
+            midnight = start.timestamp()
+            tomorrow = (start + timedelta(days=1)).timestamp()
+            noon = (start + timedelta(hours=12)).timestamp()
+            four = (start + timedelta(hours=4)).timestamp()
+            if day_start(noon, zone) != midnight or day_start(tomorrow, zone) - day_start(noon, zone) != length * 3600:
+                failed.append(f"midnight_{length}")
+            if next_4am(zone, now=midnight) != four or next_4am(zone, now=four) != tomorrow + 4 * 3600:
+                failed.append(f"tone_{length}")
+            if _night(settings, noon - 1) == _night(settings, noon) or _night(settings, midnight) != _night(settings, noon - 1):
+                failed.append(f"noon_{length}")
+            two = dataclasses.replace(settings, planner_hour=2)
+            boundary = midnight + 7200  # 03:00 in March and the first 02:00 in October.
+            if her_day(boundary + 3700, two) != (str(start.date()), boundary) or her_day(boundary - 1, two)[0] == str(start.date()):
+                failed.append(f"plan_{length}")
+            row = {"ts": midnight, "now_ts": noon, "tz": zone, "text": "rain"}
+            if trim_rows([row], 16 + 8 + 4) != [row]:
+                failed.append(f"budget_{length}")
+            if zone_of(zone) != berlin:
+                failed.append(f"zone_{length}")
+
+        os.environ["TZ_NAME"] = "Australia/Sydney"
+        south = local_zone(Settings.load())
+        new_year = datetime(2025, 12, 31, 13, tzinfo=UTC)
+        store = Store(":memory:")
+        try:
+            state = render_state(store, now=new_year, tz=south, bot_name="Nami", schedule_enabled=False, mood_enabled=False)
+            if day_start(new_year.timestamp(), south) != new_year.timestamp() or "Today is a public holiday" not in state:
+                failed.append("sydney_new_year")
+        finally:
+            store.close()
+        for invalid in ("Europe/Missing", "../Europe/Berlin", "/etc/localtime", "a" * 1024):
+            os.environ["TZ_NAME"] = invalid
+            bad = Settings.load()
+            warnings = [line for line in bad.warnings() if "TZ_NAME" in line and "TZ_OFFSET" in line]
+            if local_zone(bad) != UTC or len(warnings) != 1 or invalid in warnings[0]:
+                failed.append("invalid_zone")
+                break
+        os.environ["TZ_NAME"] = ""
+        fixed = Settings.load()
+        for offset in (-14, -3.5, 0, 5.75, 8, 14):
+            fixed = dataclasses.replace(fixed, tz_offset=offset)
+            zone = local_zone(fixed)
+            for at in (midnight, noon, four, tomorrow):
+                base = (at + offset * 3600) // 86400 * 86400 - offset * 3600
+                old_four = base + 14400
+                if day_start(at, zone) != base or next_4am(zone, now=at) != old_four + (86400 if at >= old_four else 0):
+                    failed.append(f"fixed_{offset}")
+                if _night(fixed, at) != str(int(base - (86400 if at < base + 43200 else 0))):
+                    failed.append(f"fixed_noon_{offset}")
+
+    b = _s14_base()
+    with _s14_api(b) as env, patch.dict(os.environ, {"TZ_NAME": "Asia/Tokyo"}):
+        env.ctx.settings = dataclasses.replace(Settings.load(), owner_ids=b.owners)
+        api = b.control_api.Api(env.ctx, clock=lambda: b.now, ticks=lambda: 0.0)
+
+        def request(body=None):
+            if body is None:
+                data = api.answer("GET", "/api/settings", f"tma {b.good}")[1]
+                return next((r for g in data["groups"] for r in g["settings"] if r["key"] == "TZ_NAME"), {})
+            return api.answer("POST", "/api/settings/TZ_NAME", f"tma {b.good}", body)
+
+        refused, answer = request(b'{"value":"Mars/Missing"}')
+        if refused != 422 or answer.get("error") != "refused" or env.path.exists():
+            failed.append("page_refusal")
+        status, answer = request(b'{"value":"Europe/Berlin"}')
+        row = request()
+        if (status != 200 or not answer.get("waits") or row.get("live") is not False or row.get("kind") != "text"
+                or row.get("value") != "Asia/Tokyo" or row.get("stored") != "Europe/Berlin" or row.get("about") != ""):
+            failed.append("page_set")
+        if request(b'{"value":""}')[0] != 200 or request().get("stored") != "" or local_zone(Settings.load()) != zone_of(env.ctx.settings.tz_offset):
+            failed.append("page_clear")
+        if request(b'{"reset":true}')[0] != 200 or request().get("stored") != "Asia/Tokyo":
+            failed.append("page_reset")
+    check("s20_clock_changes", not failed, failed)
+
+
 def test_s20_zone_of_and_local_zone() -> None:
     """Zone_of gives the zone that the hand-built `timezone(timedelta(hours=...))` gave."""
     from datetime import UTC, timedelta, timezone
@@ -4203,6 +4303,7 @@ def main() -> int:
     test_s18_which_page_opened_is_logged()
     test_s19_the_cli_state_command()
     test_s20_zone_of_and_local_zone()
+    test_s20_clock_changes()
     test_s21_the_env_file_of_a_start()
     test_s21c_the_forms_of_an_env_file()
     test_s21b_a_provider_key_on_windows()
