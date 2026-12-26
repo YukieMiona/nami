@@ -73,7 +73,7 @@ from .names import mentions_muted
 from .own_view import OwnState, own_view
 from .trace import text as trace_text
 from .trace import trace
-from .world.describe import known_places_text, places_text
+from .world.describe import far_place, known_places_text, places_text
 from .world.life import clock as world_clock
 from .world_chat import NOTE_READ_ERRORS, WORLD_NOTES_SHOWN, keep_summary, world_notes
 from .world_gates import GAP_SPREAD, can_tell, closed_gate
@@ -123,6 +123,9 @@ def _shown(world: engine.World, text: str, muted: tuple[str, ...]) -> str:
     # Rebuild a mixed list from the places. The names themselves can contain commas or semicolons.
     places = [p for p in world.places if not mentions_muted(p["name"], muted)]
     if len(places) < len(world.places):
+        for place in world.places:
+            if place not in places:
+                text = text.replace(far_place(world, place), "")
         view = replace(world, places=places)
         for render in (places_text, known_places_text):
             if (line := render(world)) and line in text:
