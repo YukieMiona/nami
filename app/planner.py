@@ -1071,7 +1071,7 @@ class PlannerWorker:
                     thinking=False,
                     kind="planner",
                 )
-                data = parse_object(raw)
+                data = parse_object(raw, null_non_finite=validate is not None)
                 if isinstance(data, Refused):
                     raise ValueError(f"invalid JSON payload: {data.reason}")
                 if validate is not None:
@@ -1110,6 +1110,7 @@ class PlannerWorker:
                 if isinstance(blocks, Refused):
                     raise ValueError(f"invalid week for {week_key}: {blocks.reason}")
                 _check_sleep(expand_blocks_to_slots(blocks), d.isoformat())
+                data["days"][d.isoformat()]["blocks"] = blocks
             return data
 
         last_exc: Exception | None = None

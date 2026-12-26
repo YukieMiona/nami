@@ -239,15 +239,16 @@ def week_blocks(data: dict, day: str) -> list[list[str]] | Refused:
     blocks = get_list(entry, "blocks")
     if not entry or not blocks or not _number(entry.get("base"), -1, 1):
         return Refused("day")
+    usable = []
     for block in blocks:
         if not isinstance(block, list) or len(block) != 3:
-            return Refused("block")
+            continue
         start, end, label = block
         if not _clock(start) or not (_clock(end) or end == "24:00") or start >= end:
-            return Refused("time")
-        if not isinstance(label, str) or not label.strip():
-            return Refused("label")
-    return blocks
+            continue
+        if isinstance(label, str) and label.strip():
+            usable.append(block)
+    return usable or Refused("blocks")
 
 
 def day_slots(data: dict) -> list[dict] | Refused:
