@@ -1781,23 +1781,26 @@ def test_generated_thought_stream(words, sep, opening, hidden):
 
 @seed(9201)
 @prop_settings(PROPS, max_examples=24)
+@example(words=["甲", "乙"], target=1)  # The shrunk pair with a page and a quote after two bars.
 @given(st.lists(st.sampled_from(tuple("甲乙丙丁")), min_size=2, max_size=2, unique=True), st.integers(1, 999))
 def test_generated_quote_and_page(words, target):
-    """A quote starts the second bubble. A page on its own line points back, a leading page points ahead (#92)."""
+    """Tags stay on their side of a break. A page on a line of its own goes with the previous words (#92)."""
     from app.reply_parse import parse_reply_bubbles
 
     left, right = words
     quote, page = f"[[reply:{target}]]", "[[link:a1]]"
-    cases = [(left + "\n" + page + "\n" + quote + right, True)]
+    # Each pair of indices names the bubble of the quote and the bubble of the page.
+    cases = [(left + "\n" + page + "\n" + quote + right, 1, 0)]
     for sep in _BREAKS:
-        cases.extend(((left + page + sep + quote + right, True),
-                      (left + sep + quote + right + page, False),
-                      (left + sep + page + quote + right, False),
-                      (left + sep + quote + page + right, False)))
-    for raw, before in cases:
+        cases.extend(((left + page + sep + quote + right, 1, 0),
+                      (left + sep + quote + right + page, 1, 1)))
+        for tags in (page + quote, quote + page):
+            cases.append((left + sep + tags + right, 1, 1))
+            cases.append((left + tags + sep + right, 0, 0))
+    for raw, quoted, linked in cases:
         bubbles, _ = parse_reply_bubbles(raw, link_id="a1")
         got = [(b.text, b.quote_id, b.linked) for b in bubbles]
-        assert got == [(left, 0, before), (right, target, not before)], (raw, got)
+        assert got == [(word, target if i == quoted else 0, i == linked) for i, word in enumerate(words)], (raw, got)
 
 
 @seed(9207)
