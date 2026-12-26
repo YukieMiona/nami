@@ -26,6 +26,7 @@ from ..config import local_zone
 from ..i18n import t as i18n_t
 from ..messages import actor_id, is_anonymous_sender
 from ..planner import render_status
+from .cards import card_html
 from .commands import Command
 
 if TYPE_CHECKING:
@@ -233,7 +234,7 @@ async def on_slang(message: Message, ctx: AppContext) -> None:
             _DIVIDER,
         ]
         for k, v in slangs.items():
-            lines.append(f"• <b>{html.escape(k)}</b>：{html.escape(v)}")
+            lines.append(f"• <b>{card_html(ctx, k)}</b>：{card_html(ctx, v)}")
         await message.reply("\n".join(lines), parse_mode="HTML")
         return
 

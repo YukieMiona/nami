@@ -1856,6 +1856,477 @@ def test_s8_a_failed_move_changes_nothing() -> None:
     check("s8_a_failed_move_writes_an_error_line", len(errors) == len(got["tables"]), errors[:2])
 
 
+# A single fixture runs twice. Check the text at the receiver, independently of the application matcher.
+_MARK = "Qivra QIVRA 青枫"
+_GROUP, _OWNER, _BOT = -100932, 731, 7310
+
+
+class _Requests:
+    def __init__(self):
+        self.text = {}
+        self.kinds = set()
+        self.plan = ""
+        self.answer = "{}"
+
+    def see(self, path, *parts):
+        self.text[path] = self.text.get(path, "") + "\n" + "\n".join(map(str, parts))
+
+    def system(self, path, system):
+        # These are instructions to avoid a name or subject. Hiding the name defeats the instruction.
+        for key, value in system.parts:
+            self.see(key if key in ("muted", "taboos") else path, value)
+
+    async def complete(self, system, prompt, *, kind, **kwargs):
+        self.kinds.add(kind)
+        if kind in ("proactive", "followup"):
+            label = self.first if kind == "proactive" else kind
+            self.system(label, system)
+            self.see(label, prompt)
+            return "[[pass]]"
+        self.see(self.plan if kind == "planner" else kind, system, prompt)
+        return self.answer if kind == "planner" else '{"moved":0,"memories":[],"emoji_index":1}'
+
+    async def chat(self, messages, *, kind, **kwargs):
+        self.kinds.add(kind)
+        self.see("world-note", messages)
+        return '{"did":""}'
+
+    async def chat_with_tools(self, messages, tools, *, kind, **kwargs):
+        from app.llm_types import ToolCall
+        self.kinds.add(kind)
+        self.see(kind, messages, tools)
+        if kind == "world" and len(messages) == 2:
+            return "", [ToolCall("a", "world", {"action": "look", "args": {"at": "missing"}}),
+                        ToolCall("b", "world", {"action": "look"})]
+        return "bye", []
+
+    async def describe_image(self, *, system, prompt, **kwargs):
+        self.kinds.add("vision")
+        self.see("vision", system, prompt)
+        return "image"
+
+
+def _seed_muted(store, s, now):
+    from datetime import UTC, datetime
+    from app import diary, notes, reminders, room, world
+    for chat in (_GROUP, _OWNER):
+        store.profiles.touch(chat, 222, "Mio", "")
+        store.profiles.set_note(chat, 222, "public " + _MARK, hidden_note="private " + _MARK)
+        store.profiles.touch(chat, 223, "Ren", "")
+        store.profiles.set_note(chat, 223, "chess", hidden_note="boundary " + _MARK)
+        store.profiles.touch(chat, 224, _MARK, "")
+        store.summaries.add(chat, 1, 3, "2026-10-01", "summary " + _MARK, 3, 80)
+        store.memories.add(chat, "bluebird memory " + _MARK, weight=5, source_user_id=222)
+        store.plans.set_slang(chat, "bluebird", "meaning " + _MARK)
+        store.plans.set_taboo(chat, "topic " + _MARK, "avoid " + _MARK)
+        store.messages._add(chat, 222, "Mio", "transcript " + _MARK + " annual festival " * 6, ts=now-90)
+        notes.add(store, chat, "thought " + _MARK, motivation=5, now=now-80)
+        reminders.save_reminder(store, s, chat, 222, "reminder " + _MARK, int(now-10), now=now-60)
+    store.group_titles.remember(_GROUP, "group " + _MARK)
+    store.profiles.bump_affinity(_GROUP, 224, -3)
+    store.profiles.record_felt(_GROUP, 224, "hurt", -3, 47)
+    store.felt_events.add(_GROUP, 224, "hurt", -3, ts=int(now-60))
+    store.activities.add("tech_news", "article " + _MARK, felt="feeling " + _MARK, now=now-60)
+    store.activities.add("world", "journey " + _MARK, now=now-30)
+    diary.write_entry(s, "journal " + _MARK, now=datetime.fromtimestamp(now-60, UTC), source="owner")
+    room.change(s, dict(action="place", kind="chair", x=2, y=2, name="chair " + _MARK, note=_MARK), chat_id=_GROUP, now=now)
+    for uid in ("one", "two"):
+        store.stickers.add(uid, uid, "", "pack " + _MARK, tags="keywords " + _MARK, chat_id=_GROUP)
+    store.stickers.set_note("one", "sticker " + _MARK, chat_id=_GROUP, user_id=222)
+    land = world.open_world(s, now=now-3600, seed=42)
+    land.goal = "goal " + _MARK
+    world.add_wish(land, "wish " + _MARK, now-600)
+    land.animals["cat"] = dict(name=_MARK, fed=now-30, fed_count=1)
+    x, y, z = land.home
+    for i, name in enumerate((_MARK, "Quiet Bay")):
+        land.places.append(dict(name=name, note="", x=x+5+i, y=y, z=z, t=now-300))
+    world.note_visit(land, now-1200)
+    world.save(s, land)
+
+
+def _muted_replies(ctx, seen):
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app.handlers import core
+    from tests.doubles import replykit as kit
+
+    refresh = core._refresh_admin_title
+    async def change(bot, chat, state):
+        if chat == _GROUP:
+            state.self_title, state.self_title_at = "old " + _MARK, 1
+            bot.get_chat_member = AsyncMock(return_value=S(custom_title="new " + _MARK))
+        await refresh(bot, chat, state)
+        if chat == _GROUP:
+            check("title_raw_state", state.self_title == "new " + _MARK)
+
+    for chat, label in ((_GROUP, "group"), (_OWNER, "private")):
+        line = "bluebird live " + _MARK
+        with patch.object(core, "_refresh_admin_title", change):
+            out = kit.reply_once(ctx.settings, kit.chat(chat, "group " + _MARK if chat < 0 else None),
+                                 [kit.turn(line, 222 if chat < 0 else chat, "Mio", message_id=918)],
+                                 bot_id=_BOT, store=ctx.store, llm=kit.FakeLLM("fine"))
+        if chat == _GROUP:
+            system, *turns = out.llm.prompts[0]
+            sample = "◯◯ ◯◯ ◯◯" if ctx.settings.muted_names else _MARK
+            check("title_identity", "new " + sample in system["content"], raise_on_fail=False)
+            check("title_changed", all(k + sample in str(turns) for k in ("old ", "new ")), raise_on_fail=False)
+        for request in out.llm.prompts:
+            seen.kinds.add("chat")
+            seen.system(label, request[0]["content"])
+            for message in request[1:]:
+                # The current talk stays readable. No other occurrence in the user turn is exempt.
+                text = str(message["content"])
+                for phrase in (line, "transcript " + _MARK):
+                    if phrase in text:
+                        seen.see("talk", phrase)
+                        text = text.replace(phrase, "")
+                seen.see(label, text)
+
+
+async def _muted_cards(ctx, seen, title):
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app.game import WordplayManager
+    from app.handlers import core, games, hub, memory, panel, stats, whoami
+    from tests.doubles import replykit as kit
+
+    chat = _GROUP
+    msg = kit.fake_message("/stats", kit.chat(chat, title), 222, _MARK, reply=AsyncMock(), edit_text=AsyncMock())
+    for action in ("digest", "status"):
+        query = S(data=f"hub:{action}:{chat}", from_user=msg.from_user, message=msg, answer=AsyncMock())
+        msg.edit_text.reset_mock()
+        await hub.on_hub_callback(query, ctx)
+        seen.see(action, msg.edit_text.await_args)
+    seen.see("roster", panel.build_panel_content(ctx, chat, page="status", show_roster=True))
+    seen.see("feelings", panel.build_panel_content(ctx, chat, page="feelings"))
+    seen.see("lexicon", hub._build_lexicon_content(ctx, chat, title))
+    seen.see("rank", whoami.build_rank_content(ctx, chat, title, "all"))
+    for private in (False, True):
+        seen.see("profile-dm" if private else "profile-group",
+                 whoami.build_whoami_content(ctx, _OWNER if private else chat, 222, _MARK, is_private=private))
+        seen.see("menu", hub._build_hub_content(ctx, chat, private, False))
+    seen.see("games", games.build_fun_hub_content(ctx, chat, 222))
+    await stats.on_stats(msg, None, ctx)
+    seen.see("stats", msg.reply.await_args.args[0])
+    for key, handler in (("taboo", core.on_taboo), ("slang", memory.on_slang), ("forgetme", memory.on_forgetme)):
+        msg.text = "/" + key
+        msg.reply.reset_mock()
+        await handler(msg, ctx)
+        seen.see(key, msg.reply.await_args)
+    await games.on_fortune_command(msg, ctx)
+    seen.see("fortune", msg.reply.await_args)
+    scores = WordplayManager()
+    scores.record_score(chat, 222, _MARK, 7)
+    scores.record_score(chat, 223, "Ren", 4)
+    with patch.object(games, "get_wordplay_manager", return_value=scores), patch.object(hub, "get_wordplay_manager", return_value=scores):
+        await games.on_game_command(msg, ctx, S(args="rank"))
+        seen.see("game-rank", msg.reply.await_args)
+        query = S(data=f"hub:game_rank:{chat}", from_user=msg.from_user, message=msg, answer=AsyncMock())
+        await hub.on_hub_callback(query, ctx)
+        seen.see("game-toast", query.answer.await_args)
+        scores.start_game(chat).contributors[_MARK] = 7
+        await games.on_game_command(msg, ctx, S(args="stop"))
+        seen.see("game-end", msg.reply.await_args)
+
+
+async def _owner_cards(ctx):
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app.handlers import hub, memory, panel, stats, world
+    from app.handlers.commands import Command
+    from tests.doubles import replykit as kit
+
+    # Only an owner opens these pages. A shared message cannot give its author's rights to the reader.
+    shared = kit.fake_message("panel", kit.chat(_GROUP, _MARK), _OWNER, edit_text=AsyncMock())
+    bot = S(send_media_group=AsyncMock(), send_chat_action=AsyncMock(), get_chat=AsyncMock(return_value=shared.chat))
+    for module, handler, command, args, chat in (
+        (world, world.on_world, "/world", (bot,), 222), (world, world.on_world, "/world", (bot,), _GROUP),
+        (memory, memory.on_memories, "/memories", (), _GROUP), (stats, stats.on_stats, "/stats all", (bot,), _GROUP),
+        (panel, panel.on_panel, "/panel", (), _GROUP),
+    ):
+        member = kit.fake_message(command, kit.chat(chat, _MARK), 222, reply=AsyncMock(), reply_to_message=shared)
+        with patch.object(module, "canned_pick", side_effect=lambda key: key):
+            await handler(member, *args, ctx)
+        member.reply.assert_awaited_once_with("not_owner")
+        member.forward_origin = shared.from_user
+        check("forward_denied_" + command, await Command(command.split()[0][1:])(member, bot) is False)
+        bot.send_media_group.assert_not_awaited()
+        bot.get_chat.assert_not_awaited()
+    with patch.dict(panel._ACTIVE_PANELS, {}), patch.object(world, "_pictures", return_value=(b"a", b"b")):
+        own = kit.fake_message("/world", kit.chat(_OWNER), _OWNER, reply=AsyncMock())
+        await world.on_world(own, bot, ctx)
+        bot.send_media_group.assert_awaited_once()
+        shared.reply = AsyncMock(return_value=None)
+        await memory.on_memories(shared, ctx)
+        check("owner_memories", _MARK in shared.reply.await_args.args[0])
+        shared.text = "/stats all"
+        await stats.on_stats(shared, bot, ctx)
+        check("owner_cost", _MARK in shared.reply.await_args.args[0])
+        shared.text = "/panel"
+        await panel.on_panel(shared, ctx)
+        check("owner_panel", bool(shared.reply.await_args.kwargs.get("reply_markup")))
+        for data in ("hub:panel", "hub:stats", "pnl:page:{}:settings", "pnl:page:{}:feelings", "pnl:mems:{}:1", "pnl:stats:{}:1"):
+            is_hub = data.startswith("hub:")
+            handler = hub.on_hub_callback if is_hub else panel.on_panel_callback
+            query = S(data=f"{data}:{_GROUP}" if is_hub else data.format(_GROUP), message=shared,
+                      from_user=member.from_user, answer=AsyncMock())
+            shared.edit_text.reset_mock()
+            await handler(query, ctx)
+            shared.edit_text.assert_not_awaited()
+            check("member_denied_" + data, query.answer.await_args.kwargs.get("show_alert") is True)
+            query.from_user = shared.from_user
+            await handler(query, ctx)
+            shared.edit_text.assert_awaited_once()
+
+
+async def _muted_review(ctx, now):
+    from datetime import UTC
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app import across_chats, world, world_time
+    from app.game import WordplayManager
+    from app.handlers import games, hub, panel
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    db = ctx.store
+    edge = "F" * 29 + "Qivra"
+    rows = [dict(name="Mio", user_id=222, ts=now, text="hello"), dict(name=edge, user_id=223, ts=now, text="hi")]
+    heads = across_chats._chats_shown([(_GROUP, [], rows), (_OWNER, [], rows)], {_GROUP: edge},
+                                      tz=UTC, muted=ctx.settings.muted_names, bot_id=_BOT)
+    for chat, label, *_ in heads:
+        check(f"title_before_cut_{chat}", "F" * 29 + "◯◯" in label, label, raise_on_fail=False)
+    check("both_chat_labels", len(heads) == 2)
+    check("label_two_spaces", across_chats.quoted("Mary  Ann", ("Mary Ann",)) == '"◯◯"', raise_on_fail=False)
+    db.messages._add(_GROUP, 224, _MARK, "test", ts=now)
+    weekly = panel._redraw_tap(ctx, _GROUP, "weekly", []).probe_info
+    check("weekly_mask", "◯◯ ◯◯ ◯◯" in weekly and _MARK not in weekly, weekly, raise_on_fail=False)
+    db.profiles.touch(_GROUP, 225, _MARK, "")
+    db.profiles.bump_affinity(_GROUP, 225, -1)
+    text, kb = panel.build_panel_content(ctx, _GROUP, page="feelings")
+    buttons = [b for row in kb.inline_keyboard for b in row if b.callback_data.startswith("pnl:felt_reset:")]
+    check("reset_same_mask", len(buttons) == 2 and all(f"◯◯ ◯◯ ◯◯ ({i})" in b.text and f"◯◯ ◯◯ ◯◯ ({i})" in text
+          and b.callback_data == f"pnl:felt_reset:{_GROUP}:{223+i}" for i, b in enumerate(buttons, 1)), raise_on_fail=False)
+    mgr = WordplayManager()
+    msg = kit.fake_message("/game", kit.chat(_GROUP, "group"), 222, reply=AsyncMock())
+    with patch.object(games, "get_wordplay_manager", return_value=mgr), patch.object(hub, "get_wordplay_manager", return_value=mgr):
+        await games.on_game_command(msg, ctx, S(args="月青枫星"))
+        check("idiom_start", mgr.get_session(_GROUP) is None and "青枫" not in str(msg.reply.await_args), raise_on_fail=False)
+        mgr.stop_game(_GROUP)
+        await games.on_game_command(msg, ctx, S(args="明月清风"))
+        game = mgr.get_session(_GROUP)
+        with patch.object(games, "card_names", return_value=("神怡",)):
+            await games.on_game_command(kit.fake_message("/game", kit.chat(-100771, "group"), 222, reply=AsyncMock()), ctx, S(args=""))
+        own = mgr.get_session(-100771)
+        check("idiom_own_start", own is not None and own.current_word == "一马当先", raise_on_fail=False)
+        ok, answer = game.accept_move("风青枫星")
+        check("idiom_move", not ok and bool(answer) and "青枫" not in answer and game.streak == 1, raise_on_fail=False)
+        query = S(data=f"hub:idiom:{_GROUP}", from_user=msg.from_user, message=msg, answer=AsyncMock())
+        await hub.on_hub_callback(query, ctx)
+        check("idiom_alert", "明月清风" in str(query.answer.await_args), raise_on_fail=False)
+    land = world.load(ctx.settings)
+    worker = world_time.WorldWorker(db, ctx.llm, ctx.settings, clock=lambda: now)
+    call = ToolCall("far", "world", {"action": "look", "args": {"far": "east"}})
+    with patch("app.world.describe.sight", return_value=(20, "")), patch("app.world.describe.under_roof", return_value=False):
+        view = await worker._one(land, world_time.Visit(started=now), call, limit=2, tz=UTC, check=lambda _: "", record=[])
+    check("far_keeps_view", "From height" in view and "Quiet Bay" in view and _MARK not in view, view, raise_on_fail=False)
+
+
+async def _muted_world(ctx, seen, now):
+    from app import world_time, world_chat
+    s, db = ctx.settings, ctx.store
+    seen.see("world-view", await world_chat.look_for_reply(s, db, chat_id=_GROUP, now=now))
+    worker = world_time.WorldWorker(db, seen, s, clock=lambda: now)
+    visit = await worker.visit(now)
+    if s.muted_names:
+        check("muted_world_refusal_stops_batch", len(visit.steps) == 1 and visit.steps[0].result == "Not done.",
+              [x.result for x in visit.steps], raise_on_fail=False)
+        check("muted_world_other_place", "Quiet Bay" in seen.text["world"], raise_on_fail=False)
+
+
+async def _muted_jobs(ctx, seen, now):
+    import io, json
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+    from app import diary, diary_evening, hobby, media, memory, phone_time, planner, room, summaries, tools, voice
+    from app.follow_up import FollowUpWorker
+    from app.proactive import ProactiveWorker
+    from tests.eval.nami_cli import ScriptPhone
+
+    s, db = ctx.settings, ctx.store
+    common = dict(ctx=ctx, store=db, llm=seen, settings=s, bot=None)
+    first = ProactiveWorker(**common)
+    for chat in (_GROUP, _OWNER):
+        seen.first = "first-group" if chat < 0 else "first-private"
+        await first._compose(chat, now, first._open_notes(chat, now))
+    follow = FollowUpWorker(**common, pause=first.pause)
+    await follow._compose(_OWNER, now, prompt=follow._follow_up_prompt(_OWNER, 90, "en"), kind="followup")
+    seen.see("search", tools.search_chat(db, s, _GROUP, "transcript", now=now))
+    seen.see("room", room.look(s, chat_id=_GROUP))
+    seen.see("diary-read", diary.read_entries(s, {}, now=datetime.fromtimestamp(now, UTC)).text)
+    day, start = planner.her_day(now, s)
+    evening = max(now, start + 120)
+    for kind, letter in (("tech_news", "T"), ("world", "W")):
+        edge = letter * (diary_evening.ACTIVITY_CHARS - 3) + "Qivra"
+        db.activities.add(kind, edge, felt=edge, now=evening-5)
+    await diary_evening.DiaryEvening(db, seen, ctx, bot_id=_BOT)._ask(evening, s, day, start, 0)
+    for letter in "TW":
+        sample = letter * 8 + ("◯◯" if s.muted_names else "Qiv")
+        check("muted_diary_cut_" + letter, seen.text["diary"].count(sample) == 2, sample, raise_on_fail=False)
+    await _muted_world(ctx, seen, now)
+    await phone_time.PhoneWorker(db, seen, s, transport=ScriptPhone([])).turn(now)
+    web = [{"url":"https://example.org/article", "title":"A park", "content":"A walk"}]
+    page = "A visitor walked along the river near the new park. " * 12
+    with patch.object(hobby, "search_items", AsyncMock(return_value=web)), patch.object(hobby, "page_text", AsyncMock(return_value=page)):
+        await hobby.HobbyWorker(db, seen, s)._look_at(hobby.ACTIVITIES[1], now)
+    await media.choose_sticker(db, seen, use_llm=True, chat_id=_GROUP, muted=s.muted_names)
+    await media.describe_photo(S(download=AsyncMock(return_value=io.BytesIO(b"image"))), seen, S(photo=[S(file_size=5, file_id="pic")]))
+    db.stickers.add("three", "three", "", "pack", chat_id=_GROUP)
+    with patch.object(media, "sticker_image_data_url", AsyncMock(return_value=("image", "webp"))):
+        await media.tag_sticker(None, seen, db, S(file_unique_id="three"))
+    await voice.caption_of(seen, "こんばんは", "en")
+    rows = db.messages.recent(_GROUP, 5)
+    await summaries.maybe_summarize(db, seen, s, _GROUP, rows)
+    writer = memory.MemoryWorker(store=db, llm=seen, extract_every=10, profile_every=5)
+    await writer._extract_rows(_GROUP, "group " + _MARK, rows)
+    for kind in ("profile", "remold"):
+        await writer._refresh_from_rows(_GROUP, 222, "Mio", rows, kind=kind)
+    date = datetime.fromisoformat(day).date()
+    week = date.strftime("%G-W%V")
+    plan = planner.PlannerWorker(store=db, llm=seen, tz=0, muted_names=s.muted_names)
+    seen.plan = "week"
+    seen.answer = json.dumps({"days": {str(date + timedelta(days=i)): {} for i in range(-6, 7)}})
+    await plan._generate_week(week, date, is_current=True)
+    db.plans.put("week", week, payload=json.dumps({"days": {day: {"blocks": [["00:00", "08:00", "Asleep"], ["08:00", "24:00", _MARK]]}}}))
+    seen.plan = "day"
+    slots = [{"s": i, "t": "Asleep" if i < 16 else "Awake"} for i in range(48)]
+    seen.answer = json.dumps({"slots": slots})
+    await plan._generate_day(day, date)
+    check("week_keep_sleep", '["00:00", "08:00", "Asleep"]' in seen.text["day"], raise_on_fail=False)
+    db.plans.put("day", day, payload=json.dumps({"slots": [{"t": _MARK}]}))
+    seen.plan, seen.answer = "mood", '{"events":[]}'
+    await plan._generate_mood(day, date)
+    for kind, key in (("day", day), ("week", week)):
+        check("muted_original_" + kind, _MARK in json.dumps(json.loads(db.plans.get(kind, key)["payload"]), ensure_ascii=False))
+
+
+async def _muted_jev(ctx, seen):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock, patch
+    from app import closure, jev
+    db, chat = ctx.store, _GROUP
+    s = replace(ctx.settings, jev_api_key="synthetic")
+    lines = closure.lines_for_hint(db, chat, _BOT, muted_names=s.muted_names)
+    with patch.object(jev, "_post", AsyncMock(return_value=None)) as post:
+        for key, request in (
+            ("closure", closure.jev_hint(lines, s, db)), ("join", closure.join_score(db, s, chat, _BOT)),
+            ("gate", closure.proactive_gate_score(db, s, chat, _BOT)),
+            ("sensitive", jev.is_sensitive_note(_MARK, s, chat, store=db)),
+            ("plan", jev.looks_like_a_plan("draft " + _MARK, s, chat, 2, store=db)),
+            ("repeat", jev.repeat_score("reply", _MARK, s, chat, store=db)),
+            ("topic", jev.same_note_topic(_MARK, "second", s, chat, store=db)),
+            ("voice", jev.voice_score([_MARK], s, chat, store=db)),
+        ):
+            post.reset_mock()
+            await request
+            seen.see("jev-" + key, *post.await_args.args[:2])
+
+
+def test_muted_everywhere() -> None:
+    import asyncio, json, sys, tempfile, time
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+    from app import llm, phone_time, prompt_files, her_record, feelings
+    from app.handlers import panel
+    from app.db import Store
+    from app.handlers.core import AppContext
+    from tests.doubles import replykit as kit
+
+    started = time.monotonic()
+    kinds = set("chat followup proactive sticker remold voice vision memory profile summary planner hobby diary world phone".split())
+    templates = set("core_persona diary_evening first_message_group hobby_page media_pick media_tag media_vision memory_extract "
+                    "memory_profile phone_turn planner_day planner_mood planner_week reply_style_examples summaries traits_mild "
+                    "traits_normal traits_savage world_note world_repeat world_visit".split())
+    new = (set(llm.USE_GROUPS) | {phone_time.PHONE_KIND}) - kinds
+    new |= {p.stem for p in prompt_files.PROMPTS_DIR.glob("*/*.txt")} - templates
+    builders = {name for mod, obj in tuple(sys.modules.items()) if mod.startswith("app.handlers.") and obj
+                for name in vars(obj) if name.lstrip("_").startswith("build_") and name.endswith("_content")}
+    new |= builders - {"_build_lexicon_content", "_build_hub_content", "build_fun_hub_content", "build_whoami_content",
+                       "build_rank_content", "build_panel_content"}
+    check("muted_register_new_prompt", not new, f"Add a real call and a control to test_muted_everywhere: {sorted(new)}")
+    now = time.time()
+    cards = []
+    def run(muted):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as db:
+            s = kit.settings(data_dir=folder, world_dir=folder+"/world", diary_dir=folder+"/diary", room_dir=folder+"/room",
+                tz_offset=0, owner_ids=frozenset({_OWNER}), allowed_chat_ids=frozenset({_GROUP}), muted_names=(),
+                diary_enabled=True, world_enabled=True, room_enabled=True, hobby_enabled=True, planner_enabled=True,
+                planner_schedule=False, tools_enabled=False, jev_api_key="", memory_vector_enabled=False, self_across_chats=True)
+            _seed_muted(db, s, now)
+            s = replace(s, muted_names=muted)
+            seen = _Requests()
+            ctx = AppContext(settings=s, store=db, llm=seen, memory=None, bot_id=_BOT)
+            ctx.state(_GROUP).last_felt = ("hurt", now, 224, _MARK)
+            seen.see("feeling", feelings.get_mood_tint_prompt(ctx.state(_GROUP), store=db, now=now, muted_names=muted))
+            try:
+                _muted_replies(ctx, seen)
+                stamp = datetime.fromtimestamp(now, UTC)
+                slots = [{"s": i, "t": "activity " + _MARK} for i in range(48)]
+                db.plans.put("day", stamp.date().isoformat(), payload=json.dumps({"slots": slots}))
+                ctx.state(_GROUP).self_title = "badge " + _MARK
+                with patch("time.time", return_value=now), patch.object(panel, "datetime") as clock:
+                    clock.now.return_value = stamp
+                    for names in ([muted] if muted else [(), ("UnrelatedName",)]):
+                        card_ctx = replace(ctx, settings=replace(s, muted_names=names, planner_schedule=True))
+                        capture = _Requests()
+                        asyncio.run(_muted_cards(card_ctx, capture, db.group_titles.known([_GROUP])[_GROUP]))
+                        cards.append(capture.text)
+                    if muted:
+                        asyncio.run(_owner_cards(ctx))
+                    seen.text.update(cards[-1] if muted else cards[0])
+                asyncio.run(_muted_jev(ctx, seen))
+                asyncio.run(_muted_jobs(ctx, seen, now))
+                if muted:
+                    asyncio.run(_muted_review(ctx, now))
+            finally:
+                her_record.clear_summary()
+            check("muted_model_calls", kinds == seen.kinds, kinds ^ seen.kinds, raise_on_fail=False)
+            return seen.text
+
+    control, protected = run(()), run(("Qivra", "青枫"))
+    before, unrelated, after = cards
+    for key, text in before.items():
+        check("muted_unchanged_" + key, unrelated[key] == text, raise_on_fail=False)
+    for key in ("rank", "profile-dm", "profile-group", "game-rank", "game-toast", "game-end", "feelings"):
+        check("muted_keep_values_" + key, after[key] == before[key].replace(_MARK, "◯◯ ◯◯ ◯◯"), raise_on_fail=False)
+    for key, sample in (("status", "activity "), ("status", "badge "), ("profile-dm", "private "),
+                        ("world", "cat "), ("sticker", "keywords "), ("sticker", "sticker ")):
+        check("muted_sample_" + sample.strip(), sample + _MARK in control[key], raise_on_fail=False)
+    inputs = "\n".join(control[k] for k in ("first-group", "first-private", "group", "private", "followup", "world", "diary-read"))
+    for field in ("thought", "reminder", "meaning", "summary", "memory", "boundary", "goal", "wish", "journal"):
+        check("muted_input_" + field, field + " " + _MARK in inputs, raise_on_fail=False)
+    check("muted_button", f"pnl:felt_reset:{_GROUP}:224" in after["feelings"], raise_on_fail=False)
+    # Only these instructions and the current conversation can name the person in a reply.
+    # Summary, memory and profile jobs read source rows to write their own records.
+    allowed = {"muted", "taboos", "talk", "summary", "memory", "profile", "remold"}
+    # These paths take counts, dates, fixed words, a screen, a picture or a page instead of stored chat text.
+    no_sample = {"stats", "games", "menu", "forgetme", "hobby", "phone", "week", "voice", "vision"}
+    expected = set("group private first-group first-private followup day mood world-note world-view search room diary-read feeling".split())
+    expected |= {"jev-" + key for key in "closure join gate sensitive plan repeat topic voice".split()}
+    for path in sorted(control.keys() | protected.keys() | expected | allowed | no_sample):
+        check("muted_exercised_" + path, bool(protected.get(path)), raise_on_fail=False)
+        def hits(data):
+            return {name for name in _MARK.split() if name in data.get(path, "")}
+        if path not in no_sample | {"muted"}:
+            check("muted_control_" + path, hits(control) == set(_MARK.split()), hits(control), raise_on_fail=False)
+        check("muted_hidden_" + path, bool(hits(protected)) == (path in allowed), hits(protected), raise_on_fail=False)
+    elapsed = time.monotonic() - started
+    print(f"Muted matrix: {len(protected)} paths in {elapsed:.3f}s", file=sys.stderr)
+    check("muted_matrix_time", elapsed < 5, elapsed)
+
+
 def main() -> int:
     print("=== Domain Test Suite: Security and Access Control (test_suite_security.py) ===")
     test_focused_leaderboard_group_context()
@@ -1892,6 +2363,7 @@ def main() -> int:
         test_s8_polling_checks_membership_once()
         test_s8_upgrade_preserves_the_original_authority()
         test_s8_role_before_migration()
+        test_muted_everywhere()
 
     print(f"\nSECURITY DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1

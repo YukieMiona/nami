@@ -37,6 +37,7 @@ from ..persona import (
     affinity_tier,
     count_bucket,
 )
+from .cards import card_html
 from .commands import Command
 
 _AFFINITY_TIER_KEYS: dict[str, str] = {
@@ -103,14 +104,14 @@ def build_whoami_content(
         else i18n_t("profile_first_seen_today")
     )
 
-    impression_desc = html.escape(note) if note else i18n_t("profile_impression_empty")
+    impression_desc = card_html(ctx, note) if note else i18n_t("profile_impression_empty")
 
     active_line = i18n_t("profile_active_count", count=count, bucket=bucket)
     if global_count > count:
         active_line += i18n_t("profile_active_global", global_count=global_count)
 
     lines = [
-        i18n_t("profile_card_title", name=html.escape(display or str(user_id))),
+        i18n_t("profile_card_title", name=card_html(ctx, display or str(user_id))),
         _DIVIDER,
         active_line,
         # Render affinity tier progress bar (profile_affinity_tier: relationship tier guard).
@@ -123,7 +124,7 @@ def build_whoami_content(
         lines.extend(
             [
                 _DIVIDER,
-                i18n_t("profile_secret_note", note=html.escape(hidden_note)),
+                i18n_t("profile_secret_note", note=card_html(ctx, hidden_note)),
             ]
         )
     kb = InlineKeyboardMarkup(
@@ -376,7 +377,7 @@ def build_rank_content(
     roster = ctx.store.profiles.active_messages_window(chat_id, since, 10)
 
     lines = [
-        i18n_t("rank_title_header", title=html.escape(chat_title), suffix=title_suffix),
+        i18n_t("rank_title_header", title=card_html(ctx, chat_title), suffix=title_suffix),
         _DIVIDER,
     ]
     if not roster:
@@ -384,7 +385,7 @@ def build_rank_content(
     else:
         for idx, person in enumerate(roster, start=1):
             medal = _RANK_MEDALS[idx - 1] if idx <= 3 else f"{idx}."
-            name = html.escape(person.get("name") or i18n_t("quote_someone"))
+            name = card_html(ctx, person.get("name") or i18n_t("quote_someone"))
             cnt = int(person.get("msg_count") or 0)
             raw_b = count_bucket(cnt)
             b_key = _COUNT_BUCKET_KEYS.get(raw_b)

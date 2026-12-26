@@ -311,16 +311,11 @@ def _activity_lines(rows: list[dict], tz: tzinfo, day: date, muted: Any) -> list
             lines.append(f"{when} you rested.")
         elif kind == COCOA_KIND:
             lines.append(f"{when} you made yourself a cup of hot cocoa.")
-        elif kind == WORLD_KIND:
-            # Her note from a visit to her world: what she did there, then how it felt.
-            did = " ".join(str(row.get("observed") or "").split())[:ACTIVITY_CHARS]
-            felt = " ".join(str(row.get("felt") or "").split())[:ACTIVITY_CHARS]
-            line = f"{when} in your world of blocks: {did}" + (f" (you felt: {felt})" if felt else "")
-            lines.append(mask_muted(line, muted))
         else:
-            seen = " ".join(str(row.get("observed") or "").split())[:ACTIVITY_CHARS]
-            felt = " ".join(str(row.get("felt") or "").split())[:ACTIVITY_CHARS]
-            line = f"{when} {kind}: {seen}" + (f" (you felt: {felt})" if felt else "")
+            label = "in your world of blocks" if kind == WORLD_KIND else kind
+            seen = mask_muted(" ".join(str(row.get("observed") or "").split()), muted)[:ACTIVITY_CHARS]
+            felt = mask_muted(" ".join(str(row.get("felt") or "").split()), muted)[:ACTIVITY_CHARS]
+            line = f"{when} {label}: {seen}" + (f" (you felt: {felt})" if felt else "")
             lines.append(mask_muted(line, muted))
     return lines
 

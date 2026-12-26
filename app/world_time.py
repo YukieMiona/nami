@@ -56,7 +56,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import notes
@@ -73,6 +73,7 @@ from .names import mentions_muted
 from .own_view import OwnState, own_view
 from .trace import text as trace_text
 from .trace import trace
+from .world.describe import far_place, known_places_text, places_text
 from .world.life import clock as world_clock
 from .world_chat import NOTE_READ_ERRORS, WORLD_NOTES_SHOWN, keep_summary, world_notes
 from .world_gates import GAP_SPREAD, can_tell, closed_gate
@@ -116,6 +117,20 @@ MAX_VISITS_PER_DAY = 48
 NOTE_TOKENS = 400
 RECORD_CHARS = 9000
 RESULT_CHARS = 1500
+
+
+def _shown(world: engine.World, text: str, muted: tuple[str, ...]) -> str:
+    # Rebuild a mixed list from the places. The names themselves can contain commas or semicolons.
+    places = [p for p in world.places if not mentions_muted(p["name"], muted)]
+    if len(places) < len(world.places):
+        for place in world.places:
+            if place not in places:
+                text = text.replace(far_place(world, place), "")
+        view = replace(world, places=places)
+        for render in (places_text, known_places_text):
+            if (line := render(world)) and line in text:
+                text = text.replace(line, render(view))
+    return "\n".join(line for line in text.split("\n") if not mentions_muted(line, muted))
 
 
 @dataclass
@@ -285,7 +300,8 @@ class WorldWorker:
         notes = await self._notes(now)
         locale = normalize_locale()
         muted = getattr(settings, "muted_names", ()) or ()
-        look = "\n".join(line for line in look.split("\n") if not mentions_muted(line, muted))
+        changed = "\n".join(line for line in changed.split("\n") if not mentions_muted(line, muted))
+        look = _shown(world, look, muted)
         notes = [line for line in notes if not mentions_muted(line, muted)]
         # Keep the original numbers and times for the done_wish action.
         wishes = ["" if mentions_muted(w, muted) else w for w in world.wishes]
@@ -429,7 +445,9 @@ class WorldWorker:
                 result = f"{result} {STUCK_LINE}"
                 log.info("World visit stuck action=%s count=%d", name, visit.tried[tried])
         if muted := getattr(self.settings, "muted_names", ()):
-            result = "\n".join(line for line in result.split("\n") if not mentions_muted(line, muted))
+            result = _shown(world, result, muted)
+            if refused and not result.startswith(engine.NOT_DONE):
+                result = f"{engine.NOT_DONE}."
         visit.steps.append(Step(name, args, result))
         record.append(f"{len(visit.steps)}. {name} {_args_text(args)}:\n{result[:RESULT_CHARS]}")
         trace("world", "action", step=len(visit.steps), action=name, refused=refused, args=trace_text(args),
