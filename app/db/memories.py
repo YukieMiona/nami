@@ -73,6 +73,7 @@ def plan_dedupe_clusters(
     *,
     threshold: float = 0.8,
     sample: int = 6,
+    bots: frozenset[int] = frozenset(),
 ) -> tuple[list[tuple[int, int]], int, int, list[dict[str, Any]]]:
     """Cluster memory rows by bigram similarity and plan merges, holding no DB locks.
 
@@ -103,6 +104,7 @@ def plan_dedupe_clusters(
         if rx != ry:
             parent[ry] = rx
 
+    cross: list[tuple[int, int]] = []
     by_chat: dict[int, list[int]] = {}
     for i, item in enumerate(data):
         by_chat.setdefault(item[1], []).append(i)
@@ -122,7 +124,12 @@ def plan_dedupe_clusters(
                     continue
                 union_size = len(data[i][4]) + len(data[j][4]) - both
                 if union_size and both / union_size >= threshold:
-                    union(i, j)
+                    # A bot rewrite can match two facts that do not match each other.
+                    a, b = data[i][0], data[j][0]
+                    if (a in bots) != (b in bots):
+                        cross.append((a, b))
+                    else:
+                        union(i, j)
 
     groups: dict[int, list[int]] = {}
     for i in range(len(data)):
@@ -148,6 +155,11 @@ def plan_dedupe_clusters(
                     "content": data[survivor_index][2][:80],
                 }
             )
+    if cross:
+        # Rows arrive in ID order. Compare only direct matches between survivors, newest member first.
+        retired = {a for a, _ in plan}
+        plan.extend(sorted(((a, b) for a, b in cross if a not in retired and b not in retired),
+                           key=lambda pair: (pair[0] in bots, -pair[1])))
     clusters_count = sum(1 for group in groups.values() if len(group) > 1)
     rows_in_clusters = sum(len(group) for group in groups.values() if len(group) > 1)
     return plan, clusters_count, rows_in_clusters, examples
@@ -512,6 +524,9 @@ class Memories(TableGroup):
                     insert_grams(self._conn, chat_id, content, new_id)
             if stale and new_id:
                 marks = ", ".join("?" for _ in stale)
+                if dup_live:
+                    self._conn.execute(f"UPDATE memories SET weight=weight+(SELECT SUM(weight) FROM memories WHERE id IN ({marks}))"
+                                       " WHERE id=?", (*stale, new_id))
                 self._conn.execute(
                     f"UPDATE memories SET superseded = 1, superseded_by = ?"
                     f" WHERE id IN ({marks})",
@@ -577,20 +592,12 @@ class Memories(TableGroup):
                 (chat_id, chat_id),
             ).fetchall()
         plan, clusters, rows_in_clusters, examples = plan_dedupe_clusters(
-            rows, threshold=threshold, sample=sample
+            rows, threshold=threshold, sample=sample,
+            bots=frozenset(r["id"] for r in rows if bot_id and r["source_user_id"] == bot_id),
         )
         merged = 0
         if apply and plan:
             now = self._clock.now()
-            if bot_id:
-                # The plan visits each cluster in ID order. If the bot is newest, merge each side first.
-                # Compare the two survivors last so that an avoid label reaches both.
-                bots = {r["id"] for r in rows if r["source_user_id"] == bot_id}
-                live = {r["id"] for r in rows if not r["invalid_at"] or r["invalid_at"] > now}
-                members = {b: a for a, b in plan if b in bots and a not in bots and a in live}
-                plan = [(a, members[b] if b in members and a not in bots else b)
-                        for a, b in plan if a != members.get(b)]
-                plan.extend((a, b) for b, a in members.items())
             with self._lock:
                 # A row can change while the lock is free, so each step reads it now.
                 for spoke, survivor in plan:
