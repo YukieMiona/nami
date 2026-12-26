@@ -727,6 +727,10 @@ def test_case_16_expanded_fail_scanner_matrix() -> None:
     """Case 16: Extended failure markers and negative test exemption matrix."""
     matrix = [
         # Real failures (must evaluate as FAIL)
+        ("named check", "  [FAIL] synthetic: detail", True),
+        ("failed list", "\tFAILED: ['synthetic']", True),
+        ("passing example", "[PASS] marker [FAIL] test", False),
+        ("counts and prose", "fail=0\nFAIL=0\nThe word fail describes a result.", False),
         ("FAIL0 FAILED1", "FAIL0 FAILED1", True),
         ("colon failed count", "FAIL: 0, FAILED: 1", True),
         ("colon error count", "FAILS: 0, ERROR: 1", True),
