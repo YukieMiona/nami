@@ -249,7 +249,7 @@ private fun KeySheet(page: ModelsFrame, show: Boolean, provider: JsonElement, on
                     onSaved(name, test)
                 }
                 400, 422 -> problem = answer.body.text("problem").ifEmpty { texts["models_refused"] }
-                else -> problem = "(${answer.status})"
+                else -> problem = failure(answer.status)
             }
         }
     }
@@ -423,7 +423,7 @@ private fun ProviderSheet(
                 }
                 else -> {
                     busy = false
-                    problem = "(${answer.status})"
+                    problem = failure(answer.status)
                 }
             }
         }
@@ -441,7 +441,7 @@ private fun ProviderSheet(
                     onRemoved(target)
                 }
                 400, 422 -> problem = answer.body.text("problem").ifEmpty { texts["models_refused"] }
-                else -> problem = "(${answer.status})"
+                else -> problem = failure(answer.status)
             }
         }
     }

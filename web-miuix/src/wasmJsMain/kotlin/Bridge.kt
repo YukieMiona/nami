@@ -41,6 +41,28 @@ external fun namiBlurWatch(onSlow: () -> Unit)
 @JsFun("(url) => window.namiOpen(url)")
 external fun namiOpen(url: String)
 
+/** True when the device asks for less motion. */
+@JsFun("() => window.matchMedia('(prefers-reduced-motion: reduce)').matches")
+external fun namiStill(): Boolean
+
+@JsFun("(name, language) => window.namiNotice(name, language)")
+private external fun namiNotice(name: String, language: String): String
+
+/** The language of the app, after the settings came; "" before: then a notice has the language of Telegram. */
+var appLanguage = ""
+
+/** A notice of `PAGE_NOTICES` (app/control_api.py): the texts that the app needs when the API gives none. */
+fun notice(name: String): String = namiNotice(name, appLanguage)
+
+/** What went wrong, for a person. The status is in the log of the server. */
+fun failure(status: Int): String = notice(
+    when (status) {
+        0 -> "no_connection"
+        401 -> "sign_in_old"
+        else -> "no_answer"
+    },
+).ifEmpty { "($status)" }
+
 /** The answer of one request: the HTTP status (0 when no answer arrived) and the JSON body, or null. */
 data class Answer(val status: Int, val body: JsonElement?)
 

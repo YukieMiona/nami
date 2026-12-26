@@ -23,12 +23,13 @@ fun DiscoverTab(frame: Frame, page: String?) {
     val texts = frame.texts
     var facts by remember { mutableStateOf<JsonElement?>(null) }
     var problem by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(Unit) {
+    var loads by remember { mutableStateOf(0) }
+    LaunchedEffect(loads) {
         call("GET", "/api/discover") { answer -> if (answer.status == 200) facts = answer.body else problem = answer.status }
     }
     val now = facts
     if (now == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val total = now.obj("total")

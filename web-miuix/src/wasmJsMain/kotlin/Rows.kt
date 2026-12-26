@@ -61,6 +61,7 @@ import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
@@ -386,15 +387,18 @@ fun NumberRow(
     }
 }
 
-/** A page with no data yet: the sign that it waits, or `problem`, the status of the answer that failed (0: no answer came). */
+/** A page with no data yet: the sign that it waits, or what went wrong (`problem`, the status of the answer that failed). */
 @Composable
-fun Waiting(problem: Int?) {
-    if (problem == null) Loading() else PageColumn { Problem(problem) }
+fun Waiting(problem: Int?, retry: () -> Unit) {
+    if (problem == null) Loading() else PageColumn { Problem(problem, retry) }
 }
 
-/** The status of the answer that failed, in place of the card that it was for. */
+/** What went wrong, and a button that asks again, in place of the card that the answer was for. */
 @Composable
-fun Problem(status: Int) = PageCard { Text("($status)", Modifier.padding(16.dp)) }
+fun Problem(status: Int, retry: () -> Unit) = PageCard {
+    Text(failure(status), Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp))
+    TextButton(text = notice("retry").ifEmpty { "↻" }, onClick = retry, modifier = Modifier.padding(16.dp))
+}
 
 /** The sign of a page that waits for its data. */
 @Composable

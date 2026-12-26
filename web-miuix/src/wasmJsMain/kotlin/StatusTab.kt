@@ -21,12 +21,13 @@ import top.yukonga.miuix.kmp.basic.Text
 fun StatusTab(texts: Texts) {
     var status by remember { mutableStateOf<JsonElement?>(null) }
     var problem by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(Unit) {
+    var loads by remember { mutableStateOf(0) }
+    LaunchedEffect(loads) {
         call("GET", "/api/status") { answer -> if (answer.status == 200) status = answer.body else problem = answer.status }
     }
     val now = status
     if (now == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val models = now.obj("models")

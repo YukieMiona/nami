@@ -2,9 +2,13 @@
 // for the result of a change) and its tabs. The two bars are glass: they blur the page that scrolls behind
 // them (Glass.kt). The data comes from the JSON API of app/control_api.py.
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeViewport
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontFamily
 import kotlinx.browser.document
 import kotlinx.browser.window
@@ -37,6 +45,7 @@ import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -116,6 +125,39 @@ fun Themed(content: @Composable () -> Unit) {
     MiuixTheme(colors = if (namiDark()) darkColorScheme() else lightColorScheme(), textStyles = styles, content = content)
 }
 
+/** The place of a page inside its tab: 0 for the home of the tab, then one more for each page that opened it. */
+private fun depth(page: String?): Int = if (page == null) 0 else 1 + page.count { it == '/' }
+
+/** The motion between two pages. A deeper page comes in from the right over the page that opened it, and leaves to
+ * the right again: the way back is where it came from. The other changes (a tab) fade. The leaving page is gone first. */
+private fun pageMotion(from: Pair<Int, String?>, to: Pair<Int, String?>): ContentTransform {
+    val step = depth(to.second) - depth(from.second)
+    if (from.first != to.first || step == 0 || namiStill()) return fadeIn(tween(220)) togetherWith fadeOut(tween(120))
+    val deeper = step > 0
+    val enter = slideInHorizontally(tween(280, easing = LinearOutSlowInEasing)) { width -> if (deeper) width else -width / 4 } + fadeIn(tween(200))
+    val exit = slideOutHorizontally(tween(220, easing = LinearOutSlowInEasing)) { width -> if (deeper) -width / 4 else width } + fadeOut(tween(140))
+    return (enter togetherWith exit).apply { targetContentZIndex = if (deeper) 1f else -1f }
+}
+
+/** The big title with at most two lines: the bar has no limit of its own, and the name of a chat can have 128
+ * characters. The font measures the lines, because a capital W is as wide as a Chinese letter. */
+@Composable
+private fun twoLines(title: String): String {
+    val measurer = rememberTextMeasurer()
+    val style = MiuixTheme.textStyles.title1
+    val width = LocalWindowInfo.current.containerSize.width - 2 * with(LocalDensity.current) { TopAppBarDefaults.TitlePadding.roundToPx() }
+    return remember(title, width, style, measurer) {
+        fun lines(text: String) = measurer.measure(text, style, constraints = Constraints(maxWidth = width.coerceAtLeast(1)))
+        val whole = lines(title)
+        if (whole.lineCount <= 2) return@remember title
+        // Not in the middle of an emoji: its two halves stay together.
+        fun cut(end: Int) = title.take(if (title[end - 1].isHighSurrogate()) end - 1 else end).trimEnd() + "…"
+        var end = whole.getLineEnd(1)
+        while (end > 1 && lines(cut(end)).lineCount > 2) end -= 1
+        cut(end)
+    }
+}
+
 @Composable
 fun App() {
     var settings by remember { mutableStateOf<JsonElement?>(null) }
@@ -148,8 +190,9 @@ fun App() {
     }
     var message by remember { mutableStateOf("") }
     var loads by remember { mutableStateOf(0) }
-    // The name of the open chat or of the use of a model (the page gives it), for the top bar.
-    var chatName by remember { mutableStateOf("") }
+    // The name of a chat or of the use of a model, by page (the page gives it), for the top bar. Two pages are there
+    // during a motion, and a fast way back takes the old one again: each page has its own name.
+    var names by remember { mutableStateOf(mapOf<String?, String>()) }
     // True when Telegram shows its back button; else the top bar has one.
     var telegramBack by remember { mutableStateOf(true) }
     // The question of the open dialog.
@@ -161,10 +204,13 @@ fun App() {
             when {
                 answer.status == 200 -> {
                     settings = answer.body
+                    // Some names are texts of the app: with a new language each page gives its name again.
+                    if (appLanguage != answer.body.text("language")) names = emptyMap()
+                    appLanguage = answer.body.text("language")
                     problem = null
                 }
                 // A reload after a change failed: the data that is on the page stays.
-                settings != null -> message = "(${answer.status})"
+                settings != null -> message = failure(answer.status)
                 else -> problem = answer.status
             }
         }
@@ -181,12 +227,12 @@ fun App() {
     }
     // The names of the tabs come with the settings: no bar before them.
     if (settings == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val texts = Texts(settings.obj("texts"), settings.text("language").ifEmpty { "en" })
-    val frame = Frame(
-        settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { chatName = it },
+    fun frameOf(shown: String?) = Frame(
+        settings, texts, reload = { loads += 1 }, tell = { message = it }, open = { page = it }, name = { names = names + (shown to it) },
         ask = { asked -> question = asked; asking = true },
     )
     val tabs = listOf(
@@ -196,11 +242,11 @@ fun App() {
         texts["tab_settings"] to MiuixIcons.Symbol.Settings,
     )
     val title = when {
-        tab == 1 && page != null -> chatName.ifEmpty { null }
+        tab == 1 && page != null -> names[page]
         tab == 2 && page == ACTIVITY_PAGE -> texts["activity"]
         tab == 2 && page == ROOM_PAGE -> texts["room"]
         tab == 3 && page == MODELS_PAGE -> texts["models_row"]
-        tab == 3 && page?.startsWith("$MODELS_PAGE/") == true -> chatName.ifEmpty { null }
+        tab == 3 && page?.startsWith("$MODELS_PAGE/") == true -> names[page]
         tab == 3 && page == ABOUT_PAGE -> texts["row_about"]
         tab == 3 -> settings.list("groups").firstOrNull { it.text("name") == page }?.text("title")
         else -> null
@@ -217,6 +263,7 @@ fun App() {
             topBar = {
                 GlassTopAppBar(
                     title = title,
+                    largeTitle = twoLines(title),
                     backdrop = backdrop,
                     progressiveBlur = backdrop != null,
                     scrollBehavior = scroll,
@@ -237,14 +284,14 @@ fun App() {
                 GlassNavigationBar(
                     items = tabs.map { (label, icon) -> GlassNavigationItem(remember(icon) { icon.toImageVector() }, label = label) },
                     selectedIndex = tab,
-                    onSelect = { index -> tab = index; page = null; message = ""; chatName = "" },
+                    onSelect = { index -> tab = index; page = null; message = "" },
                     backdrop = backdrop,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 12.dp),
                 )
             },
         ) { padding ->
             // The page scrolls under the two bars (PageColumn has their heights as its padding and moves the big
-            // title), as the lists of the miuix example do. A change of the tab or of the page fades.
+            // title), as the lists of the miuix example do. A change of the page moves with pageMotion().
             Box(Modifier.fillMaxSize()) {
                 // The recording is outside the spring of a page (PageColumn), so the picture that the bars blur
                 // does not move with the spring (KeiHome, playbook section 5).
@@ -252,8 +299,9 @@ fun App() {
                     CompositionLocalProvider(LocalPagePadding provides padding, LocalPageScroll provides scroll) {
                         AnimatedContent(
                             targetState = tab to page,
-                            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
+                            transitionSpec = { pageMotion(initialState, targetState) },
                         ) { (shownTab, shownPage) ->
+                            val frame = frameOf(shownPage)
                             when {
                                 shownTab == 0 -> StatusTab(texts)
                                 shownTab == 1 -> ChatsTab(frame, shownPage)

@@ -27,12 +27,13 @@ const val ROOM_PAGE = "room"
 fun RoomPage() {
     var room by remember { mutableStateOf<JsonElement?>(null) }
     var problem by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(Unit) {
+    var loads by remember { mutableStateOf(0) }
+    LaunchedEffect(loads) {
         call("GET", "/api/room") { answer -> if (answer.status == 200) room = answer.body else problem = answer.status }
     }
     val now = room
     if (now == null) {
-        Waiting(problem)
+        Waiting(problem) { problem = null; loads += 1 }
         return
     }
     val things = now.list("things")

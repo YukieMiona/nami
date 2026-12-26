@@ -22,6 +22,24 @@
     return code.indexOf("ja") === 0 ? "ja" : "en";
   }
 
+  // The notices of the app in each language: they are here before a request fails.
+  // A failed load starts again when a page asks for a notice, so the next failure has its words.
+  var notices = null;
+  var asking = false;
+  function loadNotices() {
+    if (notices || asking) { return; }
+    asking = true;
+    fetch("/texts.json", { cache: "no-store" }).then(function (response) { return response.json(); }).then(function (got) {
+      if (got && got.en) { notices = got; }
+    }).catch(function () { return null; }).then(function () { asking = false; });
+  }
+  loadNotices();
+  window.namiNotice = function (name, chosen) {
+    if (!notices) { loadNotices(); return ""; }
+    var mine = notices[chosen] || notices[language()] || notices.en || {};
+    return String(mine[name] || "");
+  };
+
   // The class of a start error, as one fixed word (`UI_SEEN` of app/control_api.py): the text of the error stays here.
   // An old WebView cannot compile the app: it needs WebAssembly with garbage collection.
   window.namiStartCause = function (error, other) {
