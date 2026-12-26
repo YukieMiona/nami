@@ -1340,6 +1340,10 @@ def _place_update(chat_id: int, number: int, by: int, before: str, after: str, *
 
     def status(name: str) -> object:
         her = types.User(id=target, is_bot=True, first_name="Nami")
+        if name == "restricted":
+            rights = {f: False for f, info in types.ChatMemberRestricted.model_fields.items()
+                      if info.is_required() and f not in ("user", "is_member", "until_date")}
+            return types.ChatMemberRestricted(user=her, is_member=True, until_date=0, **rights)
         if name == "administrator":
             rights = {f: False for f, info in types.ChatMemberAdministrator.model_fields.items() if info.is_required() and f != "user"}
             return types.ChatMemberAdministrator(user=her, **rights)
@@ -1698,6 +1702,40 @@ def test_s8_upgrade_preserves_the_original_authority() -> None:
           [_OLD_GROUP]], got, raise_on_fail=False)
 
 
+def test_s8_role_before_migration() -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.suites._fixtures import run_main_until_polling
+
+    results = {}
+    async def live(dispatcher, bot, ctx):
+        bot.send_message = AsyncMock()
+        passed = _probe(dispatcher)
+        roles = (("member", "administrator"), ("restricted", "member"))
+        for i, (allowed, order, role) in enumerate(itertools.product((False, True), ("BCD", "BACD", "ABC"), roles)):
+            old, new = _ELSEWHERE - i, _ELSEWHERE_NEW - i
+            await dispatcher.feed_update(bot, _place_update(old, 10, 777 if allowed else 111, "left", "member"), ctx=ctx)
+            bot.send_message.reset_mock()
+            steps = {"A": _place_update(old, 11, 111, "member", "left"), "B": _place_update(new, 12, 777, *role),
+                     "C": _group_update(old, 13, date=1577836800, migrate_to_chat_id=new),
+                     "D": _group_update(new, 14, date=1577836800, migrate_from_chat_id=old)}
+            for step in order:
+                await dispatcher.feed_update(bot, steps[step], ctx=ctx)
+            await dispatcher.feed_update(bot, _group_update(new, 15, text="hello"))
+            results[allowed, order, role[0]] = new in passed, bot.send_message.await_count
+        ctx.can_read_all_group_messages = False
+        for i, status in enumerate(("member", "administrator")):
+            await dispatcher.feed_update(bot, _place_update(-90 - i, 20 + i, 777, "left", status), ctx=ctx)
+            results[status] = bot.send_message.await_args.args[1].lower()
+
+    run_main_until_polling(_OLD_GROUP, during=live, env={"OWNER_IDS": "777", "BOT_LOCALE": "en"}, virtual=True)
+    member, admin = results.pop("member"), results.pop("administrator")
+    for key, got in results.items():
+        check(f"s8_role_{key}", got == (key[0], 0), got, raise_on_fail=False)
+    check("s8_privacy_admin", "privacy" not in admin, admin, raise_on_fail=False)
+    check("s8_privacy_member", "privacy" in member and "administrator" in member, member, raise_on_fail=False)
+
+
 def test_s8_polling_checks_membership_once() -> None:
     import asyncio
     import tempfile
@@ -1853,6 +1891,7 @@ def main() -> int:
         test_s8_grant_lifetime_and_private_note()
         test_s8_polling_checks_membership_once()
         test_s8_upgrade_preserves_the_original_authority()
+        test_s8_role_before_migration()
 
     print(f"\nSECURITY DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
