@@ -12031,6 +12031,9 @@ def test_s47_a_poll_is_not_echoed_and_its_options_do_not_call_her() -> None:
                  patch("app.handlers.game_transport.handle_instant_game_move", new=AsyncMock(return_value=False)):
                 for i, uid in enumerate((201, 202, 203)):
                     asyncio.run(core._handle(ctx, bot, make(chat, uid, 4700 + chat.id % 10 * 10 + i)))
+            if bot.sends:
+                check("preview_echo_off", all(getattr(s.kwargs.get("link_preview_options"), "is_disabled", None) is True
+                                              for s in bot.sends), bot.sends)
             return [s.text for s in bot.sends if s.chat_id == chat.id]
 
         # Control: the same short text from 3 members is echoed.
@@ -13739,6 +13742,96 @@ def test_s913_the_activity_of_a_reply() -> None:
           [line for line in dumped if "emotion" in line])
     trace.recorder_reset()
     check("s913_a_direct_reply_is_sent", (got.get("kind"), got.get("outcome"), got.get("bubbles")) == ("reply", "sent", 2), got)
+
+
+def test_preview_sources_at_delivery() -> None:
+    """Inspect the actual options on the text requests of a turn, including retries and edits."""
+    from unittest.mock import AsyncMock, patch
+    from aiogram.exceptions import TelegramBadRequest
+    from app import tools
+    from app.handlers import core
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    known, other = "https://known.example/a", "https://other.example/n"
+    off = (True, None)
+    on = (False, known)
+
+    def option(kw):
+        value = kw.get("link_preview_options")
+        return (bool(value.is_disabled is True), value.url) if value is not None else "missing"
+
+    def reply(answer, *, line="Have you seen this? " + known, llm=None, stream=False, bot=None, lookup=False, page=False):
+        cfg = kit.settings(owner_ids=frozenset({111}), allowed_chat_ids=frozenset({111}), sticker_enabled=False,
+                           stream_enabled=stream, tools_enabled=lookup, searxng_base_url="https://search.invalid",
+                           hobby_enabled=page, reply_delay_enabled=False, segment_delay_min=0.0, segment_delay_max=0.0)
+        with contextlib.closing(Store(":memory:")) as store, patch.object(batching, "digest_urls_cached", AsyncMock(return_value=[])):
+            if page:
+                store.activities.add("cs_news", "Team Alpha won the cup", source_url=known, now=time.time() - 7200)
+            return kit.reply_once(cfg, kit.chat(111), [kit.turn(line, 111, message_id=43)],
+                                  llm=llm or kit.FakeLLM(answer), store=store, bot=bot)
+
+    cases = [("plain", "No address", off), ("known", known, on), ("unknown", other, off),
+             ("mixed", other + " " + known, on), ("host", "https://KNOWN.example/a", on),
+             ("www", "https://www.known.example/a", on), ("encoded", "https://known.example/%61", on),
+             ("path", "https://known.example/A", off), ("query", known + "?q=words", off),
+             ("root", "https://known.example", off)]
+    bad = []
+    for name, text, want in cases:
+        out = reply(text)
+        got = [(s.text, option(s.kwargs)) for s in out.bot.sends]
+        if got != [(text, want)]:
+            bad.append((name, got))
+    check("preview_only_a_given_page", not bad, bad)
+    out = reply(known, line="What is new?")
+    check("preview_does_not_carry_over", [option(s.kwargs) for s in out.bot.sends] == [off], out.bot.sends)
+    out = reply(other + " [[link:a1]]", line="What is new?", page=True)
+    check("preview_selected_activity", [(s.text, option(s.kwargs)) for s in out.bot.sends] == [(other + "\n" + known, on)], out.bot.sends)
+    call = ToolCall(id="s1", name="web_search", arguments={"query": "news"})
+    with patch.object(tools, "web_search", AsyncMock(return_value="Result: " + known)) as search:
+        out = reply("", llm=kit.FakeLLM(known, script=[("", [call])]), lookup=True, line="Find news")
+    check("preview_tool_source", search.await_count == 1 and [option(s.kwargs) for s in out.bot.sends] == [on], out.bot.sends)
+    bot = kit.FakeBot(script=[TelegramBadRequest, None], error="can't parse entities")
+    out = reply(known + "|||" + other, bot=bot)
+    check("preview_retry_and_next_bubble", [option(s.kwargs) for s in bot.tried] == [on, on, off], bot.tried)
+    bot = kit.FakeBot(fail_from=2)
+    out = reply(other + "|||" + known, bot=bot)
+    check("preview_partial_send", out.bubbles == [other] and [option(s.kwargs) for s in bot.tried] == [off, on], bot.tried)
+
+    class Edits(kit.FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.options = []
+
+        async def edit_message_text(self, **kwargs):
+            self.options.append(option(kwargs))
+            raise _s44_error("cannot")
+
+    bot = Edits()
+    out = reply("", llm=_s37_streams(_S44_PART, _S44_PART + " " + known), stream=True, bot=bot)
+    check("preview_stream_final_and_missing", ([option(s.kwargs) for s in bot.sends], bot.options) == ([off, on], [on]),
+          (bot.sends, bot.options))
+    from app.handlers import stream as stream_mod
+    bot = Edits()
+    with contextlib.closing(Store(":memory:")) as store:
+        draft = stream_mod.Streamer(bot, kit.fake_message("hi", kit.chat(111), 111, "Mio", message_id=41),
+                                    store=store, bot_name="Nami", anchor=41)
+        with patch.object(stream_mod, "time", SimpleNamespace(time=time.time, monotonic=iter((10., 12.)).__next__)):
+            asyncio.run(draft.on_text(_S44_PART))
+            asyncio.run(draft.on_text(_S44_PART + " " + known))
+        check("preview_intermediate_edit_off", bot.options == [off], bot.options)
+    bot = kit.FakeBot()
+    with contextlib.closing(Store(":memory:")) as store:
+        ctx = core.AppContext(kit.settings(), store, None, None, bot_id=bot.id)
+        asyncio.run(core._say_elsewhere(ctx, bot)(-100125, known))
+    check("preview_across_off", [(s.text, option(s.kwargs)) for s in bot.sends] == [(known, off)], bot.sends)
+
+    for name, changes in (("refused", {"errors": [TelegramBadRequest]}), ("late", {"audio": None, "wait": 2})):
+        with contextlib.closing(Store(":memory:")) as store:
+            store.activities.add("cs_news", "Team Alpha won the cup", source_url=known, now=time.time() - 7200)
+            out = _voice_answers().one(content="[[link:a1]]", hobby_enabled=True, store=store, **changes)
+            check(f"preview_voice_{name}", [option(s.kwargs) for s in out.bot.sends] == [on]
+                  and not any("link_preview_options" in s.kwargs for s in out.bot.voices), out.bot.sends)
 
 
 def test_s921_a_reply_links_the_page_of_her_activity() -> None:
@@ -16134,6 +16227,7 @@ def test_inline_search_is_for_an_owner_and_shows_public_memories() -> None:
 
 
 def _check_focused_replies() -> None:
+    test_preview_sources_at_delivery()
     test_focused_first_streamed_text_binding()
     test_focused_partial_reply_persisted_on_cancel()
     test_focused_pacing_booked_after_delivery()

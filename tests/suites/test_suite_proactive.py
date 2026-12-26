@@ -2529,6 +2529,8 @@ def _s22_the_first_follow_up(j) -> None:
     check("s22_prompt", "they have not written since" in prompt and "[[pass]]" in prompt and "Output language:" in prompt
           and "那早点休息嘛" in prompt, prompt[-300:])
     check("s22_own_kind", llm.complete.await_args.kwargs.get("kind") == fu.FOLLOW_UP_KIND)
+    preview = bot.send_message.await_args.kwargs.get("link_preview_options")
+    check("preview_follow_up_off", getattr(preview, "is_disabled", None) is True, repr(preview), raise_on_fail=False)
     # 2026-11-11: "typing…" shows before a line that she starts herself.
     check("s22_typing_before_the_line", bot.send_chat_action.await_count == 1
           and bot.send_chat_action.await_args.args == (owner, "typing"), bot.send_chat_action.await_args)
@@ -4644,6 +4646,9 @@ def test_s921_her_first_message_links_the_page() -> None:
               and f"[[link:{ids['first']}]]" in prompt and page not in prompt, prompt[-700:])
         check("s921_known_id_gives_the_page_under_its_bubble",
               len(sent) == 2 and sent[0].endswith("决赛\n" + page) and "[[" not in sent[0] and sent[1] == "你们看了吗", repr(sent))
+        options = [c.kwargs.get("link_preview_options") for c in worker.bot.send_message.await_args_list]
+        check("preview_own_activity", [(getattr(o, "url", None), getattr(o, "is_disabled", None) is True) for o in options]
+              == [(page, False), (None, True)], options, raise_on_fail=False)
         later_worker = worker
         later_worker.llm.complete = AsyncMock(return_value="[[pass]]")
         asyncio.run(later_worker._compose(chat, now + 3600))
