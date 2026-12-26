@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
+from .db.messages import shared_text
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
 from .local_time import Zone, zone_of
@@ -674,7 +675,7 @@ def format_transcript(
         if gap_divider:
             tag = f"{gap_divider}{tag}"
         who = row.get("name") or TRANSCRIPT_NO_NAME
-        body = (row.get("text") or "").strip()
+        body = shared_text(row).strip()
         kind = row.get("kind") or "text"
         if not body:
             if kind == "sticker":

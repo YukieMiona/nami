@@ -12,6 +12,7 @@ from datetime import datetime, tzinfo
 
 from .config import Settings, local_zone
 from .db import Store
+from .db.messages import forward_kind, member_parts, shared_text
 from .i18n import normalize_locale, t
 from .llm import LLMClient, error_text
 from .llm_types import LLMError
@@ -41,7 +42,7 @@ def _transcript(rows: list[dict]) -> str:
     """One line for each message, also for a message with several lines: a member cannot write a line of another one."""
     lines: list[str] = []
     for row in rows:
-        text = " ".join(str(row.get("text") or "").split())
+        text = " ".join(shared_text(row).split())
         if not text:
             continue
         lines.append(f"{' '.join(str(row.get('name') or '?').split())}：{text}")
@@ -173,9 +174,17 @@ def build_group_digest(
         top_speakers = [f"{html.escape(k)}({v}{item_unit})" for k, v in speakers.most_common(3)]
         latest_sample = []
         for r in reversed(recent):
-            msg_txt = str(r.get("text") or "").strip()
+            msg_txt, _ = member_parts(r)
             sender_name = str(r.get("name") or "").strip()
-            if len(msg_txt) >= 4 and not msg_txt.startswith("/"):
+            kind = r.get("kind")
+            if not msg_txt:
+                action = "shared_forward" if forward_kind(kind) else {
+                    "photo": "shared_photo", "video": "shared_video", "animation": "shared_animation",
+                    "media": "shared_file", "document": "shared_file", "sticker": "quote_sticker", "poll": "quote_poll",
+                }.get(kind)
+                if action:
+                    latest_sample.append(f"• {html.escape(sender_name)} {t(action, locale=locale)}")
+            elif (len(msg_txt) >= 4 or kind in ("photo", "video", "animation")) and not msg_txt.startswith("/"):
                 snippet = msg_txt[:36] + ("…" if len(msg_txt) > 36 else "")
                 if is_en:
                     latest_sample.append(f'• {html.escape(sender_name)}: "{html.escape(snippet)}"')

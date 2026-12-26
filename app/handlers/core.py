@@ -43,6 +43,7 @@ from ..canned import pick as canned_pick
 from ..config import Settings, local_zone
 from ..cost import day_spend, day_start
 from ..db import Store
+from ..db.messages import forward_kind
 from ..decide import (
     ArousalTracker,
     RepeatDetector,
@@ -2641,6 +2642,13 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     # The one write every message makes runs off the event loop, so
     # a slow fsync or a maintenance pass holding the store lock stalls this
     # chat only, not every chat the bot serves.
+    # Keep the original kind for the live turn and sticker cleanup. A later read has no Telegram origin.
+    stored_kind = kind
+    if kind != "sticker":
+        if ctx.bot_id and page_author(message) == ctx.bot_id:
+            stored_kind = "own_forward"
+        elif getattr(message, "forward_origin", None) is not None:
+            stored_kind = forward_kind(kind, store=True)
     row_id = await store.run(
         store.messages.record,
         chat_id,
@@ -2648,8 +2656,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         display,
         stored,
         username=username,
-        # A later turn has no forward metadata. Keep sticker rows available to the sticker cleanup.
-        kind="own_forward" if kind != "sticker" and ctx.bot_id and page_author(message) == ctx.bot_id else kind,
+        kind=stored_kind,
         profile=not is_anon,
         **msg_kwargs,
     )

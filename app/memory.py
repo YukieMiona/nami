@@ -16,6 +16,7 @@ import aiohttp
 
 from . import notes
 from .db import Store
+from .db.messages import forward_kind, member_parts
 from .db.schema import MEMORY_MARK_ID
 from .db.vectors import is_finite_vector
 from .embedding import EmbeddingBatch, fit_dims, get_embedding, get_embeddings
@@ -29,6 +30,18 @@ from .model_json import Refused, get_list, get_object, parse_object, parse_value
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
+
+
+def _samples(rows: list[dict]) -> list[dict]:
+    """Keep only the sender's words in text. Keep the image evidence separate for the two model inputs."""
+    samples = []
+    for row in rows:
+        words, scene = member_parts(row)
+        if words or scene:
+            sample = f"{words} [{row['kind']} shows: {scene}]".strip() if scene else words
+            samples.append(dict(row, text=words, sample=sample))
+    return samples
+
 
 _MEMORY_SHARD_MARK_ID = "memory_shard_mark_id"
 # Failure codes from MemoryWorker._extract_rows. Only malformed answers use up
@@ -757,6 +770,7 @@ class MemoryWorker:
         _EXTRACT_MALFORMED: the model answered, but not with usable JSON.
         """
         changes = self._store.forgetme.changes
+        rows = [row for row in rows if not forward_kind(row.get("kind"))]
         opted_out = {
             uid
             for uid in {int(r.get("user_id") or 0) for r in rows}
@@ -772,9 +786,10 @@ class MemoryWorker:
         ]
         # A line of another member that names a /forgetme member (the name matcher of the profile
         # path), or that answers a message of one, does not go to the prompt either.
-        lines = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
+        visible = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
+        lines = _samples(visible)
         # One line for each message: with its own line ends, a message could have a line of another member in it.
-        transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['text'].split())}" for r in lines)
+        transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['sample'].split())}" for r in lines)
         if len(transcript) < 80:
             return 0
 
@@ -832,7 +847,12 @@ class MemoryWorker:
         ):
             # A `memories` that is text, not a list, is no memory (each character was one before 2026-11-28).
             items = get_list(parsed, "memories") or []
+            # The visual description is evidence of what was shared, never of a term the member used.
             slangs = get_list(parsed, "slangs") or []
+            if slangs:
+                bodies = [" ".join(r["text"].split()).casefold() for r in lines if r.get("user_id") and r["user_id"] != self.bot_id]
+                slangs = [item for item in slangs if isinstance(item, dict)
+                          and any(str(item.get("term") or "").strip().casefold() in body for body in bodies)]
         else:
             log.warning(
                 "Memory extraction answer does not match the schema chat=%s chars=%d reason=%s",
@@ -847,7 +867,7 @@ class MemoryWorker:
             """A /forgetme since the start: the prompt had a line of, about or to that member, who can be no speaker."""
             return self._store.forgetme.changes != changes and (
                 self._any_opted_out(speakers)
-                or len(self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)) != len(lines)
+                or len(self._store.forgetme.drop_lines(visible, read="memory_extract", chat_id=chat_id)) != len(visible)
             )
 
         if stale():
@@ -1077,7 +1097,7 @@ class MemoryWorker:
             # A message that names or answers a /forgetme member does not go to the prompt. A poll line holds
             # options, not the words of the member who sent it.
             texts = [r for r in found if (r.get("text") or "").strip() and r.get("kind") != "poll"]
-            return self._store.forgetme.drop_lines(texts, **for_trace)
+            return _samples(self._store.forgetme.drop_lines(texts, **for_trace))
 
         mine = usable([r for r in rows if r["user_id"] == user_id])
         if len(mine) < 5:
@@ -1144,7 +1164,7 @@ class MemoryWorker:
             mem_block = "\n".join(f"- {m}" for m in long_mems)
             prompt_parts.append(labels["long"].format(mems=mem_block))
         if mine:
-            sample = "\n".join(r["text"] for r in mine[-12:])
+            sample = "\n".join(r["sample"] for r in mine[-12:])
             prompt_parts.append(labels["recent"].format(sample=sample))
 
         fallback_sys = _PROFILE_SYSTEM_EN
