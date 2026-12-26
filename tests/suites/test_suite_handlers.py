@@ -11928,8 +11928,8 @@ def test_own_words_after_sharing() -> None:
         add(6, "Good idea", reply_to_id=5, reply_to_name="Bea", reply_to_text="A relay")
         quote = str(format_transcript([k.row(6)], "Nami"))
         check("words_forward_quote", "[forwarded] A relay" in quote, quote)
-        add(7, poll_line(SimpleNamespace(question="Go?", options=[SimpleNamespace(text="OptionA")])), "poll")
-        check("words_poll", '"Go?"' in card() and "OptionA" not in card(), card())
+        add(7, poll_line(SimpleNamespace(question="[Sat] go?", options=[SimpleNamespace(text="OptionA")])), "poll")
+        check("words_poll", '"[Sat] go?"' in card() and "OptionA" not in card(), card())
         store.messages._add(-100988, FORWARDER, "Bea", "[Voice]", kind="media", message_id=8)
         other = build_group_digest(store, -100988, "Hall", "ja")
         check("words_media_label", "Beaがメッセージを送りました" in other, other)
@@ -11949,12 +11949,12 @@ def test_own_words_after_sharing() -> None:
         with patch.object(batching, "describe_cached", AsyncMock(return_value=fact)):
             asyncio.run(batching.build_batch_lines(k.ctx, None, chat, k.ctx.state(chat), [turn], direct=True, watch_links_on=False, link_watch={}, link_partial={}))
         check("words_writeback", k.row(24)["text"] == caption + " ｜ " + fact and caption in card() and fact not in card(), card())
-        add(25, "I typed [photo shows: nothing]")
+        add(25, "I typed [photo shows: nothing] in items[shows:] of code")
         k.llm.complete_answer = json.dumps({"memories": [fact], "slangs": [{"term": "joined", "meaning": "a greeting"}]})
         asyncio.run(worker._extract_rows(chat, "Hall", store.messages.after(chat, 0, 50)))
         text = k.llm.completes[-1][1]
         check("words_event", "Dan joined" in text and "joined" not in store.plans.list_slangs(chat), text)
-        check("words_typed_label", "[photo shows: nothing]" not in text and f"{caption} [photo shows: {fact}]" in text, text)
+        check("words_typed_label", "[photo shows: nothing]" not in text and "items[shows:] of code" in text and f"{caption} [photo shows: {fact}]" in text, text)
         dated = store.memories.list_admin(chat)
         check("words_image_date", [r["observed"] for r in dated if r["content"] == fact] == [1700086400], dated)
     finally:
