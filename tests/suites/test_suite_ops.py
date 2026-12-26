@@ -5864,10 +5864,16 @@ def test_s35_data_reader_rights() -> None:
     import subprocess
 
     if sys.platform != "linux":
+        print("s35: mixed ownership unavailable: requires Linux")
         return
     root = os.getuid() == 0
-    if not root and not (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"):
-        return
+    if not root:
+        if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+            print("s35: mixed ownership unavailable: sudo is restricted to GitHub-hosted runners")
+            return
+        if not shutil.which("sudo") or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
+            print("s35: mixed ownership unavailable: non-interactive sudo is not available")
+            return
     with tempfile.TemporaryDirectory(dir="/tmp" if root else None) as tmp:
         Path(tmp).chmod(0o711)
         cmd = [sys.executable, "-B", __file__, "--error-job", tmp]

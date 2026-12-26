@@ -49,6 +49,7 @@ import argparse
 import dataclasses
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -68,8 +69,9 @@ try:
 except ImportError:
     backup_user = None
 
-# One active log and one rotated log (10 MiB each), plus JSON framing.
-MAX_READ_BYTES = 32 * 1024 * 1024
+# Two 10 MiB logs can expand to 120 MiB when JSON escapes each byte as six ASCII bytes.
+# Leave another 8 MiB for the line list and cursor. Check the limit before parsing the pipe.
+MAX_READ_BYTES = 128 * 1024 * 1024
 REPO_KEY = "ERROR_ISSUES_REPO"
 REPO_NAME = re.compile(r"[a-z0-9][\w-]*/(?!\.\.?$)[\w.-]+", re.ASCII | re.IGNORECASE)
 LABEL = "production-error"
@@ -309,16 +311,40 @@ def save(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
+class ReadError(Exception):
+    """A host diagnostic or a fixed source name. Never a row or a JSON parser message."""
+
+
 def _read(action, notice) -> dict:
-    if backup_user is None:
-        raise ValueError("copy the full ops/ folder")
+    def collect():
+        try:
+            return action()
+        except ReadError as exc:
+            return {"failure": str(exc)}
+        except (sqlite3.Error, OSError) as exc:
+            return {"failure": type(exc).__name__}
+
+    reader = getattr(backup_user, "run", None)
+    options = dict(max_bytes=MAX_READ_BYTES, notice=notice, read_home=_root())
     try:
-        data = backup_user.run(action, max_bytes=MAX_READ_BYTES, notice=notice, read_home=_root())
-    except (backup_user.JobError, TypeError, RecursionError) as exc:
-        raise ValueError("invalid data worker response") from exc
-    # The caller can also run the action directly on a host without a separate data user.
+        inspect.signature(reader).bind(collect, **options)
+    except (TypeError, ValueError):
+        raise ReadError("copy the full ops/ folder") from None
+    try:
+        data = reader(collect, **options)
+    except backup_user.JobError as exc:
+        raise ReadError(str(exc)) from exc
+    except (ValueError, RecursionError) as exc:
+        raise ReadError("invalid data worker response") from exc
+    # The host can also run collect directly when it keeps its original credentials.
     if not isinstance(data, dict) or len(json.dumps(data)) > MAX_READ_BYTES:
-        raise ValueError("invalid data worker response")
+        raise ReadError("invalid data worker response")
+    if "failure" in data:
+        reason = data["failure"]
+        allowed = ("env_override.json", OPTOUT_KIND, "OSError", "PermissionError", "FileNotFoundError")
+        if reason in allowed or (isinstance(reason, str) and reason.endswith("Error") and reason in vars(sqlite3)):
+            raise ReadError(reason)
+        raise ReadError("invalid data worker response")
     return data
 
 
@@ -341,8 +367,8 @@ def run_once(log: Path, state_path: Path, run: Callable[[list[str]], str], repo:
     state = load_state(state_path)
     try:
         packet = _read(lambda: _read_log(log, state), notice)
-    except (OSError, ValueError) as exc:
-        return 1, [f"error_issues: log not read error={type(exc).__name__}; check permissions and copy the full ops/ folder"]
+    except ReadError as exc:
+        return 1, [f"error_issues: log not read error={exc}"]
     if not packet:
         return 0, [f"error_issues: no log at {log} (set OPS_HOME, or give --log)"]
     lines = packet.pop("lines", None)
@@ -422,12 +448,15 @@ def read_names(db: Path) -> tuple[frozenset[str], frozenset[str]]:
         conn.close()
     forgotten: set[str] = set()
     for (payload,) in kept:
-        try:
-            names = json.loads(payload or "[]")
-        except ValueError:
+        if payload == "":  # /rememberme clears the stored names this way.
             continue
-        if isinstance(names, list):
-            forgotten |= {str(n) for n in names if isinstance(n, str)}
+        try:
+            names = json.loads(payload)
+        except (ValueError, TypeError, RecursionError):
+            raise ReadError(OPTOUT_KIND) from None
+        if not _strings(names):
+            raise ReadError(OPTOUT_KIND)
+        forgotten.update(names)
     return (frozenset(" ".join(n.split()) for n in members) - {""},
             frozenset(" ".join(n.split()) for n in forgotten) - {""})
 
@@ -439,9 +468,7 @@ def env_values(root: Path, name: str) -> list[str]:
     except FileNotFoundError:
         return []
     except OSError:
-        if name == "MUTED_NAMES":
-            raise  # An unreadable privacy filter cannot count as an empty one.
-        return []
+        raise ReadError(".env") from None
     pairs = [line.strip().removeprefix("export ").partition("=") for line in lines]
     return [value.strip().strip("'\"") for key, _, value in pairs if key.strip() == name]
 
@@ -456,10 +483,13 @@ def muted_names(root: Path, *, include_env: bool = True) -> frozenset[str]:
     raw = env_values(root, "MUTED_NAMES") if include_env else []
     try:
         override = json.loads((root / "data" / "env_override.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
         override = {}
-    if isinstance(override, dict) and isinstance(override.get("MUTED_NAMES"), str):
-        raw.append(override["MUTED_NAMES"])
+    except (OSError, ValueError, RecursionError):
+        raise ReadError("env_override.json") from None
+    if not isinstance(override, dict) or not isinstance(override.get("MUTED_NAMES", ""), str):
+        raise ReadError("env_override.json")
+    raw.append(override.get("MUTED_NAMES", ""))
     return _split_names(raw)
 
 
@@ -574,7 +604,19 @@ def posted_reports(run: Callable[[list[str]], str], repo: str) -> dict[str, int]
     return out
 
 
-def _report_data(db: Path, done: dict, root: Path | None) -> dict:
+def _filter_roots(root: Path | None, db: Path) -> tuple[Path, ...]:
+    """Trust the deployment link and the operator's directory, never a database file link."""
+    if root is None:
+        return ()
+    mount = root / "data"
+    directory = db.absolute().parent
+    if directory.is_relative_to(mount) or directory.is_relative_to(mount.resolve()):
+        directory = mount
+    other = directory.resolve().parent
+    return (root,) if other == root else (root, other)
+
+
+def _report_data(db: Path, done: dict, roots: tuple[Path, ...]) -> dict:
     if not db.exists():
         return {}
     fields = ("id", "what", "expected", "ts", "place", "chat", "turn")
@@ -583,11 +625,8 @@ def _report_data(db: Path, done: dict, root: Path | None) -> dict:
     names = forgotten = muted = frozenset()
     if any(item["id"] not in done for item in items):
         names, forgotten = read_names(db)
-        if root is not None:
-            muted = muted_names(root, include_env=False)
-            other = db.resolve().parent.parent
-            if other != root:
-                muted |= muted_names(other)
+        for base in roots:
+            muted |= muted_names(base, include_env=False)
     return {"items": items, "names": list(names), "forgotten": list(forgotten), "muted": list(muted)}
 
 
@@ -601,11 +640,14 @@ def run_reports(db: Path, state_path: Path, run: Callable[[list[str]], str], rep
     state = load_state(state_path)
     done = state.get("reports") if isinstance(state.get("reports"), dict) else {}
     try:
-        if root is not None:
-            muted |= _split_names(env_values(root, "MUTED_NAMES"))
-        packet = _read(lambda: _report_data(db, done, root), notice)
-    except (OSError, ValueError, sqlite3.Error) as exc:
-        return 1, [f"error_issues: reports not read error={type(exc).__name__}; check permissions and copy the full ops/ folder"]
+        roots = _filter_roots(root, db)
+        for base in roots:
+            muted |= _split_names(env_values(base, "MUTED_NAMES"))
+        packet = _read(lambda: _report_data(db, done, roots), notice)
+    except ReadError as exc:
+        return 1, [f"error_issues: reports not read error={exc}"]
+    except OSError as exc:
+        return 1, [f"error_issues: reports not read error={type(exc).__name__}"]
     if not packet:
         return 0, []
     items = packet.get("items")
@@ -669,7 +711,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print what would be posted; change nothing")
     args = parser.parse_args(argv)
     # The `.env` of the deploy root, also when `--db` or a link gives a database in another folder.
-    repo = args.repo if args.repo is not None else (env_values(_root(), REPO_KEY) or [""])[-1]
+    try:
+        repo = args.repo if args.repo is not None else (env_values(_root(), REPO_KEY) or [""])[-1]
+    except ReadError as exc:
+        print(f"error_issues: repository not read error={exc}", file=sys.stderr)
+        return 1
     if repo and not REPO_NAME.fullmatch(repo):
         print(f"error_issues: {REPO_KEY} is not OWNER/NAME; nothing posted", file=sys.stderr)
         return 1

@@ -164,7 +164,9 @@ def run(
             sys.stderr.flush()
             code = 0
         except Exception as exc:
-            print(f"Database worker stopped at {HOME}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            # SQLite and decoding errors can quote private row values. Keep only trusted context.
+            detail = f" under {HOME} errno={exc.errno}" if isinstance(exc, OSError) else ""
+            print(f"Database worker stopped: {type(exc).__name__}{detail}", file=sys.stderr, flush=True)
         finally:
             os._exit(code)
     # Close our writer for EOF. Drain the pipe before waitpid, even for a long result.
