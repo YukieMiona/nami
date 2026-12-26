@@ -5048,13 +5048,94 @@ def test_n62_the_day_cap_holds_on_the_day_of_the_send() -> None:
             store.close()
 
 
-from hypothesis import given
+from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
 
 from tests.suites._properties import CJK, PROPS, property_result
 
 
 TITLE = st.text(alphabet=CJK + "0123456789 ", min_size=1, max_size=11)
+
+
+@seed(6103)
+@prop_settings(PROPS, max_examples=24)
+@example(steps=["pass", "fail", "partial", "send", "send"])
+@example(steps=["fail", "withdraw", "send"])
+@example(steps=["almost", "second", "send"])
+@example(steps=["pass"] * 4 + ["send"])
+@example(steps=["fail", "first", "send"])
+@example(steps=["pass", "plain", "send"])
+@given(steps=st.lists(st.sampled_from(["pass", "fail", "partial", "first", "plain", "send", "withdraw", "almost", "second"]),
+                      min_size=1, max_size=10))
+def test_order_note_delivery(steps):
+    """Only the delivered part can close a note (#92), with a last check after composition."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from app import notes
+    from app.db import Store
+
+    async def play(store):
+        chat, topic = -100123, "你的驾照考试考得怎么样了"
+        start = 1_800_000_000
+        store.clock.set(start)
+        key = notes.add(store, chat, topic, motivation=4, hours=1, now=start)
+        worker = _private_rules_worker(store, proactive_max_segments=2, proactive_jev_gate=False,
+                                       reply_window_short_cap=0, reply_window_long_cap=0)
+        # Force a chance to speak on every step, independent of sleep, cooldowns and budget.
+        worker._snapshot = AsyncMock(return_value={})
+        worker.should_speak = lambda **kwargs: True
+        worker.bot.send_chat_action = AsyncMock(return_value=True)
+        received = []
+        passes = elapsed = 0
+        opened, told = True, False
+        for i, op in enumerate(steps):
+            if op in ("almost", "second"):
+                delay = 3599 if op == "almost" else 1
+                elapsed += delay
+                store.clock.set(start + elapsed)
+                opened &= elapsed < 3600
+            else:
+                lead = ("下雨啦", "刮风了", "泡好茶了", "看见彩虹了", "开饭了", "松鼠跑了", "天晴了", "花开了", "月亮出来了", "早安")[i]
+
+                def compose(*args, action=op, prefix=lead, **kwargs):
+                    if action == "withdraw":
+                        notes.drop_chat(store, chat)
+                    if action == "pass":
+                        return "[[pass]]"
+                    if action == "plain":
+                        return topic
+                    if action == "first":
+                        return f"{topic} [[thought:{key}]]|||{prefix}"
+                    return (prefix + "|||" if action == "partial" else "") + f"{topic} [[thought:{key}]]"
+
+                async def deliver(group, text, *, action=op, **kwargs):
+                    if action == "fail" or (action == "partial" and topic in text) or (action == "first" and topic not in text):
+                        raise TimeoutError
+                    received.append(text)
+                    return SimpleNamespace(message_id=900 + len(received))
+
+                worker._compose = AsyncMock(side_effect=compose)
+                worker.bot.send_message = AsyncMock(side_effect=deliver)
+                sent = await worker._tick_chat(chat, store.clock.time())
+                assert sent == (opened and op in ("send", "partial", "first", "plain")), ("outcome", i, op, sent)
+                if opened:
+                    if op in ("first", "partial"):
+                        assert worker.bot.send_message.await_count == 2, ("both_attempted", i, op)
+                    if op == "pass":
+                        passes += 1
+                    if op in ("send", "first", "plain"):
+                        told = True
+                    opened = not told and op != "withdraw" and passes < store.thoughts.MAX_PASSES
+                if op == "partial" and opened:
+                    assert lead in received, ("partial", i, received)
+            assert sum(topic in line for line in received) == int(told), ("delivered", i, received)
+            rows = store.thoughts.open(chat, now=start + elapsed)
+            assert [(r["id"], r["passes"]) for r in rows] == ([(key, passes)] if opened else []), ("open", i, rows)
+            assert [r["text"] for r in store.messages.recent(chat, 20)] == received, ("stored", i)
+
+    with contextlib.closing(Store(":memory:")) as store, patch.object(_proactive_mod, "time", store.clock):
+        asyncio.run(play(store))
 
 
 def test_rate_own_message_at_the_window_edge() -> None:
@@ -5097,6 +5178,7 @@ def test_p14_a_list_of_titles_has_no_sentences() -> None:
 
 def main() -> int:
     test_p14_a_list_of_titles_has_no_sentences()
+    check("order_note_delivery", *property_result(test_order_note_delivery), raise_on_fail=False)
     print("=== Domain Test Suite: Proactive Care (test_suite_proactive.py) ===")
     test_s0_behavioral_invariants()
     test_s1_proactive_novelty()
