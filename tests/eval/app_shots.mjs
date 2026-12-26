@@ -3,8 +3,8 @@
 //   node tests/eval/app_shots.mjs "<address from app_page.py, with ?tab=settings before the #>" /tmp/settings 400 5000
 // It writes /tmp/settings-0.png after the load, then one picture after each wheel step (pixels down). It prints the
 // path of the page at the end and each start error of the page.
-import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { openChrome } from "./chrome.mjs";
 
 const [url, out, ...steps] = process.argv.slice(2);
 if (!url || !out) {
@@ -12,7 +12,7 @@ if (!url || !out) {
   process.exit(2);
 }
 const port = 9333;
-const chrome = spawn("google-chrome", ["--headless=new", "--no-sandbox", "--enable-unsafe-swiftshader", `--remote-debugging-port=${port}`, "--hide-scrollbars", "about:blank"], { stdio: "ignore" });
+const { close } = openChrome([`--remote-debugging-port=${port}`, "--hide-scrollbars"]);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 try {
   let target;
@@ -59,5 +59,5 @@ try {
   console.log("page:", where.result.result.value);
   ws.close();
 } finally {
-  chrome.kill();
+  close();
 }

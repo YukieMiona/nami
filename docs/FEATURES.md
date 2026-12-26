@@ -141,7 +141,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **The page Activity:** `app/activity.py` keeps the last 200 turns and their steps in memory. A restart empties it.
 - **Operate:** `nami_cli.py api "GET /api/status"`; the page: `python tests/eval/app_page.py serve --theme light|dark`, then a picture with headless Chrome. The log lines of one turn: `nami_cli.py logs --turn <id>`.
 - **Suites:** `ops`, `config` (the control API: `test_s14` to `test_s17`), `security`.
-- **Pitfalls:** each API request needs a valid `initData` of an owner (401 for each failure). No suite runs the app: after each change of `web-miuix/`, run `node tests/eval/app_page_check.mjs` and look at the app. A log line of the level `INFO`, `WARN` or `ERROR` has no chat text and no name. A limit of a host or a container is checked by its value in `/sys/fs/cgroup`, and not by the file that sets it.
+- **Pitfalls:** each API request needs a valid `initData` of an owner (401 for each failure). No suite runs the app: after each change of `web-miuix/`, run `node tests/eval/app_page_check.mjs` and look at the app. A program that needs Chrome starts it with `openChrome` (`tests/eval/chrome.mjs`): Chrome leaves a temporary folder at each start. A log line of the level `INFO`, `WARN` or `ERROR` has no chat text and no name. A limit of a host or a container is checked by its value in `/sys/fs/cgroup`, and not by the file that sets it.
 
 ## area/setup — the setup program
 
