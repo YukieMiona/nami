@@ -7400,6 +7400,11 @@ def test_s43_one_owner_for_each_setting_row() -> None:
         "app/handlers/hub.py": ("from ..chat_settings import KIND\nfrom .. import chat_settings\ndef n(s):\n"
                                 "    s.plans.put(KIND, '1')\n    s.plans.get(chat_settings.KIND, '1')\n"
                                 "    s.plans.put(f'chat_locale', '1')\n    k = 'chat_pacing'\n    return s.plans.get(k, '1')\n"),
+        # Folded names belong to app.names. An unrelated fold in the same file is fine.
+        "app/names.py": "def prepare(s): return [n.casefold() for n in s.muted_names]\n",
+        "app/voice.py": ("def f(s, text):\n    key = text.casefold()\n"
+                         "    return any(str(n).casefold() in key for n in getattr(s, 'muted_names', ()))\n"),
+        "app/room.py": "def g(s): return tuple(n.casefold() for n in s.muted_names)\n",
         # a text that is not an argument of a call is not a use
         "app/control_api.py": "LABELS = {'chat_tone': 'app_chat_tone'}\n",
     }
@@ -7412,6 +7417,10 @@ def test_s43_one_owner_for_each_setting_row() -> None:
             (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
             (Path(tmp) / name).write_text(text, encoding="utf-8")
         found = owners.check(Path(tmp), readers=readers)
+    folds = [p for p in found if "folds muted names" in p]
+    check("s43_muted_name_owner", sorted(folds) == ["app.room:1 folds muted names outside app.names",
+                                                   "app.voice:3 folds muted names outside app.names"], folds)
+    found = [p for p in found if p not in folds]
     expected = [
         "second writer: app.handlers.core writes chat_tone at line 2 (call a function of app.chat_settings)",
         "second reader: app.handlers.gates reads chat_pacing at line 2 (call a function of app.chat_settings)",
