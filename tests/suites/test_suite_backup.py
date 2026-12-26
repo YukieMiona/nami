@@ -466,6 +466,7 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
         old = dest / f"bot-2020010{n}-0415.db"
         shutil.copyfile(published, old)
         old.chmod(0o644)
+        os.utime(old, (1, 1))
     old.chmod(0o600)
     expired = trash / ("old.db.retired-" + "0" * 32)
     expired.touch()
@@ -474,8 +475,23 @@ def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     saved = max(dest.glob("bot-*.db"))
     check("job_linked_copy_as_data_user", result.returncode == 0 and saved.stat().st_uid == uid
           and saved.stat().st_gid == gid and lock.stat().st_uid == 0 and verify_backup(saved)["ok"], result.stderr)
+    retired = list(trash.glob("bot-*.retired-*"))
     check("job_retire_root_files", trash.stat().st_uid == uid and not expired.exists()
-          and any(p.stat().st_uid == 0 for p in trash.glob("bot-*.retired-*")))
+          and any(p.stat().st_uid == 0 for p in retired))
+    # Test the retention clock independently of the host's choice of identity.
+    ops.chmod(0o755)
+    os.chown(trash, uid, gid)
+    aged = data / "aged.db"
+    aged.touch(mode=0o600)
+    os.utime(aged, (1, 1))
+    age_probe = ("import db_validation as db,sys,time; "
+                 "p=db.quarantine_file(sys.argv[1],prefix='retired'); "
+                 "db.purge_trash(now=time.time()+86400); print(p.exists()); "
+                 "db.purge_trash(now=time.time()+8*86400); print(p.exists())")
+    age = subprocess.run([sys.executable, "-B", "-c", age_probe, aged], cwd=ops, env=env,
+                         user=uid, group=gid, extra_groups=[], capture_output=True, text=True, timeout=20)
+    check("job_retired_age_starts_at_move", age.returncode == 0 and age.stdout.split() == ["True", "False"], age.stderr)
+    ops.chmod(0o700)
     check("job_unreadable_old_copy_warning", old.exists() and "unreadable" in result.stderr, result.stderr)
     target = output / "copy.db"
     copy = cli("restore_db.py", "--backup", saved, "--target", target, "--no-compare")
