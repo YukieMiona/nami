@@ -35,6 +35,7 @@ def reset_topic(ctx: AppContext, chat_id: int) -> None:
         st = ctx.state(chat_id)
         st.pacing.reset_streak()
         st.topic_gen += 1
+        st.shared_pages = {}
         dropped = len(st.pending)
         st.pending = []
         st.recent_photos = []

@@ -51,6 +51,12 @@ def actor_id(message: Message) -> int:
     return int(user.id) if user is not None and getattr(user, "id", None) is not None else 0
 
 
+def page_author(message: Message) -> int:
+    """A forward with a known writer keeps that writer for the current turn."""
+    origin = getattr(message, "forward_origin", None)
+    return int(getattr(getattr(origin, "sender_user", None), "id", 0) or actor_id(message))
+
+
 # What stays of a message with no content: who sent it, where and when. All other fields can have the content, also a field
 # that a later Bot API adds.
 _KEPT_WITHOUT_CONTENT = frozenset({

@@ -38,6 +38,7 @@ from ..i18n import t as i18n_t
 from ..local_time import day_at, start_on
 from ..pacing import window_since
 from ..tg_errors import TELEGRAM_ERRORS
+from ..tools import owner_preview
 from .batching import Requeue
 from .bg import GOOD_NIGHT_NOTE, JOIN_OFFER_NOTE, STOP_OFFER_NOTE
 from .reply_trace import Decision
@@ -393,7 +394,7 @@ async def cost_alert(
     if notify_group:
         text = settings.cost_alert_group_text or i18n_t("cost_alert_group", locale=chat_settings.effective_locale(ctx.store, chat_id))
         try:
-            await bot.send_message(chat_id, text)
+            await bot.send_message(chat_id, text, link_preview_options=owner_preview(settings.cost_alert_group_text or ""))
         except TELEGRAM_ERRORS as exc:  # Group notification failure does not interrupt reply workflow.
             log.warning("Cost note to group not sent chat=%s: %s", chat_id, exc)
 

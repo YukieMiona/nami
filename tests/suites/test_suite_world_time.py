@@ -646,7 +646,7 @@ def _w9_first_message_has_the_visit(store, now: float) -> None:
         ctx = SimpleNamespace(state=lambda c: state, bot_id=7, bot_name="N")
         w = ProactiveWorker(store=store, llm=MagicMock(), settings=s, ctx=ctx, bot=MagicMock())
         w._log = logging.getLogger("test-world-time")
-        w._recent_lines = lambda c: []
+        w._recent_lines = lambda c, *, sources=None: []
         w._recent_bot_topics = lambda c: []
         w.llm.complete = AsyncMock(return_value="hi")
         asyncio.run(w._compose(chat, now, prompt=task))

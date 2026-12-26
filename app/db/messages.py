@@ -18,11 +18,31 @@ from collections.abc import Callable, Iterable
 from itertools import islice, takewhile
 from typing import Any, NamedTuple
 
+from ..i18n import media_tag_prefixes
 from ..names import name_forms, names_in_text
 from .forgetme import Forgetme
 from .plans import Plans
 from .profiles import Profiles
 from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
+
+VISION_NOTE_MARK = " ｜ "
+
+
+def before_description(text: str | None, kind: str | None) -> str:
+    """Media rows have no separate caption length. Only plain text and polls keep a literal separator."""
+    value = text or ""
+    return value if kind in ("text", "poll") else value.partition(VISION_NOTE_MARK)[0]
+
+
+def authored_text(text: str | None, kind: str | None) -> str:
+    """Only words from the sender can supply a page. A sticker note or a pin can repeat the bot's words."""
+    if kind not in ("text", "poll", "photo", "video", "animation", "document", "media", "voice"):
+        return ""
+    # Without a caption, these rows can start with a generated label, even before the description.
+    # A truncated label can lack its closing bracket.
+    if kind in ("animation", "media", "document") and (text or "").lstrip().startswith(media_tag_prefixes()):
+        return ""
+    return before_description(text, kind)
 
 
 class ContextResetBoundary(NamedTuple):
@@ -142,6 +162,14 @@ class Messages(TableGroup):
         with self._lock:
             return message_id > 0 and self._conn.execute(
                 "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? LIMIT 1", (int(chat_id), int(message_id)),
+            ).fetchone() is not None
+
+    def is_own_forward(self, chat_id: int, message_id: int) -> bool:
+        """A reply can lose the forward origin that the original message supplied."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? AND kind = 'own_forward' LIMIT 1",
+                (chat_id, message_id),
             ).fetchone() is not None
 
     def add_her(
