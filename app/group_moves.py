@@ -11,7 +11,8 @@ refusal of its next message to the old chat has the new ID.
 - `with_moves` puts the new ID in the place of the old one in each setting that lists groups, at the change and
   at each start. The settings themselves (`.env`, the override file) keep the old ID. The override file wins over
   `.env`, so with a copy of the list in it, a group that the owner removes from `.env` keeps its access.
-- Only a group that is allowed now can move. The new chat gets only the permission of the old one.
+- An allowed group can move. A service message within 60 seconds of the old membership ending can also carry its grant.
+  Telegram documents the ID pair but gives no order for the membership events.
 """
 
 from __future__ import annotations
