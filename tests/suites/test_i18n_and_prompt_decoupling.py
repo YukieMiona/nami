@@ -1410,7 +1410,8 @@ def test_birthday_uses_the_memory_body() -> None:
         prefixes = ("Tomorrow is: ", "Today is: ") if locale == "en" else ("明天即将到来：", "今天正是：")
         for day, prefix in zip(days, ("", *prefixes), strict=True):
             got = find_upcoming_celebrations([line], day, locale)
-            if not (len(got) == 1 and got[0].startswith(prefix + line) if prefix else not got):
+            expected = [prefix + line] if prefix else []
+            if [text[:len(prefix + line)] for text in got] != expected:
                 wrong.append(f"birthday_{locale}_{day.date()}")
     assert not wrong, wrong
 

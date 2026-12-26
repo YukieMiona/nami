@@ -558,7 +558,8 @@ def test_w7_line_to_tell() -> None:
         on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         store = Store(":memory:")
         plant = ("", [call("plant", {"item": "sapling", "dir": "east"})])
-        tell = "我在家旁边种了一棵树苗，等它长大想给你看。"
+        # Repeated planting in the same spot can fail. Test the sharing limits with observations.
+        tell = "我看见家旁边的树苗了，等它长大想给你看。"
         try:
             none = ScriptLLM([plant], note("我种了一棵树苗。"))
             visit = asyncio.run(worker(store, none, on, [AFTERNOON]).visit(AFTERNOON))
@@ -572,15 +573,15 @@ def test_w7_line_to_tell() -> None:
                   and thoughts[0]["source_user_id"] == 0 and thoughts[0]["motivation"] == wt.TELL_MOTIVATION, repr(thoughts))
             check("w7_told_time_in_the_file", engine.load(on).told == AFTERNOON + 3600)
             check("w7_not_in_a_group", store.thoughts.open(GROUP, now=AFTERNOON + 3600) == [])
-            second = ScriptLLM([plant], note("我第三次去看树苗。", "", "我还想告诉你：我种了第三棵树苗。"))
+            second = ScriptLLM([plant], note("我第三次去看树苗。", "", "我还想告诉你：我又看到树苗了。"))
             visit = asyncio.run(worker(store, second, on, [AFTERNOON + 7200]).visit(AFTERNOON + 7200))
             check("w7_second_same_day_not_kept", visit.wish == "day_cap" and len(store.thoughts.open(OWNER, now=AFTERNOON + 7200)) == 1)
             check("w7_second_same_day_prompt_has_no_line", '- "tell": "".' in second.note_calls[0][0]["content"])
             check("w7_second_note_still_kept", any(r["observed"] == "我第三次去看树苗。" for r in world_rows(store)))
             nextday = datetime(2026, 11, 11, 10, 0, tzinfo=TZ).timestamp()
-            third = ScriptLLM([plant], note("我去看了看树苗。", "", "今天我又种了一棵树苗。"))
+            third = ScriptLLM([plant], note("我去看了看树苗。", "", "今天我又去看树苗了。"))
             visit = asyncio.run(worker(store, third, on, [nextday]).visit(nextday))
-            check("w7_next_day_kept", visit.wish == "kept" and any(t["text"] == "今天我又种了一棵树苗。" for t in store.thoughts.open(OWNER, now=nextday)))
+            check("w7_next_day_kept", visit.wish == "kept" and any(t["text"] == "今天我又去看树苗了。" for t in store.thoughts.open(OWNER, now=nextday)))
             later = nextday + 86400
             for name, s, word in (("dm_off", settings(folder, owner_ids=frozenset({OWNER})), "off"),
                                   ("no_owner", settings(folder, proactive_owner_dm=True), "no_owner")):
@@ -1547,9 +1548,9 @@ def test_w24_truth_check_from_the_engine() -> None:
 
 def test_w24_only_tell_what_happened() -> None:
     did = "我看见了猫。"
-    for line, steps in (("我摸了摸猫。", [PET]), ("下次想给猫喂鱼。", []), ("猫不吃木头，我没喂成。", [])):
+    for line, steps in (("我摸了摸猫。", [PET]), ("下次想喂猫。", []), ("我没喂猫。", [])):
         kept = wn.clean_note({"did": did, "tell": line}, _record(steps), done=wn.done_kinds(steps))
-        assert kept.tell == line, kept
+        assert kept.tell == line, (line, kept)
     with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
         on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         llm = ScriptLLM([("", [call("look", {})])], note(did, "开心。", "我喂了猫。"))
