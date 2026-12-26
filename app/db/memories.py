@@ -74,6 +74,7 @@ def plan_dedupe_clusters(
     threshold: float = 0.8,
     sample: int = 6,
     bots: frozenset[int] = frozenset(),
+    privacy_groups: list[set[int]] | None = None,
 ) -> tuple[list[tuple[int, int]], int, int, list[dict[str, Any]]]:
     """Cluster memory rows by bigram similarity and plan merges, holding no DB locks.
 
@@ -160,6 +161,18 @@ def plan_dedupe_clusters(
         retired = {a for a, _ in plan}
         plan.extend(sorted(((a, b) for a, b in cross if a not in retired and b not in retired),
                            key=lambda pair: (pair[0] in bots, -pair[1])))
+        if privacy_groups is not None:
+            # The merge plan is complete. Only privacy can cross a link that a merge will retire.
+            index = {row[0]: i for i, row in enumerate(data)}
+            linked: set[int] = set()
+            for a, b in cross:
+                union(index[a], index[b])
+                linked.add(index[a])
+            mixed: dict[int, set[int]] = {find(i): set() for i in linked}
+            for key, i in index.items():
+                if (root := find(i)) in mixed:
+                    mixed[root].add(key)
+            privacy_groups.extend(mixed.values())
     clusters_count = sum(1 for group in groups.values() if len(group) > 1)
     rows_in_clusters = sum(len(group) for group in groups.values() if len(group) > 1)
     return plan, clusters_count, rows_in_clusters, examples
@@ -427,6 +440,8 @@ class Memories(TableGroup):
                 # row's retirement or replacement since then stands.
                 return
 
+            # An anonymous repeat keeps the stored author when it revives a row.
+            author = source_user_id or (dup["source_user_id"] if dup is not None else 0)
             stale: list[int] = []
             stale_avoid = False
             if len(content) >= 8:
@@ -455,7 +470,7 @@ class Memories(TableGroup):
                         continue
                     if near_duplicate(str(row["content"]), content):
                         stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
-                        if bot_id and source_user_id == bot_id and row["source_user_id"] != bot_id:
+                        if bot_id and author == bot_id and row["source_user_id"] != bot_id:
                             if privacy == "avoid":
                                 self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (row["id"],))
                             continue
@@ -591,14 +606,23 @@ class Memories(TableGroup):
                 " WHERE superseded = 0 AND (? IS NULL OR chat_id = ?) ORDER BY id",
                 (chat_id, chat_id),
             ).fetchall()
+        privacy_groups: list[set[int]] = []
         plan, clusters, rows_in_clusters, examples = plan_dedupe_clusters(
-            rows, threshold=threshold, sample=sample,
+            rows, threshold=threshold, sample=sample, privacy_groups=privacy_groups if apply else None,
             bots=frozenset(r["id"] for r in rows if bot_id and r["source_user_id"] == bot_id),
         )
         merged = 0
         if apply and plan:
             now = self._clock.now()
-            with self._lock:
+            with self._transaction():
+                # Read current labels before the first merge. A later pass cannot see retired rows.
+                if privacy_groups:
+                    hidden = {r[0] for r in self._conn.execute(
+                        "SELECT id FROM memories WHERE privacy='avoid' AND (? IS NULL OR chat_id=?)", (chat_id, chat_id)
+                    )}
+                    for group in privacy_groups:
+                        if not group.isdisjoint(hidden):
+                            self._conn.executemany("UPDATE memories SET privacy='avoid' WHERE id=?", [(i,) for i in group - hidden])
                 # A row can change while the lock is free, so each step reads it now.
                 for spoke, survivor in plan:
                     # A near match can reverse the meaning. Keep both texts with their original authors.
@@ -625,7 +649,6 @@ class Memories(TableGroup):
                             (survivor, spoke),
                         )
                         merged += 1
-                self._commit()
         return {
             "scanned": len(rows),
             "threshold": threshold,
