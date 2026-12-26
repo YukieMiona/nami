@@ -320,14 +320,27 @@ _EN_WORD_DATE_RE = re.compile(
 )
 
 
+_BIRTH_NAME = r"[^\W\d_]{1,12}"
+_BIRTH_NAME_EN = rf"{_BIRTH_NAME}(?: {_BIRTH_NAME})?"
 _BIRTHDAY_TODAY_RE = re.compile(
-    r"(?:今天|今日)\s*(?:过|過|是(?:\w{1,8}的)?|[はが](?:\w{1,8}の)?)?\s*(?:お?誕)?生日"
-    r"|生日\s*(?:是|は|就在)\s*(?:今天|今日)"
-    r"|^生日快[乐樂](?!歌)|^お?誕生日おめでとう"
-    r"|\btoday(?: is|'s)? (?:my |your |his |her |their |\w+['’]s )?(?:birthday|bday)\b"
-    r"|\b(?:birthday|bday) (?:is )?today\b|^happy birthday\b",
+    rf"(?:(?:({_BIRTH_NAME})?今天[过過]?生日|今天是?({_BIRTH_NAME})的?生日"
+    rf"|({_BIRTH_NAME})的?生日是今天|生日快[乐樂]({_BIRTH_NAME}))(?:了|啦)?"
+    rf"|(?:(?:今日|きょう)は(?:({_BIRTH_NAME})の)?誕生日|({_BIRTH_NAME})の誕生日は今日)(?:です|だ)?"
+    rf"|today is (?:my|({_BIRTH_NAME_EN})['’]s) birthday"
+    rf"|(?:my|({_BIRTH_NAME_EN})['’]s) birthday is today|happy birthday ({_BIRTH_NAME_EN}))"
+    r"[。.!！]*",
     re.IGNORECASE,
 )
+_NOT_BIRTH_NAME = re.compile(r"[不没是买给送聊说忘歌问吗誰沒買給說問嗎]|だれ|not|if|song", re.IGNORECASE)
+
+
+def _birthday_today(body: str) -> bool:
+    """A mention inside a longer sentence cannot establish a recurring date."""
+    match = _BIRTHDAY_TODAY_RE.fullmatch(body)
+    if not match:
+        return False
+    name = next((part for part in match.groups() if part), "")
+    return not name or (len(name) <= 12 and name.replace(" ", "").isalpha() and not _NOT_BIRTH_NAME.search(name))
 
 
 def find_upcoming_celebrations(
@@ -421,9 +434,8 @@ def find_upcoming_celebrations(
                             if 1 <= cand_d <= 31:
                                 m_month, m_day = _MONTH_NAME_MAP[mon_str], cand_d
 
-        # Only a relative birthday or a greeting without a date refers to the day of the record.
-        if (m_month is None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", hdr)
-                and _BIRTHDAY_TODAY_RE.search(clean_body) and not _MONTH_DAY_RE.search(clean_body)):
+        # An explicit date wins. The short forms allow no digits in a name.
+        if m_month is None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", hdr) and _birthday_today(clean_body):
             with contextlib.suppress(ValueError):
                 recorded = datetime.fromisoformat(hdr)
                 m_month, m_day = recorded.month, recorded.day
