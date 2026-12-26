@@ -2196,7 +2196,9 @@ async def _muted_jobs(ctx, seen, now):
     week = date.strftime("%G-W%V")
     plan = planner.PlannerWorker(store=db, llm=seen, tz=0, muted_names=s.muted_names)
     seen.plan = "week"
-    seen.answer = json.dumps({"days": {str(date + timedelta(days=i)): {} for i in range(-6, 7)}})
+    # Valid answers: a refused one waits and asks again.
+    usual = {"base": 0.0, "blocks": [["00:00", "08:00", "Asleep"], ["08:00", "24:00", "Awake"]]}
+    seen.answer = json.dumps({"days": {str(date + timedelta(days=i)): usual for i in range(-6, 7)}})
     await plan._generate_week(week, date, is_current=True)
     db.plans.put("week", week, payload=json.dumps({"days": {day: {"blocks": [["00:00", "08:00", "Asleep"], ["08:00", "24:00", _MARK]]}}}))
     seen.plan = "day"
@@ -2205,7 +2207,7 @@ async def _muted_jobs(ctx, seen, now):
     await plan._generate_day(day, date)
     check("week_keep_sleep", '["00:00", "08:00", "Asleep"]' in seen.text["day"], raise_on_fail=False)
     db.plans.put("day", day, payload=json.dumps({"slots": [{"t": _MARK}]}))
-    seen.plan, seen.answer = "mood", '{"events":[]}'
+    seen.plan, seen.answer = "mood", '{"baseline":0.0,"events":[]}'
     await plan._generate_mood(day, date)
     for kind, key in (("day", day), ("week", week)):
         check("muted_original_" + kind, _MARK in json.dumps(json.loads(db.plans.get(kind, key)["payload"]), ensure_ascii=False))
