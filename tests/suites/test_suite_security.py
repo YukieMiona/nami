@@ -2014,6 +2014,7 @@ async def _owner_cards(ctx):
     from types import SimpleNamespace as S
     from unittest.mock import AsyncMock, patch
     from app.handlers import hub, memory, panel, stats, world
+    from app.handlers.commands import Command
     from tests.doubles import replykit as kit
 
     # Only an owner opens these pages. A shared message cannot give its author's rights to the reader.
@@ -2028,9 +2029,23 @@ async def _owner_cards(ctx):
         with patch.object(module, "canned_pick", side_effect=lambda key: key):
             await handler(member, *args, ctx)
         member.reply.assert_awaited_once_with("not_owner")
+        member.forward_origin = shared.from_user
+        check("forward_denied_" + command, await Command(command.split()[0][1:])(member, bot) is False)
         bot.send_media_group.assert_not_awaited()
         bot.get_chat.assert_not_awaited()
-    with patch.dict(panel._ACTIVE_PANELS, {}):
+    with patch.dict(panel._ACTIVE_PANELS, {}), patch.object(world, "_pictures", return_value=(b"a", b"b")):
+        own = kit.fake_message("/world", kit.chat(_OWNER), _OWNER, reply=AsyncMock())
+        await world.on_world(own, bot, ctx)
+        bot.send_media_group.assert_awaited_once()
+        shared.reply = AsyncMock(return_value=None)
+        await memory.on_memories(shared, ctx)
+        check("owner_memories", _MARK in shared.reply.await_args.args[0])
+        shared.text = "/stats all"
+        await stats.on_stats(shared, bot, ctx)
+        check("owner_cost", _MARK in shared.reply.await_args.args[0])
+        shared.text = "/panel"
+        await panel.on_panel(shared, ctx)
+        check("owner_panel", bool(shared.reply.await_args.kwargs.get("reply_markup")))
         for data in ("hub:panel", "hub:stats", "pnl:page:{}:settings", "pnl:page:{}:feelings", "pnl:mems:{}:1", "pnl:stats:{}:1"):
             is_hub = data.startswith("hub:")
             handler = hub.on_hub_callback if is_hub else panel.on_panel_callback
@@ -2079,7 +2094,14 @@ async def _muted_jobs(ctx, seen, now):
     seen.see("room", room.look(s, chat_id=_GROUP))
     seen.see("diary-read", diary.read_entries(s, {}, now=datetime.fromtimestamp(now, UTC)).text)
     day, start = planner.her_day(now, s)
-    await diary_evening.DiaryEvening(db, seen, ctx, bot_id=_BOT)._ask(now, s, day, start, 0)
+    evening = max(now, start + 120)
+    for kind, letter in (("tech_news", "T"), ("world", "W")):
+        edge = letter * (diary_evening.ACTIVITY_CHARS - 3) + "Qivra"
+        db.activities.add(kind, edge, felt=edge, now=evening-5)
+    await diary_evening.DiaryEvening(db, seen, ctx, bot_id=_BOT)._ask(evening, s, day, start, 0)
+    for letter in "TW":
+        sample = letter * 8 + ("◯◯" if s.muted_names else "Qiv")
+        check("muted_diary_cut_" + letter, seen.text["diary"].count(sample) == 2, sample, raise_on_fail=False)
     await _muted_world(ctx, seen, now)
     await phone_time.PhoneWorker(db, seen, s, transport=ScriptPhone([])).turn(now)
     web = [{"url":"https://example.org/article", "title":"A park", "content":"A walk"}]
@@ -2207,6 +2229,9 @@ def test_muted_everywhere() -> None:
     for key, sample in (("status", "activity "), ("status", "badge "), ("profile-dm", "private "),
                         ("world", "cat "), ("sticker", "keywords "), ("sticker", "sticker ")):
         check("muted_sample_" + sample.strip(), sample + _MARK in control[key], raise_on_fail=False)
+    inputs = "\n".join(control[k] for k in ("first-group", "first-private", "group", "private", "followup", "world", "diary-read"))
+    for field in ("thought", "reminder", "meaning", "summary", "memory", "boundary", "goal", "wish", "journal"):
+        check("muted_input_" + field, field + " " + _MARK in inputs, raise_on_fail=False)
     check("muted_button", f"pnl:felt_reset:{_GROUP}:224" in after["feelings"], raise_on_fail=False)
     # Only these instructions and the current conversation can name the person in a reply.
     # Summary, memory and profile jobs read source rows to write their own records.
