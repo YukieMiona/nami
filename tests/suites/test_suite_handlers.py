@@ -7263,6 +7263,40 @@ def _stage_decision(lines, stage, verdict, rule, *parts) -> bool:
                for line in lines)
 
 
+def _s36_returns_in_one_batch() -> None:
+    """Use the first row of each returning speaker, both during the pause and on a fresh context read."""
+    from contextlib import nullcontext
+    from unittest.mock import patch
+
+    from tests.doubles import replykit as kit
+
+    from app.handlers import reading
+
+    def batch(chat, people, *, fresh=False):
+        def setup(store):
+            now = time.time()
+            for uid, name in sorted(set(people)):
+                store.messages._add(chat, uid, name, "before", ts=now - 5 * 86400 - 3600)
+            store.forgetme.set(217, True)
+            for turn in turns:
+                row = store.messages._add(chat, turn.user_id, turn.name, turn.text, ts=now)
+                turn.message_id = row
+
+        turns = [kit.turn("back", uid, name, **({"sender_chat": kit.chat(chat, "Hall")} if uid == 218 else {}))
+                 for uid, name in people]
+        with patch.object(reading.EarlyRead, "result", return_value=None) if fresh else nullcontext():
+            result = _stage_reply(chat, turns, setup=setup, planner_enabled=True, muted_names=("Zed",))
+        return re.findall(r"(\w+) came back after 5 days without writing here\.", result.out.system)
+
+    members = [(211, "Mio"), (212, "Bo"), (213, "Ren"), (214, "Kai")]
+    for fresh in (False, True):
+        found = batch(-1009720 - int(fresh), [*members[:2], members[0]], fresh=fresh)
+        check(f"batch_returns_{fresh}", sorted(found) == ["Bo", "Mio"], found)
+    hidden = [(216, "Zed"), (217, "Lin"), (218, "Dan")]
+    found = batch(-1009722, [*members, *hidden])
+    check("batch_returns_limit", len(found) == 3 and set(found) == {"Bo", "Ren", "Kai"}, found)
+
+
 def test_s36_the_context_stage() -> None:
     """`_gather_context`, exit `context_read`. The roster, the memories, the history without the
     batch row and the summaries reach the prompt, and the decision has their counts. (Synthetic IDs and text.)"""
@@ -7271,6 +7305,7 @@ def test_s36_the_context_stage() -> None:
 
     import time
 
+    _s36_returns_in_one_batch()
     hall = -100801
 
     def setup(store):

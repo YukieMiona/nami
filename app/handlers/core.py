@@ -1421,7 +1421,7 @@ async def _ask_model(run: ReplyRun) -> Answer | None:
             direct=direct,
             quote=primary.quote,
             incoming=batching.incoming_for(primary, ""),
-            exclude_ids=tuple(t.row_id for t in turns),
+            turns=tuple(turns),
             user_line=run.user_line,
             line_count=len(turns) if numbered else 0,
             batch_mids=run.batch_mids,

@@ -51,7 +51,7 @@ class EarlyRead:
         rows = _rows_mark(ctx, chat_id)
         task = asyncio.create_task(read_context(
             ctx, primary.message, bot_name=ctx.bot_name, quote=primary.quote,
-            incoming=batching.incoming_for(primary, ""), exclude_ids=tuple(t.row_id for t in batch.turns),
+            incoming=batching.incoming_for(primary, ""), turns=tuple(batch.turns),
         ))
 
         def note_error(done: asyncio.Task) -> None:
