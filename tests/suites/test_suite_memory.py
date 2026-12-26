@@ -1818,9 +1818,134 @@ def test_b12_outage_tail_and_backoff() -> None:
         store_g.close()
 
 
+def _answer_matrix() -> None:
+    """Exercise the same unusable answers at each boundary, then the fields inside valid objects."""
+    from datetime import date
+    from unittest.mock import AsyncMock, Mock, patch
+
+    import httpx
+    from app import closure, diary_evening, embedding, hobby, jev, media, world_note
+    from app.db.schema import MEMORY_MARK_ID
+    from app.model_json import Refused, parse_arguments, parse_extraction, parse_object
+    from app.planner import PlannerWorker
+
+    bad = ('null', '"wrong"', '1e999', '[null]', '{"unknown":1}', 'before {"unknown":1} after')
+    day = date(2026, 11, 9)
+    key = day.isoformat()
+    slots = [{"s": i, "t": "Asleep" if i < 16 else "Awake", "i": i >= 16} for i in range(48)]
+    blocks = [["00:00", "08:00", "Asleep"], ["08:00", "24:00", "Awake"]]
+    days = {f"2026-11-{i:02d}": {"base": 0.1, "blocks": blocks} for i in range(9, 16)}
+    event = {"time": "12:00", "weight": 0.1, "desc": "Rested"}
+    valid = {"week": {"days": days}, "day": {"slots": slots}, "mood": {"baseline": 0.2, "events": [event]},
+             "memory": {"memories": [{"text": "Mio plays the cello", "msg_id": 1}],
+                        "slangs": [{"term": "flint", "meaning": "a club"}]}}
+    extra = {
+        "week": [{"days": None}, {"days": {k: v for k, v in days.items() if k != key}}],
+        "day": [{"slots": slots[:39]}, {"slots": None}],
+        "mood": [{"baseline": 0.1, "events": None}, {"baseline": 2, "events": []}],
+        "memory": [{"memories": None}, {"slangs": "x"}, {"thoughts": {}}, {"memories": [{"text": 3}]},
+                   {"memories": [{"text": "Mio plays the cello", "msg_id": 1, "privacy": float("inf")}]}],
+    }
+
+    def result(kind, raw, store):
+        answer = json.dumps(valid[kind])
+        llm = SimpleNamespace(complete=AsyncMock(side_effect=[raw, answer]))
+        if kind == "memory":
+            chat = -100813
+            for i in range(12):
+                store.messages._add(chat, 211, "Mio", f"Mio plays the cello at flint on day {i}", ts=1794225600)
+            worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=10, quiet_seconds=0)
+            worker._schedule_quiet_check = Mock()
+            asyncio.run(worker.maybe_extract_memories(chat, "Hall"))
+            stored = (store.counters.get(chat, MEMORY_MARK_ID), store.plans.list_slangs(chat),
+                      [tuple(row) for row in store._conn.execute("SELECT content, privacy, source_user_id FROM memories")])
+        else:
+            worker = PlannerWorker(store=store, llm=llm, tz=0.0, log=Mock())
+            with patch("app.planner.asyncio.sleep", new=AsyncMock()):
+                if kind == "week":
+                    asyncio.run(worker._generate_week("2026-W46", day, is_current=True))
+                elif kind == "day":
+                    asyncio.run(worker._generate_day(key, day))
+                else:
+                    asyncio.run(worker._generate_mood(key, day))
+            if kind == "mood":
+                row = store.moods.get(key)
+                stored = (row["status"], row["baseline"], row["events"], row["curve"])
+            else:
+                row = store.plans.get(kind, "2026-W46" if kind == "week" else key)
+                stored = (row["status"], row["payload"])
+        return llm.complete.await_args_list, stored
+
+    for kind, obj in valid.items():
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result(kind, "Here: " + json.dumps(obj) + " end", store)
+        for index, raw in enumerate((*bad, *map(json.dumps, extra[kind]))):
+            if kind == "memory" and raw == "[null]":
+                continue  # An empty place in the list of facts is no fact and no error.
+            with contextlib.closing(Store(":memory:")) as store:
+                requests, stored = result(kind, raw, store)
+                if kind == "memory":
+                    ok = requests == calls and stored == (0, {}, []) and saved == (12, {"flint": "a club"}, [("Mio plays the cello", "public", 211)])
+                else:
+                    ok = requests == calls * 2 and stored == saved and saved[0] == "done"
+                check(f"answer_{kind}_{index}", ok and len(calls) == 1, (len(requests), str(stored)[:110]))
+
+    # What a small model gets wrong in an answer that can be used: one request, and the good part is saved.
+    fact = valid["memory"]["memories"][0]
+    terms, fact_row = valid["memory"]["slangs"], (fact["text"], "public", 211)
+    loose = {"days": {**days, key: {"blocks": [["0:00", "08:00:00", "Asleep"], ["8:00", "24:00", "Awake", "extra"]]}}}
+    day_answer = [{"s": 0, "t": "Asleep"}, {**slots[1], "i": "false"}, {**slots[2], "i": 0}, *slots[3:39], {**slots[39], "i": "true"}]
+    day_saved = [{**slots[0], "i": True}, *slots[1:40], *({"s": i, "t": "日常", "i": True} for i in range(40, 48))]
+    usable = [
+        ("memory", {"memories": [None, fact, {}], "thoughts": [False], "slangs": [*terms, {"term": "cello", "meaning": ["music"]}]},
+         (12, {"flint": "a club"}, [fact_row])),
+        *(("memory", {"memories": [fact], "slangs": none, "thoughts": other}, (12, {}, [fact_row]))
+          for none, other in ((None, None), ("", {}), ("none", {"text": "x"}))),
+        ("memory", {"memories": None, "slangs": terms}, (12, {"flint": "a club"}, [])),
+        ("memory", {"memories": [{"text": ""}, None], "slangs": terms}, (12, {"flint": "a club"}, [])),
+        ("memory", {"memories": [fact], "slangs": [{"term": 11, "meaning": 100}, {"term": 1.5, "meaning": "x y"}]}, (12, {"11": "100"}, [fact_row])),
+        ("week", {"days": {k: {"blocks": blocks} for k in days}}, None),
+        ("week", loose, None),
+        ("day", {"slots": day_answer}, day_saved),
+        ("mood", {"events": [event]}, (0.0, [event])),
+        ("mood", {"baseline": "0.3", "events": [None, {**event, "time": "12:30:00", "weight": "0.1"}]},
+         (0.3, [None, {**event, "time": "12:30:00", "weight": "0.1"}])),
+        *(("memory", {"memories": [{**fact, "privacy": label}]}, (12, {}, [(fact["text"], stored, 211)]))
+          for label, stored in ((["avoid"], "avoid"), ({"level": "avoid"}, "avoid"), ("secret", "avoid"), (3, "avoid"), (" PRIVATE ", "avoid"),
+                                (None, "public"), ("", "public"), ("Public ", "public"))),
+    ]
+    for index, (kind, obj, want) in enumerate(usable):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result(kind, json.dumps(obj), store)
+        got = (saved if kind == "memory" else json.loads(saved[1]) if kind == "week" else json.loads(saved[1])["slots"] if kind == "day"
+               else (saved[1], json.loads(saved[2])))
+        check(f"usable_{kind}_{index}", len(calls) == 1 and got == (want or obj), (len(calls), str(got)[:140]), raise_on_fail=False)
+    note = parse_extraction(json.dumps({"memories": [], "thoughts": [{"text": "Ask Mio about the cello", "msg_id": 1, "privacy": ["avoid"]}]}))
+    check("usable_thought_label", [t["privacy"] for t in note.thoughts] == ["avoid"], note)
+
+    settings = SimpleNamespace(jev_api_key="fake", closure_timeout=1, jev_base_url="https://example.org")
+    with contextlib.closing(Store(":memory:")) as store, patch.object(jev, "get_jev_client") as client:
+        for index, raw in enumerate(bad):
+            data = parse_object(raw)
+            client.return_value.post = AsyncMock(return_value=httpx.Response(200, text=raw, request=httpx.Request("POST", settings.jev_base_url)))
+            score = asyncio.run(jev.jev_score([], "test", settings, store))
+            hint = asyncio.run(closure.jev_hint([], settings, store))
+            note = world_note.clean_note(parse_object(raw, null_non_finite=True), "")
+            pick, _ = media._read_pick(raw, 3)
+            profile = MemoryWorker(store=store, llm=SimpleNamespace(complete=AsyncMock(return_value=raw)), extract_every=10, profile_every=5)
+            rows = [{"user_id": 211, "text": f"music {i}"} for i in range(10)]
+            paid = asyncio.run(profile._refresh_from_rows(-100811, 211, "Mio", rows))
+            check(f"answer_optional_{index}", score is None and hint is None and not note.did and pick is None
+                  and not diary_evening.parse_answer(data).entry and hobby.clean_record(data, now=0) is None
+                  and embedding._vector_from_answer(data, "test") is None and embedding._vectors_from_answer(data, 1, "test") == [None]
+                  and (isinstance(parse_arguments(raw), Refused) if index != 4 else parse_arguments(raw) == {"unknown": 1})
+                  and paid and not (store.profiles.get(-100811, 211) or {}).get("note"))
+
+
 def test_s733_model_json_parsers() -> None:
     """The typed parsers refuse null, wrong types and numbers that are not finite."""
     print("\n--- Section s733: typed parsers for model JSON ---")
+    _answer_matrix()
     from app.model_json import Refused, get_list, get_object, parse_arguments, parse_object, parse_value
 
     check("s733_fenced_object", parse_value('```json\n{"memories": []}\n```') == {"memories": []})
