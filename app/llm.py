@@ -129,27 +129,38 @@ def note_answer_route(model: str, fallback: bool) -> None:
         route.model, route.fallback = model, fallback
 
 
-# The call kinds that the reply model answers in the scope of now; empty: no scope. Inside the
-# `model` stage of a reply that the reply model can write, `chat()` and `stream()` with no tools ask
-# the reply model first, if one is set (REPLY_PROVIDER, `app/reply_model.py`). The scope is a direct
-# reply (a member called her); with REPLY_MODEL_FOR=all it is also a reply where she joins and a
-# message that she starts herself. All other calls keep the primary. A message that she starts
-# herself has its own kind (PROACTIVE_KIND, the follow-up kind): the day cap counts the calls of
-# that kind. After a failure of the reply model the scope is empty for the rest of the block.
-_REPLY_KINDS: ContextVar[frozenset[str]] = ContextVar("llm_reply_kinds", default=frozenset())
+@dataclass
+class _ReplyScope:
+    """One reply and the tasks that it starts share the failure of its reply model.
+
+    A child task gets a copy of the context. Replacing a context variable in that copy
+    cannot tell the parent to skip the model. Each new reply gets a separate object.
+    """
+
+    kinds: frozenset[str]
+    failed: bool = False
+
+
+_REPLY_SCOPE: ContextVar[_ReplyScope] = ContextVar("llm_reply_scope")
+
+
+def _available_kinds() -> frozenset[str]:
+    scope = _REPLY_SCOPE.get(None)
+    return scope.kinds if scope is not None and not scope.failed else frozenset()
 
 
 @contextmanager
 def direct_reply(kinds: Iterable[str] = ("chat",)):
     """Mark the model calls in this block as an answer that the reply model can write.
 
-    `kinds`: the call kinds that go to the reply model (the default is the kind of a reply).
+    With REPLY_MODEL_FOR=all the scope also covers a join and a message that she starts.
+    `kinds` keeps the call kind of each message so the day cap still counts it.
     """
-    token = _REPLY_KINDS.set(frozenset(kinds))
+    token = _REPLY_SCOPE.set(_ReplyScope(frozenset(kinds)))
     try:
         yield
     finally:
-        _REPLY_KINDS.reset(token)
+        _REPLY_SCOPE.reset(token)
 
 
 # The pictures of the reply of now: an async function that gives them, or None. Only a reply model that reads
@@ -204,12 +215,12 @@ _REPLY_SENTENCE_ENDS = tuple("。！？!?.…~～」』）)”’\"'")
 
 def in_direct_reply() -> bool:
     """True inside `direct_reply()` (and before a failure of the reply model in it)."""
-    return bool(_REPLY_KINDS.get())
+    return bool(_available_kinds())
 
 
 def reply_kind(kind: str) -> bool:
     """True inside `direct_reply()` for a call of one of its kinds (and before a failure of the reply model in it)."""
-    return kind in _REPLY_KINDS.get()
+    return kind in _available_kinds()
 
 
 @contextmanager
@@ -411,19 +422,14 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 #   go to the next model first for that many seconds.
 # - A cooldown needs a next model: the fallback, or the reply or world model as
 #   the second model. With neither, each request asks the primary.
-# - When a request can use the fallback, a stream from the primary has
-#   LLM_PRIMARY_WAIT seconds (default: LLM_TIMEOUT) to give its first text
-#   (content, reasoning or a tool call). A stream that started keeps the
-#   limits below. A non-stream call (chat()) gets the headers only with the
-#   whole answer, so it cannot tell a slow primary from a dead one: it keeps
-#   one full attempt (LLM_TIMEOUT, in the primary share).
-# - With a usable fallback, a timeout at the primary is not tried again: the
-#   fallback gets the request. A transport error that comes in less than 1 s
-#   (a kept connection that the proxy closed) gets one immediate retry at the
-#   primary, then the fallback. HTTP 500 and 502 keep their retries in the
-#   primary share.
-# - HTTP 429, 503 and 504 from the primary are not tried again when the fallback can answer: a retry
-#   gives the same answer, so the fallback gets the request at once (`_primary_refusal`). HTTP 429, and
+# - With a next model, LLM_PRIMARY_WAIT limits the wait for the first text of a stream
+#   (content, reasoning or a tool call). For chat() it limits connection setup only.
+#   After connection, a non-stream request can get no data until the whole answer is ready.
+#   It keeps one full attempt (LLM_TIMEOUT, in the primary share).
+# - With a next model, a timeout at the primary ends its turn. A transport error in less than
+#   1 s (a kept connection that the proxy closed) gets one immediate retry at the primary.
+#   HTTP 500 and 502 keep their retries in the primary share.
+# - With a next model, HTTP 429, 503 and 504 from the primary end its turn at once (`_primary_refusal`). HTTP 429, and
 #   503 with the code model_capacity_exhausted, server_busy or agy_unavailable, also start a cooldown
 #   of _PRIMARY_REFUSAL_COOLDOWN seconds: a request with a next model goes there first.
 # - A reply call with a next model sends a deadline (`_reply_deadline_headers`: LLM_PRIMARY_WAIT in ms). HTTP 503 with the code
@@ -435,8 +441,7 @@ _FALLBACK_EXCEPTIONS = (LLMError, httpx.HTTPError)
 #   that is larger, but never more than half of it, so that the primary
 #   always keeps half. With LLM_TIMEOUT=30 and LLM_TOTAL_TIMEOUT=90 the
 #   primary share is 54 s and the fallback has 36 s or more.
-# - Without a fallback, or for a call that cannot use it (allow_fallback=False),
-#   the primary has the whole deadline and its retries, as before.
+# - With no next model on this route, the primary keeps the whole deadline and its retries.
 _FALLBACK_RESERVE_SHARE = 0.4
 _FALLBACK_RESERVE_MAX_SHARE = 0.5
 # With a cooldown above 0: after this many primary failures in a row, the
@@ -1022,8 +1027,8 @@ class LLMClient:
           same first-token times. Raise DeadlineUnreachable, also with no fallback (the second model
           can answer). No refusal cooldown: the background calls send no deadline and can still use
           the primary.
-        - 429, 503, 504 with `fail_fast` (the fallback can answer): a retry gives the same answer.
-          Raise, so that the fallback gets the request. 429, and 503 with a known code, also
+        - 429, 503, 504 with `fail_fast` (another model can answer): a retry gives the same answer.
+          Raise, so that the next model gets the request. 429, and 503 with a known code, also
           start the refusal cooldown of `kind` (`_cooldown_name`; also with no fail_fast: an image description).
           429 for an account with no money: raise, also with no fallback.
         A cause that only a person can fix also writes one ERROR line (`_note_config_refusal`).
@@ -1046,7 +1051,7 @@ class LLMClient:
                 self._cooldown(self._cooldown_name(kind)).start_refusal(status, code, other)
             if not fail_fast and not isinstance(err, NoMoney):
                 return None
-            action = "fallback" if fail_fast else "raise"
+            action = ("fallback" if self._has_fallback else "next_model") if fail_fast else "raise"
         else:
             return None
         log.warning(
@@ -1521,13 +1526,12 @@ class LLMClient:
 
         primary_started = time.monotonic()
         try:
-            # With a next model (the fallback, or the reply model as the second model) the primary has its
-            # part of the time. Its retries stay as with no second model.
+            # A second model alone can take over after a timeout or a refusal.
             out = await call(
                 primary,
                 deadline=self._primary_deadline(dl, route.has_next),
                 reason=first_reason,
-                retry_no_answer=not route.fallback,
+                retry_no_answer=not route.has_next,
                 interactive=self._deadline_call(kind, route.has_next),
                 first_wait=self._primary_wait if route.has_next else None,
                 last_model=not route.has_next,
@@ -1572,10 +1576,13 @@ class LLMClient:
         model, or each one failed). `reason` is why the primary did not answer (`primary_failover`,
         `primary_in_cooldown`), for the `llm_calls` row. Each location where the fallback starts calls
         this first."""
-        for model in route.second:
+        # In cooldown the primary still gets a turn if no other model answers.
+        last_in_plan = not route.fallback and reason == "primary_failover"
+        for i, model in enumerate(route.second):
             answer = await self._ask_model(
                 model, messages, use=route.use, kind=kind, deadline=deadline, request_id=request_id, on_text=on_text,
                 tools=tools, tool_calls_out=tool_calls_out, second=reason,
+                last=last_in_plan and i == len(route.second) - 1,
             )
             if answer is not None:
                 return answer
@@ -1628,11 +1635,9 @@ class LLMClient:
         None: then the caller sends the request on its usual path (the next model, the primary, then the
         fallback). After a failure, the rest of this direct reply skips the models of the plan; a model
         of another use is skipped for `_WORLD_MODEL_COOLDOWN` seconds. `second` (REPLY_MODEL_ORDER=second)
-        is the reason why the primary did not answer before this call. The call can then use the time that
-        is left of `deadline`; with a fallback configured, or in a cooldown of the primary, it uses half of that time at most, so the
-        next model can still answer. The route of its answer has fallback=True: the primary did not write it (read
-        `model=` to know which model did). `last`: no model comes after this one, so it has all the time
-        that is left.
+        is the reason why the primary did not answer before this call. If another model can still answer,
+        a second model gets at most half the time left. Its answer has fallback=True because the primary
+        did not write it. `model=` identifies the writer. The last model gets all the time left.
 
         The time of the call: the attempt limit (`LLM_IMAGE_TIMEOUT` for a request with an image),
         and not more than the part of `deadline` that a primary has before the fallback. Less than
@@ -1656,10 +1661,7 @@ class LLMClient:
         if last:
             limit = min(attempt, deadline - started)
         elif second:
-            left = deadline - started
-            # In a cooldown the primary comes after it, so a second model that hangs must not use all the time.
-            follows = self._has_fallback or second == "primary_in_cooldown"
-            limit = min(attempt, left * _SECOND_MODEL_SHARE if follows else left)
+            limit = min(attempt, (deadline - started) * _SECOND_MODEL_SHARE)
         else:
             limit = min(attempt, self._primary_deadline(deadline, True) - started)
         if limit < _REPLY_MODEL_MIN_SECONDS:
@@ -1675,7 +1677,8 @@ class LLMClient:
             if world:
                 self._skip_until[id(reply)] = time.monotonic() + _WORLD_MODEL_COOLDOWN
             else:
-                _REPLY_KINDS.set(frozenset())
+                # Only a call inside direct_reply() can reach a model of the reply plan.
+                _REPLY_SCOPE.get().failed = True
             got = getattr(exc, "usage", None) or {}
             self._record(
                 kind=kind, started=started, status="error", error=error_text(exc), usage=_reply_usage(got),
@@ -1697,7 +1700,7 @@ class LLMClient:
             log.warning(
                 f"{label} failed model=%s error=%s took=%d ms then=%s",
                 reply.model, error_text(exc), took,
-                ("fallback" if self._has_fallback else "none") if second else "primary",
+                "none" if last else ("fallback" if second and self._has_fallback else "primary"),
             )
             return None
         self._record(
@@ -1802,17 +1805,20 @@ class LLMClient:
         initial_retry_reason: str = "",
         retry_no_answer: bool = True,
         attempt_limit: float | None = None,
+        first_wait: float | None = None,
         interactive: bool = False,
     ) -> tuple[dict, int, str, float]:
         """POST one request with retries.
 
         `retry_no_answer=False`: a timeout is not tried again, and a transport
         error only one time at once if it came in less than _QUICK_TRANSPORT_ERROR
-        seconds (a kept connection that the proxy closed). HTTP 429 and 5xx are.
-        `attempt_limit`: the seconds that one attempt may take; default LLM_TIMEOUT.
+        seconds (a kept connection that the proxy closed). HTTP 500 and 502 keep their retries.
+        `attempt_limit`: the time for one attempt in seconds (default LLM_TIMEOUT).
+        `first_wait`: cap the connection timeout only. A connected server can be silent until the full answer.
         `interactive`: send the deadline headers of a reply (`_deadline_call`).
         """
         limit = self._timeout if attempt_limit is None else attempt_limit
+        connect_limit = min(15.0, first_wait) if first_wait is not None else 15.0
         quick_retry_left = True
         last: Exception | None = None
         group = self._own_key_group(target, kind)
@@ -1843,7 +1849,7 @@ class LLMClient:
                     "/chat/completions",
                     json=payload,
                     headers=self._auth_headers(target, group, interactive=interactive),
-                    timeout=httpx.Timeout(req_timeout, connect=min(15.0, req_timeout)),
+                    timeout=httpx.Timeout(req_timeout, connect=min(connect_limit, req_timeout)),
                 )
                 if deadline is not None:
                     resp = await asyncio.wait_for(post_coro, timeout=max(0.01, req_timeout))
@@ -2022,6 +2028,7 @@ class LLMClient:
         tool_calls_out: list[ToolCall] | None = None,
         retry_no_answer: bool = True,
         attempt_limit: float | None = None,
+        first_wait: float | None = None,
         interactive: bool = False,
     ) -> tuple[str, dict[str, Any], bool]:
         """Send a non-streaming completion request to `target` (the primary or the fallback).
@@ -2044,6 +2051,7 @@ class LLMClient:
             initial_retry_reason=initial_retry_reason,
             retry_no_answer=retry_no_answer,
             attempt_limit=attempt_limit,
+            first_wait=first_wait,
             interactive=interactive,
         )
         usage = data.get("usage") or {}
@@ -2174,14 +2182,11 @@ class LLMClient:
             retry_no_answer: bool = True, interactive: bool = False, first_wait: float | None = None,
             last_model: bool = True,
         ) -> tuple[str, dict[str, Any], bool]:
-            # With a usable fallback: one full attempt, no second attempt after a timeout. The headers
-            # come with the whole answer, so `first_wait` (LLM_PRIMARY_WAIT) cannot tell a slow
-            # primary from a dead one here: it is not used. `last_model` is for a stream: not used.
             return await self._do_chat(
                 target, messages, max_tokens=max_tokens, temperature=temperature, json_mode=json_mode,
                 thinking=thinking, kind=kind, request_id=req_id, attempt_tracker=tracker, deadline=deadline,
                 tools=tools, tool_calls_out=tool_calls_out, attempt_limit=limit, initial_retry_reason=reason,
-                retry_no_answer=retry_no_answer, interactive=interactive,
+                retry_no_answer=retry_no_answer, first_wait=first_wait, interactive=interactive,
             )
 
         async def ask_second(reason: str) -> str | None:
