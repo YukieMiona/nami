@@ -16360,9 +16360,9 @@ def main() -> int:
     print("\n==========================================")
     print(f"TEST_SUITE_HANDLERS FINISHED: PASS={PASS}, FAIL={FAIL}")
     if FAILURES:
-        print("FAILURES:")
+        print("FAILURES:", file=sys.stderr)
         for f in FAILURES:
-            print(f"  - {f}")
+            print(f"  [FAIL] {f}", file=sys.stderr)
         return 1
     return 0
 

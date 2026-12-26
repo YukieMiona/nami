@@ -316,7 +316,7 @@ _STREAM_DIRECTIVE_RE = re.compile(r"\[\[[^\]]*(?:\]\]|\]?\Z)")
 
 
 def _separators(text: str) -> Iterator[tuple[int, int]]:
-    """Between table rows, the outer bars of `|||||` belong to the rows, not to the separator."""
+    """Between table rows, the outer bars of `|||||` belong to the rows."""
     start = 0
     for match in _SEGMENT_SPLIT_RE.finditer(text):
         left, right = match.span()
@@ -957,7 +957,7 @@ _CLOCK = (
 )
 _DETAIL_PART = rf"(?:{_PRICE}|{_DAY}|{_CLOCK})"
 _DETAIL_RE = re.compile(
-    # A single variable in a function call, not free text in brackets.
+    # A function call keeps its argument only for a single variable.
     r"(?<=[a-zA-Z])\([a-zA-Z]\)|"
     rf"(?<=[\w」”》%\ue001]) ?[(（](?:大概|大约|大約|约|約|about |たぶん)? ?{_DETAIL_PART}(?: ?[,，~～—–-]? ?{_DETAIL_PART}){{0,2}}[)）]", re.IGNORECASE,
 )

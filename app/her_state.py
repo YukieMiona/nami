@@ -328,7 +328,7 @@ def attach_link(
     index = min(max(bubbles(head) - 1, 0), len(segments) - 1)
     out = list(segments)
     out[index] = f"{out[index]}\n{url}"
-    trace(topic, "link added", chat=chat_id, link=chosen, host=host, bubble=index + 1)
+    trace(topic, "link prepared", chat=chat_id, link=chosen, host=host, bubble=index + 1)
     return out, chosen
 
 
