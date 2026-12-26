@@ -1062,7 +1062,7 @@ def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) ->
         talkers = rep.get("top_talkers", [])
         t_str = (
             i18n_t("stats_list_sep").join(
-                i18n_t("panel_talker", name=t["name"], count=t["count"]) for t in talkers
+                i18n_t("panel_talker", name=card_html(ctx, t["name"]), count=t["count"]) for t in talkers
             )
             if talkers
             else i18n_t("panel_no_talkers")
