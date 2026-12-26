@@ -10,13 +10,14 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import timedelta, timezone
+from datetime import timezone
 from functools import cached_property
 from typing import Any
 from urllib.parse import urlsplit
 
 from . import model_settings, provider_keys
 from .cost import COST_ALERT_WINDOW_SECONDS, COST_REPLY_RESERVE_MAX, REPLY_KINDS, parse_prices
+from .local_time import zone_of
 from .persona_text import DEFAULT_REACT_LIST, DEFAULT_SELF_LOOK
 
 ALLOWED_CONFIG_KEYS = frozenset({
@@ -1527,13 +1528,6 @@ class Settings:
         return problems
 
 
-def local_zone(settings: Any) -> timezone:
-    """Her time zone: TZ_OFFSET hours from UTC (`Settings.load` keeps it from -14 to 14). A settings
-    object with no `tz_offset` gives 8 hours."""
-    return zone_of(getattr(settings, "tz_offset", 8) or 0)
-
-
-def zone_of(hours: float) -> timezone:
-    """The fixed time zone `hours` from UTC (a half hour is 0.5). For code that has only the
-    TZ_OFFSET value; with a settings object, use `local_zone`."""
-    return timezone(timedelta(hours=float(hours)))
+def local_zone(settings: Any, *, default: float = 8.0) -> timezone:
+    """Her clock for every instant. The control API uses UTC for a missing setting."""
+    return zone_of(getattr(settings, "tz_offset", default) or 0)

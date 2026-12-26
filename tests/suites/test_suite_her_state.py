@@ -760,15 +760,15 @@ def test_h16_her_own_time_loads_no_reply_and_no_feelings() -> None:
 
 
 def test_h17_a_linked_address() -> None:
-    """The second address check of `attach_link` refuses a page on its own, and the address that
+    """The second address check of `chosen_link` refuses a page on its own, and the address that
     she sends has no tracking keys and no fragment. (Synthetic addresses.)"""
     print("\n--- H17: the address of a linked page ---")
     for n, bad in enumerate(("javascript:alert(1)", "http://10.0.0.1/a", "http://localhost/a", "https://user:pw@example.org/a")):
-        out, chosen = her_state.attach_link(["看这个 h17"], "看这个[[link:a1]] h17", [("a1", bad)],
-                                            bubbles=lambda text: 1, topic="reply", chat_id=-100123)
-        check(f"h17_refused_{n}", out == ["看这个 h17"] and chosen == "", f"{out} {chosen}")
-    out, chosen = her_state.attach_link(["看这个 h17"], "看这个[[link:a1]] h17", [("a1", "https://example.org/a")],
-                                        bubbles=lambda text: 1, topic="reply", chat_id=-100123)
+        chosen = her_state.chosen_link("看这个[[link:a1]] h17", [("a1", bad)])
+        check(f"h17_refused_{n}", chosen == "", chosen)
+    url = "https://example.org/a"
+    chosen = her_state.chosen_link("看这个[[link:a1]] h17", [("a1", url)])
+    out = her_state.attach_link(["看这个 h17"], url, 0)
     check("h17_public_page_is_linked", out == ["看这个 h17\nhttps://example.org/a"] and chosen == "a1", f"{out} {chosen}")
     now = time.time()
     row = {"id": 7, "kind": "browse", "observed": "a page h17", "started_at": now - 60,
@@ -789,12 +789,9 @@ def test_h17_a_linked_address() -> None:
         check(f"h17_front_page_{page[19:] or 'bare'}", bool(links) == given, str(links))
     # She wrote the address with its tracking keys herself: the page is not added a second time.
     own = "看https://example.org/p?utm_source=x&x=1了 h17"
-    out, chosen = her_state.attach_link([own], f"{own}[[link:a7]]", [("a7", "https://example.org/p?x=1")],
-                                        bubbles=lambda text: 1, topic="reply", chat_id=-100123)
-    check("h17_her_own_address_is_not_added_again", out == [own] and chosen == "a7", f"{out} {chosen}")
-    out, _chosen = her_state.attach_link(["看https://example.org/page2 h17"], "看https://example.org/page2 h17[[link:a7]]",
-                                         [("a7", "https://example.org/p")], bubbles=lambda text: 1, topic="reply",
-                                         chat_id=-100123)
+    out = her_state.attach_link([own], "https://example.org/p?x=1", 0)
+    check("h17_her_own_address_is_not_added_again", out == [own], out)
+    out = her_state.attach_link(["看https://example.org/page2 h17"], "https://example.org/p", 0)
     check("h17_other_address_is_not_the_page", out == ["看https://example.org/page2 h17\nhttps://example.org/p"], str(out))
 
 

@@ -86,7 +86,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -98,7 +98,7 @@ sys.path.insert(0, str(ROOT))
 from aiogram.enums import ChatType
 
 from app import her_record, link_digest, say_across, tools, voice
-from app.config import Settings
+from app.config import Settings, local_zone
 from app.db import Store
 from app.diary import write_entry
 from app.handlers import core
@@ -256,7 +256,7 @@ async def run_case(case: dict, base: Settings, llm: LLMClient, room_dir: str) ->
     fields = {field.name for field in dataclasses.fields(Settings)}
     settings = dataclasses.replace(base, **{key: value for key, value in wanted.items() if key in fields})
 
-    tz = timezone(timedelta(hours=float(settings.tz_offset)))
+    tz = local_zone(settings)
     for entry in case.get("diary", []):
         write_entry(settings, entry["text"], now=datetime.now(tz) - timedelta(days=float(entry.get("ago_days", 1))))
 

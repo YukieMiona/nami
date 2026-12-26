@@ -33,7 +33,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import world as engine
+from .config import local_zone
 from .her_record import WORLD_KIND, Summary, clear_summary, remember, visit_running
+from .local_time import Zone
 from .names import mentions_muted
 from .room import opted_out_check
 from .trace import text as trace_text
@@ -112,7 +114,7 @@ RUNNING_ROOM = ("Your home has an inside: your own room. What is in it can chang
                 "so it is not shown here.")
 
 
-def _around(settings: Any, world: engine.World, now: float, tz: float, hidden: Callable[[int], bool],
+def _around(settings: Any, world: engine.World, now: float, tz: Zone, hidden: Callable[[int], bool],
             running: bool) -> tuple[list[str], list[str]]:
     """What is around her where she stopped: (the land, her room). Inside her home: no land, and her room as
     room_look shows it (one text, app/world_room.py). Outside, with the room on: the land, and one line of
@@ -145,7 +147,7 @@ def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[in
     running = visit_running()
     if world is None or not world.visits:
         return FIRST_VISIT if running else NOT_YET
-    tz = float(getattr(settings, "tz_offset", 8.0))
+    tz = local_zone(settings)
     muted = getattr(settings, "muted_names", ()) or ()
     if running:
         # The file has the world from before this visit: what she does now is saved at its end.
@@ -258,7 +260,7 @@ class Facts:
     places: tuple[str, ...] = ()
 
 
-def facts(world: engine.World, now: float, tz_offset: float, day_start: float) -> Facts:
+def facts(world: engine.World, now: float, tz_offset: Zone, day_start: float) -> Facts:
     """The facts for the caption of `/world`. `day_start` is the start of her day (PLANNER_HOUR)."""
     when = clock(now, tz_offset)
     hour, minute = divmod(when.minute, 60)

@@ -29,7 +29,7 @@ from .cost import background_limit, day_start
 from .db import Store
 from .events import log_event
 from .her_record import activities_on, take
-from .her_state import attach_link, chosen_link, notes_for_prompt, recent_activities
+from .her_state import attach_link, chosen_link, has_page, notes_for_prompt, recent_activities
 from .her_state import build as build_state
 from .i18n import (
     current_locale,
@@ -40,6 +40,7 @@ from .i18n import (
 from .jev import looks_like_a_plan
 from .llm import LLMClient, answer_route, chat_scope, direct_reply, error_text, reply_model_for_all
 from .llm_types import LLMError
+from .local_time import Zone
 from .names import mask_muted, mentions_muted
 from .near_text import repeats_topic, same_topic
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
@@ -53,6 +54,7 @@ from .reply_parse import (
     is_reasoning_leak,
     mend_directives,
     parse_reply,
+    parse_reply_bubbles,
     said_thought,
     wake_hours,
 )
@@ -135,7 +137,7 @@ def is_novel_proactive(candidate: str, recent_topics: list[str], threshold: floa
     return True
 
 
-def daily_outcome_counters(store: Any, chat_id: int, now: float, tz_offset: float) -> dict[str, int]:
+def daily_outcome_counters(store: Any, chat_id: int, now: float, tz_offset: Zone) -> dict[str, int]:
     """Return today's proactive outcome counts (sent, passed, dropped, failed)."""
     ts = day_start(now, tz_offset)
     return {
@@ -209,6 +211,15 @@ class SendPause:
     outages: int = 0
     first_outage: float = 0.0
     until: float = 0.0
+
+
+@dataclasses.dataclass
+class _Delivery:
+    """Only the words and page that Telegram accepted, also on a partial send."""
+
+    texts: list[str] = dataclasses.field(default_factory=list)
+    linked: str = ""
+    partial: bool = False
 
 
 class OwnMessages:
@@ -310,7 +321,7 @@ class OwnMessages:
         return kept
 
     def _outcome_counter(self, outcome: str, now: float) -> str:
-        return f"proactive_{outcome}_{day_start(now, self.settings.tz_offset)}"
+        return f"proactive_{outcome}_{day_start(now, local_zone(self.settings))}"
 
     def _note(self, chat_id: int, outcome: str, now: float) -> None:
         """Count one attempt: sent, passed, dropped or failed."""
@@ -391,7 +402,7 @@ class OwnMessages:
             return False
         try:
             spent = self.store.llm.spend_since(
-                day_start(now, settings.tz_offset), overrides=settings.cost_prices
+                day_start(now, local_zone(settings)), overrides=settings.cost_prices
             )
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive cost read unavailable: %s; over budget is assumed", exc)
@@ -637,25 +648,27 @@ class OwnMessages:
         names = her_names(self.ctx.bot_name, self.settings) | self._shown_names.get(chat_id, set()) | set(self.settings.muted_names)
         return {"max_segments": self._max_bubbles(chat_id), "names": names}
 
-    def _parse(self, chat_id: int, raw: str, changes: list[str] | None = None) -> list[str]:
-        """The bubbles of a message that she starts."""
-        return parse_reply(raw, sticker_enabled=False, changes=changes, **self._parse_options(chat_id))[0]
+    def _parse(self, chat_id: int, raw: str) -> list[str]:
+        """The draft for the gates and the lock selection."""
+        return parse_reply(raw, sticker_enabled=False, **self._parse_options(chat_id))[0]
 
     def _segments(self, chat_id: int, raw: str) -> list[str]:
-        """把模型写好的一段话切成气泡。空列表：没有能发的话。
+        return self._bubbles(chat_id, raw, "")[0]
 
-        分段、截断、相似去重、盘古之白全走 ``reply_parse.parse_reply``：主动开口和
-        被回复走的是同一套出站规矩。贴纸不参与 —— 没有哪条消息可挂。
-        """
-        segments = self._parse(chat_id, raw, changes=(changes := []))
+    def _bubbles(self, chat_id: int, raw: str, link_id: str) -> tuple[list[str], int]:
+        """The words and the page position from the same parse as a reply."""
+        bubbles, _ = parse_reply_bubbles(raw, sticker_enabled=False, changes=(changes := []), link_id=link_id,
+                                         **self._parse_options(chat_id))
+        segments = [b.text for b in bubbles]
         if changes:
             log_event(self._log, "Proactive line changed by the parse chat=%s changes=%s", chat_id, ",".join(changes))
         if not segments:
             self._log.info("Proactive line discarded chat=%s reason=empty_after_parse chars=%d", chat_id, len(raw or ""))
             trace("proactive", "discarded", chat=chat_id, reason="empty after the parse", answer=trace_text(raw or ""))
-        return segments
+        return segments, next((i for i, b in enumerate(bubbles) if b.linked), -1)
 
-    async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None) -> tuple[SpeakOutcome, float]:
+    async def _send(self, chat_id: int, segments: list[str], *, voice: VoiceNote | None = None,
+                    delivery: _Delivery | None = None) -> tuple[SpeakOutcome, float]:
         """The send step of her own messages: send the bubbles and record each one in the chat log.
         `voice` is the sound for the first bubble.
 
@@ -719,9 +732,13 @@ class OwnMessages:
                 kind="voice" if index == 0 and voice is not None and voice.sent else "text",
                 message_id=message_id,
             )
+            if delivery is not None:
+                delivery.texts.append(segment)
             sent += 1
         if not sent:
             return (SpeakOutcome.SEND_FAILED if send_failed else SpeakOutcome.DISCARDED), started
+        if delivery is not None:
+            delivery.partial = sent < len(segments)
         self.pause.outages = 0
         # Only "she just spoke": the hourly counts are for replies (`Pacing.note_own_line`).
         self.ctx.state(chat_id).pacing.note_own_line()
@@ -949,12 +966,17 @@ class ProactiveWorker(OwnMessages):
                     self._let_go(thoughts[0])
                 return _stopped(chat_id, "note_withdrawn")
             quiet_until = state.told_quiet_until
-            outcome = await self._speak(chat_id, raw, links=links, voice=voice)
+            delivery = _Delivery()
+            outcome = await self._speak(chat_id, raw, links=links, voice=voice, delivery=delivery)
             if outcome in (SpeakOutcome.SENT, True):
                 # The day of the send (after the typing pauses of `_speak`): a tick that starts before midnight and
                 # sends after it counts on the new day, so that day has no extra message.
                 self._note(chat_id, "sent", time.time())
                 # Under the locks: the next turn of a group sees its note as said.
+                if delivery.partial:
+                    # A draft tag can belong to a rejected bubble. Require a topic match inside the locked set.
+                    heard = self._notes_told(" ".join(delivery.texts), thoughts)
+                    told, how = [note for note in told if note in heard], "topic"
                 await self._notes_said(told, how=how)
         if outcome in (SpeakOutcome.SENT, True):
             if voice is not None and voice.note is not None and voice.note.waking is not None:
@@ -966,10 +988,9 @@ class ProactiveWorker(OwnMessages):
                 )))
             # After the locks: it asks Jev, and no chat waits for that.
             await self._close_same_topic(told)
-            if not told:
+            if not told and not delivery.partial:
                 self._let_go(thoughts[0])
-            linked = chosen_link(raw, links)
-            await self.store.run(self._mark_activities_told, chat_id, self._said_text(chat_id, raw), now, linked, shown)
+            await self.store.run(self._mark_activities_told, chat_id, " ".join(delivery.texts), now, delivery.linked, shown)
             return True
         self._hold(state, now)
         self._note(chat_id, "dropped", now)
@@ -1266,7 +1287,7 @@ class ProactiveWorker(OwnMessages):
         settings = self.settings
         try:
             rows = self.store.llm.usage_by_kind_since(
-                day_start(now, settings.tz_offset), chat_id
+                day_start(now, local_zone(settings)), chat_id
             )
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Proactive think count read unavailable chat=%s: %s; the cap is assumed", chat_id, exc)
@@ -1359,12 +1380,8 @@ class ProactiveWorker(OwnMessages):
                 return (int(now - ts), earlier)
         return None
 
-    def _bubble_count(self, text: str, chat_id: int) -> int:
-        """The number of bubbles of `text` in the parse of her first message in the chat (`_segments`)."""
-        return len(self._parse(chat_id, text))
-
     async def _speak(self, chat_id: int, raw: str, *, links: list[tuple[str, str]] | None = None,
-                     voice: VoiceBox | None = None) -> SpeakOutcome:
+                     voice: VoiceBox | None = None, delivery: _Delivery | None = None) -> SpeakOutcome:
         """Send her first message: the parse, the topic check, then the send step.
 
         A sent first message in a private chat waits for an answer. The follow-up
@@ -1372,8 +1389,11 @@ class ProactiveWorker(OwnMessages):
         activities of her prompt), a [[link:ID]] of `raw` puts the page under its bubble
         (`her_state.attach_link`) after the topic checks, so the address does not count as words of the topic.
         """
-        segments = self._segments(chat_id, raw)
+        linked = chosen_link(raw, links, topic="proactive", chat_id=chat_id) if links else ""
+        segments, index = self._bubbles(chat_id, raw, linked)
         if not segments:
+            if linked:
+                trace("proactive", "link lost", chat=chat_id, link=linked, reason="empty_after_parse")
             return SpeakOutcome.DISCARDED
         recent_bot = self._recent_bot_topics(chat_id, with_hidden=True)
         if not is_novel_proactive(segments[0], recent_bot):
@@ -1397,14 +1417,10 @@ class ProactiveWorker(OwnMessages):
                   age_seconds=age, window_seconds=OWN_REPEAT_SECONDS, line=trace_text(text), her_message=trace_text(earlier))
             return SpeakOutcome.REPEATED
         note = voice.note_for(segments, **self._parse_options(chat_id)) if voice is not None else None
-        if links:
-            linked_segments, linked = attach_link(
-                segments, raw, links, bubbles=lambda text: self._bubble_count(text, chat_id), topic="proactive",
-                chat_id=chat_id,
-            )
-            if linked_segments != segments:
-                segments = linked_segments
-                log_event(self._log, "Proactive link added chat=%s link=%s", chat_id, linked)
+        words = segments
+        url = dict(links)[linked] if linked and links else ""
+        if url:
+            segments = attach_link(words, url, index)
         if not is_private_chat(chat_id):
             # The rate window holds for the whole message: the bubbles go out together
             # or not at all, so a message is never
@@ -1414,8 +1430,17 @@ class ProactiveWorker(OwnMessages):
                 self._log.info("Proactive round deferred chat=%s reason=rate_window bubbles=%d room=%d",
                                chat_id, len(segments), max(room, 0))
                 return SpeakOutcome.DEFERRED
-        outcome, started = await self._send(chat_id, segments, voice=note)
+        if delivery is None:
+            delivery = _Delivery()
+        outcome, started = await self._send(chat_id, segments, voice=note, delivery=delivery)
         if outcome is SpeakOutcome.SENT:
+            if url:
+                if any(has_page(text, url) for text in delivery.texts):
+                    delivery.linked = linked
+                    if segments != words:
+                        log_event(self._log, "Proactive link added chat=%s link=%s", chat_id, linked)
+                # The send stops at the first rejection. An added address is not part of the topic.
+                delivery.texts = words[:len(delivery.texts)]
             self._mark_dm_sent(chat_id, started)
         return outcome
 

@@ -33,8 +33,8 @@ from ..dm_groups import dm_group_note
 from ..events import log_event
 from ..feelings import feel_reply, get_mood_tint_prompt, quiet_choice
 from ..her_state import absence as absence_of
-from ..her_state import attach_link, drive_notes
 from ..her_state import build as build_state
+from ..her_state import chosen_link, drive_notes
 from ..i18n import (
     bare_media_tags,
     calculate_text_relevance,
@@ -581,6 +581,15 @@ class ChoseSilence(Exception):
         self.rule = rule
 
 
+@dataclass(frozen=True)
+class ReplyPage:
+    """One checked activity page, separate from the words until the last fit."""
+
+    link_id: str
+    url: str
+    index: int
+
+
 @dataclass
 class Composed:
     """What `compose_reply` gives back for one reply.
@@ -601,7 +610,7 @@ class Composed:
     # The provider that gave the answer (`ModelAnswer`): for the line `Reply sent`.
     model: str = ""
     fallback: bool = False
-    # `Parsed.quiet` and `Parsed.answered`: `_flush` applies them when the answer was delivered.
+    # `_flush` applies the quiet choice and the kept quotes after delivery.
     quiet: tuple[int, int, str] | None = None
     answered: frozenset[int] = frozenset()
     # The IDs of her notes that the prompt showed (`ReplyContext.passed`): `_flush` closes the ones that
@@ -609,6 +618,7 @@ class Composed:
     notes_shown: tuple[int, ...] = ()
     # The sound for the first bubble, when she chose a voice message (app/voice.py).
     voice: VoiceNote | None = None
+    page: ReplyPage | None = None
 
 
 async def _raise_if_plan(raw: str, direct: bool, settings: Any, chat_id: int, store: Any) -> None:
@@ -879,7 +889,8 @@ async def _recall(
             embedding_model=emb_model,
         )
         shown = [row for row in hits if not mentions_muted(str(row.get("content") or ""), muted)]
-        recalled = trim_lines([dated_memory(row, settings.tz_offset) for row in shown], settings.memory_chars)
+        tz = local_zone(settings)
+        recalled = trim_lines([dated_memory(row, tz) for row in shown], settings.memory_chars)
         # `trim_lines` keeps the first lines: the IDs of the lines that it kept.
         ids = tuple(int(row.get("id") or 0) for row in shown[:len(recalled)])
         slang_hits = store.plans.match_slangs(chat_id, incoming + " " + quote_text(quote), limit=5)
@@ -1145,7 +1156,6 @@ async def read_context(
             store,
             chat_id,
             default_tone=settings.persona_tone,
-            tz_offset=settings.tz_offset,
         )
 
         # Taboo topics: inject negative constraints on declared sensitive topics.
@@ -1486,10 +1496,10 @@ def _guard_bubbles(
     streamed: bool,
     repeats: dict[int, int] | None = None,
     candidates: Sequence[int] = (),
-) -> tuple[list[str], list[int], list[Any]]:
+) -> tuple[list[str], list[int], list[Any], list[int]]:
     """The `guards` stage, part 2: the repeat guard and the echo guard on the bubbles, after the parse.
 
-    It returns the bubbles, their quote IDs and their prefixes, index for index (see `Composed`).
+    It returns the bubbles, their quote IDs, their prefixes and their original positions, index for index.
     `said()` gives the text of each member message of the batch; it is called only after the
     `streamed` exit. When `streamed` is True (the first bubble is already on screen), no bubble is
     checked. Else `_drop_echoes` drops each bubble that only repeats a member
@@ -1498,7 +1508,7 @@ def _guard_bubbles(
     dropped (the INFO lines `Repeat bubble dropped`, `Repeat reply dropped`, `Repeat reply kept, direct
     call`). `candidates` are the bubbles that went to Jev.
 
-    Exits, each with one debug `Decision` of the stage `guards`, `what` = `guards: the bubbles`:
+    Each guard that removes a bubble gets its own decision (`guards: the bubbles`):
     - `go`, rule `kept`: no bubble is an echo.
     - `go`, rule `streamed`: the first bubble is on screen; the echo guard does not run.
     - `go`, rule `echo_kept_direct`: each bubble is an echo, and the call is direct.
@@ -1517,7 +1527,7 @@ def _guard_bubbles(
         note_decision(Decision("guards", "go", "streamed", what, {
             "direct": direct, "streamed": streamed, "bubbles": len(segments),
         }), chat_id=chat_id)
-        return list(segments), list(quote_ids), list(reply_prefixes)
+        return list(segments), list(quote_ids), list(reply_prefixes), list(range(len(segments)))
     members = list(said())
     echoes = _echo_indexes(segments, members)
     repeats = dict(repeats or {})
@@ -1534,7 +1544,7 @@ def _guard_bubbles(
             log_event(log, "Repeat reply kept, direct call chat=%s bubbles=%d age_seconds=%d",
                       chat_id, len(repeats), values["age_seconds"])
             note_decision(Decision("guards", "go", "repeat_kept_direct", what, values), chat_id=chat_id)
-            return list(segments), list(quote_ids), list(reply_prefixes)
+            return list(segments), list(quote_ids), list(reply_prefixes), list(range(len(segments)))
         log_event(log, "Repeat reply dropped chat=%s bubbles=%d age_seconds=%d",
                   chat_id, len(repeats), values["age_seconds"])
         note_decision(Decision("guards", "drop", "repeat_only", what, values), chat_id=chat_id)
@@ -1551,6 +1561,8 @@ def _guard_bubbles(
         note_decision(Decision("guards", "drop", silence.rule, what, values), chat_id=chat_id)
         raise
     if repeats:
+        if len(kept) < len(kept_at):
+            note_decision(Decision("guards", "change", "echo_dropped", what, values), chat_id=chat_id)
         rule, verdict = "repeat_dropped", "change"
     elif not echoes:
         rule, verdict = "kept", "go"
@@ -1559,7 +1571,8 @@ def _guard_bubbles(
     else:
         rule, verdict = "echo_dropped", "change"
     note_decision(Decision("guards", verdict, rule, what, values), chat_id=chat_id)
-    return kept, kept_ids, kept_prefixes
+    positions = kept_at if len(kept) == len(kept_at) else [i for i in kept_at if i not in echoes]
+    return kept, kept_ids, kept_prefixes, positions
 
 
 class EmptyAnswer(Enum):
@@ -1621,8 +1634,7 @@ class Parsed:
     reply_prefixes: tuple[Any, ...]
     # Her [[quiet:N]] choice: (user ID, minutes, felt), or None (`feelings.quiet_choice`).
     quiet: tuple[int, int, str] | None = None
-    # The user IDs of the history lines that the answer quotes (a quiet time toward them ends).
-    answered: frozenset[int] = frozenset()
+    link_index: int = -1
 
 
 def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
@@ -1673,6 +1685,7 @@ def _parse_answer(
     line_count: int,
     batch_mids: dict[int, int] | None,
     options: dict[str, Any],
+    link_id: str,
     one_member: bool = False,
 ) -> Parsed:
     """The `parse` stage: the bubbles of the answer, with their quote IDs and prefixes, and the emotion.
@@ -1694,7 +1707,7 @@ def _parse_answer(
     chat_id = message.chat.id
     by_mid, by_index = prompt.by_mid, prompt.by_index
     bubbles, emotion = parse_reply_bubbles(
-        raw, sticker_enabled=settings.sticker_enabled, changes=(parse_changes := []),
+        raw, sticker_enabled=settings.sticker_enabled, changes=(parse_changes := []), link_id=link_id,
         **options,
     )
     segments = [bubble.text for bubble in bubbles]
@@ -1729,12 +1742,6 @@ def _parse_answer(
         else:
             resolved_seg_qids.append(0)
     quote_ref = _resolve_quote(raw, line_count, by_mid, by_index, batch_mids, bot_id=int(getattr(ctx, "bot_id", 0) or 0))
-    # The members whose history lines she answers (the quote of the answer and of each bubble), by user ID.
-    quoted = [quote_ref[1]] if quote_ref is not None and quote_ref[0] == "history" else []
-    quoted += [mid for mid in resolved_seg_qids if mid > 0 and not (batch_mids and mid in batch_mids)]
-    answered = frozenset(
-        uid for uid in (int((by_mid or {}).get(mid, {}).get("user_id") or 0) for mid in quoted) if uid
-    )
     return Parsed(
         tuple(segments),
         emotion,
@@ -1744,50 +1751,23 @@ def _parse_answer(
         tuple(resolved_seg_qids),
         tuple(bubble.prefix for bubble in bubbles),
         quiet,
-        answered,
+        next((i for i, bubble in enumerate(bubbles) if bubble.linked), -1),
     )
 
 
-def _with_link(
-    ctx: AppContext, parsed: Parsed, raw: str, links: tuple[tuple[str, str], ...], *, chat_id: int, whole_first: bool = False,
-) -> tuple[Parsed, str, str]:
-    """`parsed` with the page of her [[link:ID]] under its bubble (`her_state.attach_link`), the link ID and
-    the text of the bubble with the page ("" and "" when no page was added).
-
-    `links` are the activities of her prompt (`HerState.links`); with none, `parsed` is unchanged. The bubbles
-    keep their number, so the quote IDs and the prefixes stay index for index. The guards run after this:
-    `_link_outcome` tells if the bubble with the page is still in the answer.
-    """
-    if not links or not parsed.segments:
-        return parsed, "", ""
-    settings = ctx.settings
-
-    def bubbles(text: str) -> int:
-        return len(parse_reply_bubbles(
-            text, max_segments=settings.reply_segments_max, sticker_enabled=False,
-            max_sentences=settings.reply_max_sentences, whole_first=whole_first,
-        )[0])
-
-    segments, linked = attach_link(list(parsed.segments), raw, links, bubbles=bubbles, topic="reply", chat_id=chat_id)
-    changed = [new for old, new in zip(parsed.segments, segments, strict=True) if old != new]
-    if not changed:
-        return parsed, "", ""
-    return dataclasses.replace(parsed, segments=tuple(segments)), linked, changed[0]
-
-
-def _link_outcome(chat_id: int, linked: str, bubble: str, kept: Sequence[str] | None, why: str = "") -> None:
-    """After the guards: the page of `linked` is added only when its `bubble` is still in the answer.
-
-    `kept` is the list of bubbles after the guards; None when the guards dropped the whole answer (`why` is the
-    rule). The INFO line `Reply link added` comes here, after the guards: a page that a guard dropped is not added."""
-    if not linked:
-        return
-    if kept is not None and bubble in kept:
-        log_event(log, "Reply link added chat=%s link=%s", chat_id, linked)
-        trace("reply", "link kept", chat=chat_id, link=linked, bubble=list(kept).index(bubble) + 1, of=len(kept))
-        return
-    trace("reply", "link lost", chat=chat_id, link=linked, reason=why or "guard_dropped_its_bubble",
-          bubbles=0 if kept is None else len(kept))
+def _kept_quote(
+    parsed: Parsed, ids: list[int], prompt: Built, batch: dict[int, int], bot_id: int,
+) -> tuple[str, int, str] | None:
+    """If the guards removed a quote, use the first surviving target, never the removed tag."""
+    if len(ids) == len(parsed.quote_ids) or not parsed.quote_ref:
+        return parsed.quote_ref
+    target = next((mid for mid in ids if mid), 0)
+    if target < 0 or target in batch:
+        return ("line", -target if target < 0 else batch[target], "")
+    row = prompt.by_mid.get(target)
+    if row and not _is_own_row(row, bot_id):
+        return ("history", target, _quote_from_row(row))
+    return None
 
 
 async def compose_reply(
@@ -1874,8 +1854,10 @@ async def compose_reply(
     if voice is not None and voice.note is not None:
         # The sound says each sentence, so the text under it has each one too; `voice.SPOKEN_CHARS` is its limit.
         options["whole_first"] = True
+    links = known.state.her.links
+    link_id = chosen_link(raw, links, topic="reply", chat_id=chat_id) if links else ""
     parsed = _parse_answer(
-        ctx, message, raw, prompt, direct=direct, line_count=line_count, batch_mids=batch_mids, options=options,
+        ctx, message, raw, prompt, direct=direct, line_count=line_count, batch_mids=batch_mids, options=options, link_id=link_id,
         one_member=one_member,
     )
     note = voice.note_for(parsed.segments, **options) if voice is not None else None
@@ -1891,26 +1873,32 @@ async def compose_reply(
         except (sqlite3.Error, OSError) as exc:
             log.warning("Own lines not read for the repeat guard chat=%s error=%s", chat_id, type(exc).__name__)
         repeats, candidates = await repeat_ages(parsed.segments, own, ctx.settings, chat_id, ctx.store)
-    # After the repeat check, so the address does not count as topic words; the bubble count stays, so the
-    # indexes of `repeats` still fit.
-    parsed, linked, link_bubble = _with_link(
-        ctx, parsed, raw, known.state.her.links, chat_id=chat_id, whole_first=options.get("whole_first", False),
-    )
-    if note is not None:
-        note.line = parsed.segments[0]  # The caption, with the address of her page when she put one under it.
     try:
-        segments, quote_ids, reply_prefixes = _guard_bubbles(
+        segments, quote_ids, reply_prefixes, positions = _guard_bubbles(
             parsed.segments, parsed.quote_ids, parsed.reply_prefixes, said or (lambda: ()), direct=direct,
             chat_id=chat_id, streamed=bool(on_screen()), repeats=repeats, candidates=candidates,
         )
     except ChoseSilence as silence:
-        _link_outcome(chat_id, linked, link_bubble, None, silence.rule)
+        if link_id:
+            trace("reply", "link lost", chat=chat_id, link=link_id, reason=silence.rule, bubbles=0)
         raise
-    _link_outcome(chat_id, linked, link_bubble, segments)
+    page = None
+    if parsed.link_index >= 0 and segments:
+        # The guards only remove bubbles. Keep the original target, or move the page to the nearest kept bubble.
+        index = min(range(len(positions)), key=lambda i: abs(positions[i] - parsed.link_index))
+        page = ReplyPage(link_id, dict(links)[link_id], index)
+    elif link_id:
+        trace("reply", "link lost", chat=chat_id, link=link_id, reason="empty_after_parse", bubbles=0)
+    quote_ref = _kept_quote(parsed, quote_ids, prompt, batch_mids or {}, int(getattr(ctx, "bot_id", 0) or 0))
+    quoted = [quote_ref[1]] if quote_ref is not None and quote_ref[0] == "history" else []
+    quoted += [mid for mid in quote_ids if mid > 0 and not (batch_mids and mid in batch_mids)]
+    answered = frozenset(
+        uid for uid in (int(prompt.by_mid.get(mid, {}).get("user_id") or 0) for mid in quoted) if uid
+    )
     return Composed(
         segments,
         parsed.emotion,
-        parsed.quote_ref,
+        quote_ref,
         parsed.reaction,
         parsed.react_big,
         quote_ids=quote_ids,
@@ -1918,7 +1906,8 @@ async def compose_reply(
         model=answer.model,
         fallback=answer.fallback,
         quiet=parsed.quiet,
-        answered=parsed.answered,
+        answered=answered,
+        page=page,
         notes_shown=tuple(known.passed),
         voice=for_first_bubble(note, segments, chat_id),
     )

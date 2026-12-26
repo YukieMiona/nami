@@ -10,8 +10,8 @@
 - `load`, `save`, `open_world` and `world_dir` are the file `world.json` in WORLD_DIR
   (default `<DATA_DIR>/world`). A file that cannot be read raises WorldUnreadable and is kept.
 
-All time comes from `now` (seconds) and `tz_offset` (hours, her clock): the engine reads no clock and
-no random source. The same seed gives the same land on each machine.
+The caller supplies `now` in seconds and `tz_offset` as a time zone or an offset in hours.
+The engine reads no clock and no random source. The same seed gives the same land on each machine.
 """
 
 from __future__ import annotations
