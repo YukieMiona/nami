@@ -208,12 +208,13 @@ def _build_hub_content(
 @router.message(Command("help", "start"))
 async def on_help(message: Message, ctx: AppContext) -> None:
     """Provide concise navigation guide and interactive hub menu."""
-    parts = (message.text or "").split(maxsplit=1)
-    if is_group_chat(message.chat.id) and len(parts) == 2 and parts[0].partition("@")[0].lower() == "/start":
-        return  # Telegram sends the startgroup payload when the bot joins. No welcome menu.
-    is_owner = actor_id(message) in ctx.settings.owner_ids
     chat_id = message.chat.id
     is_private = message.chat.type == ChatType.PRIVATE
+    if not is_private:
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) == 2 and parts[0].partition("@")[0].lower() == "/start":
+            return  # Telegram sends the startgroup payload when the bot joins. No welcome menu.
+    is_owner = actor_id(message) in ctx.settings.owner_ids
     user_lang = getattr(message.from_user, "language_code", None) if message.from_user else None
     set_context_locale(chat_settings.effective_locale(ctx.store, chat_id, user_lang))
 

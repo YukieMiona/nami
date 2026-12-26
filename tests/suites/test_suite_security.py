@@ -1853,8 +1853,6 @@ def main() -> int:
         test_s8_grant_lifetime_and_private_note()
         test_s8_polling_checks_membership_once()
         test_s8_upgrade_preserves_the_original_authority()
-        from tests.suites._fixtures import FAILURES
-        print("Focused failures:", FAILURES)
 
     print(f"\nSECURITY DOMAIN SUITE FINISHED: PASS={PASS}, FAIL={FAIL}")
     return 0 if FAIL == 0 else 1
