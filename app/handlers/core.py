@@ -1867,6 +1867,7 @@ async def _check_instant_interceptors(
     """第二段：零 Token 即时响应拦截（休闲小游戏与人类复读机跟风）。若已响应则返回 True。"""
     # 1. Casual game action routing (idioms, number bombs, rock-paper-scissors).
     if await game_transport.handle_instant_game_move(
+        ctx=ctx,
         message=message,
         state=state,
         text=text,

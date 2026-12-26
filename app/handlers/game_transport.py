@@ -10,6 +10,7 @@ The game rules are in app.game. The game commands are in app.handlers.games.
 from __future__ import annotations
 
 import contextlib
+import re
 from typing import Any
 
 from aiogram.types import Message
@@ -50,6 +51,36 @@ def get_dice_arousal_stimulus(message: Any) -> float:
     return 0.08 if is_high_excitement_dice(emoji, val) else 0.0
 
 
+# An invitation to the game. A question about it ("猜拳是什么意思") is not one.
+_RPS_INVITE_RE = re.compile(
+    r"(?:来|玩|一起|陪我|再)[^\s，,。？?！!]{0,4}(?:猜拳|石头剪刀布|剪刀石头布)|(?:猜拳|石头剪刀布|剪刀石头布)(?:吗|吧|么|嘛|[！!]|$)"
+    r"|(?:來|玩|一起)[^\s，,。？?！!]{0,4}(?:猜拳|剪刀石頭布)|(?:猜拳|剪刀石頭布)(?:嗎|吧|[！!]|$)"
+    r"|(?:play|start|up for)\b.{0,12}\brock[ ,-]*paper[ ,-]*scissors|(?:じゃんけん|ジャンケン)(?:しよ|する|やろ|[！!]|$)",
+    re.IGNORECASE,
+)
+_RPS_REFUSE_RE = re.compile(
+    r"不玩|不猜|不来|不來|不想|不要|别玩|別玩|算了|下次|\bno\b|\bnot\b|don't|later|しない|やめ|また今度", re.IGNORECASE
+)
+# An invitation holds for the next lines of the chat and for some minutes.
+_RPS_INVITE_LINES = 4
+_RPS_INVITE_SECONDS = 300.0
+
+
+def _rps_open(ctx: Any, chat_id: int, message_id: int, now: float) -> bool:
+    """In a private chat: did she or the member propose the game just before, and nobody refused since?"""
+    if ctx is None:
+        return False
+    for row in reversed(ctx.store.messages.recent(chat_id, _RPS_INVITE_LINES + 1)):
+        if int(row.get("message_id") or 0) == message_id:
+            continue
+        line = str(row.get("text") or "").strip()
+        if now - float(row.get("ts") or 0) > _RPS_INVITE_SECONDS or _RPS_REFUSE_RE.search(line):
+            return False
+        if _RPS_INVITE_RE.search(line):
+            return True
+    return False
+
+
 async def handle_instant_game_move(
     *,
     message: Message,
@@ -60,6 +91,7 @@ async def handle_instant_game_move(
     direct: bool,
     user: Any,
     now: float,
+    ctx: Any = None,
 ) -> bool:
     """处理即时休闲游戏收发与状态流转，包括成语接龙、数字炸弹与猜拳互动。"""
     clean_text = text.strip() if text else ""
@@ -106,6 +138,10 @@ async def handle_instant_game_move(
         or clean_text in ("石头", "剪刀", "布", "✊", "✌️", "🖐️")
         or clean_lower in ("rock", "scissors", "paper", "rps")
     )
+    # A private line is always direct, and `布` or `paper` can be the answer to a question of hers.
+    if gesture and not is_group and "猜拳" not in clean_text:
+        if not _rps_open(ctx, chat_id, int(getattr(message, "message_id", 0) or 0), now):
+            return False
     if gesture and (direct or is_explicit_rps):
         loc = current_locale()
         rps_result = play_rock_paper_scissors(gesture, locale=loc)
