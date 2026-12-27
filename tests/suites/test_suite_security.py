@@ -2003,7 +2003,7 @@ async def _muted_cards(ctx, seen, title):
     seen.see("rank", whoami.build_rank_content(ctx, chat, title, "all"))
     for private in (False, True):
         seen.see("profile-dm" if private else "profile-group",
-                 whoami.build_whoami_content(ctx, _OWNER if private else chat, 222, _MARK, is_private=private))
+                 whoami.build_whoami_content(ctx, _OWNER if private else chat, 222, _MARK, private_chat_id=_OWNER if private else 0))
         seen.see("menu", hub._build_hub_content(ctx, chat, private, False))
     seen.see("games", games.build_fun_hub_content(ctx, chat, 222))
     await stats.on_stats(msg, None, ctx)
@@ -2034,7 +2034,7 @@ async def _owner_cards(ctx):
     from unittest.mock import AsyncMock, patch
     from aiogram.exceptions import TelegramForbiddenError
     from app import i18n
-    from app.handlers import hub, memory, panel, stats, world
+    from app.handlers import commands, hub, memory, panel, stats, world
     from app.handlers.commands import Command
     from tests.doubles import replykit as kit
 
@@ -2043,7 +2043,7 @@ async def _owner_cards(ctx):
     bot = S(send_media_group=AsyncMock(), send_chat_action=AsyncMock(), get_chat=AsyncMock(return_value=shared.chat))
     for module, handler, command, args, chat in (
         (world, world.on_world, "/world", (bot,), 222), (world, world.on_world, "/world", (bot,), _GROUP),
-        (memory, memory.on_memories, "/memories", (bot,), _GROUP), (stats, stats.on_stats, "/stats all", (bot,), _GROUP),
+        (memory, memory.on_memories, "/memories", (bot,), _GROUP), (commands, stats.on_stats, "/stats all", (bot,), _GROUP),
         (panel, panel.on_panel, "/panel", (), _GROUP),
     ):
         member = kit.fake_message(command, kit.chat(chat, _MARK), 222, reply=AsyncMock(), reply_to_message=shared)
@@ -2084,7 +2084,7 @@ async def _owner_cards(ctx):
             ctx.store.plans.put("chat_locale", str(chat), payload="default")
         shared.text = "/stats all"
         await stats.on_stats(shared, bot, ctx)
-        check("owner_cost", _MARK in shared.reply.await_args.args[0])
+        check("owner_cost", _MARK in bot.send_message.await_args.args[1] and _MARK not in shared.reply.await_args.args[0])
         shared.text = "/panel"
         await panel.on_panel(shared, ctx)
         check("owner_panel", bool(shared.reply.await_args.kwargs.get("reply_markup")))
@@ -2286,6 +2286,140 @@ async def _muted_jev(ctx, seen):
             seen.see("jev-" + key, *post.await_args.args[:2])
 
 
+def test_private_numbers() -> None:
+    import asyncio
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock, patch
+
+    from app import i18n
+    from app.db import Store
+    from app.handlers import diag, panel, stats
+    from tests.doubles import replykit as kit
+
+    async def run(store):
+        owner, group = 761, -100761
+        settings = kit.settings(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({group}),
+                                cost_budget_daily=73.25, allow_any_chat=False)
+        llm = S(ping_provider=AsyncMock(return_value=(True, 3.0, "")), provider_status=lambda: {"model": "test-route"})
+        ctx = S(store=store, settings=settings, llm=llm, bot_name="Bot", bot_id=998)
+        bot = S(send_message=AsyncMock(), get_chat=AsyncMock(side_effect=lambda cid: S(title=f"room{cid}")))
+        for cid, tokens in ((group, 4321), (owner, 8000), (762, 9000), (-100762, 6000)):
+            store.messages._add(cid, owner, "Mio", "Hello", message_id=1)
+            store.llm.record_call(kind="chat", model="m", input_tokens=tokens, output_tokens=1, duration_ms=1, chat_id=cid)
+        store.memories.add(owner, "Clouds over the bay", source_user_id=owner)
+        store.stickers.record_send(762, 10, 3)
+        store.reactions.add(chat_id=762, message_id=10, user_id=762, new_emoji="👍")
+        store.llm.record_call(kind="chat", model="m", input_tokens=1000, output_tokens=1, duration_ms=1, chat_id=0)
+        i18n.set_context_locale("en")
+        for sender in (owner, 762):
+            msg = kit.fake_message("/stats", kit.chat(group), sender, reply=AsyncMock())
+            await stats.on_stats(msg, bot, ctx)
+            text = msg.reply.await_args.args[0]
+            check(f"stats_local_counts_{sender}", "4321" in text and "1 messages" in text and not any(
+                word in text for word in ("CNY", "Budget", "health", "global", "28321", "test-route")), text, raise_on_fail=False)
+        own = kit.fake_message("/stats", kit.chat(owner), owner, reply=AsyncMock())
+        await stats.on_stats(own, bot, ctx)
+        full = own.reply.await_args.args[0]
+        check("stats_owner_keeps_detail", all(word in full for word in ("8000", "28321", "CNY", "73.25", "health")), full, raise_on_fail=False)
+        store.plans.put("chat_locale", str(owner), payload="en")
+        i18n.set_context_locale("ja")
+        for name, handler, args, marker in (
+            ("stats all", stats.on_stats, (bot,), "73.25"), ("metrics", diag.on_metrics, (), "nami_"),
+            ("probe", diag.on_probe, (), "test-route"), ("optimize", diag.on_optimize, (), "KB"),
+        ):
+            bot.send_message.reset_mock()
+            member = kit.fake_message("/" + name, kit.chat(group), 762, bot=bot, reply=AsyncMock())
+            await handler(member, *args, ctx)
+            check(f"owner_only_{name}", not bot.send_message.await_count and member.reply.await_count == 1
+                  and marker not in member.reply.await_args.args[0], raise_on_fail=False)
+            bot.send_message.reset_mock()
+            msg = kit.fake_message("/" + name, kit.chat(group), owner, bot=bot, reply=AsyncMock())
+            with patch.object(diag, "render_prometheus_metrics", return_value="nami_count 87"):
+                await handler(msg, *args, ctx)
+            sent = bot.send_message.await_args
+            check(f"private_{name}", sent is not None and sent.args[0] == owner and marker in sent.args[1], sent, raise_on_fail=False)
+            check(f"receipt_{name}", msg.reply.await_count == 1 and msg.reply.await_args.args[0] == i18n.t("memories_private_sent", locale="ja"),
+                  msg.reply.await_args_list, raise_on_fail=False)
+            if name == "stats all":
+                import re
+                from decimal import Decimal
+
+                check("stats_only_allowed_groups", [call.args[0] for call in bot.get_chat.await_args_list] == [group],
+                      bot.get_chat.await_args_list, raise_on_fail=False)
+                report = sent.args[1] if sent else ""
+                rows = re.findall(r"^· (.+?): (\d+) msgs .*?24h (\d+) calls ([\d.]+) CNY", report, re.M)
+                check("stats_private_sum", [(name, msgs, calls) for name, msgs, calls, _ in rows] == [
+                    (f"room{group}", "1", "1"), ("Private chats", "2", "2"), ("Other", "1", "2")], rows, raise_on_fail=False)
+                check("stats_private_activity", "Private chats: 2 msgs / 1 memories / stickers 1 sent 1 reacted" in report
+                      and "1 things remembered" in report and "1 sent, 1 reactions" in report, report, raise_on_fail=False)
+                total = re.search(r"Budget: ([\d.]+) CNY", report)
+                check("stats_cost_adds_up", total is not None and sum(Decimal(row[3]) for row in rows) == Decimal(total[1]) > 0
+                      and "4 messages" in report and "5 calls" in report, report, raise_on_fail=False)
+            bot.send_message.side_effect = TimeoutError()
+            msg.reply.reset_mock()
+            await handler(msg, *args, ctx)
+            check(f"no_public_retry_{name}", msg.reply.await_count == 1 and msg.reply.await_args.args[0] == i18n.t("memories_private_failed", locale="ja"),
+                  msg.reply.await_args_list, raise_on_fail=False)
+            bot.send_message.side_effect = None
+        own.text = "/stats all"
+        bot.send_message.reset_mock()
+        bot.get_chat.side_effect = TimeoutError()
+        await stats.on_stats(own, bot, ctx)
+        check("private_stats_fallback_id", not bot.send_message.await_count and f"· {group}" in own.reply.await_args.args[0])
+        msg.edit_text = AsyncMock()
+        with patch.dict(panel._ACTIVE_PANELS, {}), patch.object(panel, "_apply_panel_config", return_value=("", "")), \
+             patch.object(panel, "_reset_panel_config", return_value=("", "")):
+            for command in ("/panel config", "/settings cfg", "/panel conf"):
+                cfg = kit.fake_message(command, kit.chat(group, "Harbor"), owner, reply=AsyncMock(return_value=None))
+                await panel.on_panel(cfg, ctx)
+                check("no_group_config_" + command, cfg.reply.await_args.args[0] == i18n.t("toast_private_only"),
+                      cfg.reply.await_args, raise_on_fail=False)
+            for data in ("page:761:config", "cfg:761:budget:5", "cfg_reset:761", "probe:761", "optimize:761"):
+                query = S(data="pnl:" + data, message=msg, from_user=msg.from_user, answer=AsyncMock())
+                msg.edit_text.reset_mock()
+                await panel.on_panel_callback(query, ctx)
+                check("private_button_" + data, not msg.edit_text.await_count and query.answer.await_args.args[0] == i18n.t("toast_private_only"),
+                      query.answer.await_args, raise_on_fail=False)
+            query.data = f"pnl:page:{group}:status"
+            await panel.on_panel_callback(query, ctx)
+            buttons = msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+            check("status_keeps_refresh_without_probe", any(b.callback_data == f"pnl:refresh:{group}" for row in buttons for b in row)
+                  and all(b.callback_data != f"pnl:probe:{group}" for row in buttons for b in row), raise_on_fail=False)
+
+    with contextlib.closing(Store(":memory:")) as store:
+        asyncio.run(run(store))
+
+
+def test_private_impression() -> None:
+    import asyncio
+    from types import SimpleNamespace as S
+    from unittest.mock import AsyncMock
+
+    from app.db import Store
+    from app.handlers import hub, whoami
+    from tests.doubles import replykit as kit
+
+    owner, group = 763, -100763
+    with contextlib.closing(Store(":memory:")) as store:
+        ctx = S(store=store, settings=kit.settings(owner_ids=frozenset({owner})), memory=S(synthesize_profile_deep=AsyncMock(return_value=True)))
+        for cid, note, secret in ((group, "group public", "group secret"), (owner, "private public", "private secret")):
+            store.profiles.touch(cid, owner, "Mio", "mio")
+            store.profiles.set_note(cid, owner, note, hidden_note=secret)
+        msg = kit.fake_message("/whoami", kit.chat(owner), owner, reply=AsyncMock(), edit_text=AsyncMock())
+        asyncio.run(whoami.on_whoami(msg, ctx))
+        card = msg.reply.await_args.args[0]
+        data = msg.reply.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        query = S(data=data, from_user=msg.from_user, message=msg, answer=AsyncMock())
+        asyncio.run(whoami.on_whoami_callback(query, ctx))
+        refresh = msg.edit_text.await_args.args[0]
+        msg.edit_text.reset_mock()
+        query.data = f"hub:whoami:{group}"
+        asyncio.run(hub.on_hub_callback(query, ctx))
+        for stage, text in (("command", card), ("refresh", refresh), ("hub", msg.edit_text.await_args.args[0])):
+            check("local_note_" + stage, "group public" in text and "group secret" not in text and "private secret" in text,
+                  text, raise_on_fail=False)
+
+
 def test_muted_everywhere() -> None:
     import asyncio, json, sys, tempfile, time
     from dataclasses import replace
@@ -2385,6 +2519,8 @@ def main() -> int:
     test_focused_leaderboard_group_context()
     test_focused_leaderboard_callback_authorization()
     test_focused_settings_fallback()
+    test_private_numbers()
+    test_private_impression()
     test_s1_access_control_and_permissions()
     test_s2_bracket_and_directive_leak_defense()
     test_s2_a_directive_in_another_form()

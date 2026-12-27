@@ -356,10 +356,9 @@ def _build_status_page(
         InlineKeyboardButton(
             text=i18n_t("btn_refresh_status"), callback_data=f"pnl:refresh:{chat_id}"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_probe_latency"), callback_data=f"pnl:probe:{chat_id}"
-        ),
     ]
+    if counts:
+        row1.append(InlineKeyboardButton(text=i18n_t("btn_probe_latency"), callback_data=f"pnl:probe:{chat_id}"))
     row2 = [
         InlineKeyboardButton(
             text=roster_btn_text, callback_data=f"pnl:roster:{chat_id}:{roster_next_val}"
@@ -907,6 +906,14 @@ async def on_panel(message: Message, ctx: AppContext, bot: Bot | None = None) ->
     user_lang = getattr(message.from_user, "language_code", None) if message.from_user else None
     set_context_locale(chat_settings.effective_locale(ctx.store, chat_id, user_lang))
 
+    args = (getattr(message, "text", "") or "").split()
+    target_page = (
+        "config" if (len(args) > 1 and args[1].lower() in ("config", "cfg", "conf")) else "settings"
+    )
+    if target_page == "config" and not _in_private(message):
+        await message.reply(i18n_t("toast_private_only"))
+        return
+
     # 1. Singleton replacement: dismiss previous active panel if present.
     old_panel = _ACTIVE_PANELS.pop(chat_id, None)
     if old_panel:
@@ -917,10 +924,6 @@ async def on_panel(message: Message, ctx: AppContext, bot: Bot | None = None) ->
             with contextlib.suppress(Exception):
                 await bot.delete_message(chat_id, old_mid)
 
-    args = (getattr(message, "text", "") or "").split()
-    target_page = (
-        "config" if (len(args) > 1 and args[1].lower() in ("config", "cfg", "conf")) else "settings"
-    )
     text, keyboard = build_panel_content(ctx, chat_id, chat_title, page=target_page)
     sent_msg = await message.reply(text, reply_markup=keyboard, parse_mode="HTML")
 
@@ -1030,11 +1033,12 @@ _VIEW_TAPS = {
 }
 
 
-def _opens_ops(action: str, parts: list[str]) -> bool:
-    """Whether a tap shows the page `ops` (memories, spend, counts of the database). The weekly report has a page of its own
-    choice (`_redraw_tap`)."""
+def _private_action(action: str, parts: list[str]) -> bool:
+    """Global settings, diagnostics and operations stay private, including taps on old buttons."""
+    if action in ("probe", "optimize", "cfg", "cfg_reset"):
+        return True
     if action == "page":
-        return len(parts) >= 4 and parts[3] == "ops"
+        return len(parts) >= 4 and parts[3] in ("ops", "config")
     return action in _VIEW_TAPS and _VIEW_TAPS[action][1] == "ops"
 
 
@@ -1158,7 +1162,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         await panel_table.handle(query, ctx, parts, chat_id, user_id)
         return
 
-    if _opens_ops(action, parts) and not _in_private(target_msg):
+    if _private_action(action, parts) and not _in_private(target_msg):
         # A panel from before this rule can still have the button.
         with contextlib.suppress(Exception):
             await query.answer(i18n_t("toast_private_only"), show_alert=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
+import hashlib
 import html
 import ipaddress
 import json
@@ -414,8 +415,7 @@ _TWEET_MEDIA_RE = re.compile(r"\s*(?:https?://)?pic\.(?:twitter|x)\.com/\w+", re
 _ANY_TAG_RE = re.compile(r"<[^<>]*>")
 # The catalogs put the post text between quote marks. A post cannot close them.
 _TWEET_QUOTE_RE = re.compile("[\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u300c\u300d\u300e\u300f\uff02]")
-# Posts that could not be read, by status ID, with the time of the try. Such a post is tried
-# again only after _CACHE_RETRY_SECONDS, so it does not cost a request and a wait for each reply.
+# The time of each failed read, by digest key. Wait _CACHE_RETRY_SECONDS before the next try.
 _tweet_misses: dict[str, float] = {}
 _TWEET_MISSES_MAX = 500
 
@@ -433,8 +433,8 @@ def _cut_post(text: str, limit: int = _TWEET_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _missed_recently(status_id: str) -> bool:
-    at = _tweet_misses.get(status_id)
+def _missed_recently(cache_key: str) -> bool:
+    at = _tweet_misses.get(cache_key)
     return at is not None and time.monotonic() - at < _CACHE_RETRY_SECONDS
 
 
@@ -694,11 +694,12 @@ async def digest_urls_cached(
 
 async def digest_without_request(
     store: Store, text: str, *, locale: str | None = None, bilibili_titles: bool = False, tweet_text: bool = False,
+    tweet_fallback: bool = False,
 ) -> tuple[str, str]:
     """`(digest, "")` when the digest of `text` needs no request now (the cache, a label, no URL),
     or `("", url)` when `digest_urls_cached` with the same arguments waits for a request for `url`."""
     return await _digest(store, text, locale=locale, bilibili_titles=bilibili_titles, tweet_text=tweet_text,
-                         tweet_fallback=False, fetch=False)
+                         tweet_fallback=tweet_fallback, fetch=False)
 
 
 async def _digest(
@@ -715,16 +716,14 @@ async def _digest(
     # Platform-specific static parsing without network requests.
     special_label = parse_special_platform_url(url, locale=loc)
 
-    # Version cache key with locale to isolate per-chat translations and avoid cross-locale leakage.
-    cache_key = f"url:{loc}:{url[:230]}"
+    # The same address can give a label, a title or a post. The no-request read uses this key too.
+    address = hashlib.sha256(url.encode()).hexdigest()
+    cache_key = f"url:v2:{loc}:{int(bilibili_titles)}:{int(tweet_text)}:{int(tweet_fallback)}:{address}"
     cached = store.media.caption(cache_key, retry_after=_CACHE_RETRY_SECONDS)
     is_bili = bool(special_label) and _is_bilibili(url)
     label_only = i18n.t("link_info_format", label=special_label, title_part="", locale=loc).strip() if special_label else ""
-    if cached and is_bili and bilibili_titles and cached == label_only:
-        # A label cached before titles were looked up: look the title up now.
-        cached = None
     tweet = _TWITTER_STATUS_RE.match(url.split("?")[0].split("#")[0].rstrip("/")) if tweet_text and special_label else None
-    if tweet and _missed_recently(tweet.group(2)):
+    if tweet and _missed_recently(cache_key):
         # It could not be read a short time ago: the label only, and no new request yet.
         tweet = None
     if cached and tweet and cached == label_only:
@@ -758,7 +757,7 @@ async def _digest(
         else:
             if len(_tweet_misses) >= _TWEET_MISSES_MAX:
                 _tweet_misses.clear()
-            _tweet_misses[tweet.group(2)] = time.monotonic()
+            _tweet_misses[cache_key] = time.monotonic()
     if special_label:
         digest = (
             i18n.t(
