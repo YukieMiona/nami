@@ -385,7 +385,8 @@ def check_decoder_limit(cmd_args: Any) -> None:
     if start is None or frame is None:
         return
     limits = {"choom", "prlimit"}
-    if not limits <= set(names[:start]) and all(map(shutil.which, limits)) or not 0 < words.count("-i") == words.count("-max_pixels"):
+    unlimited = not limits <= set(names[:start]) and all(map(shutil.which, limits))
+    if unlimited or not 0 < words.count("-i") == words.count("-max_pixels"):
         _deny(f"{names[start]} from {frame.f_code.co_filename} has no memory limit or no -max_pixels; use clip_frames.media_command")
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-import resource
+import re
 import struct
 import subprocess
 import zlib
@@ -47,12 +47,15 @@ def late_streams(folder: str, count: int = 5) -> str:
 
 @contextlib.contextmanager
 def child_peaks() -> Iterator[list[int]]:
-    """The peak memory in MB of each child process that ends in the block, or 0 when it is not above the peak of this process:
-    Linux starts the count of a child at the peak of its parent. So this process must stay below what the files take."""
+    """The peak memory in MB of each child process that ends in the block, or 0 when it is not above the memory of this process:
+    Linux starts the count of a child at the peak of its parent. That peak is set back to the present memory first."""
     peaks: list[int] = []
-    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    with contextlib.suppress(OSError), open("/proc/self/clear_refs", "w", encoding="ascii") as handle:
+        handle.write("5")
+    with open("/proc/self/status", encoding="utf-8") as handle:
+        own = int(re.search(r"VmHWM:\s+(\d+)", handle.read())[1]) // 1024
     if own > 330:
-        raise RuntimeError(f"this process took {own} MB: a decoder that takes 420 MB is hard to see")
+        raise RuntimeError(f"this process has {own} MB: a decoder that takes 420 MB is hard to see")
 
     def waitpid(pid: int, options: int) -> tuple[int, int]:
         done, status, usage = os.wait4(pid, options)
