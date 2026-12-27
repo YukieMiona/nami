@@ -1353,6 +1353,11 @@ def test_s13b_post_link_forms_and_paragraphs() -> None:
         ("https://mobile.x.com/jack/status/34?s=20", "jack/status/34", "@jack"),
         ("https://mobile.twitter.com/jack/status/35/photo/1", "jack/status/35", "@jack"),
         ("https://mobile.twitter.com/i/status/36", "i/status/36", ""),
+        # The same post at an address with a better preview.
+        ("https://fxtwitter.com/jack/status/37", "jack/status/37", "@jack"),
+        ("https://vxtwitter.com/jack/status/38?s=20", "jack/status/38", "@jack"),
+        ("https://fixupx.com/i/status/39", "i/status/39", ""),
+        ("https://www.fixvx.com/jack/status/40/photo/1", "jack/status/40", "@jack"),
     )
     ld._tweet_misses.clear()
     store = Store(":memory:")

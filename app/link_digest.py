@@ -53,7 +53,8 @@ _B23_TV_RE = re.compile(
     r"^https?://(?:www\.)?b23\.tv/([a-zA-Z0-9]+)$",
     re.IGNORECASE,
 )
-_TWITTER_HOST = r"^https?://(?:www\.|mobile\.)?(?:twitter\.com|x\.com)/"
+# The last four show a post of X with a better preview: the path is that of the post.
+_TWITTER_HOST = r"^https?://(?:www\.|mobile\.)?(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|fixvx\.com)/"
 # A link can name no one (i/status, i/web/status): the name is then "i", and the post ID is enough to read the post.
 _TWITTER_STATUS_RE = re.compile(_TWITTER_HOST + r"([a-zA-Z0-9_]+)(?:/web)?/status/(\d+)(?:/.*)?$", re.IGNORECASE)
 _TWITTER_USER_RE = re.compile(_TWITTER_HOST + r"([a-zA-Z0-9_]+)/?$", re.IGNORECASE)
