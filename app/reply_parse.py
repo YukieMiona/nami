@@ -1072,8 +1072,6 @@ def _clean_segment(
         text = _REPLY_PREFIX_RE.sub("", text)
         text = _BARE_REPLY_PREFIX_RE.sub("", text)
         bare = _name_prefix(text, names) if names else text
-    else:
-        bare = strip_quote_edges(bare)
     if bare != text:
         if changes is not None and not _ROLE_PREFIX_RE.match(text):
             # The short-label pattern removed such a name before this change, with no line.
