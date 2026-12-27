@@ -467,7 +467,7 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
 _MD_RE = re.compile(
     r"(?P<product>(?<=[0-9)])\*(?=[(0-9])|(?<=[0-9)] )\*(?= [(0-9])"
     r"|(?:(?<=[0-9)])|(?<![A-Za-z0-9*][A-Za-z])(?<=[A-Za-z]))\*(?=(?:[A-Za-z]|\d{1,9})(?![A-Za-z0-9*])|\()"
-    r"|(?<=[0-9)])\*\*(?=\d{1,9}(?![0-9*])|\()"
+    r"|(?<=[0-9)])\*\*(?=\d{1,9}(?![0-9*])|\()(?![^\s*]*\*\*)"
     r"|(?<![A-Za-z0-9][A-Za-z])(?<=[A-Za-z])#(?![A-Za-z0-9#]))"
     r"|[*#]+|_{2,}"
 )
@@ -488,11 +488,26 @@ _QUOTE_MARK_RE = re.compile(r"^[ \t]*(?:>[ \t]*)+(?=[^\W\d_])(?![^\s<]{0,2}<)", 
 _EMOTICON_EYE = r"[-^>=<.;:'TQUOouvx0@¬~]"
 _LEAD_EMOTICON_RE = re.compile(rf"^(?:{_EMOTICON_EYE}_+{_EMOTICON_EYE}|{_COLON_FACE})")
 _TRAIL_EMOTICON_RE = re.compile(rf"{_EMOTICON_EYE}_+{_EMOTICON_EYE}$")
-# Stray HTML tags go. Only the name, attributes with a value and a slash can be in a tag: with any text in it, `a<b and c>d`
-# went out as `ad`, and `Vec<str>` as `Vec`.
+# Filter stray HTML tags (tg-spoiler, b, i, code, br) to maintain clean dialogue presentation. The first letters are enough:
+# `<strong>` and `<answer>` go too.
 _HTML_TAG_RE = re.compile(
-    r"</?(?:tg-spoiler|b|i|u|s|code|pre|a|p|div|span|br)(?:\s+[a-z-]{1,20}=(?:\"[^\"<>]*\"|'[^'<>]*'|[^\s<>\"']+))*\s*/?>", re.IGNORECASE
+    r"</?(?:tg-spoiler|b|i|u|s|code|pre|a|p|div|span|br)[^>]*>", re.IGNORECASE
 )
+
+
+def _strip_tags(text: str) -> str:
+    """`text` with no HTML tag. A `<` right after a Latin letter or a digit is a comparison or a type (`a<b and c>d`,
+    `Vec<str>`) when no tag closes it: the first went out as `ad`."""
+
+    def one(found: re.Match) -> str:
+        name = re.match(r"[\w-]+", found.group().lstrip("</")).group().lower()
+        hers = (found.group()[1] != "/" and name != "br" and re.match(r"[A-Za-z0-9]", text[max(0, found.start() - 1):found.start()])
+                and f"</{name}" not in text[found.end():].lower())
+        return found.group() if hers else ""
+
+    return _HTML_TAG_RE.sub(one, text)
+
+
 # Filter trailing incomplete directives at line end to prevent internal syntax leakage. A directive that closes on
 # a later line is complete (a quote can have a line break or a `[`): `_take_bubble_tags`
 # removes it. A `[[` before the end starts another directive, so the first one never closes.
@@ -865,7 +880,7 @@ def strip_quote_edges(text: str) -> str:
     return text[start:end]
 
 
-_LEAD_SIGN_RE = re.compile(r"[ ，,、:：—·]*(-(?=\d)|--(?=[a-z]))")
+_LEAD_SIGN_RE = re.compile(r"[ ，,、:：—·]*(-(?=\d)(?!\d{1,3}[.、)）](?!\d))|--(?=[a-z]))")
 
 
 def _strip_edges(text: str, chars: str) -> str:
@@ -1091,7 +1106,7 @@ def _clean_segment(
     text = _MD_CODE_RE.sub(r"\1", text)
     text = _MD_RE.sub(r"\g<product>", text)
     text = _MD_ITALIC_RE.sub(r"\1", text)
-    text = _HTML_TAG_RE.sub("", text)
+    text = _strip_tags(text)
     changes = [] if changes is None else changes
     # The marks and the copied forms that no rule above names: the number of letters and digits that went with them.
     if len(changes) == before and (lost := _letters(raw) - _letters(text)) > 0:
@@ -1658,7 +1673,10 @@ def _parse_bubbles(
     )
     # Strip dangling trailing directives before segment partitioning.
     text = _DANGLING_DIRECTIVE_RE.sub(" ", text)
+    letters = _letters(text)
     text = _strip_notes(text.replace(_LINK_NOTE_SLOT, ""), _NOTE_SLOT, open_too=True, link_id=link_id)
+    if changes is not None and (lost := letters - _letters(text)) > 0:
+        changes.append(f"note:{lost}")
     text, marks, link_at = _take_bubble_tags(text, link_id)
 
     spans = bubble_spans(text)
@@ -1755,7 +1773,7 @@ def parse_reply(
     bubble that is not the last is left out). A sentence in the voice of an assistant is removed, a
     greeting gets the time of `hour`, and `max_sentences` cuts a bubble. With a `changes` list, each
     such change is added to it (`cut:<chars>`, `repeat`, `merged:<count>`, `left_out:<count>`, `ai_tell`,
-    `greeting`, `sentence_cap:<words>`, `removed:<letters>` for marks and copied forms, `dropped:<reason>` for a bubble), so the caller can write a log line (AGENTS.md, "Logs"). The
+    `greeting`, `sentence_cap:<words>`, `note:<letters>`, `removed:<letters>` for marks and copied forms, `dropped:<reason>` for a bubble), so the caller can write a log line (AGENTS.md, "Logs"). The
     spaces that the parse adds between Chinese and Latin text do not count in the 200 characters.
 
     `names`: her names and the names of the members in the prompt. A bubble that starts with one

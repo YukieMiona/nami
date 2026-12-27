@@ -2164,20 +2164,23 @@ def test_p16_her_words_stay() -> None:
 
     for name, raw in (("minus", "-5 度啊"), ("option", "--help 看一下"), ("sharp", "我在学 C# 和 F#"), ("power", "2**8 是 256"),
                       ("product", "a*b 是多少"), ("factor", "2*x+1"), ("comparison", "条件是 a<b and c>d 吧"), ("call", "main() 在哪"),
-                      ("type", "Vec<str> 就行"), ("go", "go"), ("python", "python"), ("letter", "c")):
+                      ("type", "Vec<str> 就行"), ("paragraph", "List<p> 就行"), ("powers", "2**8 和 2**9"), ("fraction", "-1.5 度"), ("go", "go"), ("python", "python"), ("letter", "c")):
         check(f"p16_words_stay_{name}", parsed(raw) == ([raw], []) and stream_text(raw + "|||好") == raw, (parsed(raw), stream_text(raw + "|||好")), raise_on_fail=False)
     check("p16_words_stay_two_bubbles", parsed("go|||-3 度也去") == (["go", "-3 度也去"], []), parsed("go|||-3 度也去"), raise_on_fail=False)
     # The marks of a model still go.
     for name, raw, want, told in (
         ("bold", "**重点**：好", "重点：好", []), ("bold_word", "very**bold** 好", "verybold 好", []), ("italic", "I*m* ok", "Im ok", []),
         ("heading", "## 标题", "标题", []), ("item", "- 5 个苹果", "5 个苹果", []), ("dash", "-好的", "好的", []), ("empty", "好的()", "好的", ["bracket"]),
-        ("tag", "你好<b>粗</b>体", "你好粗体", ["removed:2"]), ("link", '<a href="https://example.org">这里</a>', "这里", ["removed:21"]),
+        ("tag", "你好<b>粗</b>体", "你好粗体", ["removed:2"]), ("tag_word", "ok<b>粗</b>体", "ok 粗体", ["removed:2"]),
+        ("tag_strong", "<STRONG>好</STRONG>", "好", ["removed:12"]), ("tag_made_up", "<answer>好的</answer>", "好的", ["removed:12"]),
+        ("tag_odd", '<a  HREF = "x">好</a>', "好", ["removed:7"]), ("tag_break_after_a_word", "ok<br / >好", "ok 好", ["removed:2"]),
+        ("bold_number", "我打了3**8折**", "我打了 38 折", []), ("numbered", "-1. 买菜", "1. 买菜", []), ("link", '<a href="https://example.org">这里</a>', "这里", ["removed:21"]),
         ("break", "看<br/>这里", "看这里", ["removed:2"]), ("line_id", "#12) 好看", "好看", ["removed:2"]),
         ("fence", "```go\n好的\n```", "好的", []), ("fence_left", "好的\n```\ngo\n```", "好的", ["dropped:language"]),
-        ("language", "python\n好的", "好的", ["dropped:language"]), ("block", "[思考] 她在笑\n好的", None, None),
+        ("language", "python\n好的", "好的", ["dropped:language"]), ("note", "【注意: 明天八点停水】\n记得接水", "记得接水", ["note:8"]),
     ):
         got = parsed(raw)
-        check(f"p16_marks_go_{name}", got == ([want], told) if want else "好的" in got[0], got, raise_on_fail=False)
+        check(f"p16_marks_go_{name}", got == ([want], told), got, raise_on_fail=False)
     # A number in the change and no text of hers: the line goes to the log.
     changes = parsed("（她在想今天要不要说这件事然后笑了）|||好")[1]
     check("p16_a_dropped_block_is_a_change", changes == ["dropped:bracket"], changes, raise_on_fail=False)
