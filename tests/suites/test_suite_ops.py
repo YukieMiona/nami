@@ -1450,6 +1450,7 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
     from app import main as app_main
     from app.handlers import panel as app_panel
     from app.handlers import whoami as app_whoami
+    from app.handlers.core import _is_paid_stt_endpoint
     from app.i18n import t as i18n_t
 
     # 1. Dependabot configuration contract
@@ -1496,8 +1497,16 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
         check("s16_panel_shows_privacy_restricted", "BotFather" in text_bad)
 
         # 3. STT paid provider detection & distinct accounting
-        from app.handlers.core import _is_paid_stt_endpoint
-
+        s_local = SimpleNamespace(stt_base_url="http://faster-whisper:8000/v1", stt_api_key="secret", stt_fallback_base_url="", stt_fallback_api_key="")
+        check("s16_is_paid_stt_local_false", _is_paid_stt_endpoint(s_local.stt_base_url, s_local.stt_api_key) is False)
+        s_remote = SimpleNamespace(stt_base_url="https://api.openai.com/v1", stt_api_key="sk-real", stt_fallback_base_url="", stt_fallback_api_key="")
+        check("s16_is_paid_stt_remote_true", _is_paid_stt_endpoint(s_remote.stt_base_url, s_remote.stt_api_key) is True)
+        s_tailscale = SimpleNamespace(stt_base_url="https://whisper-box.my-tailnet.ts.net/v1", stt_api_key="bearer-secret", stt_fallback_base_url="", stt_fallback_api_key="")
+        check("s16_is_paid_stt_tailscale_false", _is_paid_stt_endpoint(s_tailscale.stt_base_url, s_tailscale.stt_api_key) is False)
+        s_tailscale_ip = SimpleNamespace(stt_base_url="http://100.64.0.5:8000/v1", stt_api_key="bearer-secret", stt_fallback_base_url="", stt_fallback_api_key="")
+        check("s16_is_paid_stt_tailscale_ip_false", _is_paid_stt_endpoint(s_tailscale_ip.stt_base_url, s_tailscale_ip.stt_api_key) is False)
+        s_no_key = SimpleNamespace(stt_base_url="https://api.openai.com/v1", stt_api_key="", stt_fallback_base_url="", stt_fallback_api_key="")
+        check("s16_is_paid_stt_no_key_false", _is_paid_stt_endpoint(s_no_key.stt_base_url, s_no_key.stt_api_key) is False)
         for url, paid in (
             ("https://api.openai.com/v1", True),
             ("https://api.groq.com/openai/v1.10", True),
