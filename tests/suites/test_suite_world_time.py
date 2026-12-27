@@ -13,6 +13,9 @@ fake model: the parse of a bad Portal answer, the argv and the base64 text of `A
 after an action and at the start, the refusal of a tap on a blocked label, the pages of Settings, the checks of
 her arguments, the step limit, no screen text at INFO, and `nami_cli.py phone`. No `adb` and no phone.
 
+The stream to her body on the host (sections B1 to B5): the real program `ops/world-body/supervisor.py`, with a
+fake body as its child. No world, no Node and no network.
+
 The days of her own time (sections O1 to O4): `tests/eval/own_days.py`, which runs the loops of her visits, her pages,
 her diary and her first message on a simulated clock with a fake model.
 """
@@ -27,9 +30,13 @@ import io
 import json
 import logging
 import os
+import signal
+import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -3873,6 +3880,264 @@ def _muted_coverage() -> None:
             check("muted_query_overlap", tools.public_query(text, keys) == "", (text, keys))
 
 
+class _Host:
+    """The real supervisor in a process of its own, with the fake body as its child. `ran` is what the body executed."""
+
+    def __init__(self, folder: str, on_open: str = "", **config) -> None:
+        self.folder, self.path, self.log = Path(folder), f"{folder}/body.sock", Path(folder, "ran.log")
+        command = [sys.executable, f"{ROOT}/tests/doubles/fake_world_body.py", str(self.log), on_open]
+        self.config = {"socket": self.path, "lock": f"{folder}/player.lock", "peer_uid": os.getuid(),
+                       "generation": "g1", "command": command, **config}
+
+    def __enter__(self) -> _Host:
+        self.proc = self.start()
+        self.proc.stderr.readline()  # `ready`
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.proc.terminate()
+        self.proc.wait(10)
+        for pid in {row[0] for row in self.rows()}:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def start(self, **config) -> subprocess.Popen:
+        path = self.folder / f"{'-'.join(config) or 'config'}.json"
+        path.write_text(json.dumps({**self.config, **config}), encoding="utf-8")
+        return subprocess.Popen([sys.executable, f"{ROOT}/ops/world-body/supervisor.py", str(path)],
+                                env={**os.environ, "SYNTHETIC_PRIVATE_VALUE": "x"}, stderr=subprocess.PIPE)
+
+    def rows(self) -> list:
+        text = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+        return [json.loads(line) for line in text.splitlines()]
+
+    def ran(self) -> list[str]:
+        return [name for _pid, op, _seq, name in self.rows() if op == "act"]
+
+    def alive(self) -> bool:
+        """The newest body is a process (a body that ended and was not reaped counts too)."""
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(self.rows()[-1][0], 0)
+            return True
+        return False
+
+    def next_visit(self) -> tuple:
+        """A new visit does one `look`: the player is free, and the body is a new one."""
+        bot = _Bot(self.path)
+        got = [_said(bot.open()), _said(bot.ask(bot.act(1))), _said(bot.ask(bot.act(2, op="close")))]
+        return got == [("ok", "")] * 3, got
+
+
+class _Bot:
+    """The other end of the socket. It can break each rule."""
+
+    def __init__(self, path: str) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(8)
+        self.sock.connect(path)
+        self.file = self.sock.makefile("rb")
+        self.who = {"v": 1, "generation": "g1", "session": "", "visit": "v1", "deadline_ms": 5000}
+
+    def ask(self, *lines: str) -> dict:
+        """The answer to the lines, or {} when the stream ends with no answer."""
+        with contextlib.suppress(ConnectionError):
+            self.sock.sendall("".join(line + "\n" for line in lines).encode())
+        return self.read()
+
+    def read(self) -> dict:
+        try:
+            return json.loads(self.file.readline() or "{}")
+        except TimeoutError:
+            return {"reason": "no answer in 8 seconds"}
+        except ConnectionError:
+            return {}
+
+    def open(self, **more) -> dict:
+        got = self.ask(json.dumps({**self.who, "op": "open", "seq": 0, **more}))
+        self.who["session"] = got.get("session", "")
+        return got
+
+    def act(self, seq: int, name: str = "look", args: dict | None = None, **more) -> str:
+        frame = {**self.who, "op": "act", "seq": seq, "action": {"name": name, "args": args or {}}, **more}
+        if frame["op"] == "close":
+            del frame["action"]
+        return json.dumps(frame)
+
+
+@contextlib.contextmanager
+def _host(on_open: str = "", **config):
+    with tempfile.TemporaryDirectory() as folder, _Host(folder, on_open, **config) as host:
+        yield host
+
+
+def _exit_code(proc: subprocess.Popen) -> int | None:
+    """The exit code, or None for a program that still runs after 10 seconds: it is killed."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        return proc.wait(10)
+    proc.kill()
+    return None
+
+
+def _said(answer: dict) -> tuple:
+    return answer.get("status"), answer.get("reason")
+
+
+def test_b1_one_visit() -> None:
+    with _host() as host:
+        bot = _Bot(host.path)
+        check("b1_open", _said(bot.open()) == ("ok", "") and len(bot.who["session"]) == 32, bot.who)
+        got = bot.ask(bot.act(1, "env", {"text": "雪\n"}))
+        check("b1_no_other_variable_in_the_body", "PATH" in got["data"]["env"]
+              and "SYNTHETIC_PRIVATE_VALUE" not in got["data"]["env"], got)
+        for seq, status in ((2, "refused"), (3, "partial")):
+            got = bot.ask(bot.act(seq, "say", {"status": status, "reason": "too_far"}))
+            check(f"b1_{status}_goes_through", _said(got) == (status, "too_far") and got["seq"] == seq, got)
+        got = bot.ask(bot.act(4, op="close"))
+        check("b1_close", _said(got) == ("ok", "") and not host.alive(), got)
+        check("b1_next_visit", *host.next_visit())
+        check("b1_ran_one_time_each", host.ran() == ["env", "say", "say", "look"], host.ran())
+        check("b1_socket_mode", os.stat(host.path).st_mode & 0o777 == 0o660)
+
+
+def test_b2_no_action_without_the_right() -> None:
+    """A wrong peer, a second stream, and each frame that does not fit: the body executes nothing."""
+    with _host(peer_uid=os.getuid() + 1) as host:
+        got = _Bot(host.path).open()
+        check("b2_wrong_peer", _said(got) == ("refused", "peer") and host.rows() == [], got)
+    with _host() as host:
+        first = _Bot(host.path)
+        check("b2_first_stream", first.open()["status"] == "ok")
+        second = _Bot(host.path)
+        got = second.open()
+        check("b2_second_stream_is_busy", _said(got) == ("refused", "busy"), got)
+        check("b2_second_stream_does_nothing", second.ask(second.act(1)) == {} and host.ran() == [], host.ran())
+        line = first.act(1)
+        got = [first.ask(line), first.ask(line)]
+        check("b2_a_repeat_gets_the_kept_answer", got[0]["status"] == "ok" and got[0] == got[1]
+              and host.ran() == ["look"], (got, host.ran()))
+        got = first.ask(first.act(1, "dig"))
+        check("b2_changed_repeat", _said(got) == ("refused", "changed") and host.ran() == ["look"]
+              and not host.alive(), (got, host.ran()))
+    lines = {
+        "gap": ("sequence", lambda b: b.act(2)),
+        "old_session": ("session", lambda b: b.act(1, session="0" * 32)),
+        "other_visit": ("session", lambda b: b.act(1, visit="v9")),
+        "other_generation": ("session", lambda b: b.act(1, generation="g0")),
+        # These have no identity that can be trusted, so the stream ends with no answer.
+        "version": (None, lambda b: b.act(1, v=2)),
+        "extra_field": (None, lambda b: b.act(1, more=1)),
+        "boolean_number": (None, lambda b: b.act(True)),
+        "infinite": (None, lambda b: b.act(1).replace('"args": {}', '"args": {"n": 1e999}')),
+        "nan": (None, lambda b: b.act(1).replace('"args": {}', '"args": {"n": NaN}')),
+        "key_two_times": (None, lambda b: b.act(1).replace('"seq": 1', '"seq": 1, "seq": 1')),
+        "bad_name": (None, lambda b: b.act(1, "a b")),
+        "too_deep": (None, lambda b: "[" * 4000),
+        "too_long": (None, lambda b: b.act(1, args={"t": "x" * 4096})),
+        "no_deadline": (None, lambda b: b.act(1, deadline_ms=0)),
+    }
+    with _host() as host:
+        for name, (reason, line) in lines.items():
+            bot = _Bot(host.path)
+            opened, got = bot.open()["status"], bot.ask(line(bot))
+            check(f"b2_{name}", opened == "ok" and _said(got) == ("refused" if reason else None, reason), (opened, got))
+        check("b2_nothing_ran", host.ran() == [], host.ran())
+        bot = _Bot(host.path)
+        bot.open()
+        got = bot.ask(bot.act(1, "late", {"seconds": 0.5}), bot.act(2, "dig"))
+        check("b2_two_at_a_time", _said(got) == ("unknown", "frame") and "dig" not in host.ran(), (got, host.ran()))
+        got = _Bot(host.path).open(generation="g0")
+        check("b2_wrong_generation", _said(got) == ("refused", "generation"), got)
+        check("b2_next_visit", *host.next_visit())
+
+
+def test_b3_a_body_that_hangs() -> None:
+    for reason, name, config, deadline_ms in (("deadline", "stuck", {}, 400), ("life", "hang", {"life_seconds": 1}, 5000),
+                                              ("memory", "eat", {"memory_mb": 100}, 5000)):
+        with _host(**config) as host:
+            bot = _Bot(host.path)
+            bot.open()
+            bot.sock.sendall((bot.act(1, name, {"mb": 200}, deadline_ms=deadline_ms) + "\n").encode())
+            if name == "stuck":
+                # The body ignores SIGTERM for 1 second: the player stays taken until it is gone.
+                time.sleep(0.8)
+                got = _Bot(host.path).open()
+                check("b3_busy_until_the_body_is_gone", host.alive() and _said(got) == ("refused", "busy"), got)
+            got = bot.read()
+            check(f"b3_{reason}_is_unknown", _said(got) == ("unknown", reason) and got["seq"] == 1, got)
+            check(f"b3_{reason}_body_is_gone", not host.alive())
+            check(f"b3_{reason}_stream_is_over", bot.ask(bot.act(2)) == {})
+            check(f"b3_{reason}_next_visit", *host.next_visit())
+            check(f"b3_{reason}_ran_one_time", host.ran() == [name, "look"], host.ran())
+    with _host("hang") as host:
+        got = _Bot(host.path).open(deadline_ms=400)
+        check("b3_open_that_hangs", _said(got) == ("refused", "deadline") and not host.alive(), got)
+
+
+def test_b4_a_stream_that_is_cut() -> None:
+    cases = [("died", "die", {}), ("deadline", "late", {"seconds": 1.0}), ("body_frame", "big", {}),
+             ("lagging", "say", {"status": "unknown", "reason": "lagging"})]
+    cases += [("body_frame", "edit", {"old": old, "new": new}) for old, new in (
+        ('"visit": "v1"', '"visit": "v3"'), ('"seq": 1', '"seq": true'), ('"data"', '"x": 1, "data"'),
+        ('"data": {}', '"data": {"x": NaN}'), ('"reason": ""', '"reason": "no"'), ('"v"', "v"))]
+    with _host() as host:
+        for reason, name, args in cases:
+            before, bot = len(host.ran()), _Bot(host.path)
+            bot.open()
+            got = bot.ask(bot.act(1, name, args, deadline_ms=500))
+            check(f"b4_{name}_is_unknown", _said(got) == ("unknown", reason) and not host.alive(), (args, got))
+            check(f"b4_{name}_next_visit", *host.next_visit())
+            check(f"b4_{name}_no_replay", host.ran()[before:] == [name, "look"], host.ran()[before:])
+        bot = _Bot(host.path)
+        bot.open()
+        got = [bot.ask(bot.act(1, "twice")), bot.ask(bot.act(2, "dig"))]
+        check("b4_second_answer_is_no_answer", got[0]["data"]["did"] == "twice" and got[1].get("status") != "ok"
+              and "dig" not in host.ran(), got)
+
+        # The bot goes away in an action.
+        bot = _Bot(host.path)
+        bot.open()
+        bot.sock.sendall((bot.act(1, "hang") + "\n").encode())
+        time.sleep(0.3)
+        bot.sock.shutdown(socket.SHUT_RDWR)
+        time.sleep(0.5)
+        check("b4_bot_gone_ends_the_body", host.ran()[-1] == "hang" and not host.alive(), host.ran())
+
+        # The supervisor is killed in an action. The body that it leaves keeps the player.
+        bot = _Bot(host.path)
+        bot.open()
+        bot.sock.sendall((bot.act(1, "hang") + "\n").encode())
+        time.sleep(0.3)
+        host.proc.kill()
+        check("b4_supervisor_killed", bot.read() == {} and host.alive())
+        host.proc.wait()
+        host.__enter__()  # with the path of the killed one still there
+        got = _Bot(host.path).open()
+        check("b4_body_left_behind_keeps_the_player", _said(got) == ("refused", "busy"), got)
+        os.kill(host.rows()[-1][0], signal.SIGKILL)
+        time.sleep(0.3)
+        check("b4_then_the_player_is_free", *host.next_visit())
+
+
+def test_b5_start_and_stop() -> None:
+    with _host() as host:
+        bot = _Bot(host.path)
+        bot.open()
+        second = host.start()
+        check("b5_one_supervisor", _exit_code(second) == 1 and bot.ask(bot.act(1))["status"] == "ok")
+        host.proc.terminate()
+        check("b5_stop_ends_the_body", _exit_code(host.proc) == 0 and not host.alive() and not os.path.exists(host.path))
+        started = {key: host.start(**{key: bad}) for key, bad in (
+            ("life_seconds", 241), ("peer_uid", True), ("shell", "x"), ("command", ["node"]), ("lock", "x"),
+            ("generation", ""))}
+        for name, proc in started.items():
+            code, text = _exit_code(proc), proc.stderr.read()
+            check(f"b5_refused_{name}", code == 1 and text.startswith(b"config: "), (code, text))
+        host.folder.chmod(0o770)
+        proc = host.start()
+        code, text = _exit_code(proc), proc.stderr.read()
+        check("b5_refused_folder", code == 1 and text.startswith(b"the folder of the socket"), (code, text))
+
+
 def main() -> int:
     print("=== Domain Suite: her own time in her world (test_suite_world_time.py) ===")
     test_w1_happy_path()
@@ -3926,6 +4191,11 @@ def main() -> int:
     test_p10_unreadable_screen_and_phone_errors()
     test_p11_the_cli_phone_command()
     test_p12_the_network_stays()
+    test_b1_one_visit()
+    test_b2_no_action_without_the_right()
+    test_b3_a_body_that_hangs()
+    test_b4_a_stream_that_is_cut()
+    test_b5_start_and_stop()
     test_o1_a_synthetic_day()
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()
