@@ -6664,7 +6664,7 @@ def test_s727_background_jobs_stop_at_the_reserve() -> None:
             Settings.load(), cost_gate="on", cost_budget_daily=10.0, cost_reply_reserve=0.3,
             allowed_chat_ids=frozenset({hall}), stt_base_url="https://stt.example.test", stt_api_key="synthetic-key",
         )
-        ctx = SimpleNamespace(settings=settings, store=KindStore(reply, background))
+        ctx = SimpleNamespace(settings=settings, store=KindStore(reply, background), state=lambda _chat: core.ChatState())
         voice = SimpleNamespace(file_size=1000, duration=3, file_name=None, mime_type=None)
         stt = AsyncMock(return_value="synthetic transcript")
         with patch.object(core, "transcribe_voice", stt):

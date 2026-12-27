@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import resource
 import struct
 import zlib
 from collections.abc import Iterator
@@ -39,13 +40,18 @@ def covered_mp3(side: int = 9000) -> bytes:
 
 @contextlib.contextmanager
 def child_peaks() -> Iterator[list[int]]:
-    """The peak memory in MB of each child process that ends in the block. Linux counts the parent in it."""
+    """The peak memory in MB of each child process that ends in the block, or 0 when it is not above the peak of this process:
+    Linux starts the count of a child at the peak of its parent. So this process must stay below what `covered_mp3` takes."""
     peaks: list[int] = []
+    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    if own > 450:
+        raise RuntimeError(f"this process took {own} MB: a decoder that takes 515 MB is hard to see")
 
     def waitpid(pid: int, options: int) -> tuple[int, int]:
         done, status, usage = os.wait4(pid, options)
         if done:
-            peaks.append(usage.ru_maxrss // 1024)
+            peak = usage.ru_maxrss // 1024
+            peaks.append(peak if peak > own + 10 else 0)
         return done, status
 
     with patch.object(os, "waitpid", waitpid):

@@ -921,7 +921,7 @@ def test_stt_telemetry_failure_keeps_transcript() -> None:
         async def download(self, file, destination) -> None:
             destination.write(b"ogg-bytes")
 
-    ctx = SimpleNamespace(settings=settings, store=BrokenTelemetryStore())
+    ctx = SimpleNamespace(settings=settings, store=BrokenTelemetryStore(), state=lambda _chat: core.ChatState())
     voice = SimpleNamespace(file_size=1000, duration=3, file_name=None, mime_type=None)
     message = SimpleNamespace(audio=None)
     with patch.object(core, "transcribe_voice", AsyncMock(return_value="hello nami")):
