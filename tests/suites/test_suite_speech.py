@@ -191,13 +191,6 @@ def test_stt_fallback_on_primary_error() -> None:
     with patch("aiohttp.ClientSession", return_value=mock_session):
         asyncio.run(transcribe_voice(b"audio_bytes", base_url=openai, fallback_base_url=other))
     check("stt_default_model_of_a_call_with_none", posted_models(mock_session) == ["gpt-transcribe", "whisper-large-v3"], str(posted_models(mock_session)))
-    # The name and the type of the file come from the message: a control character must not lose the text of the voice.
-    mock_session = failing_then_ok()
-    with patch("aiohttp.ClientSession", return_value=mock_session):
-        text = asyncio.run(transcribe_voice(b"audio_bytes", filename="a\nb\x01.ogg", content_type="audio/ogg\r\nX-Other: 1", base_url=openai, fallback_base_url=other))
-    files = [(part[0].get("filename"), part[1].get("Content-Type")) for call in mock_session.post.call_args_list
-             for part in call.kwargs["data"]._fields if part[0].get("name") == "file"]
-    check("stt_a_file_name_with_control_characters", text == "从云端转写出来的文字" and files == [("ab.ogg", "audio/oggX-Other: 1")] * 2, f"{text} {files}")
     speech_logger.setLevel(prev_level)
 
 
@@ -907,6 +900,8 @@ def test_stt_telemetry_failure_keeps_transcript() -> None:
     import dataclasses
     from types import SimpleNamespace
 
+    from tests.doubles.hostile_media import mp3
+
     from app.handlers import core
 
     settings = dataclasses.replace(Settings.load(), stt_base_url="http://127.0.0.1:8000", stt_api_key="")
@@ -919,13 +914,12 @@ def test_stt_telemetry_failure_keeps_transcript() -> None:
 
     class FakeBot:
         async def download(self, file, destination) -> None:
-            destination.write(b"ogg-bytes")
+            destination.write(mp3(1))
 
     ctx = SimpleNamespace(settings=settings, store=BrokenTelemetryStore(), state=lambda _chat: core.ChatState())
     voice = SimpleNamespace(file_size=1000, duration=3, file_name=None, mime_type=None)
-    message = SimpleNamespace(audio=None)
     with patch.object(core, "transcribe_voice", AsyncMock(return_value="hello nami")):
-        text = asyncio.run(core._transcribe_voice_attachment(ctx, FakeBot(), message, voice, -100, True))
+        text = asyncio.run(core._transcribe_voice_attachment(ctx, FakeBot(), voice, -100, True))
     check("stt_transcript_survives_telemetry_failure", text == "hello nami", f"got {text!r}")
 
 
@@ -1162,9 +1156,9 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
             return False
 
         bot = Bot()
-        # The other chats take the state of the flooded one out of the cache. No ffmpeg: each length is the declared one.
+        # The other chats take the state of the flooded one out of the cache.
         with patch.object(core, "transcribe_voice", heard), patch.object(core, "_STT_SLOTS", asyncio.Semaphore(2)), \
-                patch.object(core, "_MAX_CHAT_STATES", 1), patch("app.clip_frames.FFMPEG", "/no/ffmpeg"):
+                patch.object(core, "_MAX_CHAT_STATES", 1), patch.object(core, "own_sound", lambda data, _most: (data, 1.0)):
             jobs = [asyncio.create_task(send(bot, flood, 5000 + n)) for n in range(20)]
             late = [asyncio.create_task(send(bot, chat, number)) for chat, number in ((other, 6000), (third, 7000))]
             await until(lambda: len(live) >= 2)
@@ -1192,28 +1186,51 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
 
 def test_voice_length_is_measured() -> None:
     """The sender declares the length of a voice message. A file with more sound than the limit goes to no speech service, and a
-    header with a wrong length costs nobody a transcript."""
-    print("--- Voice intake: the real length and size ---")
+    header with a wrong length costs nobody a transcript. A file whose sound ffmpeg cannot read has no transcript."""
+    print("--- Voice intake: the real length and size (the limit here is 12 seconds) ---")
+    import struct
     import subprocess
+    import tempfile
 
     from tests.doubles import replykit as kit
-    from tests.doubles.large_cover import mp3
+    from tests.doubles.hostile_media import mp3
 
     from app.handlers import core
 
-    voice = subprocess.run(
-        [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "5",
-         "-c:a", "libopus", "-b:a", "6k", "-f", "ogg", "pipe:1"], capture_output=True, check=True, timeout=60).stdout
-    with _voice_chat() as (ctx, send):
-        big = b"x" * (core._STT_MAX_FILE_SIZE + 1)
+    ffmpeg = [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-y"]
+    wide = b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 32, 8000, 512000, 64, 16) + b"data" + struct.pack("<I", 512000) + bytes(512000)
+    with _voice_chat() as (ctx, send), tempfile.TemporaryDirectory() as work, tempfile.NamedTemporaryFile(suffix=".mp3") as other, \
+            patch.object(core, "_STT_MAX_DURATION_SECONDS", 12):
+        def path(name: str, data: bytes = b"") -> str:
+            with open(os.path.join(work, name), "wb") as handle:
+                handle.write(data)
+            return handle.name
+
+        two = path("two.mka")
+        subprocess.run([*ffmpeg, "-i", path("long.mp3", mp3(40)), "-i", path("short.mp3", mp3(1)), "-map", "0", "-map", "1", "-c", "copy",
+                        "-disposition:a:0", "0", "-disposition:a:1", "default", two], check=True, timeout=60)
+        voice = subprocess.run([*ffmpeg, "-i", path("five.mp3", mp3(5)), "-c:a", "libopus", "-b:a", "6k", "-f", "ogg", "pipe:1"],
+                               capture_output=True, check=True, timeout=60).stdout
+        slow = subprocess.run([*ffmpeg, "-f", "lavfi", "-i", "anullsrc=r=1:cl=mono:n=1000", "-t", "9000", "-c:a", "flac", "-frame_size", "1000", "-f", "flac", "pipe:1"],
+                              capture_output=True, check=True, timeout=60).stdout
+        other.write(mp3(1))
+        other.flush()
+        with open(two, "rb") as handle:
+            two_sounds = handle.read()
         for number, (name, sound, declared, size, calls) in enumerate((
-            ("200_s_declared_1_s", mp3(200), 1, 1000, 0), ("120_s_declared_1_s", mp3(120), 1, 1000, 1),
-            ("unknown_length", b"synthetic", 1, 1000, 1), ("unknown_length_declared_121_s", b"synthetic", 121, 1000, 0),
-            ("too_many_bytes_with_no_size", big, 1, None, 0),
-            # The header of the first gives 5 s and its sound is 200 s. The second is an MP3 with a variable rate and no Xing
-            # header: ffprobe gives 321 s for its 100 s.
-            ("40_ogg_files_in_one", voice * 40, 1, 1000, 0), ("100_s_variable_rate", mp3(26, 32) + mp3(74), 100, 1000, 1),
-            ("no_ffmpeg", voice, 5, 1000, 1), ("no_end_in_time", voice, 5, 1000, 0),
+            ("20_s_declared_1_s", mp3(20), 1, 1000, 0), ("12_s_declared_1_s", mp3(12), 1, 1000, 1),
+            ("5_s_declared_13_s", voice, 13, 1000, 0), ("too_many_bytes_with_no_size", mp3(5) + bytes(core._STT_MAX_FILE_SIZE), 1, None, 0),
+            # The header of the first gives 5 s and its sound is 20 s. The second is an MP3 with a variable rate and no Xing
+            # header: ffprobe gives 32 s for its 10 s.
+            ("4_ogg_files_in_one", voice * 4, 1, 1000, 0), ("10_s_variable_rate", mp3(2.6, 32) + mp3(7.4), 10, 1000, 1),
+            # 40 s, and 1 s in a second stream that the file names as the default.
+            ("two_sounds", two_sounds, 1, 1000, 0),
+            ("32_channels", b"RIFF" + struct.pack("<I", len(wide)) + wide, 1, 1000, 0), ("no_sound", b"synthetic", 1, 1000, 0),
+            # 1000 of its samples are one frame, and 32 MB at 16 kHz: ffmpeg ends with no error and no sound.
+            ("1_sample_a_second", slow, 1, 1000, 0),
+            # A list of files: ffmpeg reads the files that it names, and they are not from the sender.
+            ("list_of_files", f"ffconcat version 1.0\nfile {os.path.basename(other.name)}\n".encode(), 1, 1000, 0),
+            ("no_ffmpeg", voice, 5, 1000, 0), ("no_end_in_time", voice, 5, 1000, 0),
         )):
             class Bot(kit.FakeBot):
                 async def download(self, _file, destination, sound=sound) -> None:
@@ -1227,14 +1244,117 @@ def test_voice_length_is_measured() -> None:
             check(f"voice_{name}", heard.await_count == calls and ("synthetic words" in stored) == bool(calls), (heard.await_count, stored))
 
 
+def test_the_speech_service_gets_a_sound_of_the_bot() -> None:
+    """An ordinary voice message, from the download to the upload. The service gets an Ogg Opus file that the bot made: the whole
+    sound with its start and its end, as loud as before, and no byte of the tags of the member."""
+    print("--- Voice intake: what the speech service gets ---")
+    import array
+    import subprocess
+
+    from tests.doubles import replykit as kit
+
+    # A tone of 0.3 s at the start and at the end of 4 s, in stereo, with a title.
+    tone = "0.6*sin(2*PI*600*t)*(lt(t,0.3)+gt(t,3.7))"
+    ffmpeg = [shutil.which("ffmpeg") or "ffmpeg", "-v", "error"]
+    note = subprocess.run([*ffmpeg, "-f", "lavfi", "-i", f"aevalsrc='{tone}|{tone}':s=48000:d=4", "-metadata", "title=synthetic title",
+                           "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"], capture_output=True, check=True, timeout=60).stdout
+
+    def loud(sound: bytes) -> tuple[float, list[int]]:
+        """The length in seconds, and the peak of the start, the middle and the end."""
+        raw = subprocess.run([*ffmpeg, "-i", "pipe:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"], input=sound, capture_output=True, check=True, timeout=60)
+        samples = array.array("h", raw.stdout)
+        return len(samples) / 16000, [max(map(abs, part)) for part in (samples[:4000], samples[8000:-8000], samples[-4000:])]
+
+    class Bot(kit.FakeBot):
+        async def download(self, _file, destination) -> None:
+            destination.write(note)
+
+    answer = AsyncMock(status=200, json=AsyncMock(return_value={"text": "synthetic words"}))
+    answer.__aenter__.return_value = answer
+    session = MagicMock(post=MagicMock(return_value=answer))
+    session.__aenter__.return_value = session
+    with _voice_chat() as (ctx, send), patch("aiohttp.ClientSession", return_value=session):
+        asyncio.run(send(Bot(), -100321, 9000, declared=4))
+        stored = ctx.store.messages.recent(-100321, 1)[-1]["text"]
+    parts = [part for call in session.post.call_args_list for part in call.kwargs["data"]._fields if part[0].get("name") == "file"]
+    sent = parts[0][2].getvalue() if parts else b""
+    check("voice_service_one_upload", len(parts) == 1 and "synthetic words" in stored, (len(parts), stored))
+    check("voice_service_gets_ogg_opus", sent[:4] == b"OggS" and sent[28:36] == b"OpusHead" and sent[37] == 1, sent[:48])
+    check("voice_service_gets_no_tag_of_the_file", b"synthetic title" in note and b"synthetic title" not in sent, len(sent))
+    (length, peaks), (own_length, own) = loud(note), loud(sent)
+    check("voice_service_gets_the_whole_sound", abs(length - own_length) < 0.1, (length, own_length))
+    check("voice_service_gets_the_start_and_the_end", all(abs(a - b) < 3000 for a, b in zip(peaks, own, strict=True)) and own[0] > 15000 < own[2] and max(own) < 32000,
+          (peaks, own))
+
+
+def test_two_media_programs_at_a_time() -> None:
+    """Voice messages of 3 chats, 4 videos and a link at the same time: 2 runs of ffmpeg or ffprobe at a time for all of them, so
+    their memory together has a limit. The probes that only read a length count too."""
+    print("--- Media intake: 2 programs at a time ---")
+    import subprocess
+    import tempfile
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from tests.doubles import replykit as kit
+    from tests.doubles.hostile_media import mp3
+
+    from app import media, watch
+    from app.handlers import core
+
+    lock, live, most, real = threading.Lock(), [0], [0], subprocess.run
+
+    def run(*args, **kwargs):
+        with lock:
+            live[0] += 1
+            most[0] = max(most[0], live[0])
+        time.sleep(0.05)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            with lock:
+                live[0] -= 1
+
+    class Bot(kit.FakeBot):
+        async def download(self, _file, destination) -> None:
+            destination.write(mp3(1))
+
+    with tempfile.TemporaryDirectory() as work, _voice_chat() as (_ctx, send):
+        sound, clip = os.path.join(work, "in.mp3"), os.path.join(work, "in.mp4")
+        with open(sound, "wb") as handle:
+            handle.write(mp3(1))
+        real([shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-i", sound, "-c", "copy", clip], check=True, timeout=60)
+        with open(clip, "rb") as handle:
+            raw = handle.read()
+        settings = SimpleNamespace(stt_base_url="http://127.0.0.1:8000")
+        words, slots = AsyncMock(return_value="synthetic words"), asyncio.Semaphore(2)
+
+        async def all_at_once() -> list[Any]:
+            return await asyncio.gather(
+                *(media.clip_speech(raw, settings=settings) for _ in range(4)),
+                watch._watch_run("https://example.com/v", llm=None, settings=settings, locale="en"),
+                *(send(Bot(), chat, 9100 + chat % 10) for chat in (-100321, -100322, -100323)))
+
+        with patch.object(subprocess, "run", run), patch.object(core, "transcribe_voice", words), patch("app.speech.transcribe_voice", words), \
+                patch.object(watch, "resolve_streams", lambda _url: {"title": "synthetic"}), \
+                patch.object(watch, "_fetch", lambda _info, out: shutil.copy(clip, out)), \
+                patch.object(core, "FFMPEG_SEM", slots), patch.object(media, "FFMPEG_SEM", slots), patch.object(watch, "FFMPEG_SEM", slots):
+            got = asyncio.run(all_at_once())
+    check("media_two_programs_at_a_time", most[0] == 2, most)
+    check("media_each_one_is_heard", [one[0] for one in got[:4]] == ["synthetic words"] * 4 and "synthetic words" in got[4][0].note and words.await_count == 8,
+          (got[:5], words.await_count))
+
+
 def test_long_transcript_is_cut_in_the_prompt() -> None:
     """A transcript of 200,000 characters reaches the model as 4,000 with the mark of a cut text. A short one stays as it is."""
     print("--- Voice intake: a long transcript is cut ---")
     from tests.doubles import replykit as kit
+    from tests.doubles.hostile_media import mp3
 
     class Bot(kit.FakeBot):
         async def download(self, _file, destination) -> None:
-            destination.write(b"synthetic")
+            destination.write(mp3(1))
 
     for name, words, sent in (("long", "啦" * 200_000, "啦" * 4000 + "…"), ("at_the_limit", "啦" * 4000, "啦" * 4000)):
         with _voice_chat(answer=True) as (ctx, send):
@@ -1264,6 +1384,8 @@ def main() -> int:
     test_say_refuses_muted_names_before_speech()
     test_many_voice_messages_wait_for_a_slot()
     test_voice_length_is_measured()
+    test_the_speech_service_gets_a_sound_of_the_bot()
+    test_two_media_programs_at_a_time()
     test_long_transcript_is_cut_in_the_prompt()
 
     print("==========================================")

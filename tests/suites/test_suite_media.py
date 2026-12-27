@@ -2830,50 +2830,65 @@ def test_s25_the_contact_sheet_has_a_size_limit() -> None:
                 check(f"s25_{user}_canvas_{wide}x{high}", bool(got[user]) == decoded, got)
 
 
-def test_s25_no_reader_decodes_a_large_picture() -> None:
-    """Each program that reads a file of a member decodes the first picture of it, also when it wants the length or the sound. A
-    sound file of 500 KB has a cover of 9000x9000, which takes 490 MB. Each reader leaves it."""
-    print("\n--- Section 25: a large cover picture ---")
+def test_s25_a_file_does_not_decide_the_memory() -> None:
+    """A file of 1 MB has 5 video streams that appear late: ffmpeg does not apply the frame limit to them. A file of 400 KB has 10
+    covers, and each one is below the frame limit. Both take more than 420 MB in a program with no memory limit. Each reader of the
+    bot stays below it."""
+    print("\n--- Section 25: the memory of a reader ---")
     import subprocess
 
     from app import clip_frames, media, speech, watch
     from tests import offline_guard
-    from tests.doubles.large_cover import child_peaks, covered_mp3, mp3
+    from tests.doubles.hostile_media import child_peaks, covered_mp3, late_streams, mp3
 
-    sound = covered_mp3()
+    covers = covered_mp3()
     with tempfile.TemporaryDirectory() as work:
-        path, flac = os.path.join(work, "in.mp3"), os.path.join(work, "in.flac")
-        with open(path, "wb") as handle:
-            handle.write(sound)
+        path = late_streams(work)
+        with open(path, "rb") as handle:
+            late = handle.read()
         for name, read, want in (
-            ("sound_length", lambda: clip_frames.sound_seconds(sound, 122), 2.012),
-            ("clip_length", lambda: round(clip_frames.clip_seconds(path)), 2),
-            ("clip_has_audio", lambda: media.clip_has_audio(path), True),
-            ("chat_sheet", lambda: media._webm_montage(sound, ".mp4"), None),
-            ("link_sheet", lambda: watch._contact_sheet(path, 2.0), "CalledProcessError"),
-            ("link_copy", lambda: watch._fetch({"url": path}, os.path.join(work, "out.mp4")), "CalledProcessError"),
-            ("link_sound", lambda: len(watch._soundtrack(path, 2.0)), 1),
-            ("her_voice", lambda: speech._wav_to_ogg(sound), None),
+            # The covers cost the member nothing but the covers: the sound is still there.
+            ("covers_sound", lambda: round(clip_frames.own_sound(covers, 122)[1]), 2),
+            ("sound", lambda: clip_frames.own_sound(late, 122), (b"", 0.0)),
+            ("clip_length", lambda: clip_frames.clip_seconds(path), 0.0),
+            ("clip_has_audio", lambda: media.clip_has_audio(path), None),
+            ("chat_sheet", lambda: media._webm_montage(late, ".mp4"), None),
+            ("link_sheet", lambda: watch._contact_sheet(path, 2.0), "refused"),
+            ("link_copy", lambda: watch._fetch({"url": path}, os.path.join(work, "out.mp4")), "refused"),
+            ("link_sound", lambda: watch._soundtrack(path, 2.0), "refused"),
+            ("her_voice", lambda: speech._wav_to_ogg(late), None),
         ):
             with child_peaks() as peaks:
                 try:
                     got = read()
-                except (subprocess.CalledProcessError, OSError) as exc:
-                    got = type(exc).__name__
-            check(f"s25_large_cover_{name}", got == want and peaks and max(peaks) < 350, (got, peaks))
+                except (subprocess.CalledProcessError, OSError, ValueError):
+                    got = "refused"
+            check(f"s25_memory_{name}", got == want and max(peaks, default=999) < 340, (got, peaks))
 
-        seconds = clip_frames.sound_seconds(mp3(400), 122)
-        check("s25_the_decoder_stops_after_the_limit", 122 <= seconds < 125, seconds)
-        # A sound with 1 sample for a second: 65,535 of them are one frame, and 65 MB at 1000 for a second.
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=1:cl=mono:n=65535", "-t", "300000", "-c:a", "flac",
-                        "-frame_size", "65535", flac], check=True, capture_output=True, timeout=60)
-        with open(flac, "rb") as handle, child_peaks() as peaks:
-            seconds = clip_frames.sound_seconds(handle.read(), 122)
-        check("s25_one_sample_for_a_second", seconds >= 122 and max(peaks) < 350, (seconds, peaks))
+        sound, seconds = clip_frames.own_sound(mp3(40), 5)
+        check("s25_the_decoder_stops_after_the_limit", sound == b"" and 5 <= seconds < 6, (len(sound), seconds))
 
-        # A new reader in `app/` cannot forget the limit: the guard of the tests refuses its command.
-        for name, cmd, refused in (("probe", ["ffprobe", path], True), ("one_of_two", ["ffmpeg", "-max_pixels", "9", "-i", path, "-i", path], True),
-                                   ("media_command", clip_frames.media_command((path,), then=("-show_format",), probe=True), False)):
+        # ffmpeg is the first process that the kernel stops when the container has no memory left. If not, it is the bot.
+        stand_in = os.path.join(work, "ffmpeg")
+        with open(stand_in, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\ncat /proc/self/oom_score_adj; ulimit -d; echo $*\n")
+        os.chmod(stand_in, 0o755)
+        with patch.object(clip_frames, "FFMPEG", stand_in):
+            score, limit, words = subprocess.run(clip_frames.media_command(("a",), ("b",), then=("c",)), capture_output=True, text=True, timeout=60).stdout.splitlines()
+        check("s25_ffmpeg_stops_before_the_bot", score == "1000", score)
+        check("s25_the_limit_is_256_mb", limit == str(256 * 1024), limit)
+        check("s25_one_thread_for_each_step", words.count("threads 1") == 4 and "-filter_threads 1" in words, words)
+        # On a computer without the two programs, the command is ffprobe alone.
+        with open(path, "wb") as handle:
+            handle.write(mp3(1))
+        with patch.object(clip_frames, "_LIMITED", False):
+            alone = clip_frames.media_command((path,), then=("-show_entries", "format=nb_streams"), probe=True)
+        done = subprocess.run(alone, capture_output=True, timeout=60)
+        check("s25_a_command_with_no_limit", alone[0] == clip_frames.FFPROBE and b"nb_streams=1" in done.stdout, (alone[0], done.stdout))
+
+        # A new reader in `app/` cannot forget the limits: the guard of the tests refuses its command.
+        whole = clip_frames.media_command((path,), then=("-show_format",), probe=True)
+        for name, cmd, refused in (("no_memory_limit", alone, True), ("one_of_two_frames", [*whole, "-i", path], True), ("whole", whole, False)):
             reader = compile("run(cmd, stdout=-3, stderr=-3).wait()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
             try:
                 exec(reader, {"run": offline_guard.GuardedPopen, "cmd": cmd})
@@ -3003,7 +3018,7 @@ def main() -> int:
     test_s24_stickers_stay_in_their_chat()
     test_s24_a_set_sticker_is_for_every_chat()
     test_s25_the_contact_sheet_has_a_size_limit()
-    test_s25_no_reader_decodes_a_large_picture()
+    test_s25_a_file_does_not_decide_the_memory()
     test_s26_the_tags_stop_at_the_background_budget()
 
     print("\n==========================================")

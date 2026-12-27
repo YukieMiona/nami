@@ -332,9 +332,10 @@ async def clip_speech(raw: bytes, *, settings) -> tuple[str, str]:
         work = await asyncio.to_thread(tempfile.mkdtemp, prefix="clip-")
         path = os.path.join(work, f"in.{kind}")
         await asyncio.to_thread(_write_bytes, path, raw)
-        if await asyncio.to_thread(clip_has_audio, path) is False:
-            return "", SOUND_NO_TRACK
-        seconds = await asyncio.to_thread(clip_seconds, path)
+        async with FFMPEG_SEM:
+            if await asyncio.to_thread(clip_has_audio, path) is False:
+                return "", SOUND_NO_TRACK
+            seconds = await asyncio.to_thread(clip_seconds, path)
         # A clip of unknown length: `listen` cuts at its own limit (60 seconds).
         heard, failed = await listen(path, seconds or 3600.0, settings=settings)
     except _SOUND_ERRORS as exc:

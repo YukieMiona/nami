@@ -32,7 +32,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .clip_frames import FFMPEG_SEM, clip_seconds, media_command, sheet_filter
+from .clip_frames import FFMPEG_SEM, SPEECH_OGG, clip_seconds, media_command, sheet_filter
 from .db import Store
 from .events import log_event
 from .i18n import normalize_locale
@@ -225,9 +225,8 @@ def _soundtrack(path: str, seconds: float) -> list[bytes]:
     """
     pattern = path + ".part%02d.ogg"
     cmd = media_command((path,), then=(
-        "-y", "-t", f"{seconds:.3f}", "-vn",
-        "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k",
-        "-f", "segment", "-segment_time", str(_SOUND_PIECE_SECONDS), pattern,
+        "-y", "-t", f"{seconds:.3f}", "-vn", *SPEECH_OGG, "-f", "segment",
+        "-segment_time", str(_SOUND_PIECE_SECONDS), pattern,
     ))
     subprocess.run(cmd, capture_output=True, timeout=60, check=True)
     folder = os.path.dirname(path)
@@ -380,7 +379,6 @@ async def listen(path: str, seconds: float, *, settings) -> tuple[str, str]:
                 return
             text = await transcribe_voice(
                 piece,
-                filename="watch.ogg",
                 base_url=settings.stt_base_url,
                 api_key=getattr(settings, "stt_api_key", "") or None,
                 model=getattr(settings, "stt_model", "") or "sensevoice-small",
@@ -453,7 +451,8 @@ async def _watch_run(
         fetched = time.monotonic()
         step = "frames"
         total = _total_seconds(info)
-        seconds = min(await asyncio.to_thread(clip_seconds, path) or WATCH_SECONDS, WATCH_SECONDS)
+        async with FFMPEG_SEM:
+            seconds = min(await asyncio.to_thread(clip_seconds, path) or WATCH_SECONDS, WATCH_SECONDS)
         # Two ffmpeg runs at the same time: each takes one of the 2 media slots, and the
         # sheet and the sound read the file that is already on disk.
         looking = _look(path, seconds, title, llm=llm, locale=locale)

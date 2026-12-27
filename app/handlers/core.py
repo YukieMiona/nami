@@ -40,7 +40,7 @@ from aiogram.types import (
 from .. import chat_settings, notes
 from ..access import chat_allowed, is_group_chat, is_private_chat
 from ..canned import pick as canned_pick
-from ..clip_frames import sound_seconds
+from ..clip_frames import FFMPEG_SEM, own_sound
 from ..config import Settings, local_zone
 from ..cost import day_spend, day_start
 from ..db import Store
@@ -1967,7 +1967,6 @@ async def _check_instant_interceptors(
 async def _transcribe_voice_attachment(
     ctx: AppContext,
     bot: Bot,
-    message: Message,
     voice_obj: Any,
     chat_id: int,
     is_group: bool,
@@ -1981,7 +1980,7 @@ async def _transcribe_voice_attachment(
     # Keep the state, not its lock alone: a state that nothing holds can leave the cache, and the next one has a free lock.
     state = ctx.state(chat_id)
     async with state.sound, _STT_SLOTS:
-        words = await _transcribe_in_slot(ctx, bot, message, voice_obj, chat_id, is_group)
+        words = await _transcribe_in_slot(ctx, bot, voice_obj, chat_id, is_group)
     if words and len(words) > _TRANSCRIPT_MAX_CHARS:
         log.info("Transcript cut chat=%s chars=%d limit=%d", chat_id, len(words), _TRANSCRIPT_MAX_CHARS)
         words = clip(words, _TRANSCRIPT_MAX_CHARS)
@@ -1997,7 +1996,6 @@ def _sound_over_limit(size: int, seconds: float) -> bool:
 async def _transcribe_in_slot(
     ctx: AppContext,
     bot: Bot,
-    message: Message,
     voice_obj: Any,
     chat_id: int,
     is_group: bool,
@@ -2044,25 +2042,20 @@ async def _transcribe_in_slot(
         if not voice_bytes:
             note_decision(Decision("intake", "change", "empty_download", "Transcription skipped"), chat_id=chat_id)
             return None
-        # The sender declares the length, so it is measured. A file with no sound for ffmpeg counts with the declared one.
-        real_seconds = await asyncio.to_thread(sound_seconds, voice_bytes, _STT_MAX_DURATION_SECONDS + 2)
-        if _sound_over_limit(len(voice_bytes), real_seconds):
-            log.info("Transcript skipped chat=%s reason=sound_limit bytes=%d seconds=%.0f declared=%s", chat_id, len(voice_bytes),
-                     real_seconds, getattr(voice_obj, "duration", 0))
-            note_decision(Decision("intake", "change", "sound_limit", "Transcription skipped"), chat_id=chat_id)
+        # The sender declares the length. The service gets a sound of ours, and its length is counted.
+        async with FFMPEG_SEM:
+            sound, seconds = await asyncio.to_thread(own_sound, voice_bytes, _STT_MAX_DURATION_SECONDS + 2)
+        over = _sound_over_limit(len(voice_bytes), seconds)
+        if over or not sound:
+            rule = "sound_limit" if over else "sound_unreadable"
+            log.info("Transcript skipped chat=%s reason=%s bytes=%d seconds=%.0f declared=%s", chat_id, rule, len(voice_bytes),
+                     seconds, getattr(voice_obj, "duration", 0))
+            note_decision(Decision("intake", "change", rule, "Transcription skipped"), chat_id=chat_id)
             return None
 
         t0 = time.monotonic()
-        v_filename = getattr(voice_obj, "file_name", None) or (
-            "audio.mp3" if getattr(message, "audio", None) else "voice.ogg"
-        )
-        v_mime = getattr(voice_obj, "mime_type", None) or (
-            "audio/mpeg" if getattr(message, "audio", None) else "audio/ogg"
-        )
         voice_transcription = await transcribe_voice(
-            voice_bytes,
-            filename=v_filename,
-            content_type=v_mime,
+            sound,
             base_url=effective_primary_url,
             api_key=effective_primary_key,
             model=getattr(ctx.settings, "stt_model", "whisper-large-v3"),
@@ -2422,7 +2415,7 @@ async def _read_line(
         # her memory. An old one from before the start can be a second delivery.
         if not is_old or not is_before(message, ctx.started_at):
             voice_transcription = await _transcribe_voice_attachment(
-                ctx, bot, message, voice_obj, chat_id, is_group
+                ctx, bot, voice_obj, chat_id, is_group
             )
         caption = (getattr(message, "caption", None) or "").strip()
         if voice_transcription:
@@ -2862,7 +2855,7 @@ async def on_reaction(event: MessageReactionUpdated, ctx: AppContext) -> None:
 _STT_MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB limit for voice/audio STT
 _STT_MAX_DURATION_SECONDS = 120        # 2 minutes max duration for voice/audio STT
 # A transcript in the prompt and in the history. A text message has 4,096 characters at most, and 2 minutes of fast speech have
-# less than this. Only a service that makes words up, or a wrong length, gives more.
+# less than this. Only a service that makes words up gives more.
 _TRANSCRIPT_MAX_CHARS = 4000
 # The sounds that are downloaded and transcribed at the same time (`_transcribe_voice_attachment`).
 _STT_SLOTS = asyncio.Semaphore(2)

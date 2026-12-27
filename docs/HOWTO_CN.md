@@ -227,7 +227,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 
 使用代理时，Docker 和运行命令的 shell 都要设置：`sudo HTTPS_PROXY=http://<主机>:<端口> bash deploy.sh --build`。只有 Docker 设置了代理时，每次查找基础镜像要等约 125 秒。
 
-不带 ffmpeg 的镜像约小 200 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，也不能看视频。`deploy.sh` 不使用这个选项。
+不带 ffmpeg 的镜像约小 200 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，不能看视频，也听不懂语音消息。`deploy.sh` 不使用这个选项。
 
 ## 不用 Docker 运行
 
@@ -258,7 +258,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 3. 在群里发送 `/id`。把 `chat_id` 填入 `ALLOWED_CHAT_IDS`，把你的 `user_id` 填入 `OWNER_IDS`。完成之前，任何把机器人加进去的群都能使用她。
 4. 按 Ctrl+C 停止程序，再启动一次。
 
-环境变量优先于 `.env` 里的同名设置。电脑上没有 ffmpeg 时，她只能看到动态贴纸的缩略图。
+环境变量优先于 `.env` 里的同名设置。电脑上没有 ffmpeg 时，她只能看到动态贴纸的缩略图，也听不懂语音消息。
 
 ## 看懂启动日志
 

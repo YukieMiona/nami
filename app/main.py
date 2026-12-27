@@ -40,6 +40,7 @@ from aiohttp.http import SERVER_SOFTWARE
 
 from . import control_api, notes, provider_keys, report_bug, settings_table, trace
 from .access import AccessGuard
+from .clip_frames import missing_program
 from .config import Settings, load_env_file, local_zone
 from .db import Store
 from .db.store import OWNER_GROUP
@@ -899,6 +900,8 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
 
     for warning in settings.warnings():
         log.warning("Setting warning: %s", warning)
+    if missing := missing_program():
+        log.warning("Media reader limited: %s", missing)
     problems = [*env_file_problems, *settings.validate()]
     if problems:
         for problem in problems:

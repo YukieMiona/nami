@@ -9866,18 +9866,6 @@ def test_s55_sensevoice_splits_long_audio() -> None:
             return stream
         def decode_stream(self, stream):
             pass
-    from tests.doubles.large_cover import child_peaks, covered_mp3
-
-    # A small sound file can have a very large cover. The false numpy stops the function after its run of ffmpeg.
-    with tempfile.NamedTemporaryFile(suffix=".mp3") as sound, child_peaks() as peaks:
-        sound.write(covered_mp3())
-        sound.flush()
-        try:
-            mod.decode_audio(sound.name)
-        except AttributeError:
-            pass
-    check("s55_a_large_cover_takes_no_memory", len(peaks) == 1 and peaks[0] < 350, peaks)
-
     model = _Model()
     mod.SAMPLE_RATE = 10
     mod.WINDOW_SECONDS = 1

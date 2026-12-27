@@ -22,6 +22,7 @@ import inspect
 import os
 import runpy
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -373,15 +374,19 @@ def check_python_cmd_flags(cmd_args: Any, executable: Any = None) -> None:
 
 
 def check_decoder_limit(cmd_args: Any) -> None:
-    """Refuse a run of ffmpeg or ffprobe from `app/` that has an input with no limit for the decoder. `clip_frames.media_command`
-    gives each input its limit: without it, one picture that declares a large size takes the memory of the bot."""
-    if not isinstance(cmd_args, (list, tuple)) or not cmd_args or Path(str(cmd_args[0])).stem.lower() not in ("ffmpeg", "ffprobe"):
-        return
+    """Refuse a run of ffmpeg or ffprobe from `app/` with no memory limit for the process (where the computer has the programs for
+    it), or with an input that has no frame limit. `clip_frames.media_command` gives both: a file decides how much memory they take."""
+    words = [str(word) for word in cmd_args] if isinstance(cmd_args, (list, tuple)) else []
+    names = [Path(word).stem.lower() for word in words]
+    start = next((at for at, name in enumerate(names) if name in ("ffmpeg", "ffprobe") and (not at or words[at - 1] == "--")), None)
     app, frame = str(get_source_root() / "app") + os.sep, sys._getframe(1)
     while frame is not None and not frame.f_code.co_filename.startswith(app):
         frame = frame.f_back
-    if frame is not None and not 0 < cmd_args.count("-i") == cmd_args.count("-max_pixels"):
-        _deny(f"{cmd_args[0]} from {frame.f_code.co_filename} has no -max_pixels; use clip_frames.media_command")
+    if start is None or frame is None:
+        return
+    limits = {"choom", "prlimit"}
+    if not limits <= set(names[:start]) and all(map(shutil.which, limits)) or not 0 < words.count("-i") == words.count("-max_pixels"):
+        _deny(f"{names[start]} from {frame.f_code.co_filename} has no memory limit or no -max_pixels; use clip_frames.media_command")
 
 
 def inject_mock_credentials(env: dict[str, str]) -> None:

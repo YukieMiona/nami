@@ -71,8 +71,6 @@ def _clean_transcription(text: str) -> str:
 async def transcribe_voice(
     audio_bytes: bytes,
     *,
-    filename: str = "voice.ogg",
-    content_type: str = "audio/ogg",
     base_url: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
@@ -84,7 +82,8 @@ async def transcribe_voice(
     connect_timeout: float = 3.0,
     timeout: float = 15.0,
 ) -> str | None:
-    """Transcribe voice audio bytes to text using standard /v1/audio/transcriptions endpoint.
+    """Transcribe Ogg Opus bytes to text using standard /v1/audio/transcriptions endpoint. The bot encoded them itself
+    (`clip_frames.own_sound`, `watch.listen`): no file, name or type of a member goes to a speech service.
 
     Attempts primary endpoint first (e.g. local private faster-whisper via Tailscale),
     then transparently falls back to secondary cloud endpoint if configured.
@@ -107,8 +106,6 @@ async def transcribe_voice(
         log.info("Voice transcription skipped reason=no_endpoint")
         return None
 
-    # Both come from the message. aiohttp refuses the whole upload when one has a control character.
-    filename, content_type = (re.sub(r"[\x00-\x1f\x7f]", "", text) for text in (filename, content_type))
     answered = False
     for target_url, key, target_model in endpoints:
         if target_url.endswith("/audio/transcriptions"):
@@ -123,7 +120,7 @@ async def transcribe_voice(
             headers["Authorization"] = f"Bearer {key}"
 
         form = aiohttp.FormData()
-        form.add_field("file", io.BytesIO(audio_bytes), filename=filename, content_type=content_type)
+        form.add_field("file", io.BytesIO(audio_bytes), filename="voice.ogg", content_type="audio/ogg")
         form.add_field("model", target_model)
         if language and language.strip().lower() not in ("auto", "none"):
             # This model of OpenAI takes a list of languages, and no field `language`.

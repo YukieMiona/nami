@@ -140,8 +140,7 @@ async def verify_auth(authorization: Annotated[str | None, Header()] = None) -> 
 def decode_audio(path: str) -> np.ndarray:
     """Any audio that ffmpeg reads (OGG/Opus voice notes, MP4 audio) as 16 kHz mono float32."""
     cmd = [
-        # ffmpeg decodes the cover picture of a file too: one of 10000x10000 took more than 600 MB.
-        "ffmpeg", "-v", "error", "-nostdin", "-max_pixels", "4800000", "-i", path, "-t", str(MAX_SECONDS),
+        "ffmpeg", "-v", "error", "-nostdin", "-i", path, "-t", str(MAX_SECONDS),
         "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
     ]
     done = subprocess.run(cmd, capture_output=True, timeout=60, check=False)

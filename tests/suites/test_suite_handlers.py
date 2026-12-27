@@ -6642,6 +6642,7 @@ def test_s727_background_jobs_stop_at_the_reserve() -> None:
     from unittest.mock import AsyncMock, patch
 
     from app.handlers import core
+    from tests.doubles.hostile_media import mp3
 
     class KindStore:
         def __init__(self, reply: float, background: float) -> None:
@@ -6656,7 +6657,7 @@ def test_s727_background_jobs_stop_at_the_reserve() -> None:
 
     class FakeBot:
         async def download(self, _file, destination) -> None:
-            destination.write(b"ogg-bytes")
+            destination.write(mp3(1))
 
     hall = -100728
     for name, reply, background, paid in (("background_over_budget", 0.0, 50.0, True), ("reserve_full", 3.0, 50.0, False)):
@@ -6668,7 +6669,7 @@ def test_s727_background_jobs_stop_at_the_reserve() -> None:
         voice = SimpleNamespace(file_size=1000, duration=3, file_name=None, mime_type=None)
         stt = AsyncMock(return_value="synthetic transcript")
         with patch.object(core, "transcribe_voice", stt):
-            text = asyncio.run(core._transcribe_voice_attachment(ctx, FakeBot(), SimpleNamespace(audio=None), voice, hall, True))
+            text = asyncio.run(core._transcribe_voice_attachment(ctx, FakeBot(), voice, hall, True))
         check(f"s727_stt_{name}", (text == "synthetic transcript" and stt.await_count == 1) == paid,
               (text, stt.await_count))
 
@@ -13646,9 +13647,10 @@ def test_s458_the_start_logs_the_setting_warnings() -> None:
         env = {"TG_BOT_TOKEN": "", "PROACTIVE_OWNER_DM": "true", "OWNER_IDS": "", "DATA_DIR": folder}
         with patch.dict(os.environ, env), patch.object(app_main, "setup_logging"), \
                 patch.object(app_main, "configure_debug_log"), patch.object(app_main.log, "warning") as warned, \
-                patch.object(app_main.log, "error"):
+                patch.object(app_main.log, "error"), patch("app.clip_frames._LIMITED", False):
             code = asyncio.run(app_main.main())
         lines = [call.args[0] % call.args[1:] for call in warned.call_args_list]
+        check("s458_no_memory_limit_is_one_warning", sum("ffmpeg has no memory limit" in line for line in lines) == 1, lines)
         check("s458_start_stops_at_the_missing_token", code == 2, code)
         check("s458_owner_dm_with_no_owner_is_warned", any("PROACTIVE_OWNER_DM=true has no effect" in line for line in lines), lines)
         check("s458_an_ignored_override_key_is_warned", any("UNKNOWN_FUTURE_KEY" in line for line in lines), lines)
