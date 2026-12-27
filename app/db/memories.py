@@ -910,11 +910,12 @@ class Memories(TableGroup):
         `_gram_search` ranks the short keys that index cannot see. Both paths
         fetch up to pool_limit candidate rows (max(limit * 3, 24)) so that items
         ranked modestly in both branches can still outscore single-branch leaders
-        in reciprocal-rank fusion. The two rankings are fused with RRF. When the
-        fusion comes up shorter than limit,
-        `_like_search` adds more: rows whose content already came back
-        from the fusion are dropped, so the result carries no duplicates. The
-        caller cuts the result, because near copies go last (`copies_last`). Either
+        in reciprocal-rank fusion. The two rankings are fused with RRF. The
+        fused result is not cut at limit: the caller cuts it, because near copies
+        go last (`copies_last`). When the fusion comes up shorter than limit,
+        `_like_search` backfills the rest: rows whose content already came back
+        from the fusion are dropped and the backfill stops at limit, so the
+        result carries no duplicates. Either
         retrieval path failing degrades to LIKE instead of breaking the recall.
         The caller holds the lock.
         """
@@ -963,7 +964,9 @@ class Memories(TableGroup):
             # Fallback only supplements missing items, avoiding duplicated ranking overrides.
             # Direct concatenation avoided to prevent duplicates and limit overflows.
             seen = {str(row["content"]) for row in rows}
-            for row in self._like_search(chat_id, keys, pool_limit, avoid, avoid_params):
+            for row in self._like_search(chat_id, keys, limit, avoid, avoid_params):
+                if len(rows) >= limit:
+                    break
                 content = str(row["content"])
                 if content in seen:
                     continue

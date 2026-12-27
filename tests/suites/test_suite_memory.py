@@ -4153,11 +4153,13 @@ def test_near_copies_leave_room_for_other_facts() -> None:
         rows += [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat, 20) if r["content"] in others]
         got = [r["content"] for r in m.recall_dated(chat, "", 8, vector_rows=rows)]
         check("copies_leave_room_in_the_vector_leg", split(got) == (2, 8, 2), (split(got), got), raise_on_fail=False)
-        got = m.newest(chat, 8)
-        check("copies_leave_room_in_newest", split(got)[:2] == (2, 8), (split(got), got), raise_on_fail=False)
+        for limit, want in ((8, (2, 8)), (12, (5, 12))):
+            got = m.newest(chat, limit)
+            check(f"copies_leave_room_in_newest_{limit}", split(got)[:2] == want, (split(got), got), raise_on_fail=False)
         m.set_recent_fill(4)
-        got = m.recall(chat, "阿青", 8)
-        check("copies_leave_room_in_the_recent_fill", split(got)[:2] == (2, 5), (split(got), got), raise_on_fail=False)
+        for word, want in (("阿青", (2, 5)), ("漫画", (8, 12))):
+            got = m.recall(chat, word, 12)
+            check(f"copies_leave_room_in_the_recent_fill_{word}", split(got)[:2] == want, (split(got), got), raise_on_fail=False)
         check("copies_stay_in_the_list_of_the_owner", m.page(chat)[0] == 15 and len(m.list_admin(chat, 20)) == 15, m.page(chat))
 
 
