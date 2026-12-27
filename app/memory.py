@@ -27,7 +27,7 @@ from .llm import LLMClient, error_text
 from .llm_types import LLMError
 from .local_time import Zone, zone_of
 from .model_json import Refused, get_object, memory_text, parse_extraction, parse_object
-from .names import is_member_id
+from .names import is_member_id, quoted
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -815,7 +815,8 @@ class MemoryWorker:
         visible = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
         lines = _samples(visible, events=True)
         # One line for each message: with its own line ends, a message could have a line of another member in it.
-        transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['sample'].split())}" for r in lines)
+        # The whole name: the model copies it into a fact, and /forgetme finds the member by it.
+        transcript = "\n".join(f"[#{int(r['id'])}] {quoted(r['name'], chars=None)}：{' '.join(r['sample'].split())}" for r in lines)
         if len(transcript) < 80:
             return 0
 
@@ -903,12 +904,14 @@ class MemoryWorker:
                 continue
             source = _one_source(ids, sender_of)
             sender = sender_of.get(source, 0)
+            named = False
             if not source:
                 # Only the cited rows count when present. Similarity can date a fact but cannot identify its author.
                 humans = {sender_of[mid] for mid in ids or sender_of if is_member_id(sender_of[mid], self.bot_id)}
-                sender = humans.pop() if len(humans) == 1 else self._store.memories.named_member(
+                named = len(humans) != 1
+                sender = self._store.memories.named_member(
                     chat_id, text, bot_id=self.bot_id, shown=shown,
-                )
+                ) if named else humans.pop()
             # An explicit citation can identify a channel. Only inference needs a human member.
             if not sender:
                 ambiguous += 1
@@ -946,6 +949,7 @@ class MemoryWorker:
                         "observed": by_id.get(source, observed),
                         "source_user_id": sender,
                         "inferred": inferred,
+                        "named": named,
                         "expires_in": expires_in,
                         "privacy": privacy,
                         "reweight": reweight,

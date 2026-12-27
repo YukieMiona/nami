@@ -21,7 +21,7 @@ import struct
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 
 try:
@@ -35,7 +35,7 @@ from ..names import is_member_id, names_in_text, whole_name
 from ..trace import trace
 from .forgetme import Forgetme
 from .profiles import Profiles
-from .schema import GRAM_BATCH, GRAM_INSERT, RRF_POOL_FACTOR, RRF_POOL_FLOOR
+from .schema import GRAM_BATCH, GRAM_INSERT, RRF_POOL_FACTOR, RRF_POOL_FLOOR, SUPERSEDED_KEEP_DAYS
 from .search import (
     as_query_text,
     avoid_clause,
@@ -68,16 +68,32 @@ class VectorRows(NamedTuple):
     locked_s: float  # the read under the store lock (an in-memory store, or after a reader error)
 
 
+def can_retire(author: int, end: int, old_author: int, old_end: int, *, bot_id: int = 0) -> bool:
+    """The one rule: can the words of `author` take the place of an older near copy of `old_author`?
+
+    A fact belongs to the one who said it. A near copy can say the opposite, so it takes the place only of
+    the words of the same author, of a row with no known author (0) and of a row of hers (`bot_id`). Her own
+    words take the place of her own rows only. `end` and `old_end` are the `invalid_at` of the two: a
+    temporary statement never takes the place of a lasting one.
+    """
+    if end and not old_end:
+        return False
+    return author == old_author or (old_author in (0, bot_id) and author != bot_id)
+
+
 def plan_dedupe_clusters(
     rows: Sequence[Any],
     *,
     threshold: float = 0.8,
     sample: int = 6,
-    bots: frozenset[int] = frozenset(),
-    expiring: frozenset[int] = frozenset(),
+    owners: Mapping[int, tuple[int, int]] | None = None,
+    bot_id: int = 0,
     privacy_groups: list[set[int]] | None = None,
 ) -> tuple[list[tuple[int, int]], int, int, list[dict[str, Any]]]:
     """Cluster memory rows by bigram similarity and plan merges, holding no DB locks.
+
+    `owners` has the source and the `invalid_at` of each row, by ID (none: one author, lasting). A cluster
+    has the rows of one author. A row of another author is only retired by a direct match (`can_retire`).
 
     Returns:
         (plan, clusters_count, rows_in_clusters, examples)
@@ -93,6 +109,7 @@ def plan_dedupe_clusters(
         )
         for row in rows
     ]
+    owned = {item[0]: (owners or {}).get(item[0], (0, 0)) for item in data}
     parent = list(range(len(data)))
 
     def find(x: int) -> int:
@@ -126,9 +143,9 @@ def plan_dedupe_clusters(
                     continue
                 union_size = len(data[i][4]) + len(data[j][4]) - both
                 if union_size and both / union_size >= threshold:
-                    # A bot rewrite can match two facts that do not match each other.
+                    # A row of another author can match two facts that do not match each other.
                     a, b = data[i][0], data[j][0]
-                    if (a in bots) != (b in bots):
+                    if owned[a][0] != owned[b][0]:
                         cross.append((a, b))
                     else:
                         union(i, j)
@@ -143,14 +160,14 @@ def plan_dedupe_clusters(
             continue
         survivor_index = max(group, key=lambda i: data[i][0])
         survivor = data[survivor_index][0]
-        permanent = max((data[i][0] for i in group if data[i][0] not in expiring), default=survivor)
+        permanent = max((data[i][0] for i in group if not owned[data[i][0]][1]), default=survivor)
         if permanent != survivor and privacy_groups is not None:
             privacy_groups.append({data[i][0] for i in group})
         for i in group:
             if i == survivor_index:
                 continue
             if data[i][0] != permanent:
-                plan.append((data[i][0], survivor if data[i][0] in expiring else permanent))
+                plan.append((data[i][0], survivor if owned[data[i][0]][1] else permanent))
         if len(examples) < max(0, int(sample)):
             examples.append(
                 {
@@ -162,10 +179,10 @@ def plan_dedupe_clusters(
                 }
             )
     if cross:
-        # Rows arrive in ID order. Compare only direct matches between survivors, newest member first.
+        # Rows arrive in ID order. Compare only direct matches between survivors, the newest row first.
         retired = {a for a, _ in plan}
-        plan.extend(sorted(((a, b) for a, b in cross if a not in retired and b not in retired),
-                           key=lambda pair: (pair[0] in bots, -pair[1])))
+        plan.extend(sorted(((a, b) for a, b in cross if a not in retired and b not in retired
+                            and can_retire(*owned[b], *owned[a], bot_id=bot_id)), key=lambda pair: -pair[1]))
         if privacy_groups is not None:
             # The merge plan is complete. Only privacy can cross a link that a merge will retire.
             index = {row[0]: i for i, row in enumerate(data)}
@@ -192,6 +209,11 @@ def _live(alias: str = "") -> str:
     Each such read of this module uses this condition, so a change of the rule has one place.
     """
     return f"{alias}superseded = 0 AND ({alias}invalid_at = 0 OR {alias}invalid_at > ?){not_opted_out(alias)}"
+
+
+def _seen(alias: str = "") -> str:
+    """The SQL value of the time of a fact: when it was observed, else when the row was written."""
+    return f"COALESCE(NULLIF({alias}valid_from, 0), {alias}ts)"
 
 
 def insert_grams(conn: Any, chat_id: int, content: str, memory_id: int) -> None:
@@ -301,13 +323,109 @@ class Memories(TableGroup):
     def delete_of_members(self, member_match: str, params: tuple[Any, ...]) -> int:
         """Delete memories (and their grams) whose source_user_id matches `member_match` (the end of a /forgetme).
 
+        A fact of another member that one of these rows had replaced comes back (`_buried_by`).
         The caller holds `Store.transaction()`, which commits. Returns how many memories were deleted.
         """
         gone = f"SELECT id FROM memories WHERE source_user_id {member_match}"
         with self._lock:
+            back = self._buried_by(member_match, params)
             self._conn.execute(f"DELETE FROM memory_grams WHERE memory_id IN ({gone})", params)
             cur = self._conn.execute(f"DELETE FROM memories WHERE id IN ({gone})", params)
+            for row, privacy in back:
+                self._conn.execute(
+                    "UPDATE memories SET superseded = 0, superseded_by = 0, privacy = ? WHERE id = ?", (privacy, row["id"])
+                )
+                self._index(row["chat_id"], row["content"], row["id"])
         return int(cur.rowcount or 0)
+
+    def _buried_by(self, member_match: str, params: tuple[Any, ...]) -> list[tuple[Any, str]]:
+        """The facts of other members that rows of these members had replaced, each with its privacy when it comes back.
+
+        `can_retire` lets no member do this now. An older row can still have it, until `prune_ledgers` deletes it.
+        A row stays retired when its source is not a known member (the words can be those of the member who leaves)
+        or used /forgetme, when it has ended, when it is older than the retired rows that the store keeps, when its
+        own member said it in other words later, and when a near copy has ended: an owner can have deleted that copy
+        (`invalidate`). The row is 'avoid' when a near copy is. The caller holds the lock.
+        """
+        now = self._clock.now()
+        rows = self._conn.execute(
+            f"SELECT r.id, r.chat_id, r.content, r.source_user_id, r.invalid_at, r.privacy, d.privacy AS taker, {_seen('r.')} AS seen"
+            " FROM memories r JOIN memories d ON d.id = r.superseded_by"
+            f" WHERE r.superseded = 1 AND d.source_user_id {member_match} AND r.source_user_id != d.source_user_id"
+            " AND r.ts >= ? AND (r.invalid_at = 0 OR r.invalid_at > ?)"
+            " AND EXISTS (SELECT 1 FROM profiles p WHERE p.user_id = r.source_user_id)"
+            f"{not_opted_out('r.')}",
+            (*params, now - SUPERSEDED_KEEP_DAYS * 86400, now),
+        ).fetchall()
+        back = []
+        for row in rows:
+            near = [other for other in self._conn.execute(
+                f"SELECT id, content, source_user_id, invalid_at, privacy, {_seen()} AS seen FROM memories"
+                " WHERE chat_id = ? AND id != ? AND (source_user_id = ? OR privacy = 'avoid' OR invalid_at != 0)",
+                (row["chat_id"], row["id"], row["source_user_id"]),
+            ) if near_duplicate(other["content"], row["content"])]
+            if any(
+                0 < other["invalid_at"] <= now
+                or (other["source_user_id"] == row["source_user_id"] and (other["seen"], other["id"]) > (row["seen"], row["id"]))
+                for other in near
+            ):
+                continue
+            private = "avoid" in (row["privacy"], row["taker"], *(other["privacy"] for other in near))
+            back.append((row, "avoid" if private else row["privacy"]))
+        return back
+
+    def _index(self, chat_id: int, content: str, memory_id: int) -> None:
+        """Index a row that is live again. A row from before the bigram index has no grams. The caller holds the lock."""
+        if not self._conn.execute("SELECT 1 FROM memory_grams WHERE memory_id = ? LIMIT 1", (memory_id,)).fetchone():
+            insert_grams(self._conn, chat_id, content, memory_id)
+
+    def _retire(self, ids: Sequence[int], survivor: int) -> None:
+        """`survivor` takes the place of `ids`. The caller asked `can_retire` and holds the lock.
+
+        `superseded_by` names the survivor only when both have one author. A row that its author replaced with
+        the words of another member must not come back when that member leaves (`_buried_by`).
+        """
+        self._conn.execute(
+            "UPDATE memories SET superseded = 1, superseded_by ="
+            " CASE WHEN source_user_id = (SELECT s.source_user_id FROM memories s WHERE s.id = ?) THEN ? ELSE 0 END"
+            f" WHERE id IN ({', '.join('?' for _ in ids)})",
+            (survivor, survivor, *ids),
+        )
+
+    def _new_owner(self, chat_id: int, memory_id: int, old_author: int) -> None:
+        """The row now has the words of another member. The rows that `old_author` replaced with it stay retired
+        when the new owner leaves (`_buried_by`). The caller holds the lock."""
+        self._conn.execute(
+            "UPDATE memories SET superseded_by = 0 WHERE chat_id = ? AND superseded = 1 AND superseded_by = ? AND source_user_id = ?"
+            " AND source_user_id != (SELECT s.source_user_id FROM memories s WHERE s.id = ?)",
+            (chat_id, memory_id, old_author, memory_id),
+        )
+
+    def _near_rows(self, chat_id: int, content: str) -> list[Any]:
+        """The rows of a chat that are near copies of `content` and that no newer wording replaced. The caller holds the lock."""
+        if len(content) < 8:
+            return []
+        # Candidate expansion: match pairs with >= 2 shared bigrams within initial 8 characters.
+        # Enables near-duplicate detection for texts with diverse prefixes under 0.8 similarity threshold.
+        # Preserves precision while expanding candidate recall window.
+        head_grams = char_bigrams(re.sub(r"\s+", "", content)[:8])
+        columns = f"SELECT id, content, privacy, source_user_id, invalid_at, {_seen()} AS seen FROM memories"
+        if len(head_grams) >= 2:
+            hits = " + ".join("(content LIKE ?)" for _ in head_grams)
+            rows = self._conn.execute(
+                f"{columns} WHERE chat_id = ? AND superseded = 0 AND (({hits}) >= 2)",
+                (chat_id, *[f"%{g}%" for g in sorted(head_grams)]),
+            ).fetchall()
+        else:
+            # Fallback to 8-character prefix exact matching for short strings under two bigrams.
+            rows = self._conn.execute(
+                f"{columns} WHERE chat_id = ? AND superseded = 0 AND substr(content, 1, 8) = ?", (chat_id, content[:8])
+            ).fetchall()
+        return [row for row in rows if near_duplicate(str(row["content"]), content)]
+
+    def _hide_rows(self, rows: Iterable[Any]) -> None:
+        """Give these rows the label 'avoid'. The caller holds the lock."""
+        self._conn.executemany("UPDATE memories SET privacy = 'avoid' WHERE id = ?", [(row["id"],) for row in rows])
 
     def add(
         self,
@@ -323,13 +441,15 @@ class Memories(TableGroup):
         source_user_id: int = 0,
         bot_id: int = 0,
         inferred: bool = False,
+        named: bool = False,
     ) -> None:
         """Store one memory, collapsing exact and near repeats.
 
         A repeat of something already known bumps that row's weight instead of
-        writing a second copy. When the new wording covers an older row, the
-        older one is flagged `superseded` and stays on disk: the ledger keeps
-        its history, and recall simply stops offering the stale version.
+        writing a second copy. When the new wording covers an older row that it
+        can retire (`can_retire`: a member never replaces the fact of another
+        member), the older one is flagged `superseded` and stays on disk: the
+        ledger keeps its history, and recall simply stops offering the stale version.
 
         `observed` is when the chat happened, not when the row was written.
         Dated recall renders that timestamp as the memory's date, so dating a
@@ -342,7 +462,8 @@ class Memories(TableGroup):
         `superseded`: replacement is about wording, expiry is about the fact.
 
         Privacy only ever tightens: a repeat or a rewording of an `avoid` row
-        stays `avoid`, and a repeat marked `avoid` hides an existing public row.
+        stays `avoid`, and a repeat marked `avoid` hides an existing public row
+        and its near copies, whoever said them.
         A repeat of a row that expired or was superseded is a fresh statement:
         that row comes back with the new validity window instead of the repeat
         being swallowed by a copy recall no longer offers. Replays
@@ -352,7 +473,10 @@ class Memories(TableGroup):
         `source_user_id` is the sender of the message the memory came from
         (0 when unknown). Recall hides memories from members who used
         /forgetme, and `Forgetme.purge_stash` deletes them once the undo window
-        has passed.
+        has passed. `inferred`: no line was cited for the statement. `named`: the
+        source is then only the member whose name is in the text, and nobody knows
+        who said it. Words with no known speaker do not replace the words of a
+        member, and do not bring back a wording that its member replaced.
         """
         content = " ".join(content.split())
         if not content:
@@ -392,9 +516,9 @@ class Memories(TableGroup):
                 (chat_id, digest, content, now),
             ).fetchone()
             # Only an explicit source can take over a repeat, especially during the /forgetme undo window.
-            # A shared ID (a channel, an anonymous admin) cannot consent, so it does not take over a hidden fact.
-            shared = source_user_id not in (0, bot_id) and not is_member_id(source_user_id, bot_id)
-            if dup is not None and (inferred or (shared and dup["hidden"])):
+            # A shared ID (a channel, an anonymous admin) cannot consent, so it does not take over a hidden fact. Nor does she.
+            speaker = 0 if named else int(source_user_id or 0)
+            if dup is not None and (inferred or (dup["hidden"] and not is_member_id(source_user_id, bot_id))):
                 source_user_id = 0
             dup_live = bool(
                 dup
@@ -435,6 +559,7 @@ class Memories(TableGroup):
                         dup_id,
                     ),
                 )
+                self._new_owner(chat_id, dup_id, int(dup["source_user_id"]))
                 # A member can also restate a lasting fact after a temporary change.
                 transferred = bot_id and dup["source_user_id"] == bot_id and source_user_id != bot_id and self._conn.execute(
                     "SELECT 1 FROM memories WHERE id=? AND source_user_id!=?", (dup_id, bot_id)
@@ -444,6 +569,8 @@ class Memories(TableGroup):
                     and not self._forgetme.opted_out(source_user_id)
                 )
                 if not (transferred or restated) or not reweight or (invalid_at and invalid_at <= now):
+                    if privacy == "avoid":
+                        self._hide_rows(self._near_rows(chat_id, content))
                     self._commit()
                     return
                 if restated:
@@ -457,55 +584,31 @@ class Memories(TableGroup):
                 # row's retirement or replacement since then stands.
                 return
 
+            near = [row for row in self._near_rows(chat_id, content) if dup is None or row["id"] != dup["id"]] if new_live else []
+            if self._unproven(speaker, dup, near, source_user_id, bot_id, now):
+                if privacy == "avoid":
+                    self._hide_rows(near)
+                    self._commit()
+                return
             # An anonymous repeat keeps the stored author when it revives a row.
             author = source_user_id or (dup["source_user_id"] if dup is not None else 0)
             # Use the stored lifetime on an exact repeat. A temporary wording cannot retire a permanent fact.
             ends = new_inv if dup_live else invalid_at
-            protected: list[int] = []
-            stale: list[int] = []
-            stale_avoid = False
-            if len(content) >= 8:
-                # Candidate expansion: match pairs with >= 2 shared bigrams within initial 8 characters.
-                # Enables near-duplicate detection for texts with diverse prefixes under 0.8 similarity threshold.
-                # Preserves precision while expanding candidate recall window.
-                head_grams = char_bigrams(re.sub(r"\s+", "", content)[:8])
-                if len(head_grams) >= 2:
-                    hits = " + ".join("(content LIKE ?)" for _ in head_grams)
-                    rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from,0),ts) AS seen FROM memories"
-                        f" WHERE chat_id = ? AND superseded = 0 AND (({hits}) >= 2)",
-                        (chat_id, *[f"%{g}%" for g in sorted(head_grams)]),
-                    ).fetchall()
-                else:
-                    # Fallback to 8-character prefix exact matching for short strings under two bigrams.
-                    rows = self._conn.execute(
-                        "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from,0),ts) AS seen FROM memories"
-                        " WHERE chat_id = ? AND superseded = 0 AND substr(content, 1, 8) = ?",
-                        (chat_id, content[:8]),
-                    ).fetchall()
-                for row in rows:
-                    if not new_live:
-                        break
-                    if dup is not None and int(row["id"]) == int(dup["id"]):
-                        continue
-                    if dup_live and restated and (row["seen"] > seen or (not transferred and not row["invalid_at"])):
-                        continue
-                    if near_duplicate(str(row["content"]), content):
-                        stale_avoid = stale_avoid or str(row["privacy"]) == "avoid"
-                        if (bot_id and author == bot_id and row["source_user_id"] != bot_id) or (ends and not row["invalid_at"]):
-                            protected.append(int(row["id"]))
-                        else:
-                            stale.append(int(row["id"]))
-
-            # A rewording of an avoid row must not make that fact public.
-            if stale_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
+            stale = [
+                int(row["id"]) for row in near
+                if can_retire(author, ends, row["source_user_id"], row["invalid_at"], bot_id=bot_id)
+                and not (dup_live and restated and (row["seen"] > seen or (not transferred and not row["invalid_at"])))
+            ]
+            # A rewording of an avoid row must not make that fact public, whoever says it.
+            near_avoid = any(row["privacy"] == "avoid" for row in near)
+            if near_avoid or (dup is not None and str(dup["privacy"]) == "avoid"):
                 privacy = "avoid"
-            if protected and privacy == "avoid":
-                self._conn.executemany("UPDATE memories SET privacy='avoid' WHERE id=?", [(i,) for i in protected])
+            if privacy == "avoid":
+                self._hide_rows(near)
 
             if dup_live:
                 new_id = dup_id
-                if stale_avoid:
+                if near_avoid:
                     self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id=?", (new_id,))
             elif dup is not None:
                 # Revive the expired/superseded copy as a fresh statement.
@@ -531,11 +634,8 @@ class Memories(TableGroup):
                         new_id,
                     ),
                 )
-                has_grams = self._conn.execute(
-                    "SELECT 1 FROM memory_grams WHERE memory_id = ? LIMIT 1", (new_id,)
-                ).fetchone()
-                if not has_grams:
-                    insert_grams(self._conn, chat_id, content, new_id)
+                self._new_owner(chat_id, new_id, int(dup["source_user_id"]))
+                self._index(chat_id, content, new_id)
             else:
                 cursor = self._conn.execute(
                     "INSERT INTO memories"
@@ -561,16 +661,26 @@ class Memories(TableGroup):
                     # Persist memory row and bigram inverted index atomically within the same transaction.
                     insert_grams(self._conn, chat_id, content, new_id)
             if stale and new_id:
-                marks = ", ".join("?" for _ in stale)
                 if dup_live:
+                    marks = ", ".join("?" for _ in stale)
                     self._conn.execute(f"UPDATE memories SET weight=weight+(SELECT SUM(weight) FROM memories WHERE id IN ({marks}))"
                                        " WHERE id=?", (*stale, new_id))
-                self._conn.execute(
-                    f"UPDATE memories SET superseded = 1, superseded_by = ?"
-                    f" WHERE id IN ({marks})",
-                    (new_id, *stale),
-                )
+                self._retire(stale, new_id)
             self._commit()
+
+    @staticmethod
+    def _unproven(speaker: int, dup: Any, near: Sequence[Any], source: int, bot_id: int, now: int) -> bool:
+        """True when the row would go to a member who is not known to have said it, and who has other words on the fact.
+
+        The member replaced this wording, or has a live near copy, which the next `dedupe` would retire for the new
+        row. Only that member can change the fact. The owner of the row is `source`, else the author of the repeat.
+        """
+        owner = source or (dup["source_user_id"] if dup is not None else 0)
+        if owner in (0, bot_id, speaker):
+            return False
+        return bool(dup is not None and dup["superseded"]) or any(
+            row["source_user_id"] == owner and (not row["invalid_at"] or row["invalid_at"] > now) for row in near
+        )
 
     def invalidate(self, chat_id: int, memory_id: int, at: int = 0, *, live: bool = False) -> bool:
         """Retire one memory: it stops being true from `at` onward.
@@ -621,7 +731,8 @@ class Memories(TableGroup):
         `superseded_by = <newest id>` on the older rows and folds their weights
         into the survivor, so "how often was this said" survives the merge.
         Clusters are found with a union-find over an inverted bigram index, so
-        this reads the whole table once per chat.
+        this reads the whole table once per chat. `can_retire` decides each merge, as in
+        `add`: near copies of two members stay, and a label `avoid` hides both.
         """
         with self._lock:
             rows = self._conn.execute(
@@ -632,8 +743,7 @@ class Memories(TableGroup):
         privacy_groups: list[set[int]] = []
         plan, clusters, rows_in_clusters, examples = plan_dedupe_clusters(
             rows, threshold=threshold, sample=sample, privacy_groups=privacy_groups if apply else None,
-            bots=frozenset(r["id"] for r in rows if bot_id and r["source_user_id"] == bot_id),
-            expiring=frozenset(r["id"] for r in rows if r["invalid_at"]),
+            owners={r["id"]: (r["source_user_id"], r["invalid_at"]) for r in rows}, bot_id=bot_id,
         )
         merged = 0
         if apply and (plan or privacy_groups):
@@ -649,31 +759,20 @@ class Memories(TableGroup):
                             self._conn.executemany("UPDATE memories SET privacy='avoid' WHERE id=?", [(i,) for i in group - hidden])
                 # A row can change while the lock is free, so each step reads it now.
                 for spoke, survivor in plan:
-                    # A near match can reverse the meaning. Keep both texts with their original authors.
-                    if bot_id and (pair := self._conn.execute(
-                        "SELECT a.privacy, b.privacy FROM memories a, memories b WHERE a.id=? AND b.id=?"
-                        " AND a.source_user_id != ? AND b.source_user_id = ? AND a.superseded=0 AND b.superseded=0",
-                        (spoke, survivor, bot_id, bot_id),
-                    ).fetchone()):
-                        if "avoid" in tuple(pair):
-                            self._conn.execute("UPDATE memories SET privacy='avoid' WHERE id IN (?, ?)", (spoke, survivor))
+                    pair = {r["id"]: r for r in self._conn.execute(
+                        "SELECT id, weight, privacy, source_user_id, invalid_at FROM memories WHERE id IN (?, ?) AND superseded = 0",
+                        (spoke, survivor),
+                    )}
+                    if len(pair) < 2 or 0 < pair[survivor]["invalid_at"] <= now:
                         continue
-                    grown = self._conn.execute(
-                        "UPDATE memories SET"
-                        " weight = weight + COALESCE((SELECT m.weight FROM memories m WHERE m.id = ?), 0),"
-                        " privacy = CASE WHEN (SELECT m.privacy FROM memories m WHERE m.id = ?) = 'avoid'"
-                        " THEN 'avoid' ELSE privacy END"
-                        " WHERE id = ? AND superseded = 0 AND (invalid_at = 0 OR invalid_at > ?)"
-                        " AND EXISTS (SELECT 1 FROM memories m WHERE m.id = ? AND m.superseded = 0"
-                        " AND (m.invalid_at != 0 OR memories.invalid_at = 0))",
-                        (spoke, spoke, survivor, now, spoke),
-                    )
-                    if grown.rowcount:
-                        self._conn.execute(
-                            "UPDATE memories SET superseded = 1, superseded_by = ? WHERE id = ?",
-                            (survivor, spoke),
-                        )
-                        merged += 1
+                    old, new = pair[spoke], pair[survivor]
+                    if not can_retire(new["source_user_id"], new["invalid_at"], old["source_user_id"], old["invalid_at"], bot_id=bot_id):
+                        continue
+                    self._conn.execute("UPDATE memories SET weight = weight + ? WHERE id = ?", (old["weight"], survivor))
+                    if old["privacy"] == "avoid":
+                        self._hide_rows([new])
+                    self._retire([spoke], survivor)
+                    merged += 1
         return {
             "scanned": len(rows),
             "threshold": threshold,

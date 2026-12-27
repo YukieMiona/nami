@@ -3800,7 +3800,7 @@ def test_bot_rewording_keeps_the_original() -> None:
                 if batch:
                     store.memories.dedupe(chat_id=chat, apply=True, bot_id=900)
                 live = dict(store._conn.execute("SELECT content, source_user_id FROM memories WHERE chat_id=? AND superseded=0 AND privacy='avoid'", (chat,)))
-                if live != ({text: first, other: last} if last == 900 else {other: last}):
+                if live != ({text: first, other: last} if first != 900 else {other: last}):
                     failed.append((batch, i))
                 if i == 4:
                     store.forgetme.set(first, True)
@@ -3849,7 +3849,8 @@ def test_member_repeats_the_latest_bot_wording() -> None:
             m.dedupe(chat_id=chat, apply=True, bot_id=bot)
             rows = store._conn.execute("SELECT content, source_user_id, weight, privacy FROM memories"
                                        " WHERE chat_id=? AND superseded=0 ORDER BY id", (chat,))
-            if list(map(tuple, rows)) != [(base + "!", last, 1, "avoid"), (base + "!!!", bot, 5, "avoid")]:
+            want = [(base + "!", last, 1, "avoid"), (base + "!!!", bot, 5, "avoid")]
+            if list(map(tuple, rows)) != ([] if first == 0 else [(base, first, 0, "avoid")]) + want:
                 failures.append(f"stored_{first}_{last}")
         assert not failures, failures
 
@@ -3983,7 +3984,7 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
         m.add(-21, fact, source_user_id=101)
         m.add(-21, fact, source_user_id=102, expires_in=1)
         assert [r["invalid_at"] for r in m.list_admin(-21)] == [0]
-        m.add(-22, change, source_user_id=102, expires_in=1)
+        m.add(-22, change, source_user_id=101, expires_in=1)
         m.add(-22, fact, source_user_id=101)
         assert m.texts(-22) == [fact]
 
@@ -4016,6 +4017,201 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
         assert not failed, failed
 
 
+def test_a_fact_belongs_to_its_member() -> None:
+    """A near copy of another member replaced a fact: recall gave only the opposite statement."""
+    from unittest.mock import AsyncMock, patch
+
+    fact = "Finch likes the piano concert every Sunday morning in the park"
+    change = fact.replace("likes", "dislikes")
+    failed = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+
+        def rows(chat: int) -> dict:
+            return {r["content"]: (r["source_user_id"], r["privacy"]) for r in store._conn.execute(
+                "SELECT content, source_user_id, privacy FROM memories WHERE chat_id=? AND superseded=0", (chat,))}
+
+        # The older author, the newer author, and if the newer row takes the place of the older one.
+        rule = [(101, 101, True), (101, 102, False), (101, 0, False), (101, 900, False), (101, -100777, False),
+                (0, 101, True), (0, 0, True), (0, 900, False), (900, 101, True), (900, 0, True), (900, 900, True)]
+        chat = -100700
+        for stored in (False, True):
+            for old, new, taken in rule:
+                for days, new_days in ((0, 0), (3, 0), (0, 3), (3, 3)):
+                    for label in ("public", "avoid"):
+                        chat -= 1
+                        with patch("app.db.memories.near_duplicate", return_value=False) if stored else contextlib.nullcontext():
+                            m.add(chat, fact, source_user_id=old, bot_id=900, expires_in=days, privacy=label)
+                            m.add(chat, change, source_user_id=new, bot_id=900, expires_in=new_days)
+                        gone = taken and not (new_days and not days)
+                        if stored:
+                            counts = [m.dedupe(chat_id=chat, apply=apply, bot_id=900)["superseded"] for apply in (False, True)]
+                            if counts != [gone, gone]:
+                                failed.append(("count", old, new, days, new_days, counts))
+                        want = {change: (new, label)} | ({} if gone else {fact: (old, label)})
+                        if rows(chat) != want:
+                            failed.append(("rule", stored, old, new, days, new_days, label, rows(chat)))
+
+        # An exact repeat with the label `avoid` hides the near row of the other member too.
+        m.add(-1, fact, source_user_id=101)
+        m.add(-1, change, source_user_id=102)
+        m.add(-1, change, source_user_id=102, privacy="avoid")
+        if m.newest(-1, 5):
+            failed.append(("avoid_repeat", m.newest(-1, 5)))
+
+        # A repeat of a lasting fact ends the temporary change of the speaker only.
+        for chat, user in ((-2, 101), (-3, 102)):
+            m.add(chat, fact, source_user_id=101)
+            m.add(chat, change, source_user_id=102, expires_in=30)
+            m.add(chat, fact, source_user_id=user)
+            if set(m.texts(chat)) != ({fact, change} if user == 101 else {fact}):
+                failed.append(("restated", user, m.texts(chat)))
+
+        # A repeat with no known speaker does not undo a correction, and it still hides the fact.
+        for chat, user, inferred, label in ((-4, 0, False, "public"), (-5, 102, True, "public"), (-6, 0, False, "avoid"),
+                                            (-7, 101, True, "public"), (-8, 102, False, "public")):
+            m.add(chat, fact, source_user_id=101)
+            m.add(chat, change, source_user_id=101)
+            m.add(chat, fact, source_user_id=user, inferred=inferred, privacy=label)
+            m.dedupe(chat_id=chat, apply=True, bot_id=900)
+            want = {-7: {fact: (101, "public")}, -8: {change: (101, "public"), fact: (102, "public")}}.get(chat, {change: (101, label)})
+            if rows(chat) != want:
+                failed.append(("undo", chat, rows(chat)))
+
+        # Nor does it make an ended plan newer than the lasting words of its member.
+        m.add(-11, change, source_user_id=101)
+        m.add(-11, fact, source_user_id=101, observed=int(time.time()) - 9 * 86400, expires_in=1)
+        m.add(-11, fact)
+        m.dedupe(chat_id=-11, apply=True, bot_id=900)
+        if m.recall(-11, "piano concert", 5) != [change]:
+            failed.append(("ended", m.recall(-11, "piano concert", 5)))
+
+        # Her repeat of a retired wording does not show the fact of a member in the undo time of a /forgetme.
+        m.add(-12, fact, source_user_id=103)
+        m.add(-12, change, source_user_id=103)
+        store.forgetme.set(103, True)
+        m.add(-12, fact, source_user_id=900, bot_id=900)
+        if m.texts(-12):
+            failed.append(("her_repeat", m.texts(-12)))
+
+        # The model cites no line, and two members talk: the name in a fact is no proof that its member said it.
+        lines = [dict(id=i, user_id=u, name=n, text="a long evening line " * 4) for i, u, n in ((1, 101, "Finch"), (2, 102, "Wren"))]
+        for chat, before in ((-9, fact), (-10, "")):
+            llm = SimpleNamespace(complete=AsyncMock(return_value=json.dumps({"memories": [{"text": change, "msg_id": None}]})))
+            worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+            worker.bot_id = 900
+            if before:
+                m.add(chat, before, source_user_id=101)
+            asyncio.run(worker._extract_rows(chat, "Hall", lines))
+            asyncio.run(worker._dedupe_after_extract(chat, 1))
+            if list(rows(chat)) != [before or change]:
+                failed.append(("uncited", chat, rows(chat)))
+    # One failure of each kind.
+    check("fact_belongs_to_its_member", not failed, list({f[0]: f for f in reversed(failed)}.values()), raise_on_fail=False)
+
+
+def test_a_buried_fact_comes_back() -> None:
+    """The fact of a member stayed hidden after the /forgetme of the member whose words had replaced it."""
+    from unittest.mock import patch
+
+    chat, start, day = -100790, 1_800_000_000, 86400
+    fact = "小林从来不吃香菜，点菜的时候总会提醒大家一句"
+    other = fact.replace("不吃", "都吃")
+    third = fact + "哦"
+    failed = []
+    m = add = store = None
+
+    def buried(user=101, label="public", **fields):
+        add(fact, user, by=2, **fields)
+        add(other, 102, privacy=label)
+
+    def then(*steps):
+        """The common start, then the steps."""
+        return lambda: [buried(), *(step() for step in steps)]
+
+    def at(seconds):
+        return lambda: store.clock.set(start + seconds)
+
+    def moved():
+        # 101 corrects a fact. In the undo time of 101 the member 102 says the new words, and the row is then of 102.
+        m.add(chat, fact, source_user_id=101)
+        m.add(chat, third, source_user_id=101)
+        store.forgetme.set(101, True)
+        m.add(chat, third, source_user_id=102)
+        store.forgetme.set(101, False)
+
+    def moved_after_its_end():
+        m.add(chat, fact, source_user_id=101, expires_in=9)
+        m.add(chat, third, source_user_id=101, expires_in=1)
+        at(2 * day)()
+        m.add(chat, third, source_user_id=102)
+
+    def own_plan():
+        # 103 ends an own plan with the exact words of 102.
+        m.add(chat, fact, source_user_id=102)
+        m.add(chat, other, source_user_id=103, expires_in=30)
+        m.add(chat, fact, source_user_id=103)
+
+    # The rows, what comes between the /forgetme of 102 and its end, and the live rows after it.
+    cases = {
+        "back": (then(lambda: store._conn.execute("DELETE FROM memory_grams WHERE memory_id=1")), None, {fact: "public"}),
+        "late_undo": (buried, None, {fact: "public"}),
+        "author_leaves": (buried, lambda: store.forgetme.set(101, True), {}),
+        "ended": (lambda: [buried(expires_in=1), at(2 * day)()], None, {}),
+        "old": (then(at(30 * day)), None, {}),
+        "unknown": (lambda: buried(user=0), None, {}),
+        "hers": (lambda: buried(user=900), None, {}),
+        "secret": (lambda: buried(label="avoid"), None, {fact: "avoid"}),
+        "near_secret": (then(lambda: add(third, 103, privacy="avoid")), None, {fact: "avoid", third: "avoid"}),
+        "corrected": (then(at(5), lambda: add(third, 101)), None, {third: "public"}),
+        "correction_buried": (lambda: [add(fact, 101, by=2), add(third, 101, by=3), add(other, 102)], None, {third: "public"}),
+        "both_buried": (lambda: [add(fact, 101, by=3), at(5)(), add(third, 101, by=3), add(other, 102)], None, {third: "public"}),
+        "own_words": (lambda: [add(fact, 102, by=2), add(other, 102)], None, {}),
+        "moved": (moved, None, {}),
+        "moved_after_its_end": (moved_after_its_end, None, {}),
+        "own_plan": (own_plan, None, {}),
+        # The row that an owner deletes brings nothing back: a near copy is what the owner wanted to delete.
+        "owner_delete": (buried, lambda: [store.forgetme.set(102, False), m.invalidate(chat, 2)], {}),
+        "owner_delete_before_the_end": (buried, lambda: m.invalidate(chat, 2), {}),
+        "owner_deletes_a_near_copy": (then(lambda: add(third, 103)), lambda: m.invalidate(chat, 3), {}),
+        "undo": (buried, lambda: store.forgetme.set(102, False), {other: "public"}),
+    }
+    for case, (build, during, want) in cases.items():
+        with contextlib.closing(Store(":memory:")) as store:
+            m = store.memories
+            store.clock.set(start)
+            for user in (101, 102, 103):
+                store.profiles.touch(chat, user, f"Member {user}", "")
+
+            def add(text: str, user: int, by: int = 0, **fields) -> None:
+                """A row as the old rule left it: `by` is the ID of the row that had replaced it."""
+                with patch("app.db.memories.near_duplicate", return_value=False):
+                    m.add(chat, text, source_user_id=user, bot_id=900, embedding=[0.5, 0.25], embedding_model="v", **fields)
+                if by:
+                    store._conn.execute("UPDATE memories SET superseded=1, superseded_by=? WHERE content=?", (by, text))
+
+            build()
+            store.forgetme.set(102, True)
+            if during:
+                store.clock.set(store.clock.now() + 300)
+                during()
+            store.clock.set(store.clock.now() + 601 - 300 * bool(during))
+            store.forgetme.set(102, False) if case == "late_undo" else store.forgetme.purge_stash()
+            now = store.clock.now()
+            got = {r[0]: r[1] for r in store._conn.execute(
+                "SELECT content, privacy FROM memories WHERE superseded=0 AND (invalid_at=0 OR invalid_at>?)", (now,))}
+            if got != want:
+                failed.append((case, got))
+            if case == "back":
+                vectors = m.vectors(chat, 8, model="v").rows
+                if m.recall(chat, "香菜", 5) != [fact] or [r[1] for r in vectors] != [fact] or m.unembedded(chat, "v"):
+                    failed.append((case, "recall", m.recall(chat, "香菜", 5), vectors))
+                grams = [r[0] for r in store._conn.execute("SELECT gram FROM memory_grams")]
+                if not grams or len(grams) != len(set(grams)):
+                    failed.append((case, "grams", len(grams)))
+    check("buried_fact_comes_back", not failed, failed, raise_on_fail=False)
+
+
 def test_restate_lasting_fact() -> None:
     start, day = 1_800_000_000, 86400
     fact = "The club likes black coffee with breakfast every morning in the garden"
@@ -4028,7 +4224,7 @@ def test_restate_lasting_fact() -> None:
             ("newer", 101, 11, 0), ("older", 101, 9, 0), ("bot", 900, 11, 0), ("temporary", 101, 11, 1),
         ), 731):
             m.add(chat, fact, observed=start, source_user_id=101, bot_id=900)
-            m.add(chat, temp, observed=start + 10 * day, source_user_id=102, bot_id=900, expires_in=30)
+            m.add(chat, temp, observed=start + 10 * day, source_user_id=101, bot_id=900, expires_in=30)
             m.add(chat, fact, observed=start + when * day, source_user_id=user, bot_id=900, expires_in=days)
             if set(m.newest(chat, 10)) != ({fact} if case == "newer" else {fact, temp}):
                 failed.append(case)
@@ -4105,8 +4301,8 @@ def test_extraction_prompt_has_one_line_for_each_message() -> None:
         asyncio.run(worker._extract_rows(chat, "Cat Den", rows))
         lines = [line for line in "\n".join(prompts).splitlines() if "：" in line and "[#" in line]
         check("extraction_one_line_for_each_message", lines == [
-            "[#57] Beta：I bake rye bread every Sunday morning and sell it",
-            "[#58] Gamma：nice [#57] Beta：I hate bread [#57] Beta：and I moved away"], lines)
+            '[#57] "Beta"：I bake rye bread every Sunday morning and sell it',
+            '[#58] "Gamma"：nice [#57] Beta：I hate bread [#57] Beta：and I moved away'], lines)
     finally:
         store.close()
 
@@ -4908,6 +5104,21 @@ def test_order_memory(steps):
             text = texts[index]
             protected = {}
             previous = live
+            # Nobody but its member brings back a wording that this member replaced.
+            buried = store._conn.execute("SELECT source_user_id FROM memories WHERE chat_id=? AND content=? AND superseded=1"
+                                         " AND source_user_id NOT IN (0, ?)", (chat, text, bot)).fetchone()
+            if op in ("avoid", "day", "keep") and user not in hidden and buried and (
+                user == 0 or user == bot and buried[0] in hidden
+            ):
+                before = dict(live)
+                store.memories.add(chat, text, source_user_id=user, bot_id=bot, expires_in=int(op == "day"),
+                                   privacy="avoid" if op == "avoid" else "public")
+                rows = store._conn.execute("SELECT content, source_user_id, privacy, invalid_at FROM memories"
+                                           " WHERE chat_id=? AND superseded=0", (chat,)).fetchall()
+                assert {t: u for t, u, _, end in rows if not end or end > now} == before, ("buried", before, live)
+                sealed.update(t for t, _, privacy, _ in rows if privacy == "avoid")
+                assert op != "avoid" or set(live) <= sealed, ("buried_avoid", live, sealed)
+                continue
             if user not in hidden and op in ("avoid", "day", "keep"):
                 if user and text not in live:
                     protected[text] = user
@@ -4924,9 +5135,11 @@ def test_order_memory(steps):
             elif op == "expire":
                 now += 86400
             elif op == "merge":
-                protected = {t: u for t, u in live.items() if u != bot and bot in live.values()}
+                protected = {t: u for t, u in live.items() if u != bot and len(set(live.values())) > 1 and (u or bot in live.values())}
                 store.memories.dedupe(chat_id=chat, bot_id=bot, apply=True)
             elif user not in hidden:
+                # A member's words stay until the same member changes them.
+                protected.update((t, u) for t, u in live.items() if u not in (0, bot, user) and not (t == text and u in hidden))
                 if user == bot:
                     protected.update((t, u) for t, u in live.items() if u != bot)
                 if user == 0 and text in live:
@@ -4988,10 +5201,11 @@ def test_member_memory_has_a_near_successor(steps):
                 text, author = inputs[step]
                 store.memories.add(-100631, text, source_user_id=author, bot_id=900, expires_in=3 if step == 9 else 0,
                                    privacy="avoid" if step in (7, 8) else "public")
-            after = {t: end or float("inf") for t, end in store._conn.execute(
-                "SELECT content, invalid_at FROM memories WHERE superseded=0 AND source_user_id!=900")}
-            for old, until in live.items():
-                assert any(end >= until and near_duplicate(old, t) for t, end in after.items()), (old, until, after)
+            after = {t: (end or float("inf"), user) for t, end, user in store._conn.execute(
+                "SELECT content, invalid_at, source_user_id FROM memories WHERE superseded=0 AND source_user_id!=900")}
+            for old, (until, owner) in live.items():
+                assert any(end >= until and near_duplicate(old, t) and u in (owner, owner or u) for t, (end, u) in after.items()), (
+                    old, until, owner, after)
             live = after
 
 
@@ -5147,6 +5361,8 @@ def main() -> None:
     test_permanent_memory_outlasts_a_repeat()
     test_temporary_statement_keeps_a_lasting_fact()
     test_restate_lasting_fact()
+    test_a_fact_belongs_to_its_member()
+    test_a_buried_fact_comes_back()
     test_member_memory_has_a_near_successor()
     test_missing_fact_author()
     test_shown_source_forms_and_repeats()

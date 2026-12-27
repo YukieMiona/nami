@@ -82,7 +82,9 @@ def _word_edge(form: str, end: int) -> str:
 def _form_pattern(form: str) -> str:
     """The regex of one form of a name: a word at each end that has a word edge (`_word_edge`)."""
     head, tail = _word_edge(form, 0), _word_edge(form, -1)
-    return (f"(?<![{head}])" if head else "") + re.escape(form) + (f"(?![{tail}])" if tail else "")
+    # A model reads a double quote of a name as a single one (`quoted`), and can write the name so.
+    body = re.escape(form).replace('"', "[\"']")
+    return (f"(?<![{head}])" if head else "") + body + (f"(?![{tail}])" if tail else "")
 
 
 def _name_patterns(name: str) -> list[str]:
@@ -221,3 +223,17 @@ def mask_muted(text: str, names: Iterable[str], *, query: bool = False) -> str:
             parts.extend((text[done:start], " " if query else "◯◯"))
         done = max(done, end)
     return "".join(parts) + text[done:] if parts else text or ""
+
+
+NAME_CHARS = 32
+
+
+def quoted(name: object, muted: Iterable[str] = (), *, chars: int | None = NAME_CHARS) -> str:
+    """A name or a title from a chat for a line of a transcript, in double quotes on one line.
+
+    Each `name: text` line that goes to a model uses it: with no quotes, a member named `Aster: I pay for all`
+    puts words in the mouth of Aster. With `chars=None` the name is not cut.
+    """
+    # Spaces first: a muted name of two words also matches when the chat name has two spaces. The cut is last.
+    clean = mask_muted(" ".join(str(name or "").split()), muted).replace('"', "'")[:chars]
+    return f'"{clean or "?"}"'

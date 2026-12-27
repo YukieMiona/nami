@@ -285,48 +285,31 @@ class Stickers(TableGroup):
         return dict(row) if row else None
 
     def prune(self, max_stickers: int = 1500, min_keep_days: int = 30) -> int:
-        """Prune long-unused, low-value stickers to keep local sticker catalog compact and active.
+        """Keep at most `max_stickers` stickers and GIFs for each chat, and return the count of deleted ones.
 
-        Tiered pruning policy:
-        1. Prune unpopular zombie stickers older than min_keep_days with 0 uses and score <= 0;
-        2. If total count still exceeds limit, prune oldest inactive stickers by (last_used ASC, ts ASC).
-        Returns the count of deleted records.
+        Each chat (and STICKER_ALL_CHATS) has its own limit, so many new stickers in one chat take nothing from
+        another chat. A chat over the limit first loses the stickers that are older than `min_keep_days` with no use
+        and no score, the oldest first, then the unused ones that she used and saw longest ago. A sticker that she
+        used stays. The sticker itself goes when its last chat loses it.
         """
-        now = self._clock.now()
-        cutoff_ts = now - (min_keep_days * 86400)
-        with self._lock:
-            row = self._conn.execute("SELECT COUNT(*) AS c FROM stickers").fetchone()
-            total = int(row["c"]) if row else 0
-            if total <= max_stickers:
-                return 0
-            overflow = total - max_stickers
-            # Phase 1: Prune dormant unpopular stickers.
-            deleted_rows = self._conn.execute(
-                "DELETE FROM stickers WHERE id IN ("
-                "  SELECT id FROM stickers"
-                "  WHERE ts < ? AND use_count = 0 AND score == 0"
-                "  ORDER BY ts ASC LIMIT ?"
-                ")",
-                (cutoff_ts, overflow),
-            ).rowcount
-            remaining_overflow = overflow - deleted_rows
-            if remaining_overflow > 0:
-                # Phase 2: Prune least recently used stickers while retaining used ones.
-                more_deleted = self._conn.execute(
-                    "DELETE FROM stickers WHERE id IN ("
-                    "  SELECT id FROM stickers"
-                    "  WHERE use_count = 0"
-                    "  ORDER BY last_used ASC, ts ASC LIMIT ?"
-                    ")",
-                    (remaining_overflow,),
+        cutoff = self._clock.now() - min_keep_days * 86400
+        deleted = 0
+        with self._transaction():
+            for chat_id, count in self._conn.execute(
+                "SELECT chat_id, COUNT(*) FROM sticker_chats GROUP BY chat_id HAVING COUNT(*) > ?", (max_stickers,)
+            ).fetchall():
+                gone = [(row["unique_id"],) for row in self._conn.execute(
+                    "SELECT s.unique_id, (s.ts < ? AND s.score = 0) AS dormant FROM stickers s"
+                    " JOIN sticker_chats c ON c.unique_id = s.unique_id WHERE c.chat_id = ? AND s.use_count = 0"
+                    " ORDER BY dormant DESC, CASE WHEN dormant THEN s.ts ELSE s.last_used END, s.ts LIMIT ?",
+                    (cutoff, chat_id, count - max_stickers),
+                )]
+                self._conn.executemany(f"DELETE FROM sticker_chats WHERE unique_id = ? AND chat_id = {int(chat_id)}", gone)
+                deleted += self._conn.executemany(
+                    "DELETE FROM stickers WHERE unique_id = ?1"
+                    " AND NOT EXISTS (SELECT 1 FROM sticker_chats c WHERE c.unique_id = ?1)", gone
                 ).rowcount
-                deleted_rows += more_deleted
-            if deleted_rows > 0:
-                self._conn.execute(
-                    "DELETE FROM sticker_chats WHERE unique_id NOT IN (SELECT unique_id FROM stickers)"
-                )
-                self._commit()
-            return deleted_rows
+        return deleted
 
     def set_tags(self, sticker_id: int, tags: str) -> None:
         with self._lock:
