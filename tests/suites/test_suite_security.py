@@ -2115,7 +2115,7 @@ async def _owner_cards(ctx):
         await panel.on_panel_callback(weekly, ctx)
         report = shared.edit_text.await_args.args[0]
         check("group_weekly_report_has_no_memory", "bluebird memory" not in report and i18n.t("panel_ops_24h_overview") not in report
-              and i18n.t("panel_op_feedback", info="")[:4] in report, report, raise_on_fail=False)
+              and i18n.t("panel_op_feedback", info="").strip() in report, report, raise_on_fail=False)
         own.edit_text.reset_mock()
         weekly = S(data=f"pnl:weekly:{_OWNER}", message=own, from_user=own.from_user, answer=AsyncMock())
         await panel.on_panel_callback(weekly, ctx)
