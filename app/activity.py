@@ -37,7 +37,6 @@ MAX_STEPS = 48
 LABEL_CHARS = 48
 #: The turn kinds of `trace.turn()` that give a summary. Planner ticks, visits and hobbies do not.
 KINDS = frozenset({"reply", "proactive"})
-OUTCOMES = ("sent", "passed", "dropped", "waited", "failed", "unknown")
 
 _LABEL = re.compile(r"[a-z][a-z0-9_]*")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*")

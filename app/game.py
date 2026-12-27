@@ -270,13 +270,6 @@ class WordplayManager:
             return True
         return False
 
-    def clean_expired_sessions(self, timeout: float = 300.0) -> int:
-        """Purge expired idle idiom game sessions and return count of purged sessions."""
-        expired = [cid for cid, s in self._sessions.items() if s.is_expired(timeout)]
-        for cid in expired:
-            self._sessions.pop(cid, None)
-        return len(expired)
-
     def record_score(self, chat_id: int, user_id: int, name: str, points: int = 1) -> int:
         board = self._scores.setdefault(chat_id, {})
         old_name, old_pts = board.get(user_id, (name or "群友", 0))

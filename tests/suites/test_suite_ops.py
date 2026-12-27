@@ -1450,7 +1450,6 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
     from app import main as app_main
     from app.handlers import panel as app_panel
     from app.handlers import whoami as app_whoami
-    from app.handlers.core import _is_paid_stt
     from app.i18n import t as i18n_t
 
     # 1. Dependabot configuration contract
@@ -1497,18 +1496,6 @@ def test_s16_budget_gates_panel_readiness_and_dependabot() -> None:
         check("s16_panel_shows_privacy_restricted", "BotFather" in text_bad)
 
         # 3. STT paid provider detection & distinct accounting
-        s_local = SimpleNamespace(stt_base_url="http://faster-whisper:8000/v1", stt_api_key="secret", stt_fallback_base_url="", stt_fallback_api_key="")
-        check("s16_is_paid_stt_local_false", _is_paid_stt(s_local) is False)
-        s_remote = SimpleNamespace(stt_base_url="https://api.openai.com/v1", stt_api_key="sk-real", stt_fallback_base_url="", stt_fallback_api_key="")
-        check("s16_is_paid_stt_remote_true", _is_paid_stt(s_remote) is True)
-        s_fallback_paid = SimpleNamespace(stt_base_url="http://faster-whisper:8000/v1", stt_api_key="", stt_fallback_base_url="https://api.openai.com/v1", stt_fallback_api_key="sk-real")
-        check("s16_is_paid_stt_fallback_paid_true", _is_paid_stt(s_fallback_paid) is True)
-        s_tailscale = SimpleNamespace(stt_base_url="https://whisper-box.my-tailnet.ts.net/v1", stt_api_key="bearer-secret", stt_fallback_base_url="", stt_fallback_api_key="")
-        check("s16_is_paid_stt_tailscale_false", _is_paid_stt(s_tailscale) is False)
-        s_tailscale_ip = SimpleNamespace(stt_base_url="http://100.64.0.5:8000/v1", stt_api_key="bearer-secret", stt_fallback_base_url="", stt_fallback_api_key="")
-        check("s16_is_paid_stt_tailscale_ip_false", _is_paid_stt(s_tailscale_ip) is False)
-        s_no_key = SimpleNamespace(stt_base_url="https://api.openai.com/v1", stt_api_key="", stt_fallback_base_url="", stt_fallback_api_key="")
-        check("s16_is_paid_stt_no_key_false", _is_paid_stt(s_no_key) is False)
         from app.handlers.core import _is_paid_stt_endpoint
 
         for url, paid in (
@@ -5386,9 +5373,9 @@ def test_s30c_one_table_of_model_orders() -> None:
     client.set_plans({"world": UsePlan(first=(object(),))})
     status = client.provider_status()
     check("s30c_world_only_is_not_the_reply_model", client.reply_model is None and not client.reply_model_active()
-          and status["reply_model"] == "" and status["second_model"] == "" and client.world_model_active(), status)
+          and status["reply_model"] == "" and status["second_model"] == "", status)
     client.set_plans({})
-    check("s30c_no_model_no_use", not client.world_model_active() and client.reply_model is None, "")
+    check("s30c_no_model_no_use", client.reply_model is None, "")
     asyncio.run(client.aclose())
 
 

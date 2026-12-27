@@ -1397,11 +1397,6 @@ class LLMClient:
         """False while `model` is skipped after a failure (`_WORLD_MODEL_COOLDOWN`)."""
         return time.monotonic() >= self._skip_until.get(id(model), 0.0)
 
-    def world_model_active(self) -> bool:
-        """True when a model of the plan can answer a call of the kind "world" now (a model is skipped for
-        `_WORLD_MODEL_COOLDOWN` seconds after any failure, so a visit does not wait for it each round)."""
-        return any(self._model_ready(model) for model in self._plan("world").models)
-
     @property
     def reply_model(self) -> Any:
         """The reply model when it answers the direct replies (the use `reply`), else None."""
