@@ -9656,11 +9656,13 @@ def test_s49c_watchdog_restarts_only_when_that_can_help() -> None:
         alerts: list[str] = []
         calls: list[list[str]] = []
         answer: dict[str, object] = {}
+        clock = [now]
 
         def docker(cmd, **kwargs):
             calls.append(cmd)
             if "restart" in cmd:
-                return SimpleNamespace(returncode=0, stdout="")
+                return SimpleNamespace(returncode=answer["restart"], stdout="")
+            clock[0] += answer["slow"]
             if isinstance(answer["state"], Exception):
                 raise answer["state"]
             if isinstance(answer["state"], str):
@@ -9669,23 +9671,28 @@ def test_s49c_watchdog_restarts_only_when_that_can_help() -> None:
                 return SimpleNamespace(returncode=1, stdout="\n")
             return SimpleNamespace(returncode=0, stdout=json.dumps(answer["state"]) + "\n")
 
-        def look(case, status, health, *, hb, up=86400.0, loops=0, at=now, args=("--no-backup-check",)):
+        def look(case, status, health, *, hb, up=86400.0, loops=0, at=now, args=("--no-backup-check",),
+                 error="", restart=0, slow=0.0, sent=(1, 1)):
             """One check. Returns (restarted, the text of the alert, the exit code)."""
             if isinstance(status, str) and health is not None:
                 started = datetime.fromtimestamp(at - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
-                state = {"Status": status, "Running": status in ("running", "paused", "restarting"), "StartedAt": started}
+                state = {"Status": status, "Running": status in ("running", "paused", "restarting"), "StartedAt": started,
+                         "Error": error}
                 if health:
                     state["Health"] = {"Status": health, "FailingStreak": 0, "Log": []}
                 answer["state"] = {"State": state, "RestartCount": loops}
             else:
                 answer["state"] = status
+            answer.update(restart=restart, slow=slow)
+            clock[0] = at
             alerts.clear()
             calls.clear()
             with (
                 patch.object(wd.subprocess, "run", docker),
                 patch.object(wd, "heartbeat_age", return_value=hb),
-                patch.object(wd, "send_owner_alerts", side_effect=lambda env, text, **k: alerts.append(text) or 1),
-                patch.object(wd.time, "time", return_value=at),
+                patch.object(wd, "send_owner_alerts", side_effect=lambda env, text, **k: alerts.append(text) or sent[len(alerts) - 1]),
+                patch.object(wd, "parse_env_file", return_value={"TG_BOT_TOKEN": "synthetic", "OWNER_IDS": "100123"}),
+                patch.object(wd.time, "time", side_effect=lambda: clock[0]),
             ):
                 code = wd.run(["--state", str(root / f"{case}.json"), "--lock", str(root / "lock"),
                                "--log", str(root / "log"), "--env-file", str(root / "env"), *args])
@@ -9709,6 +9716,44 @@ def test_s49c_watchdog_restarts_only_when_that_can_help() -> None:
             check(f"s49c_{case}_uses_no_restart_of_the_hour", wd.load_state(root / f"{case}.json").restarts == [])
         text = look("stopped_no_restart", "exited", "unhealthy", hb=240.0, args=["--no-backup-check", "--no-restart"])[1]
         check("s49c_no_restart_option_still_names_the_state", "Health: exited" in text, text)
+
+        # The last start failed: docker keeps the text of the error and does not try again. A stop by hand leaves no text.
+        error = "error while creating mount source path '/home/synthetic/data': no such file"
+        for case, status in (("start_failed", "exited"), ("first_start_failed", "created")):
+            did, text, code = look(case, status, "unhealthy", hb=240.0, error=error)
+            check(f"s49c_{case}_is_restarted", did and f"Health: {status}, the last start failed" in text and code == 2, (did, text, code))
+        did, text, code = look("start_failed", "exited", "unhealthy", hb=360.0, error=error, at=now + 120)
+        check("s49c_start_failed_obeys_the_cooldown", not did and code == 3, (did, text, code))
+        wd.save_state(root / "start_failed_often.json", wd.WatchState(restarts=[now - 2400, now - 1800, now - 1200]))
+        did, text, code = look("start_failed_often", "exited", "unhealthy", hb=240.0, error=error)
+        check("s49c_start_failed_obeys_the_hourly_limit", not did and "hourly limit" in text and code == 3, (did, text, code))
+        did, text, code = look("removal_failed", "dead", "unhealthy", hb=240.0, error=error)
+        check("s49c_removal_failed_only_alerts", not did and code == 3, (did, text, code))
+        check("s49c_no_path_of_the_host_in_the_log", "/home/synthetic" not in (root / "log").read_text(encoding="utf-8"))
+
+        # Docker refuses the restart: the owner reads it in the same check, or in the next one if the message is lost.
+        def refused(case, minutes, *, sent=(1, 1), restart=1):
+            return look(case, "exited" if minutes else "running", "unhealthy", hb=240.0 + minutes * 60, at=now + minutes * 60,
+                        error=error if minutes else "", restart=restart, sent=sent)[1]
+
+        text = refused("refused", 0)
+        check("s49c_refused_restart_is_told_at_once", text.count("Watchdog Alert") == 2 and text.count("docker restart failed") == 1, text)
+        check("s49c_refused_restart_shows_no_error_text", "/home/synthetic" not in text, text)
+        later = [refused("refused", m) for m in range(2, 60, 2)]
+        check("s49c_refused_restarts_do_not_repeat_the_alert", not any(later), later)
+        text = refused("refused", 60)
+        check("s49c_refused_restart_is_in_each_hourly_alert", "docker restart failed" in text and text.count("Watchdog Alert") == 2, text)
+        refused("lost", 0, sent=(1, 0))
+        text = refused("lost", 2)
+        check("s49c_lost_word_of_a_refused_restart_comes_again", "last restart failed 2.0 min ago" in text, text)
+        wd.save_state(root / "quiet.json", wd.WatchState(last_ok=False, bad_since=now - 900, last_alert_at=now - 700,
+                                                         last_alert_attempt_at=now - 700, restarts=[now - 700]))
+        text = refused("quiet", 0)
+        check("s49c_refused_restart_is_told_in_the_quiet_period", text.count("Watchdog Alert") == 1 and "docker restart failed" in text, text)
+        refused("works", 0)
+        refused("works", 10, restart=0)
+        text = refused("works", 20)
+        check("s49c_a_restart_that_worked_makes_the_next_refusal_news", "docker restart failed" in text, text)
 
         # Docker gives no state: a restart can start a bot that the operator stopped.
         for case, reply, hb in (("docker_slow", wd.subprocess.TimeoutExpired("docker", 30), 5.0),
@@ -9734,6 +9779,10 @@ def test_s49c_watchdog_restarts_only_when_that_can_help() -> None:
         for case, health, up in (("crash_loop", "starting", 8.0), ("slow_boot_after_a_crash", "unhealthy", 130.0)):
             did, text, code = look(case, "running", health, hb=None, up=up, loops=3)
             check(f"s49c_{case}_only_alerts", not did and "docker already restarts it" in text and code == 3, (did, text, code))
+        # Docker answers after 5 s, and the container started 2 s after the question.
+        for case, args in (("during_the_question", ()), ("during_the_question_dry_run", ("--dry-run",))):
+            got = look(case, "running", "starting", hb=None, up=-2.0, slow=5.0, args=["--no-backup-check", *args])
+            check(f"s49c_start_{case}_waits", got == (False, "", 0), got)
         # The clock went back: the start is in the future, and the wait must have an end.
         check("s49c_start_in_the_future_does_not_wait", look("future", "running", "unhealthy", hb=None, up=-7200.0)[0])
         got = look("no_health_check", "running", "", hb=5.0)

@@ -126,8 +126,11 @@ def _has_data(path: str) -> bool:
 
 
 def _has_wal(path: str | Path) -> bool:
-    """Rows can be in the -wal, so the bytes of the main file alone do not prove the content."""
-    return _has_data(f"{path}-wal")
+    """Rows can be in the -wal, so the bytes of the main file alone do not prove the content.
+
+    SQLite follows a symbolic link first: the -wal is beside the real file, and not beside the link.
+    """
+    return _has_data(f"{os.path.realpath(path)}-wal")
 
 
 def _target_exists(target: str | Path) -> bool:
@@ -552,6 +555,7 @@ def restore_backup(
        - 以快照为唯一真值基准校验全文件 SHA-256 及深层内容一致性；未通过则删除并报错。
        - A backup with rows in its -wal is copied through SQLite, and compared row by row.
        - force: _close_target first. A program that has the target open stops the restore.
+       - A target that is a symbolic link: the file that it names is replaced, and the link stays.
        - 校验通过后原子发布：force 时 os.replace；否则用 os.link 不覆盖发布，
          目标在检查后被他人创建时同样拒绝。
     5. 在线源库比对：
@@ -574,20 +578,28 @@ def restore_backup(
         return {"ok": False, "reason": f"备份文件校验失败：{v_bk.get('reason')}"}
 
     # 3. 检查目标路径是否已存在
-    target_p = Path(target)
-    if _target_exists(target_p) and not force:
+    if _target_exists(target) and not force:
         return {"ok": False, "reason": f"目标已存在（加 --force 覆盖）：{target}"}
 
     # 4. 复制与原子发布
+    target_p = Path(target).resolve()
     # Each call gets its own temp name, so two restores to one target cannot
     # quarantine or overwrite each other's half-written copy.
-    tmp_p = Path(f"{target}.{uuid.uuid4().hex[:12]}{RESTORE_PART_SUFFIX}")
+    tmp_p = Path(f"{target_p}.{uuid.uuid4().hex[:12]}{RESTORE_PART_SUFFIX}")
+    verified = False
+
+    def _delete_sidecars() -> None:
+        """The program made these files itself, and the backup still has each row."""
+        for suffix in _SIDECARS:
+            Path(f"{tmp_p}{suffix}").unlink(missing_ok=True)
 
     def _cleanup_tmp() -> None:
-        """安全隔离临时半成品及其边车，移入 trashbin 保留排障证据。"""
-        if tmp_p.is_file():
+        """A copy that failed its check goes to the trash folder as evidence. A verified one equals the backup."""
+        _delete_sidecars()
+        if verified:
+            tmp_p.unlink(missing_ok=True)
+        elif tmp_p.is_file():
             _quarantine_file(tmp_p, prefix="failed")
-        remove_sidecars(tmp_p)
 
     try:
         target_p.parent.mkdir(parents=True, exist_ok=True)
@@ -610,7 +622,8 @@ def restore_backup(
             _cleanup_tmp()
             return {"ok": False, "reason": f"恢复副本与备份快照内容不一致: {snap_reason}"}
 
-        remove_sidecars(tmp_p)  # The checks above leave an empty -wal and a -shm for a backup in WAL mode.
+        verified = True
+        _delete_sidecars()  # The checks above leave an empty -wal and a -shm for a backup in WAL mode.
         if force:
             if reason := _close_target(target_p):
                 _cleanup_tmp()
@@ -622,6 +635,8 @@ def restore_backup(
         # 校验是在半成品上做的，对外报告要指向真正发布的那个文件
         v_res["path"] = str(target_p)
     except QuarantineError:
+        if verified:
+            _cleanup_tmp()
         raise
     except Exception as exc:
         _cleanup_tmp()

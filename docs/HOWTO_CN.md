@@ -177,7 +177,7 @@ bash deploy.sh
 sudo bash /opt/nami/ops/install_watchdog.sh
 ```
 
-- 一个任务检查她的心跳。容器在运行而心跳停止时，它通知主人并重新启动她。如果是你让她停下的（例如为了复制文件夹），它只通知你。之后由你启动她。
+- 一个任务检查她的心跳。容器在运行而心跳停止时，它通知主人并重新启动她。如果是你让她停下的（例如为了复制文件夹），它只通知你。之后由你启动她。如果 docker 启动她时失败，这个任务会再试，运行 `docker compose stop` 之后也会。这时要让她保持停止，运行 `docker compose down`。
 - 一个任务每天 04:15 备份，备份在 `/opt/nami/backups` 里。
 - 一个任务为每类错误建一个 GitHub 议题。设置 `ERROR_ISSUES_REPO` 之前它是关闭的。使用私有仓库。它需要 `gh` 命令，并且已经用 root 登录。
 

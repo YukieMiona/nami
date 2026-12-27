@@ -18,6 +18,7 @@ Architecture role boundaries:
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import shutil
@@ -66,11 +67,12 @@ def quarantine_root(owner_file: str | Path) -> Path:
 
 
 def _copy_legacy(source: Path, destination: Path, info: os.stat_result) -> Path:
-    """A new file starts the trash clock when the worker cannot set the original's mtime."""
+    """Copy to the trash, then delete the original: the worker cannot set its mtime, or the trash is on another disk."""
     created = False
     try:
         with source.open("rb") as src, destination.open("xb") as dst:
             created = True
+            destination.chmod(stat.S_IMODE(info.st_mode))
             shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
@@ -111,7 +113,12 @@ def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | 
                 os.utime(source, None, follow_symlinks=False)
             except PermissionError:
                 return _copy_legacy(source, destination, info)
-        os.rename(source, destination)
+        try:
+            os.rename(source, destination)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            return _copy_legacy(source, destination, info)
     except OSError as exc:
         raise QuarantineError("atomic quarantine failed; source retained: " + str(source)) from exc
     # The time of the move: purge_trash counts the days in the trash folder from it.

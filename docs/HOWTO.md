@@ -177,7 +177,7 @@ On a server with the code, three cron jobs do the work:
 sudo bash /opt/nami/ops/install_watchdog.sh
 ```
 
-- One job watches her heartbeat. If the heartbeat stops while her container runs, the job tells the owner and restarts her. If you stopped her, for example to copy the folder, the job only tells you. Then start her yourself.
+- One job watches her heartbeat. If the heartbeat stops while her container runs, the job tells the owner and restarts her. If you stopped her, for example to copy the folder, the job only tells you. Then start her yourself. If a start by docker failed, the job tries again, also after `docker compose stop`. To keep her down in that case, run `docker compose down`.
 - One job makes a backup each day at 04:15, in `/opt/nami/backups`.
 - One job makes a GitHub issue for each kind of error. It is off until you set `ERROR_ISSUES_REPO`. Use a private repository. It needs the `gh` command, signed in for root.
 

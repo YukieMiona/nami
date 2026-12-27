@@ -504,8 +504,13 @@ def test_restore_gives_exactly_the_rows_of_the_backup() -> None:
                           not res["ok"] and "open" in res.get("reason", ""), res)
                     if mode == "delete":
                         bot.execute("COMMIT")
-                    bot.execute("INSERT INTO messages (chat_id, user_id, name, text, ts) VALUES (-100, 1, 'Aster', 'later', 1)")
-                check(f"the program can write after the refusal ({mode})", _rows(target) == [*old, "later"], _rows(target))
+                    try:
+                        bot.execute("INSERT INTO messages (chat_id, user_id, name, text, ts) VALUES (-100, 1, 'Aster', 'later', 1)")
+                        wrote = ""
+                    except sqlite3.Error as exc:
+                        wrote = str(exc)
+                check(f"the program can write after the refusal ({mode})",
+                      not wrote and _rows(target) == [*old, "later"], wrote or _rows(target))
                 check(f"a refused restore leaves no temp copy ({mode})", not beside(target), beside(target))
 
             # A -wal with no main file would be read into the new one.
@@ -535,6 +540,12 @@ def test_restore_gives_exactly_the_rows_of_the_backup() -> None:
             check("a backup in WAL mode leaves no file of the temp copy",
                   res["ok"] and _rows(target) == new and not beside(target), beside(target))
 
+            with patch.object(restore_db, "verify_snapshot_match", return_value=(False, "synthetic")):
+                res = restore_backup(root / "source.db", root / "refused.db")
+            check("a copy that failed its check is in the trash folder, with no file beside the target",
+                  not res["ok"] and not beside(root / "refused.db") and len(list(trash.glob("refused.db.*"))) == 1,
+                  (res, beside(root / "refused.db")))
+
             # A backup with rows in its -wal.
             source = _unclean(root / "crashed-copy.db", ["a", "b", "c", "d", "e"])
             target = root / "from-wal.db"
@@ -562,6 +573,78 @@ def test_restore_gives_exactly_the_rows_of_the_backup() -> None:
                 con.execute("UPDATE messages SET text = 'x' WHERE id = 5")
                 con.commit()
             check("the comparison refuses a changed row", not verify_snapshot_match(source, target)[0])
+
+            # A link in another folder: SQLite reads the -wal beside the real file.
+            (root / "links").mkdir()
+            link = root / "links" / "latest.db"
+            link.symlink_to(source)
+            res = restore_backup(link, root / "from-link.db")
+            check("the rows in the -wal of a linked backup are restored",
+                  res["ok"] and _rows(root / "from-link.db") == list("abcde"), res)
+            check("the comparison follows a link to the -wal", not verify_snapshot_match(link, main_only)[0])
+            target = _unclean(root / "linked-target.db", old)
+            link = root / "links" / "target.db"
+            link.symlink_to(target)
+            real_replace, moves = os.replace, []
+            with patch.object(restore_db.os, "replace", lambda src, dst: moves.append((src, dst)) or real_replace(src, dst)):
+                res = restore_backup(backup, link, force=True)
+            check("force through a link replaces the file that it names",
+                  res["ok"] and link.is_symlink() and _rows(target) == new and not beside(target), (res, _rows(target)))
+            check("the temp copy is on the disk of the real file", [Path(src).parent for src, _ in moves] == [target.parent], moves)
+
+
+def test_restore_when_the_trash_folder_gets_no_file() -> None:
+    """The trash folder is on another disk, or the user cannot write there. Only files of the old target need it."""
+    print("\n--- Section 8: Restore And A Trash Folder Out Of Reach ---")
+    import errno
+    from unittest.mock import patch
+
+    old, new = ["old-1", "old-2"], [f"Sample message text {i}" for i in range(4)]
+    for name, code in (("another disk", errno.EXDEV), ("no permission", errno.EACCES)):
+        with tempfile.TemporaryDirectory(prefix="test_bk_trash_") as folder:
+            root = Path(folder)
+            source = make_sample_db(root / "source.db", messages_count=4)
+            crashed = _unclean(root / "crashed.db", ["a", "b"])
+
+            def restore(backup: Path, target: Path, *, force: bool = False) -> dict:
+                try:
+                    return restore_backup(backup, target, force=force)
+                except restore_db.QuarantineError as exc:
+                    return {"ok": False, "reason": f"stopped: {exc}"}
+
+            def left(target: Path) -> list[str]:
+                return sorted(p.name for p in target.parent.glob(target.name + "?*"))
+
+            with (patch.object(restore_db.db_validation, "quarantine_root", return_value=root / "trash"),
+                  patch.object(restore_db.db_validation.os, "rename", side_effect=OSError(code, "synthetic"))):
+                for case, backup, rows in (("a backup in WAL mode", source, new), ("a backup with a -wal", crashed, ["a", "b"])):
+                    target = root / f"{case.replace(' ', '-')}.db"
+                    res = restore(backup, target)
+                    check(f"{name}: {case} is restored", res["ok"] and _rows(target) == rows, res)
+                    check(f"{name}: {case} leaves no file of the temp copy", not left(target), left(target))
+
+                target = _unclean(root / "open.db", old)
+                with contextlib.closing(sqlite3.connect(target)) as bot:
+                    bot.execute("SELECT count(*) FROM messages").fetchall()
+                    res = restore(source, target, force=True)
+                    parts = [n for n in left(target) if ".part" in n]
+                check(f"{name}: an open target gives its reason and no temp copy",
+                      "A program has the target open" in res.get("reason", "") and not parts, (res, parts))
+
+                target = _unclean(root / "damaged.db", old, header=b"damaged header!!")
+                wal = Path(f"{target}-wal")
+                wal.chmod(0o600)
+                before = target.read_bytes(), wal.read_bytes()
+                res = restore(source, target, force=True)
+                if code == errno.EXDEV:
+                    kept = [(p.read_bytes(), p.stat().st_mode & 0o777) for p in (root / "trash").glob("damaged.db-wal.*")]
+                    check(f"{name}: the -wal of a damaged target is copied to the trash folder",
+                          res["ok"] and _rows(target) == new and kept == [(before[1], 0o600)], (res, len(kept)))
+                    check(f"{name}: force leaves no other file", not left(target), left(target))
+                else:
+                    check(f"{name}: a damaged target with a -wal stays as it was",
+                          not res["ok"] and (target.read_bytes(), wal.read_bytes()) == before, res)
+                    check(f"{name}: a stopped restore leaves no temp copy", left(target) == ["damaged.db-wal"], left(target))
 
 
 def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
@@ -844,6 +927,7 @@ def main() -> None:
     test_database_restore_integrity()
     test_restore_never_overwrites_a_target_created_mid_restore()
     test_restore_gives_exactly_the_rows_of_the_backup()
+    test_restore_when_the_trash_folder_gets_no_file()
     test_backup_job_file_access()
 
     print("\n==========================================")

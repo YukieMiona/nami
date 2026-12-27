@@ -4,8 +4,9 @@ Monitors container health status and heartbeat file timestamps to execute automa
 container restarts upon failure, and dispatches throttled alert and recovery notifications
 to administrators via Telegram. Simultaneously verifies backup freshness and alerts on stale snapshots.
 
-A restart is only for a container that runs and is past its start: a container that is stopped, paused or already
-restarted by docker, and a docker that gives no answer, only cause an alert.
+A restart is only for a container that runs and is past its start, or whose last start failed: docker does not try that
+start again. A container that is stopped, paused or already restarted by docker, and a docker that gives no answer, only
+cause an alert.
 
 Exit codes:
 0 - Healthy (container healthy and backups fresh, or alert within quiet window), or a container that just started
@@ -76,6 +77,7 @@ class WatchState:
     # Keep the end of the outage fixed while the recovery notice awaits delivery.
     recovered_at: float = 0.0
     last_recovery_attempt_at: float = 0.0
+    restart_failed: bool = False  # Docker refused the last restart by the watchdog, or gave no answer.
 
     def downtime(self, now: float) -> float | None:
         return max(0.0, (self.recovered_at or now) - self.bad_since) if self.bad_since else None
@@ -89,9 +91,14 @@ class ContainerState:
     health: str = "unknown"  # healthy, unhealthy, starting; none: the container has no health check
     started_at: float | None = None
     restarts: int = 0  # Restarts by the restart policy of docker since the last start by hand.
+    # Docker could not start it and does not try again. This is no decision of the operator: a container that ran and was
+    # stopped has no error, because each start that works deletes the text (Docker 29).
+    start_failed: bool = False
 
     @property
     def label(self) -> str:
+        if self.start_failed:
+            return f"{self.status}, the last start failed"
         return self.health if self.status == "running" else self.status
 
     def why_no_restart(self, *, young: bool) -> str:
@@ -99,7 +106,7 @@ class ContainerState:
             return "no restart: docker gives no state of the container"
         if self.status == "restarting" or (self.status == "running" and young and self.restarts):
             return "no restart: docker already restarts it after each exit, see docker logs"
-        if self.status != "running":
+        if self.status != "running" and not self.start_failed:
             return f"no restart: the container is {self.status}. Start it by hand when you want it to run"
         return ""
 
@@ -231,6 +238,7 @@ def load_state(path: str | os.PathLike[str]) -> WatchState:
             last_backup_alert_attempt_at=last_backup_alert_attempt_at,
             recovered_at=float(data.get("recovered_at", 0.0)),
             last_recovery_attempt_at=float(data.get("last_recovery_attempt_at", 0.0)),
+            restart_failed=bool(data.get("restart_failed", False)),
         )
     except Exception:
         return WatchState()
@@ -251,6 +259,7 @@ def save_state(path: str | os.PathLike[str], state: WatchState) -> bool:
             "last_ok": bool(state.last_ok),
             "recovered_at": state.recovered_at,
             "last_recovery_attempt_at": state.last_recovery_attempt_at,
+            "restart_failed": state.restart_failed,
             "bad_since": float(state.bad_since),
             "last_backup_alert_at": float(getattr(state, "last_backup_alert_at", 0.0)),
             "last_alert_attempt_at": float(getattr(state, "last_alert_attempt_at", 0.0)),
@@ -355,7 +364,8 @@ def decide(
         restart_reason = f"no restart: hourly limit reached ({hour_restarts} in the last hour)"
     elif not restart_reason and state.restarts and (now - state.restarts[-1]) < cooldown:
         minutes = (now - state.restarts[-1]) / 60
-        restart_reason = f"no restart: cooldown (last restart scheduled {minutes:.1f} min ago)"
+        last = "failed" if state.restart_failed else "scheduled"
+        restart_reason = f"no restart: cooldown (last restart {last} {minutes:.1f} min ago)"
 
     return Decision(
         healthy=False,
@@ -927,8 +937,11 @@ def container_state(
             started_at = calendar.timegm(time.strptime(state["StartedAt"][:19], "%Y-%m-%dT%H:%M:%S"))
         except (KeyError, TypeError, ValueError):
             started_at = None
-        return ContainerState(status=str(state["Status"]), health=str((state.get("Health") or {}).get("Status") or "none"),
-                              started_at=started_at, restarts=int(data["RestartCount"]))
+        status = str(state["Status"])
+        # The text of the error can have a path of the host: only the fact goes on.
+        return ContainerState(status=status, health=str((state.get("Health") or {}).get("Status") or "none"),
+                              started_at=started_at, restarts=int(data["RestartCount"]),
+                              start_failed=status in ("exited", "created") and bool(state.get("Error")))
     except Exception:
         # 捕获 subprocess.TimeoutExpired，避免因 Docker 无响应导致看门狗进程阻塞。
         return ContainerState()
@@ -979,6 +992,16 @@ def release_lock(lock: Any) -> None:
             lock.close()
 
 
+def look(args: argparse.Namespace) -> tuple[WatchState, ContainerState, float | None, float, Decision]:
+    """Read the state file, the container and the heartbeat, and decide."""
+    state = load_state(args.state)
+    container = container_state(args.container)
+    # The clock comes after docker, which can take 30 s: a container that started in that time is young, not in the future.
+    now = time.time()
+    hb_age = heartbeat_age(args.heartbeat, now)
+    return state, container, hb_age, now, decide(container=container, hb_age=hb_age, now=now, state=state)
+
+
 def run(argv: list[str] | None = None) -> int:
     """Main watchdog inspection and self-healing orchestrator."""
     parser = argparse.ArgumentParser(description="Host watchdog self-healing monitor")
@@ -1009,13 +1032,8 @@ def run(argv: list[str] | None = None) -> int:
     except SystemExit:
         return 1
 
-    now = time.time()
-
     if args.dry_run:
-        state = load_state(args.state)
-        container = container_state(args.container)
-        hb_age = heartbeat_age(args.heartbeat, now)
-        decision = decide(container=container, hb_age=hb_age, now=now, state=state)
+        state, container, hb_age, now, decision = look(args)
 
         print(f"[dry-run] Decision: {decision}")
         if not decision.healthy and not decision.booting:
@@ -1062,20 +1080,29 @@ def run(argv: list[str] | None = None) -> int:
     # 生产/真实执行分支：单实例锁，避免 cron 与人工巡检并发重复告警/重复重启。
     lock = acquire_lock(args.lock)
     if lock is None:
-        log_line(args.log, "Previous check still running (lock held), skipping this round", now=now)
+        log_line(args.log, "Previous check still running (lock held), skipping this round")
         return 0
 
     try:
         # 排他文件锁内重新读取状态并进行重启决策，保持状态时效与一致
-        now = time.time()
-        state = load_state(args.state)
-        container = container_state(args.container)
-        hb_age = heartbeat_age(args.heartbeat, now)
-        decision = decide(container=container, hb_age=hb_age, now=now, state=state)
+        state, container, hb_age, now, decision = look(args)
 
         def persist() -> None:
             if not save_state(args.state, state):
                 log_line(args.log, "State persistence failed, check disk space", now=now)
+
+        def tell(msg: str) -> None:
+            sent = send_owner_alerts(env, msg, fallback_log=args.log)
+            state.last_alert_attempt_at = now
+            if sent > 0 or not has_recipients:
+                state.last_alert_at = now
+            persist()
+            if sent > 0:
+                log_line(args.log, f"发送告警(成功={sent}): {msg.replace(chr(10), ' ')}", now=now)
+            elif not has_recipients:
+                log_line(args.log, "No alert recipients configured, recorded alert and advanced state", now=now)
+            else:
+                log_line(args.log, "告警发送失败(送达=0)，已写入本地兜底记录并保留静默窗口未推进", now=now)
 
         env = parse_env_file(args.env_file)
         has_recipients = bool(env.get("TG_BOT_TOKEN", "").strip() and env.get("OWNER_IDS", "").strip())
@@ -1132,8 +1159,9 @@ def run(argv: list[str] | None = None) -> int:
                 else:
                     state = candidate_state
 
+            last_told = state.last_alert_at
             if decision.should_alert or fail_closed:
-                msg = alert_text(
+                tell(alert_text(
                     container=args.container,
                     health=container.label,
                     hb_age=hb_age,
@@ -1142,26 +1170,8 @@ def run(argv: list[str] | None = None) -> int:
                     restart_reason=decision.restart_reason,
                     no_restart=args.no_restart,
                     fail_closed=fail_closed,
-                )
-                sent = send_owner_alerts(env, msg, fallback_log=args.log)
-                now_attempt = now
-                state.last_alert_attempt_at = now_attempt
+                ))
                 acted = True
-                if sent > 0 or not has_recipients:
-                    state.last_alert_at = now_attempt
-                persist()
-                if sent > 0:
-                    log_line(
-                        args.log, f"发送告警(成功={sent}): {msg.replace(chr(10), ' ')}", now=now
-                    )
-                elif not has_recipients:
-                    log_line(args.log, "No alert recipients configured, recorded alert and advanced state", now=now)
-                else:
-                    log_line(
-                        args.log,
-                        "告警发送失败(送达=0)，已写入本地兜底记录并保留静默窗口未推进",
-                        now=now,
-                    )
             elif new_failure and not will_restart:
                 persist()
 
@@ -1171,6 +1181,22 @@ def run(argv: list[str] | None = None) -> int:
                     args.log, f"Restarted container {args.container}: result={restarted}", now=now
                 )
                 acted = True
+                # A repeat in the quiet period is no news. Else the owner waits for a restart that did not occur.
+                news = not restarted and (decision.should_alert or not state.restart_failed)
+                state.restart_failed = not restarted
+                if news:
+                    state.last_alert_at = last_told  # If this message is lost, the next check sends an alert.
+                    tell(alert_text(
+                        container=args.container,
+                        health=container.label,
+                        hb_age=hb_age,
+                        restarts_last_hour=restarts_1h + 1,
+                        will_restart=False,
+                        restart_reason="docker restart failed: an error, or no answer in "
+                                       f"{RESTART_TIMEOUT_SECONDS:.0f} s. See State.Error in docker container inspect",
+                    ))
+                else:
+                    persist()
             elif args.no_restart and decision.should_restart and not fail_closed:
                 log_line(
                     args.log, f"--no-restart active, skipped container {args.container} restart", now=now
