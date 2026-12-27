@@ -2850,7 +2850,7 @@ def _w31_time_bound() -> None:
     check("w31_time_bound_below_limit_is_kept", world_chat._when(TIME_LIMIT - 1) == TIME_LIMIT - 1)
 
 
-def _record(s) -> dict:
+def _visits_file(s) -> dict:
     return json.loads((Path(s.world_dir) / "visits.json").read_bytes())
 
 
@@ -2884,7 +2884,7 @@ def test_w33_a_visit_is_charged_first() -> None:
         seen: list[dict] = []
 
         async def read():
-            seen.append(_record(s))
+            seen.append(_visits_file(s))
             return ("bye", [])
 
         w = worker(store, ScriptLLM([read]), s, [AFTERNOON])
@@ -2892,7 +2892,7 @@ def test_w33_a_visit_is_charged_first() -> None:
         open_ = seen[0]
         check("w33_charged_before_the_model", open_["visits"] == [AFTERNOON] and open_["visit_count"] == 1, open_)
         check("w33_active_id_before_the_model", len(open_.get("active", "")) == 16, open_.get("active"))
-        check("w33_closed_after_the_visit", _record(s).get("active") == "" and _record(s)["visit_count"] == 1, _record(s))
+        check("w33_closed_after_the_visit", _visits_file(s).get("active") == "" and _visits_file(s)["visit_count"] == 1, _visits_file(s))
         tick(worker(store, ScriptLLM([read]), s, [AFTERNOON + 7200]))
         check("w33_each_visit_has_its_id", seen[1].get("active") not in ("", None, open_.get("active")), seen[1].get("active"))
         # A fault before the first model call is inside the paid visit: it is closed.
@@ -2900,9 +2900,9 @@ def test_w33_a_visit_is_charged_first() -> None:
         with patch.object(engine, "what_changed", side_effect=ValueError("bug")):
             with contextlib.suppress(ValueError):
                 tick(w)
-        check("w33_fault_is_charged_and_closed", _record(s)["visit_count"] == 3 and _record(s).get("active") == "", _record(s))
+        check("w33_fault_is_charged_and_closed", _visits_file(s)["visit_count"] == 3 and _visits_file(s).get("active") == "", _visits_file(s))
         # The counts in memory are the counts of the commit.
-        check("w33_memory_is_the_commit", w._visits == _record(s)["visits"], (w._visits, _record(s)["visits"]))
+        check("w33_memory_is_the_commit", w._visits == _visits_file(s)["visits"], (w._visits, _visits_file(s)["visits"]))
     _w33_killed()
     _w33_not_reserved()
     _w33_first_visit()
@@ -2926,7 +2926,7 @@ def _w33_killed() -> None:
             found = [x for x in lines() if "World visit interrupted" in x]
             check(f"w33_killed_{name}_one_line", len(found) == 1 and found[0].startswith("WARNING")
                   and f"number=1 started={int(killed)}" in found[0], lines())
-            kept = _record(s)
+            kept = _visits_file(s)
             check(f"w33_killed_{name}_closed_and_kept", kept.get("active") == "" and kept["visits"] == [killed]
                   and kept["visit_count"] == 1, kept)
             check(f"w33_killed_{name}_next_start_is_silent", tick(worker(store, model, s, clock)) == "cap"
@@ -2935,7 +2935,7 @@ def _w33_killed() -> None:
             clock[0] = four if old_day else four + 24 * 3600
             check(f"w33_killed_{name}_next_day", tick(w) == "visited" and len(model.tool_rounds) == 1)
             clock[0] += 3600
-            check(f"w33_killed_{name}_no_catch_up", tick(w) == "cap" and _record(s)["visit_count"] == 2, _record(s))
+            check(f"w33_killed_{name}_no_catch_up", tick(w) == "cap" and _visits_file(s)["visit_count"] == 2, _visits_file(s))
 
 
 def _w33_not_reserved() -> None:
@@ -2964,7 +2964,7 @@ def _w33_not_reserved() -> None:
                 outcome = tick(w)
             check(f"w33_{name}_fails_no_visit", outcome == "not_started" and not model.tool_rounds and not model.note_calls,
                   (outcome, len(model.tool_rounds)))
-            check(f"w33_{name}_fails_count", _record(s)["visit_count"] == charged, _record(s)["visit_count"])
+            check(f"w33_{name}_fails_count", _visits_file(s)["visit_count"] == charged, _visits_file(s)["visit_count"])
             check(f"w33_{name}_fails_then_wait", tick(w) == "wait")
             clock[0] = AFTERNOON + 1801
             check(f"w33_{name}_fails_then_the_file_decides", tick(w) == ("cap" if charged else "visited"), w._visits)
@@ -2974,10 +2974,10 @@ def _w33_not_reserved() -> None:
         clock = [AFTERNOON]
         w = worker(store, ScriptLLM(), s, clock)
         with patch.object(engine, "save", side_effect=OSError("disk")):
-            check("w33_end_not_saved", tick(w) == "not_saved" and _record(s)["visit_count"] == 1, _record(s))
+            check("w33_end_not_saved", tick(w) == "not_saved" and _visits_file(s)["visit_count"] == 1, _visits_file(s))
         GRAB.lines.clear()
         clock[0] += 1801
-        check("w33_end_not_saved_keeps_the_gap", tick(w) == "too_soon" and _record(s).get("active") == "", _record(s))
+        check("w33_end_not_saved_keeps_the_gap", tick(w) == "too_soon" and _visits_file(s).get("active") == "", _visits_file(s))
         check("w33_end_not_saved_one_line", sum("World visit interrupted" in x for x in lines()) == 1, lines())
 
 
@@ -3011,16 +3011,16 @@ def _w33_old_record() -> None:
         engine.note_visit(world, AFTERNOON - 7200)
         engine.save(s, world)
         path = Path(s.world_dir) / "visits.json"
-        old = {k: v for k, v in _record(s).items() if k != "active"} | {"version": 1}
+        old = {k: v for k, v in _visits_file(s).items() if k != "active"} | {"version": 1}
         path.write_text(json.dumps(old), encoding="utf-8")
         try:
             found = engine.load(s).visits
         except engine.WorldUnreadable as exc:
             found = str(exc)
-        check("w33_version_1_is_read", found == [AFTERNOON - 7200] and _record(s) == old, found)
+        check("w33_version_1_is_read", found == [AFTERNOON - 7200] and _visits_file(s) == old, found)
         check("w33_version_1_goes_on", tick(worker(store, ScriptLLM(), s, [AFTERNOON])) == "visited"
-              and _record(s)["version"] == 2 and _record(s)["visit_count"] == 2, _record(s))
-        good = _record(s)
+              and _visits_file(s)["version"] == 2 and _visits_file(s)["visit_count"] == 2, _visits_file(s))
+        good = _visits_file(s)
         for name, bad in (("version_1_with_active", {"version": 1}), ("number", {"active": 7}), ("null", {"active": None}),
                           ("text", {"active": "../x"}), ("no_start", {"active": "0" * 16, "visits": [], "visit_count": 0})):
             path.write_text(json.dumps({**good, **bad}), encoding="utf-8")
