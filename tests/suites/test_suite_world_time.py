@@ -4135,11 +4135,10 @@ def _silent_connection() -> None:
         program.OPEN_WAIT /= 20
         config = program.Config(socket=f"{folder}/body.sock", lock=f"{folder}/player.lock", peer_uid=os.getuid(),
                                 generation="g1", command=["/nothing/here"])
-        ours, theirs = socket.socketpair()
-        stop = threading.Event()
-        thread = threading.Thread(target=program.serve, args=(config, theirs, stop))
-        got = b""
-        with contextlib.redirect_stderr(io.StringIO()):
+        ours, stop, got = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM), threading.Event(), b""
+        with program.listen(config.socket) as server, contextlib.redirect_stderr(io.StringIO()):
+            ours.connect(config.socket)
+            thread = threading.Thread(target=program.serve, args=(config, server.accept()[0], stop))
             thread.start()
             with ours, contextlib.suppress(TimeoutError):
                 ours.settimeout(3)
