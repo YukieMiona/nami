@@ -15,6 +15,7 @@ from typing import Any
 
 from aiogram.types import Message
 
+from ..db.messages import statement_kind
 from ..game import (
     describe_dice_outcome,
     get_guess_manager,
@@ -25,6 +26,7 @@ from ..game import (
 )
 from ..i18n import current_locale
 from ..i18n import t as i18n_t
+from ..messages import is_statement
 from .games import render_rps_reply
 
 
@@ -78,7 +80,7 @@ def _rps_open(ctx: Any, chat_id: int, message_id: int, now: float) -> bool:
     if ctx is None:
         return False
     for row in reversed(ctx.store.messages.recent(chat_id, _RPS_INVITE_LINES + 1)):
-        if int(row.get("message_id") or 0) == message_id:
+        if int(row.get("message_id") or 0) == message_id or not statement_kind(row.get("kind")):
             continue
         if now - float(row.get("ts") or 0) > _RPS_INVITE_SECONDS:
             return False
@@ -110,7 +112,7 @@ async def handle_instant_game_move(
 ) -> bool:
     """处理即时休闲游戏收发与状态流转，包括成语接龙、数字炸弹与猜拳互动。"""
     clean_text = text.strip() if text else ""
-    if not clean_text:
+    if not clean_text or not is_statement(message):
         return False
 
     # 1. 活跃成语接龙游戏判定（4字汉字）

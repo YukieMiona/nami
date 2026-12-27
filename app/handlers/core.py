@@ -84,6 +84,7 @@ from ..messages import (
     is_bare_call,
     is_named_bot,
     is_reply_to_bot,
+    is_statement,
     stored_kind,
     topic_of,
     without_forgotten_answered,
@@ -517,12 +518,11 @@ def _say_elsewhere(ctx: AppContext, bot: Bot, sources: PageSources | None = None
 def _note_owner(turns: list[PendingTurn]) -> int:
     """The one member of this batch, as the owner of a note she keeps (set_reminder).
 
-    0 when the batch has several members, so a note is never kept under the wrong member,
-    and for an anonymous admin or a channel, whose ID is shared (/forgetme could not find it).
+    Return 0 for a forward, a poll or several members. A shared ID also gives 0 because /forgetme needs one member.
     """
     ids: set[int] = set()
     for turn in turns:
-        if is_anonymous_sender(turn.message):
+        if is_anonymous_sender(turn.message) or not is_statement(turn.message):
             return 0
         ids.add(int(getattr(getattr(turn.message, "from_user", None), "id", 0) or 0))
     return ids.pop() if len(ids) == 1 else 0
@@ -1804,7 +1804,7 @@ def _is_paid_stt(settings: Any) -> bool:
 
 
 def _written(message: Message) -> str:
-    return (message.text or message.caption or "").strip()
+    return (message.text or message.caption or "").strip() if is_statement(message) else ""
 
 
 def _note_newest(state: ChatState, message: Message, *, edited: bool = False) -> None:
@@ -1815,6 +1815,9 @@ def _note_newest(state: ChatState, message: Message, *, edited: bool = False) ->
     message_id = int(getattr(message, "message_id", 0) or 0)
     if not edited:
         state.newest_in[topic_of(message)] = message_id
+        # A direct or withheld forward never reaches the repeat detector below. End the row at arrival.
+        if not is_statement(message):
+            state.repeat_detector.observe(0, "", time.time(), topic=topic_of(message))
     if not edited or state.newest[0] == message_id:
         state.newest = (message_id, _written(message))
 
@@ -2137,7 +2140,7 @@ async def _handle_direct_turn(
                     if oldest == getattr(user, "id", 0):
                         break
                     state.ack_history.pop(oldest, None)
-    if not is_anon and user_id:
+    if not is_anon and user_id and is_statement(message):
         store.profiles.bump_affinity(chat_id, user_id, 1)
     state.pending.append(turn)
     if waited:
@@ -2487,7 +2490,7 @@ async def _decide_reply(
     word, the instant games, a direct turn, or the join gates and the wait for more lines. A line that `waited` for
     the start (`Backlog.WAITED`) is always a direct one here."""
     settings = ctx.settings
-    text, stored, kind, media_kind = read.text, read.stored, read.kind, read.media_kind
+    text, stored, media_kind = read.text, read.stored, read.media_kind
     has_at, has_mention, addressed_elsewhere = addr.has_at, addr.has_mention, addr.addressed_elsewhere
     is_reply_or_quote_bot, direct = addr.is_reply_or_quote_bot, addr.direct
     state = ctx.state(chat_id)
@@ -2503,17 +2506,7 @@ async def _decide_reply(
     state.lines_in += 1
     state.direct_in += int(direct)
 
-    # Shutup directive guard prevents triggering secondary replies.
-    if (
-        is_group
-        and kind != "poll"
-        and is_shutup_directive(text)
-        and (is_reply_or_quote_bot or (state.last_reply and (now - state.last_reply) <= 180.0))
-    ):
-        state.silence_until = state.told_quiet_until = now + 600.0
-        log.info(
-            "Silence started chat=%s reason=member_stop seconds=600 is_reply=%s", chat_id, is_reply_or_quote_bot
-        )
+    if is_group and gates.stop_requested(state, message, text, now, reply=is_reply_or_quote_bot):
         return
     turn = PendingTurn(
         message=message,
@@ -2534,8 +2527,7 @@ async def _decide_reply(
         message,
         state,
         ctx,
-        # A poll line is not a move of a game and not a line to echo.
-        text="" if kind == "poll" else text,
+        text=text,
         chat_id=chat_id,
         is_group=is_group,
         direct=direct,
@@ -2560,13 +2552,7 @@ async def _decide_reply(
         has_at=has_at,
         has_mention=has_mention,
         now=now,
-        poll=kind == "poll",
-        # A post of the linked channel and a forwarded message are not a member who says good night.
-        good_night=(
-            is_group and kind != "poll" and not getattr(message, "is_automatic_forward", False)
-            and getattr(message, "forward_origin", None) is None and is_good_night(text)
-            and gates.good_night_free(ctx, chat_id, now)
-        ),
+        good_night=is_group and is_statement(message) and is_good_night(text) and gates.good_night_free(ctx, chat_id, now),
     )
     if not gates.evaluate_interjection_gates(ctx, chat_id, state, line):
         return

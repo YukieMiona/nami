@@ -16,6 +16,7 @@ from typing import Any
 from . import notes
 from .access import is_private_chat
 from .closure import CLOSE, LINGER, assess
+from .db.messages import statement_kind
 from .i18n import get_chat_locale
 from .jev import looks_like_a_plan
 from .llm_types import LLMError
@@ -137,7 +138,10 @@ class FollowUpWorker(OwnMessages):
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Follow-up read unavailable chat=%s: %s", chat_id, type(exc).__name__)
             return 0, 0
-        human = max((int(r.get("ts") or 0) for r in rows if int(r.get("user_id") or 0) != bot_id), default=0)
+        # A forward ends an earlier exchange but does not invite a follow-up of its own.
+        last = max((r for r in reversed(rows) if int(r.get("user_id") or 0) != bot_id),
+                   key=lambda r: int(r.get("ts") or 0), default=None)
+        human = int(last.get("ts") or 0) if last and statement_kind(last.get("kind")) else 0
         her = max((int(r.get("ts") or 0) for r in rows if int(r.get("user_id") or 0) == bot_id), default=0)
         return human, her
 

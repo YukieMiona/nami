@@ -7,6 +7,8 @@ from typing import Any
 from aiogram import Bot, filters
 from aiogram.types import Message
 
+from ..messages import is_statement
+
 
 class Command(filters.Command):  # noqa: TID251
     """A command that the sender wrote. A forwarded message is a text of another person or for another chat, so it starts no
@@ -14,6 +16,6 @@ class Command(filters.Command):  # noqa: TID251
     on as a message of the chat."""
 
     async def __call__(self, message: Message, bot: Bot) -> bool | dict[str, Any]:
-        if getattr(message, "forward_origin", None) is not None:
+        if not is_statement(message):
             return False
         return await super().__call__(message, bot)

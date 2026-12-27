@@ -184,13 +184,16 @@ def _lines(value: Any) -> list[str]:
     return [" ".join(line.split()) for line in value.splitlines() if line.strip()]
 
 
-def _blocked(text: str, muted: Any, record: str, names: Any = ()) -> str:
+def _blocked(claim: str, muted: Any, record: str, names: Any, done: Any, *, felt: str = "") -> str:
+    text = f"{claim} {felt}".strip()
     if is_injection_memory(text):
         return "directive"
     if mentions_muted(text, muted):
         return "muted_name"
     if unseen_things(text, record, names):
         return "not_seen"
+    if done is not None and said_done(claim, names) - set(done):
+        return "not_done"
     return ""
 
 
@@ -226,8 +229,8 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
     `next` drops only that line. `next` is about later, so it has no truth check. `names` are the names
     of her places and animals (not things). `wishes` is how many wishes the note prompt showed:
     `next_replaces` and `done_wishes` are numbers of those wishes, and a bad number is left out.
-    `done` are the kinds of action that the record has as done (done_kinds); a `did` that says that she
-    did another kind (said_done: fed, petted, planted, placed, dug, crafted, named) is not kept
+
+    `done` lists the completed actions (done_kinds). If `did` or `tell` claims another action, reject that field
     (`not_done`). None: no verb check.
     """
     if not isinstance(data, dict):
@@ -251,15 +254,13 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
         return Note(reason="lines", **wish_part)
     if len(did) > DID_CHARS or len(felt) > FELT_CHARS:
         return Note(reason="too_long", **wish_part)
-    reason = _blocked(f"{did} {felt}", muted, record, names)
-    if not reason and done is not None and said_done(did, names) - set(done):
-        reason = "not_done"
+    reason = _blocked(did, muted, record, names, done, felt=felt)
     if reason:
         return Note(reason=reason, **wish_part)
     tell_reason = ""
     if tell:
         tell_reason = _line_reason(tell_lines, TELL_CHARS) or (
-            "blocked" if thought_text_blocked(tell) else _blocked(tell, muted, record, names)
+            "blocked" if thought_text_blocked(tell) else _blocked(tell, muted, record, names, done)
         )
         if tell_reason:
             tell = ""

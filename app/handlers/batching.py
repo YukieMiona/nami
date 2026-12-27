@@ -33,7 +33,7 @@ from ..media import (
     sticker_line,
     sticker_picture,
 )
-from ..messages import display_name, page_author
+from ..messages import display_name, is_statement, page_author
 from ..names import mask_muted
 from ..quotes import MAX_DEPTH, build_user_message, forward_label
 from ..sticker_note import StickerNow
@@ -62,9 +62,8 @@ Requeue = Callable[["list[PendingTurn]", float], None]
 POLL_VOTE_FACT = "(A Telegram bot cannot vote in a poll. If you choose an option, say your choice in words.)"
 
 
-# A message with one of these has, or is about, the words of a person whom the filter for /forgetme cannot find: a forwarded
-# message, an answer to another chat or to a story, the text of an inline bot, a recording.
-_OF_ANOTHER_PERSON = ("forward_origin", "forward_from", "external_reply", "reply_to_story", "via_bot", "audio")
+# In addition to forwards and polls, these can have words whose author the /forgetme filter cannot find.
+_OF_ANOTHER_PERSON = ("external_reply", "reply_to_story", "via_bot", "audio")
 
 
 def own_lines(turns: Sequence[PendingTurn]) -> list[dict[str, Any]]:
@@ -75,7 +74,7 @@ def own_lines(turns: Sequence[PendingTurn]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for turn in turns:
         message = turn.message
-        if any(getattr(message, field, None) is not None for field in _OF_ANOTHER_PERSON):
+        if not is_statement(message) or any(getattr(message, field, None) is not None for field in _OF_ANOTHER_PERSON):
             return []
         answered = getattr(message, "reply_to_message", None)
         if turn.text:

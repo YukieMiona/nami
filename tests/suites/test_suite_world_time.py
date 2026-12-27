@@ -1580,6 +1580,13 @@ def _false_verb_visit() -> None:
             check("w24_visit_world_saved", visit.saved and [p["name"] for p in engine.load(s).places] == ["Rain Lamp"])
             info = [x for x in lines("INFO") if x.startswith("INFO World visit ")]
             check("w24_info_line_dropped_not_done", bool(info) and "note=dropped:not_done " in info[-1], info[-1:])
+            llm = ScriptLLM([("", [call("use", {"do": "feed", "animal": "cat", "item": "log"})])],
+                            note("I looked around.", "Calm.", "I fed the cat."))
+            visit = asyncio.run(worker(store, llm, s, [AFTERNOON]).visit(AFTERNOON))
+            check("w24_visit_false_tell_dropped", visit.note.tell_reason == "not_done" and not visit.note.tell, visit.note)
+            check("w24_bad_tell_keeps_note", visit.note.did == "I looked around." and len(world_rows(store)) == 1, visit.note)
+            good = wn.clean_note({"did": "I looked around.", "tell": "I fed the cat."}, "cat", done={"feed"})
+            check("w24_completed_tell_kept", good.tell == "I fed the cat.", good)
         finally:
             store.close()
 
