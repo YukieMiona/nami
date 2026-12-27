@@ -53,7 +53,9 @@ _B23_TV_RE = re.compile(
     r"^https?://(?:www\.)?b23\.tv/([a-zA-Z0-9]+)$",
     re.IGNORECASE,
 )
-_TWITTER_HOST = r"^https?://(?:www\.|mobile\.)?(?:twitter\.com|x\.com)/"
+# The last four show a post of X with a better preview: the path is that of the post.
+_TWITTER_HOST = r"^https?://(?:www\.|mobile\.)?(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|fixvx\.com)/"
+_X_ONLY_RE = re.compile(r"https?://(?:www\.|mobile\.)?(?:twitter|x)\.com/", re.IGNORECASE)
 # A link can name no one (i/status, i/web/status): the name is then "i", and the post ID is enough to read the post.
 _TWITTER_STATUS_RE = re.compile(_TWITTER_HOST + r"([a-zA-Z0-9_]+)(?:/web)?/status/(\d+)(?:/.*)?$", re.IGNORECASE)
 _TWITTER_USER_RE = re.compile(_TWITTER_HOST + r"([a-zA-Z0-9_]+)/?$", re.IGNORECASE)
@@ -577,10 +579,11 @@ def parse_fxtwitter(raw: str) -> tuple[str, bool, Quoted | None]:
 
 
 async def _quotes_a_post(text: str) -> bool:
-    """True when the last link in a text from X's endpoint leads to a post. t.co is asked, the target is not."""
+    """True when the last link in a text from X's endpoint leads to a post. t.co is asked, the target is not.
+    X writes a quote with its own address, so a link to a preview site is an ordinary link."""
     link = _TWEET_LAST_LINK_RE.search(text)
     target = await fetch_public_html(link.group(), timeout=_TWEET_LINK_TIMEOUT, target_only=True) if link else ""
-    return bool(_TWITTER_STATUS_RE.match(target.split("?")[0]))
+    return bool(_X_ONLY_RE.match(target) and _TWITTER_STATUS_RE.match(target.split("?")[0]))
 
 
 async def fetch_tweet_text(user: str, status_id: str, *, fallback: bool = False) -> tuple[str, bool, Quoted | None]:

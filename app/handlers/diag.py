@@ -100,7 +100,7 @@ async def on_probe(message: Message, ctx: AppContext) -> None:
     status_icon = "🟢" if success else "🔴"
     prim_label = i18n_t("probe_primary_label")
     model_unknown = i18n_t("probe_model_unknown")
-    primary_desc = f"{status_icon} {prim_label} ({status.get('probe_model') or status.get('model', model_unknown)}): "
+    primary_desc = f"{status_icon} {prim_label} ({html.escape(str(status.get('probe_model') or status.get('model', model_unknown)))}): "
     if success:
         primary_desc += i18n_t("probe_status_healthy", rtt_ms=rtt_ms)
     else:
@@ -108,7 +108,7 @@ async def on_probe(message: Message, ctx: AppContext) -> None:
 
     fb_icon = "🟢" if fb_success else ("⚪" if not fb_configured else "🔴")
     fb_label = i18n_t("probe_fallback_label")
-    fallback_desc = f"{fb_icon} {fb_label} ({status.get('probe_fallback_model') or status.get('fallback_model') or fb_model_none}): "
+    fallback_desc = f"{fb_icon} {fb_label} ({html.escape(str(status.get('probe_fallback_model') or status.get('fallback_model') or fb_model_none))}): "
     if fb_configured:
         if fb_success:
             fallback_desc += i18n_t("probe_status_healthy", rtt_ms=fb_rtt_ms)
@@ -128,7 +128,7 @@ async def on_probe(message: Message, ctx: AppContext) -> None:
 
     lines = [
         i18n_t("probe_report_title"),
-        i18n_t("probe_active_route", model=active_model),
+        i18n_t("probe_active_route", model=html.escape(str(active_model))),
         "• " + cd_desc,
         "",
         primary_desc,

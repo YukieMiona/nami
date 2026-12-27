@@ -1353,6 +1353,11 @@ def test_s13b_post_link_forms_and_paragraphs() -> None:
         ("https://mobile.x.com/jack/status/34?s=20", "jack/status/34", "@jack"),
         ("https://mobile.twitter.com/jack/status/35/photo/1", "jack/status/35", "@jack"),
         ("https://mobile.twitter.com/i/status/36", "i/status/36", ""),
+        # The same post at an address with a better preview.
+        ("https://fxtwitter.com/jack/status/37", "jack/status/37", "@jack"),
+        ("https://vxtwitter.com/jack/status/38?s=20", "jack/status/38", "@jack"),
+        ("https://fixupx.com/i/status/39", "i/status/39", ""),
+        ("https://www.fixvx.com/jack/status/40/photo/1", "jack/status/40", "@jack"),
     )
     ld._tweet_misses.clear()
     store = Store(":memory:")
@@ -1647,7 +1652,8 @@ def test_s13_a_quoted_post() -> None:
     asked: list[str] = []
     waits: list[object] = []
     ids = iter(range(200, 300))
-    leads = {"https://t.co/post": "https://twitter.com/someone/status/77?s=20", "https://t.co/page": "https://example.org/a/page"}
+    leads = {"https://t.co/post": "https://twitter.com/someone/status/77?s=20", "https://t.co/page": "https://example.org/a/page",
+             "https://t.co/preview": "https://fxtwitter.com/someone/status/77"}
 
     def link(name: str) -> str:
         return f'<a href="https://t.co/{name}">https://t.co/{name}</a>'
@@ -1691,6 +1697,8 @@ def test_s13_a_quoted_post() -> None:
         check("s13q_the_last_link_is_the_quoted_post", asked[1] == "https://t.co/post" and len(asked) == 3, asked)
         got = read(post("The first claim."), x_text=f"This is wrong {link('post')} {link('page')}")
         check("s13q_a_page_goes_to_no_other_service", len(asked) == 2 and "claim" not in got, asked)
+        got = read(post("The first claim."), x_text=f"This is wrong {link('preview')}")
+        check("s13q_a_preview_site_is_no_quote", len(asked) == 2 and "claim" not in got, asked)
         got = read(post("The first claim."), fallback=False)
         check("s13q_without_the_setting_one_request", len(asked) == 1 and "claim" not in got, asked)
         got = read(None, answer="")
