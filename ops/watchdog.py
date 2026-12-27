@@ -364,8 +364,8 @@ def decide(
         restart_reason = f"no restart: hourly limit reached ({hour_restarts} in the last hour)"
     elif not restart_reason and state.restarts and (now - state.restarts[-1]) < cooldown:
         minutes = (now - state.restarts[-1]) / 60
-        last = "failed" if state.restart_failed else "scheduled"
-        restart_reason = f"no restart: cooldown (last restart {last} {minutes:.1f} min ago)"
+        last = "failed " if state.restart_failed else ""
+        restart_reason = f"no restart: cooldown (last restart {last}{minutes:.1f} min ago)"
 
     return Decision(
         healthy=False,

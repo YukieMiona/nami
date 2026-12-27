@@ -642,17 +642,19 @@ def test_restore_when_the_trash_folder_gets_no_file() -> None:
                     check(f"{name}: the -wal of a damaged target is copied to the trash folder",
                           res["ok"] and _rows(target) == new and kept == [(before[1], 0o600)], (res, len(kept)))
                     check(f"{name}: force leaves no other file", not left(target), left(target))
-                    backup = root / "retired.db"
-                    backup.write_bytes(b"synthetic backup")
-                    keep = restore_db.db_validation.COPY_FREE_BYTES + backup.stat().st_size
-                    for free, moved in ((keep - 1, False), (keep, True)):
+                    folder = root / "backups"
+                    folder.mkdir()
+                    names = [f"bot-2019010{n}-0415.db" for n in (1, 2)]
+                    for n in names:
+                        (folder / n).write_bytes(b"synthetic")
+                    for free, stay in ((200 * 1024 * 1024 + 8, names), (200 * 1024 * 1024 + 9, names[1:])):
                         with patch.object(restore_db.db_validation.shutil, "disk_usage", return_value=SimpleNamespace(free=free)):
                             try:
-                                cause = restore_db.db_validation.quarantine_file(backup, prefix="retired") and None
+                                cause = prune_backups(folder, keep_daily=1, keep_weekly=0) and 0
                             except restore_db.QuarantineError as exc:
-                                cause = getattr(exc.__cause__, "errno", 0)
-                        check(f"{name}: a copy that {'fits' if moved else 'does not fit'} in the trash folder",
-                              backup.exists() != moved and cause == (None if moved else errno.ENOSPC), (free, cause))
+                                cause = getattr(exc.__cause__, "errno", None)
+                        check(f"{name}: a retired backup leaves 200 MB free there, {len(stay)} stay",
+                              sorted(p.name for p in folder.iterdir()) == stay and cause == (errno.ENOSPC if len(stay) == 2 else 0), cause)
                 else:
                     check(f"{name}: a damaged target with a -wal stays as it was",
                           not res["ok"] and (target.read_bytes(), wal.read_bytes()) == before, res)

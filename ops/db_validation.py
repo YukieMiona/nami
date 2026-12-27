@@ -66,10 +66,6 @@ def quarantine_root(owner_file: str | Path) -> Path:
     return container / "trashbin"
 
 
-# A copy to a trash folder on another disk leaves at least this much free there.
-COPY_FREE_BYTES = 200 * 1024 * 1024
-
-
 def _copy_legacy(source: Path, destination: Path, info: os.stat_result) -> Path:
     """Copy to the trash, then delete the original: the worker cannot set its mtime, or the trash is on another disk."""
     created = False
@@ -92,8 +88,12 @@ def _copy_legacy(source: Path, destination: Path, info: os.stat_result) -> Path:
     return destination
 
 
-def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | Path = __file__) -> Path | None:
-    """Retire a regular file without overwriting existing evidence."""
+def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | Path = __file__,
+                    keep_free: int = 0) -> Path | None:
+    """Retire a regular file without overwriting existing evidence.
+
+    With `keep_free`, a copy to a trash folder on another disk is refused (ENOSPC) if it leaves fewer bytes free there.
+    """
     source = Path(p)
     try:
         info = source.lstat()
@@ -122,8 +122,7 @@ def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | 
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
-            # A retired backup is a full database, and one comes each day: the copies must not fill a disk that others use.
-            if shutil.disk_usage(root).free < info.st_size + COPY_FREE_BYTES:
+            if keep_free and shutil.disk_usage(root).free < info.st_size + keep_free:
                 raise OSError(errno.ENOSPC, "no space for a copy in the trash directory") from exc
             return _copy_legacy(source, destination, info)
     except OSError as exc:
