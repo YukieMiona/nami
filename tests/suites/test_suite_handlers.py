@@ -15051,7 +15051,7 @@ async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: st
     from app.handlers import core
     from tests.doubles import replykit as kit
 
-    message = kit.fake_message(text, kit.chat(chat), uid, **fields)
+    message = kit.fake_message(fields.pop("raw", text), kit.chat(chat), uid, **fields)
     core._note_newest(state, message)
     return await core._check_instant_interceptors(
         bot, message, state, ctx, text=text, chat_id=chat, is_group=True, direct=False, user=message.from_user, now=time.time(),
@@ -15059,7 +15059,7 @@ async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: st
 
 
 def test_n62_an_echo_obeys_the_rate_window() -> None:
-    """An echo (three members say the same line, and she says it too) is a line that nobody asked for. It
+    """An echo (two members say the same line, and she says it too) is a line that nobody asked for. It
     checked only the hourly cap: with the short and the long window full, she still echoed. Now a full window,
     or a count that cannot be read, stops it, and a window with room lets it go. (Synthetic IDs and text.)"""
     print("\n--- Section: an echo obeys the rate window ---")
@@ -15108,7 +15108,7 @@ def test_n62_an_echo_obeys_the_rate_window() -> None:
     check("n62_echo_goes_with_room", echoes(0) == ["冲冲冲"], "")
     # An echo that the window stopped keeps no cooldown: the same line echoes when the window has room.
     detector = RepeatDetector()
-    seen = [detector.observe(uid, "冲冲冲", 1000.0)[0] for uid in (201, 202, 203)]
+    seen = [detector.observe(uid, "冲冲冲", 1000.0)[0] for uid in (201, 201, 202)]
     detector.release("冲冲冲")
     again = [detector.observe(uid, "冲冲冲", 1010.0)[0] for uid in (204,)]
     check("n62_stopped_echo_keeps_no_cooldown", seen == [False, False, True] and again == [True], f"{seen} {again}")
@@ -15142,7 +15142,6 @@ def test_n62_an_echo_rechecks_after_the_pause() -> None:
             with patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False)), \
                     patch.object(core.asyncio, "sleep", pause):
                 await line(301)
-                await line(302)
                 waiting = asyncio.create_task(line(303))
                 await asyncio.wait_for(paused.wait(), timeout=2)
                 async with state.busy:
@@ -15156,7 +15155,10 @@ def test_n62_an_echo_rechecks_after_the_pause() -> None:
                 case = f"echo_{cap}_{in_flight}"
                 check(case + "_blocked", not sent and bot.send_message.await_count == 0, bot.send_message.await_count)
                 ctx.settings = kit.settings(reply_window_short_cap=0, reply_window_long_cap=0, interject_hourly_cap=0)
-                sent = await line(304)
+                # Another line, then a new row: the row before it had a message of hers in it.
+                state.repeat_detector.observe(300, "another line", time.time())
+                await line(304)
+                sent = await line(305)
                 check(case + "_released", sent and bot.send_message.await_count == 1, bot.send_message.await_count)
         finally:
             store.close()
@@ -15196,7 +15198,7 @@ def test_n62_echo_reset_and_storage_errors() -> None:
             with patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False)), \
                     patch.object(core.asyncio, "sleep", pause), patch.object(core.log, "error") as lost, \
                     patch.object(core.log, "warning") as warn:
-                for uid in (401, 402, 403):
+                for uid in (401, 402):
                     handled = await _instant(ctx, bot, state, chat, uid, text)
                 check("echo_" + action + "_handled", handled is (action != "transport"), handled)
                 check("echo_" + action + "_attempts", bot.send_message.await_count == int(action != "reset"), bot.send_message.await_count)
@@ -15213,12 +15215,109 @@ def test_n62_echo_reset_and_storage_errors() -> None:
         asyncio.run(exercise(action))
 
 
+def _n78_what_two_members_can_start() -> None:
+    """Two members are enough for an echo, so a line that acts again, needs an answer or has one is not repeated."""
+    print("\n--- Section: what two members can start ---")
+    from unittest.mock import AsyncMock, patch
+
+    from app import chat_settings
+    from app.handlers import core
+    from tests.doubles import replykit as kit
+
+    chat, line = -100123, "冲冲冲"
+
+    async def play(text: str, *, second: dict | None = None, uid: int = 202, gap: float = 1.0, between: Any = None,
+                   first: dict | None = None, before: Any = None, **settings: Any) -> list[str]:
+        store, sent, clock = Store(":memory:"), [], [time.time()]
+        try:
+            ctx = core.AppContext(kit.settings(**settings), store, kit.FakeLLM(), None, bot_id=7)
+            state = ctx.state(chat)
+            if before is not None:
+                before(store)
+
+            async def send_message(_chat, said, **_kwargs):
+                sent.append(said)
+                return SimpleNamespace(message_id=900)
+
+            bot = SimpleNamespace(send_message=send_message, id=7)
+            with patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False)), \
+                    patch.object(core.asyncio, "sleep", AsyncMock()), patch.object(core.time, "time", lambda: clock[0]):
+                await _instant(ctx, bot, state, chat, 201, text, **(first or {}))
+                clock[0] += gap
+                if between is not None:
+                    between(state, text)
+                await _instant(ctx, bot, state, chat, uid, text, **(second or {}))
+            return sent
+        finally:
+            store.close()
+
+    def run(*args: Any, **kwargs: Any) -> list[str]:
+        return asyncio.run(play(*args, **kwargs))
+
+    for text in (line, "？？？", "哈哈"):
+        check(f"n78_echo_{text}", run(text) == [text])
+    for name, text in (("command", "/签到"), ("mention", "@amy_w 出来"), ("link", "https://example.org/a"),
+                       ("question", "有人吗"), ("question_mark", "几点集合？"), ("good_night", "晚安")):
+        check(f"n78_no_echo_of_a_{name}", run(text) == [], text)
+    for name, text in (("stop_word", "闭嘴"), ("directive", "[[quiet:60]]"), ("bubble_mark", "在|||怎么了"), ("long_line", "冲" * 21)):
+        check(f"n78_no_echo_of_a_{name}", run(text) == [], text)
+    check("n78_echo_of_20_characters", run("冲" * 20) == ["冲" * 20])
+    check("n78_no_echo_of_a_topic_to_avoid", run("Kaya 加油", before=lambda store: store.plans.set_taboo(chat, "kaya", "note")) == [])
+    check("n78_no_echo_with_the_pace_0", run(line, before=lambda store: chat_settings.set_pacing(store, chat, 0.0)) == [])
+    check("n78_no_echo_of_a_muted_name", run("Qivra 走好", muted_names=("Qivra",)) == [])
+    named = [SimpleNamespace(type="text_mention", offset=0, length=2, user=SimpleNamespace(id=5))]
+    check("n78_no_echo_of_a_named_person", run("小林出来", second={"entities": named}) == [])
+    for kind, text in (("url", "t.me/example"), ("bot_command", "快来 /join"), ("spoiler", "凶手是他"), ("phone_number", "5550100")):
+        entities = [SimpleNamespace(type=kind, offset=0, length=4)]
+        check(f"n78_no_echo_of_a_bare_{kind}", run(text, second={"entities": entities}) == [])
+    check("n78_no_echo_of_a_tag_after_a_caption", run("听听\n[语音: 好的]", first={"caption": "听听", "raw": None}, second={"caption": "听听", "raw": None}) == [])
+    check("n78_one_member_alone", run(line, uid=201) == [])
+    channel = {"sender_chat": SimpleNamespace(id=-100777, type="channel", title="C")}
+    check("n78_one_person_as_a_channel", run(line, uid=136817688, second=channel) == [])
+    check("n78_no_echo_after_an_hour", run(line, gap=3600.0) == [])
+    topics = [{"message_thread_id": n, "is_topic_message": True} for n in (5, 9)]
+    check("n78_no_echo_across_topics", run(line, first=topics[0], second=topics[1]) == [])
+    check("n78_echo_in_one_topic", run(line, first=topics[0], second=topics[0]) == [line])
+
+    def queued(state: Any, text: str) -> None:
+        state.pending.append(SimpleNamespace(text=text))
+
+    def in_a_flush(state: Any, text: str) -> None:
+        state.flush_turns[object()] = SimpleNamespace(turns=[SimpleNamespace(text=text)])
+
+    def answered(state: Any, _text: str) -> None:
+        state.pacing.note_reply(direct=False)
+
+    async def registered() -> tuple[bool, bool]:
+        """A flush that runs has its turns in the state, and they leave with it."""
+        state, go = core.ChatState(), asyncio.Event()
+
+        async def flush() -> None:
+            turns = [SimpleNamespace(text=line)]
+            core._watch_cancel(SimpleNamespace(current=asyncio.current_task(), state=state, chat_id=chat, restore=SimpleNamespace(turns=turns)))
+            await go.wait()
+
+        task = asyncio.create_task(flush())
+        await asyncio.sleep(0)
+        during = core._has_answer(state, line)
+        go.set()
+        await task
+        await asyncio.sleep(0)
+        return during, core._has_answer(state, line)
+
+    check("n78_a_flush_has_its_lines", asyncio.run(registered()) == (True, False))
+    for between in (queued, in_a_flush, answered):
+        check(f"n78_no_echo_of_a_line_{between.__name__}", run(line, between=between) == [])
+
+
 def test_n77_an_echo_goes_out_only_at_its_line() -> None:
     """Three members say the same line while she writes a reply, and more lines come before that reply ends. She says
     the line too only when it is still the newest line, and never in a silence that a member asked for."""
+    _n78_what_two_members_can_start()
     print("\n--- Section: an echo needs the chat to be at its line ---")
     from unittest.mock import AsyncMock, patch
 
+    from app.decide import RepeatDetector
     from app.handlers import core
     from tests.doubles import replykit as kit
 
@@ -15234,9 +15333,11 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
         ctx = core.AppContext(
             store=store, llm=kit.FakeLLM("嗯"), memory=AsyncMock(), bot_id=999, bot_username="NamiBot",
             started_at=time.time() - 100, settings=kit.settings(
-                allowed_chat_ids=frozenset({chat.id}), interject_probability=0.0, reply_window_short_cap=0,
+                allowed_chat_ids=frozenset({chat.id}), interject_probability=0.0001, reply_window_short_cap=0,
                 reply_window_long_cap=0, interject_hourly_cap=int(hour is not None)))
         state, tasks, joins = ctx.state(chat.id), [], []
+        # The third line starts the repeat here, so two lines can come before her reply begins.
+        state.repeat_detector = RepeatDetector(min_repeats=3)
 
         async def say(*messages):
             """Each line runs up to its first wait before the next one comes. A function gets the context."""
@@ -15352,17 +15453,14 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
     got = run([caption_removed], third=photo)
     check("n77_no_echo_when_the_caption_goes_away", got.sent == [], str(got))
     check("n77_echo_of_a_caption", run(third=photo).sent == [line])
-    # A voice message has no written text. Its transcript is the line, and a sticker after it is a different message.
+    # The line of a voice message has a tag of the prompt around its transcript: she does not send that.
     async def heard(*_args, **_kwargs):
         return line
 
     with patch.object(core, "_transcribe_voice_attachment", heard):
-        spoken = msg(203, None, voice=SimpleNamespace(file_id="v78", duration=1))
-        said = run(third=spoken, first=[msg(uid, None, voice=SimpleNamespace(file_id="v78", duration=1)) for uid in (201, 202)])
-        left = run([msg(204, None, sticker=sticker)], third=spoken,
+        said = run(third=msg(203, None, voice=SimpleNamespace(file_id="v78", duration=1)),
                    first=[msg(uid, None, voice=SimpleNamespace(file_id="v78", duration=1)) for uid in (201, 202)])
-    check("n77_echo_of_a_spoken_line", len(said.sent) == 1 and line in said.sent[0], str(said))
-    check("n77_no_echo_of_a_spoken_line_after_a_sticker", left.sent == [], str(left))
+    check("n77_no_echo_of_a_spoken_line", said.sent == [], str(said))
     for name, during in (("a_command", command), ("a_voice_message_that_is_not_read_yet", not_read_yet)):
         got = run([during])
         check(f"n77_no_echo_after_{name}", got.sent == [], str(got))

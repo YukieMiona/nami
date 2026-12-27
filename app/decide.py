@@ -375,18 +375,28 @@ def pass_probability(
 
 
 class RepeatDetector:
-    """Detects consecutive repeated lines from different users (Koishi/MaiBot repeat pattern)."""
+    """Tells when members say one line after the other, word for word: the second member starts it (Koishi/MaiBot
+    repeat pattern). Three members with one exact line in a row almost never occur in a small group."""
 
-    def __init__(self, *, min_repeats: int = 3, cooldown_seconds: float = 300.0):
+    def __init__(self, *, min_repeats: int = 2, cooldown_seconds: float = 300.0):
         self._min_repeats = max(2, min_repeats)
         self._cooldown = max(30.0, cooldown_seconds)
         self._last_text: str = ""
+        self._last_at: float = 0.0
+        self._topic: int = 0
+        #: When the first line of the row came.
+        self.started: float = 0.0
         self._speakers: set[int] = set()
         self._echoed_texts: dict[str, float] = {}
 
-    def observe(self, user_id: int, text: str, now: float) -> tuple[bool, str]:
-        """Observe incoming line. Returns (should_repeat, repeated_text)."""
+    def observe(self, user_id: int, text: str, now: float, *, topic: int = 0) -> tuple[bool, str]:
+        """Observe incoming line. Returns (should_repeat, repeated_text). A line in another forum topic, or more than
+        the cooldown after the line before it, starts a new row."""
         clean = (text or "").strip()
+        if topic != self._topic or now - self._last_at > self._cooldown:
+            self._last_text = ""
+            self._speakers = set()
+        self._topic, self._last_at = topic, now
         if not clean or len(clean) > 80:
             self._last_text = ""
             self._speakers.clear()
@@ -405,6 +415,7 @@ class RepeatDetector:
         else:
             self._last_text = clean
             self._speakers = {user_id}
+            self.started = now
 
         return False, ""
 
