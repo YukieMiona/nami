@@ -47,6 +47,7 @@ from ..decide import (
     ArousalTracker,
     RepeatDetector,
     is_good_night,
+    is_question,
     is_shutup_directive,
 )
 from ..events import log_event, raised_at
@@ -301,6 +302,8 @@ class ChatState:
     # `busy`. flush_task is cleared when a flush starts, so a topic reset
     # needs this set to reach them all.
     active_flushes: set[asyncio.Task] = field(default_factory=set)
+    # The turns of each flush of `active_flushes`: an echo does not repeat a line that she is answering.
+    flush_turns: dict[asyncio.Task, batching.CancelRestore] = field(default_factory=dict)
     # Bumped by /new. A flush started under an older value must not answer.
     topic_gen: int = 0
     # Link -> the time a prompt of this chat last carried it as watched (`_mark_watched_link`).
@@ -324,7 +327,7 @@ class ChatState:
     cost_alert_at: float = 0.0
     # Recent human message timestamps within 120s window detecting burst activity.
     human_msg_times: list[float] = field(default_factory=list)
-    # Repetition detector triggering fun echoes when 3 users send identical text.
+    # Repetition detector triggering fun echoes when 2 users send identical text.
     repeat_detector: RepeatDetector = field(default_factory=RepeatDetector)
     # The ID and the text of the newest message of a member, "" for a message with no text (a photo, a sticker, a
     # poll). An echo goes out only while this is its line.
@@ -1217,6 +1220,8 @@ def _watch_cancel(run: ReplyRun) -> None:
     current.add_done_callback(_on_cancel_restore)
     state.active_flushes.add(current)
     current.add_done_callback(state.active_flushes.discard)
+    state.flush_turns[current] = run.restore
+    current.add_done_callback(lambda task: state.flush_turns.pop(task, None))
 
 
 async def _gate(run: ReplyRun) -> bool:
@@ -1829,6 +1834,24 @@ def _echo_window_full(ctx: AppContext, chat_id: int, now: float) -> bool:
     return True
 
 
+def _can_echo(ctx: AppContext, message: Message, text: str) -> bool:
+    """Whether a line of a member can start a repeat. Not a command, a mention or a link (it would act again), not a
+    question (it needs an answer), not a muted name, not a voice message (its line has a tag of the prompt), and not a
+    line of a channel or an anonymous administrator (one person can write as both). A good night gets her own answer."""
+    return bool(
+        text and _written(message) and not text.startswith("/") and "@" not in text and "://" not in text
+        and not any(getattr(e, "type", "") == "text_mention" for e in message.entities or message.caption_entities or ())
+        and not (is_question(text) and any(c.isalnum() for c in text))
+        and not is_good_night(text) and not is_anonymous_sender(message) and not FoldedMutedNames(ctx.settings).matches(text)
+    )
+
+
+def _has_answer(state: ChatState, line: str) -> bool:
+    """Whether the first member with `line` has her answer already, or gets it: she wrote since, or the line is in a turn."""
+    turns = [*state.pending, *(turn for flush in state.flush_turns.values() for turn in flush.turns)]
+    return state.last_reply > state.repeat_detector.started or any((turn.text or "").strip() == line for turn in turns)
+
+
 def _echo_stopped(ctx: AppContext, state: ChatState, message: Message, line: str, topic: int) -> str:
     """Why an echo of `line`, the text of `message`, must not go out now, or "". A stopped echo gives its cooldown back.
 
@@ -1837,8 +1860,7 @@ def _echo_stopped(ctx: AppContext, state: ChatState, message: Message, line: str
     reason, chat_id, written = "", message.chat.id, _written(message)
     if state.topic_gen != topic:
         reason = "topic_reset"
-    # A voice message has a line (its transcript) and no written text: only that message itself is still "at its line".
-    elif state.newest[1] != written or (not written and state.newest[0] != message.message_id):
+    elif state.newest[1] != written:
         reason = "moved_on"
     elif time.time() < state.told_quiet_until:
         reason = "silence"
@@ -1883,11 +1905,15 @@ async def _check_instant_interceptors(
         return True
 
     # 3. Zero-token human repetition detection and fun echo.
-    # Two members who say good night are not a chorus: she answers the first one herself.
-    if is_group and not direct and text and not is_good_night(text):
+    if is_group and not direct:
+        # Each other line breaks the row.
         should_echo, echo_text = state.repeat_detector.observe(
-            getattr(user, "id", 0) if user else 0, text, now
+            getattr(user, "id", 0) if user else 0, text if _can_echo(ctx, message, text) else "", now, topic=topic_of(message),
         )
+        if should_echo and _has_answer(state, echo_text):
+            log.info("Echo skipped chat=%s reason=answered", chat_id)
+            state.repeat_detector.release(echo_text)
+            should_echo = False
         topic = state.topic_gen
         if should_echo and not _echo_stopped(ctx, state, message, text, topic):
             await asyncio.sleep(random.uniform(0.6, 1.5))
