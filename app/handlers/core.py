@@ -1788,6 +1788,16 @@ def _is_paid_stt_endpoint(base_url: str, api_key: str) -> bool:
     return not host.endswith((".local", ".ts.net", ".internal", ".lan"))
 
 
+def _is_paid_stt(settings: Any) -> bool:
+    """True if either primary or fallback STT is configured with a paid remote API."""
+    return _is_paid_stt_endpoint(
+        getattr(settings, "stt_base_url", ""), getattr(settings, "stt_api_key", "")
+    ) or _is_paid_stt_endpoint(
+        getattr(settings, "stt_fallback_base_url", ""),
+        getattr(settings, "stt_fallback_api_key", ""),
+    )
+
+
 def _written(message: Message) -> str:
     return (message.text or message.caption or "").strip()
 
