@@ -3884,6 +3884,8 @@ def _muted_coverage() -> None:
 class _Host:
     """The real supervisor in a process of its own, with the fake body as its child. `ran` is what the body executed."""
 
+    program = (f"{ROOT}/ops/world-body/supervisor.py",)
+
     def __init__(self, folder: str, on_open: str = "", **config) -> None:
         self.folder, self.path, self.log = Path(folder), f"{folder}/body.sock", Path(folder, "ran.log")
         command = [sys.executable, f"{ROOT}/tests/doubles/fake_world_body.py", str(self.log), on_open]
@@ -3908,7 +3910,7 @@ class _Host:
     def start(self, **config) -> subprocess.Popen:
         path = self.folder / f"{'-'.join(config) or 'config'}.json"
         path.write_text(json.dumps({**self.config, **config}), encoding="utf-8")
-        return subprocess.Popen([sys.executable, f"{ROOT}/ops/world-body/supervisor.py", str(path)],
+        return subprocess.Popen([sys.executable, *self.program, str(path)],
                                 env={**os.environ, "SYNTHETIC_PRIVATE_VALUE": "x"}, stderr=subprocess.PIPE)
 
     def refused(self, **config) -> tuple:
@@ -4214,19 +4216,57 @@ def test_b5_start_and_stop() -> None:
     with _host(command=["/nothing/here"]) as host:
         got = _Bot(host.path).open()
         check("b5_no_such_command", _said(got) == ("refused", "start"), got)
-    for each in (signal.SIGTERM, signal.SIGINT):
+    for first, second in ((signal.SIGTERM, signal.SIGTERM), (signal.SIGINT, signal.SIGINT), (signal.SIGTERM, signal.SIGINT)):
         with _host() as host:
             bot = _Bot(host.path)
             bot.open()
             bot.sock.sendall((bot.act(1, "stuck") + "\n").encode())
             time.sleep(0.3)
-            for _ in range(2):  # the second one comes while the program waits for the body
+            for each in (first, second):  # the second one comes while the program waits for the body
                 host.proc.send_signal(each)
                 time.sleep(0.3)
-            check(f"b5_{each.name}_two_times", _exit_code(host.proc) == 0 and host.ran() == ["stuck"] and not host.alive(),
+            check(f"b5_{first.name}_then_{second.name}", _exit_code(host.proc) == 0 and host.ran() == ["stuck"] and not host.alive(),
                   (host.proc.returncode, host.ran()))
             host.__enter__()
-            check(f"b5_visit_after_{each.name}", *host.next_visit())
+            check(f"b5_visit_after_{first.name}_then_{second.name}", *host.next_visit())
+    _error_then_signal()
+
+
+def _error_then_signal() -> None:
+    """The system gives no second connection (too many open files), and a signal comes while the program ends the body."""
+    code = f"""
+import sys
+sys.path.insert(0, {f"{ROOT}/ops/world-body"!r})
+import supervisor
+
+class Full:
+    def __init__(self, server):
+        self.server, self.count = server, 0
+    def accept(self):
+        self.count += 1
+        got = self.server.accept()
+        if self.count == 2:
+            raise OSError(24, "synthetic")
+        return got
+
+real = supervisor.listen
+supervisor.listen = lambda path: Full(real(path))
+sys.exit(supervisor.main(sys.argv[1:]))
+"""
+    with _host() as host:
+        host.proc.terminate()
+        _exit_code(host.proc)
+        host.program = ("-c", code)
+        host.__enter__()
+        bot = _Bot(host.path)
+        bot.open()
+        bot.sock.sendall((bot.act(1, "stuck") + "\n").encode())
+        time.sleep(0.3)
+        _Bot(host.path)
+        time.sleep(0.4)
+        host.proc.send_signal(signal.SIGTERM)
+        check("b5_error_then_signal_ends_the_body", _exit_code(host.proc) == 1 and host.ran() == ["stuck"] and not host.alive(),
+              (host.proc.returncode, host.ran(), host.alive()))
 
 
 def _paths_of_the_socket(host: _Host) -> None:

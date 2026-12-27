@@ -351,10 +351,14 @@ def listen(path: str) -> socket.socket:
     return server
 
 
+def _on_signal(action) -> None:
+    for each in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(each, action)
+
+
 def _leave(*_signal) -> None:
     """The first signal ends the program. A second one must not stop the end of the child."""
-    for each in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(each, signal.SIG_IGN)
+    _on_signal(signal.SIG_IGN)
     sys.exit(0)
 
 
@@ -365,8 +369,7 @@ def main(argv: list[str]) -> int:
     except (IndexError, OSError, TypeError, ValueError) as error:
         raise SystemExit(f"config: {type(error).__name__}: {error}") from None
     server, stop = listen(config.socket), threading.Event()
-    for each in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(each, _leave)
+    _on_signal(_leave)
     try:
         try:
             lock = take_lock(config.lock)
@@ -378,6 +381,7 @@ def main(argv: list[str]) -> int:
         while True:
             threading.Thread(target=serve, args=(config, server.accept()[0], stop)).start()
     finally:
+        _on_signal(signal.SIG_IGN)  # also after an error, with no signal before
         stop.set()  # each stream ends its child; the program waits for the threads
         os.unlink(config.socket)
 
