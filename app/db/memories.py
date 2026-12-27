@@ -46,6 +46,7 @@ from .search import (
     gram_keys,
     mem_hash,
     near_duplicate,
+    near_grams,
     widen_short_query,
 )
 from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
@@ -358,12 +359,15 @@ class Memories(TableGroup):
             (*params, now - SUPERSEDED_KEEP_DAYS * 86400, now),
         ).fetchall()
         back = []
+        chats: dict[int, list[tuple[Any, set[str]]]] = {}
         for row in rows:
-            near = [other for other in self._conn.execute(
-                f"SELECT id, content, source_user_id, invalid_at, privacy, {_seen()} AS seen FROM memories"
-                " WHERE chat_id = ? AND id != ? AND (source_user_id = ? OR privacy = 'avoid' OR invalid_at != 0)",
-                (row["chat_id"], row["id"], row["source_user_id"]),
-            ) if near_duplicate(other["content"], row["content"])]
+            # The store lock is held: the bigrams of a chat are made once, for all its buried rows.
+            if (chat := row["chat_id"]) not in chats:
+                chats[chat] = [(other, char_bigrams(other["content"])) for other in self._conn.execute(
+                    f"SELECT id, content, source_user_id, invalid_at, privacy, {_seen()} AS seen FROM memories WHERE chat_id = ?", (chat,)
+                )]
+            own = char_bigrams(row["content"])
+            near = [other for other, grams in chats[chat] if other["id"] != row["id"] and near_grams(grams, own)]
             if any(
                 0 < other["invalid_at"] <= now
                 or (other["source_user_id"] == row["source_user_id"] and (other["seen"], other["id"]) > (row["seen"], row["id"]))

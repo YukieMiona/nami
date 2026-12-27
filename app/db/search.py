@@ -153,8 +153,13 @@ def near_duplicate(left: str, right: str, threshold: float = 0.8) -> bool:
     a, b = char_bigrams(left), char_bigrams(right)
     if not a or not b:
         return left.strip() == right.strip()
-    union = len(a | b)
-    return union > 0 and len(a & b) / union >= threshold
+    return near_grams(a, b, threshold)
+
+
+def near_grams(a: set[str], b: set[str], threshold: float = 0.8) -> bool:
+    """The rule of `near_duplicate` for the bigrams of two texts (`char_bigrams`), for a caller that compares many."""
+    both = len(a & b)
+    return both > 0 and both / (len(a) + len(b) - both) >= threshold
 
 
 def avoid_clause(exclude: Iterable[str], prefix: str = "") -> tuple[str, list[str]]:
