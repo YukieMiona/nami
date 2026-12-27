@@ -15051,7 +15051,7 @@ async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: st
     from app.handlers import core
     from tests.doubles import replykit as kit
 
-    message = kit.fake_message(text, kit.chat(chat), uid, **fields)
+    message = kit.fake_message(fields.pop("raw", text), kit.chat(chat), uid, **fields)
     core._note_newest(state, message)
     return await core._check_instant_interceptors(
         bot, message, state, ctx, text=text, chat_id=chat, is_group=True, direct=False, user=message.from_user, now=time.time(),
@@ -15259,6 +15259,10 @@ def _n78_what_two_members_can_start() -> None:
     check("n78_no_echo_of_a_muted_name", run("Qivra 走好", muted_names=("Qivra",)) == [])
     named = [SimpleNamespace(type="text_mention", offset=0, length=2, user=SimpleNamespace(id=5))]
     check("n78_no_echo_of_a_named_person", run("小林出来", second={"entities": named}) == [])
+    for kind, text in (("url", "t.me/example"), ("bot_command", "快来 /join")):
+        entities = [SimpleNamespace(type=kind, offset=0, length=4)]
+        check(f"n78_no_echo_of_a_bare_{kind}", run(text, second={"entities": entities}) == [])
+    check("n78_no_echo_of_a_tag_after_a_caption", run("听听\n[语音: 好的]", first={"caption": "听听", "raw": None}, second={"caption": "听听", "raw": None}) == [])
     check("n78_one_member_alone", run(line, uid=201) == [])
     channel = {"sender_chat": SimpleNamespace(id=-100777, type="channel", title="C")}
     check("n78_one_person_as_a_channel", run(line, uid=136817688, second=channel) == [])
@@ -15276,6 +15280,24 @@ def _n78_what_two_members_can_start() -> None:
     def answered(state: Any, _text: str) -> None:
         state.pacing.note_reply(direct=False)
 
+    async def registered() -> tuple[bool, bool]:
+        """A flush that runs has its turns in the state, and they leave with it."""
+        state, go = core.ChatState(), asyncio.Event()
+
+        async def flush() -> None:
+            turns = [SimpleNamespace(text=line)]
+            core._watch_cancel(SimpleNamespace(current=asyncio.current_task(), state=state, chat_id=chat, restore=SimpleNamespace(turns=turns)))
+            await go.wait()
+
+        task = asyncio.create_task(flush())
+        await asyncio.sleep(0)
+        during = core._has_answer(state, line)
+        go.set()
+        await task
+        await asyncio.sleep(0)
+        return during, core._has_answer(state, line)
+
+    check("n78_a_flush_has_its_lines", asyncio.run(registered()) == (True, False))
     for between in (queued, in_a_flush, answered):
         check(f"n78_no_echo_of_a_line_{between.__name__}", run(line, between=between) == [])
 

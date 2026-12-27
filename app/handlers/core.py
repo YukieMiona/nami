@@ -1839,8 +1839,8 @@ def _can_echo(ctx: AppContext, message: Message, text: str) -> bool:
     question (it needs an answer), not a muted name, not a voice message (its line has a tag of the prompt), and not a
     line of a channel or an anonymous administrator (one person can write as both). A good night gets her own answer."""
     return bool(
-        text and _written(message) and not text.startswith("/") and "@" not in text and "://" not in text
-        and not any(getattr(e, "type", "") == "text_mention" for e in message.entities or message.caption_entities or ())
+        text and _written(message) == text and not text.startswith("/") and "@" not in text and "://" not in text
+        and not any(getattr(e, "type", "") in ("text_mention", "url", "bot_command") for e in message.entities or message.caption_entities or ())
         and not (is_question(text) and any(c.isalnum() for c in text))
         and not is_good_night(text) and not is_anonymous_sender(message) and not FoldedMutedNames(ctx.settings).matches(text)
     )
