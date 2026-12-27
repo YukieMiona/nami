@@ -16,6 +16,7 @@ try:
 except ImportError:
     UTC = timezone.utc  # noqa: UP017 - Python 3.10 compatibility
 
+from aiogram.enums import ChatType
 from aiogram.types import Message
 
 from ..canned import pick as canned_pick
@@ -24,6 +25,7 @@ from ..health import render_prometheus_metrics
 from ..i18n import t as i18n_t
 from ..messages import actor_id
 from ..planner import sleep_state
+from .commands import owner_report
 from .stats import HEALTH
 
 if TYPE_CHECKING:
@@ -60,12 +62,10 @@ async def on_id(message: Message) -> None:
 
 
 async def on_metrics(message: Message, ctx: AppContext) -> None:
-    """Render Prometheus formatted monitoring metrics card (owner only)."""
-    is_owner = actor_id(message) in ctx.settings.owner_ids
-    if not is_owner:
-        await message.reply(canned_pick("not_owner"))
-        return
+    await owner_report(message, ctx, lambda: _metrics(ctx), parse_mode="HTML")
 
+
+async def _metrics(ctx: AppContext) -> str:
     metrics_text = render_prometheus_metrics(
         ctx.store,
         HEALTH,
@@ -73,22 +73,20 @@ async def on_metrics(message: Message, ctx: AppContext) -> None:
         start_time=_START_TIME,
     )
     safe_text = html.escape(metrics_text.strip())
-    await message.reply(i18n_t("metrics_sampling_card", safe_text=safe_text), parse_mode="HTML")
+    return i18n_t("metrics_sampling_card", safe_text=safe_text)
 
 
 async def on_probe(message: Message, ctx: AppContext) -> None:
-    """Proactively probe LLM primary and fallback provider endpoint latency (owner only)."""
-    if actor_id(message) not in ctx.settings.owner_ids:
-        await message.reply(canned_pick("not_owner"))
-        return
+    await owner_report(message, ctx, lambda: _probe(message, ctx), parse_mode="HTML")
 
+
+async def _probe(message: Message, ctx: AppContext) -> str:
     llm = ctx.llm
     if llm is None or not hasattr(llm, "ping_provider"):
-        await message.reply(i18n_t("probe_not_supported"))
-        return
+        return i18n_t("probe_not_supported")
 
     status = llm.provider_status() if hasattr(llm, "provider_status") else {}
-    wait_msg = await message.reply(i18n_t("probe_waiting"))
+    wait_msg = await message.reply(i18n_t("probe_waiting")) if message.chat.type == ChatType.PRIVATE else None
 
     success, rtt_ms, err = await llm.ping_provider()
     fb_configured = status.get("fallback_configured", False)
@@ -134,23 +132,22 @@ async def on_probe(message: Message, ctx: AppContext) -> None:
         primary_desc,
         fallback_desc,
     ]
-    with contextlib.suppress(Exception):
-        await wait_msg.delete()
-    await message.reply("\n".join(lines), parse_mode="HTML")
+    if wait_msg is not None:
+        with contextlib.suppress(Exception):
+            await wait_msg.delete()
+    return "\n".join(lines)
 
 
 async def on_optimize(message: Message, ctx: AppContext) -> None:
-    """Run SQLite database adaptive vacuum and WAL truncation optimization (owner only)."""
-    if actor_id(message) not in ctx.settings.owner_ids:
-        await message.reply(canned_pick("not_owner"))
-        return
+    await owner_report(message, ctx, lambda: _optimize(ctx), parse_mode="HTML")
 
+
+async def _optimize(ctx: AppContext) -> str:
     ctx.store.optimize()
     frag = ctx.store.fragmentation_report()
-    msg_txt = i18n_t(
+    return i18n_t(
         "optimize_done_info",
         freelist=frag.get("freelist_pages", 0),
         total=frag.get("total_pages", 0),
         free_kb=frag.get("free_bytes", 0) / 1024,
     )
-    await message.reply(msg_txt, parse_mode="HTML")

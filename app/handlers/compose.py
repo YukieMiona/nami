@@ -1112,6 +1112,7 @@ async def _context_link_notes(ctx: AppContext, chat_id: int, rows: list[dict], *
         for row, text in linked:
             got, url = await digest_without_request(
                 ctx.store, text, bilibili_titles=bilibili, tweet_text=settings.tweet_text_enabled,
+                tweet_fallback=settings.tweet_text_fallback_enabled,
             )
             found[id(row)] = got
             if url:

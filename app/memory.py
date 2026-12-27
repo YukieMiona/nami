@@ -640,17 +640,7 @@ class MemoryWorker:
         of them, oldest first, in one request, so an outage costs one call.
         Best-effort: never raises.
         """
-        if self._embedding_func is None and not self._embedding_base_url:
-            return 0
-        try:
-            rows = self._vector_queue(chat_id, _EMBED_BACKFILL_BATCH)
-            batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
-            await self._learn_from(chat_id, rows, batch)
-            vectors = {row["id"]: vec for row, vec in zip(rows, batch.vectors, strict=True) if vec is not None}
-            return self._store.memories.backfill_embeddings(chat_id, vectors, model=self._embedding_model)
-        except (*_STORE_ERRORS, *_EMBEDDING_ERRORS) as exc:
-            log.warning("Embedding backfill failed chat=%s error=%s", chat_id, type(exc).__name__)
-            return 0
+        return await self._backfill(chat_id, _EMBED_BACKFILL_BATCH)
 
     def _backfill_timeout(self) -> float:
         """A backfill call may wait longer than a reply query: nobody waits on it.
@@ -682,7 +672,7 @@ class MemoryWorker:
             if self._vector_tries[row_id] == VECTOR_TRIES:
                 log.warning("Memory left out of the vector index until the next start id=%d; keyword search finds it", row_id)
 
-    async def _embed_many(self, texts: list[str], *, timeout: float) -> EmbeddingBatch:
+    async def _embed_many(self, texts: list[str], *, timeout: float, changes: int | None = None) -> EmbeddingBatch:
         """Vectors for `texts` in order (None for a failed text), as `embedding.get_embeddings` gives them.
 
         The endpoint gets one request for all texts. An `embedding_func`
@@ -691,12 +681,14 @@ class MemoryWorker:
         if self._embedding_func is not None:
             found: list[object | None] = [None] * len(texts)
             for i, text in enumerate(texts):
+                if changes is not None and self._store.forgetme.changes != changes:
+                    break
                 vec = await self._embed(text, timeout=timeout)
                 if not vec or not is_finite_vector(vec):
                     break
                 found[i] = vec
             return EmbeddingBatch(found)
-        if not self._embedding_base_url or not texts:
+        if not self._embedding_base_url or not texts or (changes is not None and self._store.forgetme.changes != changes):
             return EmbeddingBatch([None] * len(texts))
         batch = await get_embeddings(
             texts,
@@ -722,25 +714,40 @@ class MemoryWorker:
         Never raises.
         """
         self.backfill_retry_after = None
+        return await self._backfill(None, limit)
+
+    async def _backfill(self, chat_id: int | None, limit: int) -> int:
+        """Each queue uses one consent snapshot, from before the read to the last write."""
         if self._embedding_func is None and not self._embedding_base_url:
             return 0
         try:
-            rows = await asyncio.to_thread(self._vector_queue, None, limit)
-            batch = await self._embed_many([row["content"] for row in rows], timeout=self._backfill_timeout())
-            self.backfill_retry_after = batch.retry_after
-            await self._learn_from(None, rows, batch)
+            changes = self._store.forgetme.changes
+            rows = await asyncio.to_thread(self._vector_queue, chat_id, limit)
+            batch = await self._embed_many(
+                [row["content"] for row in rows], timeout=self._backfill_timeout(), changes=changes,
+            )
+            if chat_id is None:
+                self.backfill_retry_after = batch.retry_after
+            await self._learn_from(chat_id, rows, batch)
             by_chat: dict[int, dict[int, object]] = {}
             for row, vec in zip(rows, batch.vectors, strict=True):
                 if vec is not None:
                     by_chat.setdefault(int(row["chat_id"]), {})[int(row["id"])] = vec
-            done = 0
-            for chat_id, vectors in by_chat.items():
-                done += await asyncio.to_thread(
-                    self._store.memories.backfill_embeddings, chat_id, vectors, self._embedding_model
-                )
-            return done
+            if not by_chat:
+                return 0
+
+            def save() -> int:
+                with self._store.transaction():
+                    if self._store.forgetme.changes != changes:
+                        return 0
+                    return sum(
+                        self._store.memories.backfill_embeddings(cid, vectors, self._embedding_model)
+                        for cid, vectors in by_chat.items()
+                    )
+
+            return await asyncio.to_thread(save)
         except (*_STORE_ERRORS, *_EMBEDDING_ERRORS) as exc:
-            log.warning("Steady embedding backfill failed error=%s", type(exc).__name__)
+            log.warning("Embedding backfill failed chat=%s error=%s", chat_id, type(exc).__name__)
             return 0
 
     async def _dedupe_after_extract(self, chat_id: int, added: int) -> None:
