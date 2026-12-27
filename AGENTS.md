@@ -217,7 +217,7 @@ Put a new file only in a folder that this section gives. If a new file has no fo
 | `docs/` | `HOWTO.md` and `PRIVACY.md` for the owner of a bot, each with a `_CN.md`. `README_CN.md`: the first page in Chinese. `CHANGELOG.md`: the changes of each version. `FEATURES.md`: the feature map, one entry for each area of the code. |
 | `web-miuix/` | The control app with the miuix library (Kotlin, Compose Multiplatform, `wasmJs`). The `miuix` stage of the `Dockerfile` builds it with `build.sh` into `app/web/miuix/`; the output is not committed. |
 | `prompts/` | The persona files and the prompt files. |
-| `ops/` | The watchdog, backup and restore programs, `changelog.py`, and the other programs for operation and maintenance. One folder for each optional service: `faster_whisper`, `qwen-embed`, `searxng`, `sensevoice`. |
+| `ops/` | The watchdog, backup and restore programs, `changelog.py`, and the other programs for operation and maintenance. One folder for each optional service: `faster_whisper`, `qwen-embed`, `searxng`, `sensevoice`, `world-body` (no part of the bot uses it now). |
 | `requirements/` | The Python packages: `requirements.txt` (the bot), `requirements-dev.txt` (the tests) and `requirements-lock.txt` (each exact version). |
 | `tests/` | The test runner. `tests/suites/` has the suites. `tests/manifest.py` lists them. `tests/eval/` has the evaluation programs that call a real model, the prompt comparison (`prompt_compare.py`) and the tools for agents (`nami_cli.py`, and `app_page.py` for the page of the control app). |
 | `.github/`, `.githooks/` | The workflows (`ci.yml` runs ruff and all suites for each PR and for `main`; `checks.yml` examines the text of a PR), the issue and PR templates, and the git hooks that look for private data and keys: `pre-commit` reads the staged change, `pre-push` reads all that a push sends. To turn them on, run `git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"` one time, in a clone that stays on `main`. With a relative path, a branch from before the hook is pushed with no check. To use a deny list of private names and IDs on your computer, run `git config nami.denylist <file>` (the file format is in `ops/verify_open_source_clean.py`). A hook cannot stop `git push --no-verify`, so the CI runs the same scan on the commits of each PR. |
@@ -254,7 +254,7 @@ Apart from the files of the repository, the deploy root has only these entries:
 | `logs/` | `app.log`, `events.log` and `errors.log`, and their rotated copies (`app.log.1`). With `DEBUG_TOPICS`: `debug.log`, its rotated copies (`debug.log.1`), and `debug.log.start` (the write time of the first line of `debug.log`, mode 600); a rotated copy is deleted when its first line is 7 days old. |
 | `diary/` | Her diary files (`DIARY_DIR`). |
 | `room/` | `room.json`: the things in her room (`ROOM_DIR`). |
-| `world/` | `visits.json`: her history. `terrain.json`: her land and body. `world.json`: read-only source for the first import (`WORLD_DIR`). |
+| `world/` | `visits.json`: her history, and the ID of the visit that is open. `terrain.json`: her land and body. `world.json`: read-only source for the first import (`WORLD_DIR`). |
 | `android/` | `adbkey` and `adbkey.pub`: the ADB key of the bot for her phone. `adbkey` is mode 600. The container finds it through `ADB_VENDOR_KEYS`. |
 | `env_override.json` | The settings that override `.env`. |
 | `provider_keys.json` | The API keys of the model providers that the owner set in the control app. Mode 600. A key here wins over the key in `.env`. |

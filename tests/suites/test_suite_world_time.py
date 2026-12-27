@@ -13,6 +13,9 @@ fake model: the parse of a bad Portal answer, the argv and the base64 text of `A
 after an action and at the start, the refusal of a tap on a blocked label, the pages of Settings, the checks of
 her arguments, the step limit, no screen text at INFO, and `nami_cli.py phone`. No `adb` and no phone.
 
+The stream to her body on the host (sections B1 to B5): the real program `ops/world-body/supervisor.py`, with a
+fake body as its child. No world, no Node and no network.
+
 The days of her own time (sections O1 to O4): `tests/eval/own_days.py`, which runs the loops of her visits, her pages,
 her diary and her first message on a simulated clock with a fake model.
 """
@@ -27,9 +30,14 @@ import io
 import json
 import logging
 import os
+import signal
+import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -876,7 +884,7 @@ def test_w13_record() -> None:
             saved = json.loads(history.read_bytes())
             check("record_map_history", saved["map_history"] == {"source": "blocks", "seed": 1234,
                   "goal": "Plant reeds", "places": original.places})
-            keys = {"created", "visits", "visit_count", "acts", "wishes", "wished", "told", "goal", "places", "map_history"}
+            keys = {"created", "visits", "visit_count", "acts", "wishes", "wished", "told", "goal", "places", "map_history", "active"}
             check("record_no_history_in_terrain", keys.isdisjoint(json.loads(terrain.read_bytes())))
             check("record_private_small", history.stat().st_mode & 0o777 == 0o600 and history.stat().st_size < 2000)
             check("record_notes_stay_in_store", b"I saw reeds" not in history.read_bytes() and len(world_rows(store)) == 1)
@@ -920,7 +928,7 @@ def test_w13_record() -> None:
                         data["map_history"]["seed"] += 1
                     else:
                         data.update({"bad_count": {"visit_count": False}, "bad_time": {"told": float("inf")},
-                                     "version": {"version": 2}, "times": {"wished": []},
+                                     "version": {"version": 3}, "times": {"wished": []},
                                      "empty_starts": {"visits": []}, "overlarge_time": {"created": 10**400}}[name])
                     history.write_text(json.dumps(data), encoding="utf-8")
             before = {f: f.read_bytes() for f in root.iterdir()}
@@ -2088,6 +2096,7 @@ def test_w27_review_of_the_room() -> None:
     _w27_world_look_while_she_is_there()
     _w27_world_look_cut()
     _w27_put_back_when_the_save_fails()
+    _w27_terrain_replaced_keeps_the_room()
 
 
 def _w27_one_rule_for_words() -> None:
@@ -2847,6 +2856,333 @@ def _w31_time_bound() -> None:
     check("w31_time_bound_top_visit_is_dropped", found.last_visit == AFTERNOON, repr(found.last_visit))
     check("w31_time_bound_limit_is_not_a_time", world_chat._when(TIME_LIMIT) == 0.0, repr(world_chat._when(TIME_LIMIT)))
     check("w31_time_bound_below_limit_is_kept", world_chat._when(TIME_LIMIT - 1) == TIME_LIMIT - 1)
+
+
+def _visits_file(s) -> dict:
+    return json.loads((Path(s.world_dir) / "visits.json").read_bytes())
+
+
+def _killed_visit(s, now: float) -> int:
+    """A process of its own runs `tick` at `now` and stops inside the first model call, as a kill does."""
+    import subprocess
+
+    code = """
+import asyncio, json, os, random, sys
+from types import SimpleNamespace
+import app.planner
+from app.db import Store
+from app.world_time import WorldWorker
+app.planner.sleep_state = lambda *a, **k: False
+class Model:
+    async def chat_with_tools(self, *a, **k):
+        os._exit(73)
+s = SimpleNamespace(**{**json.loads(sys.argv[1]), "owner_ids": frozenset(), "muted_names": ()})
+now = float(sys.argv[2])
+print(asyncio.run(WorldWorker(Store(":memory:"), Model(), s, clock=lambda: now, rng=random.Random(1)).tick()))
+"""
+    plain = {k: v for k, v in vars(s).items() if k not in ("owner_ids", "muted_names")}
+    done = subprocess.run([sys.executable, "-B", "-", json.dumps(plain), str(now)], input=code, text=True, cwd=ROOT, timeout=60)
+    return done.returncode
+
+
+def test_w33_a_visit_is_charged_first() -> None:
+    print("\n--- Section W33: a visit is in the record before the first model call ---")
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        seen: list[dict] = []
+
+        async def read():
+            seen.append(_visits_file(s))
+            return ("bye", [])
+
+        w = worker(store, ScriptLLM([read]), s, [AFTERNOON])
+        check("w33_visited", tick(w) == "visited" and len(seen) == 1)
+        open_ = seen[0]
+        check("w33_charged_before_the_model", open_["visits"] == [AFTERNOON] and open_["visit_count"] == 1, open_)
+        check("w33_active_id_before_the_model", len(open_.get("active", "")) == 16, open_.get("active"))
+        check("w33_closed_after_the_visit", _visits_file(s).get("active") == "" and _visits_file(s)["visit_count"] == 1, _visits_file(s))
+        tick(worker(store, ScriptLLM([read]), s, [AFTERNOON + 7200]))
+        check("w33_each_visit_has_its_id", seen[1].get("active") not in ("", None, open_.get("active")), seen[1].get("active"))
+        # A fault before the first model call is inside the paid visit: it is closed.
+        w = worker(store, ScriptLLM(), s, [AFTERNOON + 4 * 3600])
+        with patch.object(engine, "what_changed", side_effect=ValueError("bug")):
+            with contextlib.suppress(ValueError):
+                tick(w)
+        check("w33_fault_is_charged_and_closed", _visits_file(s)["visit_count"] == 3 and _visits_file(s).get("active") == "", _visits_file(s))
+        # The counts in memory are the counts of the commit.
+        check("w33_memory_is_the_commit", w._visits == _visits_file(s)["visits"], (w._visits, _visits_file(s)["visits"]))
+    _w33_killed()
+    _w33_not_reserved()
+    _w33_close_refused()
+    _w33_no_visit_for_a_world_that_cannot_be_saved()
+    _w33_no_read_at_the_charge()
+    _w33_first_visit()
+    _w33_old_record()
+    _w33_temp_files()
+
+
+def _left_open_lines() -> list[str]:
+    return [x for x in lines() if "it stays counted" in x]
+
+
+def _w33_killed() -> None:
+    """Kill at 03:50, 10 minutes before the start of her day (PLANNER_HOUR=4), and at 04:00:00, its first second."""
+    four = datetime(2026, 11, 11, 4, 0, tzinfo=TZ).timestamp()
+    for name, killed, old_day in (("before", four - 600, True), ("at", four, False)):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder, world_visits_per_day=1, world_gap_minutes=1)
+            check(f"w33_killed_{name}_in_the_model_call", _killed_visit(s, killed) == 73)
+            GRAB.lines.clear()
+            model = ScriptLLM()
+            clock = [four - 1 if old_day else four + 3600]
+            w = worker(store, model, s, clock)
+            outcome = tick(w)
+            check(f"w33_killed_{name}_no_extra_visit", outcome == "cap" and not model.tool_rounds, outcome)
+            found = _left_open_lines()
+            check(f"w33_killed_{name}_one_line", len(found) == 1 and found[0].startswith("WARNING World visit left open ")
+                  and f"number=1 started={int(killed)}" in found[0], lines())
+            kept = _visits_file(s)
+            check(f"w33_killed_{name}_closed_and_kept", kept.get("active") == "" and kept["visits"] == [killed]
+                  and kept["visit_count"] == 1, kept)
+            check(f"w33_killed_{name}_next_start_is_silent", tick(worker(store, model, s, clock)) == "cap"
+                  and len(_left_open_lines()) == 1, lines())
+            # Her next day gives its own visits, and none for the one that was lost.
+            clock[0] = four if old_day else four + 24 * 3600
+            check(f"w33_killed_{name}_next_day", tick(w) == "visited" and len(model.tool_rounds) == 1)
+            clock[0] += 3600
+            check(f"w33_killed_{name}_no_catch_up", tick(w) == "cap" and _visits_file(s)["visit_count"] == 2, _visits_file(s))
+
+
+def _w33_disk_faults() -> tuple:
+    """(name, target of the patch, fault, is the record replaced) for a rename and a folder sync that the disk refuses."""
+    real_replace, real_sync = os.replace, os.fsync
+
+    def no_rename(src, dst):
+        if Path(dst).name == "visits.json":
+            raise OSError("disk")
+        real_replace(src, dst)
+
+    def no_folder_sync(fd):
+        import stat
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("disk")
+        real_sync(fd)
+
+    return ("rename", "os.replace", no_rename, 0), ("sync", "os.fsync", no_folder_sync, 1)
+
+
+def _w33_not_reserved() -> None:
+    """The commit of the charge fails: no visit, no model call. After the rename the charge stays."""
+    for name, target, fault, charged in _w33_disk_faults():
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder, world_visits_per_day=1)
+            made = engine.new_world(1234, AFTERNOON)
+            made.goal = "a garden w33"
+            engine.save(s, made)
+            model = ScriptLLM()
+            clock = [AFTERNOON]
+            w = worker(store, model, s, clock)
+            with patch(target, fault):
+                outcome = tick(w)
+            check(f"w33_{name}_fails_no_visit", outcome == "not_started" and not model.tool_rounds and not model.note_calls,
+                  (outcome, len(model.tool_rounds)))
+            check(f"w33_{name}_fails_count", _visits_file(s)["visit_count"] == charged, _visits_file(s)["visit_count"])
+            # Her goal and her place in the file are the same: her replies keep them.
+            kept = her_record.summary()
+            check(f"w33_{name}_fails_keeps_the_summary", kept is not None and kept.goal == made.goal, repr(kept))
+            check(f"w33_{name}_fails_then_wait", tick(w) == "wait")
+            clock[0] = AFTERNOON + 1801
+            check(f"w33_{name}_fails_then_the_file_decides", tick(w) == ("cap" if charged else "visited"), w._visits)
+    # The end of a visit cannot be saved: the visit stays open in the file, and the next read closes it.
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        clock = [AFTERNOON]
+        w = worker(store, ScriptLLM(), s, clock)
+        with patch.object(engine, "save", side_effect=OSError("disk")):
+            check("w33_end_not_saved", tick(w) == "not_saved" and _visits_file(s)["visit_count"] == 1, _visits_file(s))
+        GRAB.lines.clear()
+        clock[0] += 1801
+        check("w33_end_not_saved_keeps_the_gap", tick(w) == "too_soon" and _visits_file(s).get("active") == "", _visits_file(s))
+        check("w33_end_not_saved_one_line", len(_left_open_lines()) == 1, lines())
+
+
+def _w33_close_refused() -> None:
+    """The disk refuses the close of a visit that is open in the file: one line for the visit, and her summary stays."""
+    for name, target, fault, closed in _w33_disk_faults():
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder, world_gap_minutes=180)
+            made = engine.new_world(1234, AFTERNOON - 7200)
+            made.goal = "a garden w33"
+            engine.save(s, made)
+            engine.reserve_visit(s, now=AFTERNOON, visit_id="a" * 16)
+            her_record.clear_summary()
+            GRAB.lines.clear()
+            model = ScriptLLM()
+            clock = [AFTERNOON + 60]
+            w = worker(store, model, s, clock)
+            outcomes = []
+            with patch(target, fault):
+                for _ in range(3):
+                    outcomes.append(tick(w))
+                    clock[0] += 1801
+            check(f"w33_close_{name}_refused", outcomes[0] == "unreadable" and _visits_file(s)["active"] == ("" if closed else "a" * 16)
+                  and not model.tool_rounds, (outcomes, _visits_file(s)))
+            check(f"w33_close_{name}_refused_is_one_line", len(_left_open_lines()) == 1, lines())
+            kept = her_record.summary()
+            check(f"w33_close_{name}_refused_keeps_the_summary", kept is not None and kept.goal == made.goal, repr(kept))
+            # The disk works again. The next visit that stays open in the same worker has its own line.
+            clock[0] = AFTERNOON + 4 * 3600
+            with patch.object(engine, "save", side_effect=OSError("disk")):
+                check(f"w33_close_{name}_then_a_visit", tick(w) == "not_saved" and len(_left_open_lines()) == 1, lines())
+            clock[0] += 1801
+            check(f"w33_close_{name}_next_visit_has_its_line", tick(w) == "too_soon" and len(_left_open_lines()) == 2
+                  and _visits_file(s)["active"] == "", lines())
+
+
+def _w33_no_visit_for_a_world_that_cannot_be_saved() -> None:
+    """The terrain can be read and not written (a lone surrogate on a sign): its end could not be saved, so no visit starts."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        made = engine.new_world(1234, AFTERNOON)
+        made.goal = "a garden w33"
+        engine.save(s, made)
+        path = Path(s.world_dir) / "terrain.json"
+        terrain = json.loads(path.read_bytes())
+        terrain["signs"] = [[1, 1, 5, "\ud800"]]
+        path.write_text(json.dumps(terrain), encoding="utf-8")
+        check("w33_unsaveable_world_is_read", engine.load(s) is not None)
+        model = ScriptLLM()
+        outcome = tick(worker(store, model, s, [AFTERNOON]))
+        check("w33_unsaveable_world_starts_no_visit", outcome == "not_started" and not model.tool_rounds
+              and _visits_file(s)["visit_count"] == 0, (outcome, len(model.tool_rounds), _visits_file(s)["visit_count"]))
+        kept = her_record.summary()
+        check("w33_unsaveable_world_keeps_the_summary", kept is not None and kept.goal == made.goal, repr(kept))
+
+
+def _w33_no_read_at_the_charge() -> None:
+    """The counts are in memory, and then the system refuses to open the record: no visit, and no old summary."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, world_gap_minutes=60)
+        clock = [AFTERNOON]
+        model = ScriptLLM()
+        w = worker(store, model, s, clock)
+        check("w33_before_a_refused_read", tick(w) == "visited" and her_record.summary() is not None)
+        clock[0] += 3 * 3600
+        with patch("app.world.state._read", side_effect=PermissionError("disk")):
+            outcome = tick(w)
+        check("w33_refused_read_at_the_charge", outcome == "not_started" and len(model.tool_rounds) == 1, outcome)
+        check("w33_refused_read_clears_the_summary", her_record.summary() is None, repr(her_record.summary()))
+
+
+def _w33_first_visit() -> None:
+    """The first visit is the first one that was charged. The words and the number in the prompt agree."""
+    first = "This is your first visit: your world is new."
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        model = ScriptLLM()
+        # Her world was made, and the charge was not saved: the retry is still her first visit.
+        engine.open_world(s, now=AFTERNOON)
+        tick(worker(store, model, s, [AFTERNOON + 1801]))
+        check("w33_retry_is_the_first_visit", first in model.sent() and "1st visit" in model.sent(), model.sent()[:600])
+        again = ScriptLLM()
+        asyncio.run(worker(store, again, s, [AFTERNOON + 1831]).visit(AFTERNOON + 1831))
+        check("w33_second_visit_is_not_the_first", first not in again.sent() and "2nd visit" in again.sent(), again.sent()[:600])
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        model = ScriptLLM()
+        _killed_visit(s, AFTERNOON)
+        tick(worker(store, model, s, [AFTERNOON + 3 * 3600]))
+        check("w33_after_a_killed_first_visit", first not in model.sent() and "2nd visit" in model.sent()
+              and "You were away for 3 hours." in model.sent(), model.sent()[:600])
+
+
+def _w33_old_record() -> None:
+    """A record of version 1 has no `active`: it is read, and the next visit writes version 2."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        world = engine.new_world(1234, AFTERNOON - 7200)
+        engine.note_visit(world, AFTERNOON - 7200)
+        engine.save(s, world)
+        path = Path(s.world_dir) / "visits.json"
+        old = {k: v for k, v in _visits_file(s).items() if k != "active"} | {"version": 1}
+        path.write_text(json.dumps(old), encoding="utf-8")
+        try:
+            found = engine.load(s).visits
+        except engine.WorldUnreadable as exc:
+            found = str(exc)
+        check("w33_version_1_is_read", found == [AFTERNOON - 7200] and _visits_file(s) == old, found)
+        check("w33_version_1_goes_on", tick(worker(store, ScriptLLM(), s, [AFTERNOON])) == "visited"
+              and _visits_file(s)["version"] == 2 and _visits_file(s)["visit_count"] == 2, _visits_file(s))
+        good = _visits_file(s)
+        for name, bad in (("version_1_with_active", {"version": 1}), ("number", {"active": 7}), ("null", {"active": None}),
+                          ("text", {"active": "../x"}), ("no_start", {"active": "0" * 16, "visits": [], "visit_count": 0})):
+            path.write_text(json.dumps({**good, **bad}), encoding="utf-8")
+            model = ScriptLLM()
+            try:
+                outcome = tick(worker(store, model, s, [AFTERNOON + 7200]))
+            except IndexError:
+                outcome = "no start"
+            check(f"w33_bad_active_{name}", outcome == "unreadable" and not model.tool_rounds, outcome)
+
+
+def _w33_temp_files() -> None:
+    """A killed save leaves its temporary files. The next writable open removes them, and nothing else."""
+    from app.world.state import _staged
+
+    with tempfile.TemporaryDirectory() as folder:
+        s = settings(folder)
+        engine.open_world(s, now=AFTERNOON)
+        root = Path(s.world_dir)
+        for name in ("visits.json", "terrain.json"):
+            with _staged(root / name, b"part") as temp:
+                Path(temp).rename(root / "kept")
+            (root / "kept").rename(temp)
+        others = ["visits.json.bak", "visits.json.tmp", "terrain.json.copy-of-mine.tmp", "world.json.abcdefgh.tmp",
+                  "xvisits.json.abcdefgh.tmp"]
+        for name in others:
+            (root / name).write_bytes(b"mine")
+        (root / "terrain.json.abcdefgh.tmp").mkdir()
+        outside = Path(folder) / "visits.json.abcdefgh.tmp"
+        outside.write_bytes(b"mine")
+        before = sorted(p.name for p in root.iterdir())
+        engine.load(s)
+        check("w33_temp_a_read_removes_nothing", sorted(p.name for p in root.iterdir()) == before and len(before) == 10, before)
+        try:
+            engine.open_world(s, now=AFTERNOON + 60)
+        except OSError as exc:
+            check("w33_temp_a_folder_is_no_fault", False, type(exc).__name__)
+        left = sorted(p.name for p in root.iterdir())
+        check("w33_temp_only_the_files_of_a_save", left == sorted(["visits.json", "terrain.json", "terrain.json.abcdefgh.tmp",
+                                                                   *others]) and outside.exists(), left)
+
+
+def _w27_terrain_replaced_keeps_the_room() -> None:
+    """The terrain with her bag was replaced, and only the sync of the folder failed: the bench is in her bag, so it
+    does not also go back into her room."""
+    with tempfile.TemporaryDirectory() as folder:
+        s = settings(folder, room_enabled=True, room_dir="")
+        path = _write_room(folder, REVIEW_ROOM)
+        engine.save(s, engine.new_world(1234, AFTERNOON))
+        llm = ScriptLLM([("", [call("use", {"do": "enter"}), call("remove", {"id": 4}, n=1)]), ("bye", [])])
+        from app.world import state
+        real, replaced = state._sync, []
+        real_replace = os.replace
+
+        def replace(src, dst):
+            real_replace(src, dst)
+            replaced.append(Path(dst).name)
+
+        def sync(where):
+            if replaced and replaced[-1] == "terrain.json":
+                raise OSError("disk")
+            real(where)
+
+        with patch.object(state, "_sync", sync), patch("os.replace", replace):
+            visit = asyncio.run(worker(Store(":memory:"), llm, s, [AFTERNOON]).visit(AFTERNOON))
+        check("w27_unsynced_visit", not visit.saved and visit.steps[-1].result.startswith("Done. #4 is out"),
+              [one.result[:60] for one in visit.steps])
+        check("w27_unsynced_bench_is_only_in_her_bag", engine.load(s).bag.get("bench") == 1
+              and not any(t.get("item") == "bench" for t in _room_now(path)), _room_now(path))
 
 
 # ---- Her own phone -------------------------------------------------------------------------------------
@@ -3873,6 +4209,416 @@ def _muted_coverage() -> None:
             check("muted_query_overlap", tools.public_query(text, keys) == "", (text, keys))
 
 
+class _Host:
+    """The real supervisor in a process of its own, with the fake body as its child. `ran` is what the body executed."""
+
+    program = (f"{ROOT}/ops/world-body/supervisor.py",)
+
+    def __init__(self, folder: str, on_open: str = "", **config) -> None:
+        self.folder, self.path, self.log = Path(folder), f"{folder}/body.sock", Path(folder, "ran.log")
+        command = [sys.executable, f"{ROOT}/tests/doubles/fake_world_body.py", str(self.log), on_open]
+        self.config = {"socket": self.path, "lock": f"{folder}/player.lock", "peer_uid": os.getuid(),
+                       "generation": "g1", "command": command, **config}
+
+    def __enter__(self) -> _Host:
+        self.proc = self.start()
+        self.proc.stderr.readline()  # `ready`
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        while _Bot.socks:  # the supervisor waits up to 1 second for a bot that does not go away
+            with contextlib.suppress(OSError):
+                _Bot.socks.pop().shutdown(socket.SHUT_RDWR)
+        self.proc.terminate()
+        _exit_code(self.proc)
+        for pid in {row[0] for row in self.rows()}:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def start(self, **config) -> subprocess.Popen:
+        path = self.folder / f"{'-'.join(config) or 'config'}.json"
+        path.write_text(json.dumps({**self.config, **config}), encoding="utf-8")
+        return subprocess.Popen([sys.executable, *self.program, str(path)],
+                                env={**os.environ, "SYNTHETIC_PRIVATE_VALUE": "x"}, stderr=subprocess.PIPE)
+
+    def refused(self, **config) -> tuple:
+        """The exit code and the text of a program that must not start."""
+        proc = self.start(**config)
+        return _exit_code(proc), proc.stderr.read()
+
+    def rows(self) -> list:
+        text = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+        return [json.loads(line) for line in text.splitlines()]
+
+    def ran(self) -> list[str]:
+        return [name for _pid, op, _seq, name in self.rows() if op == "act"]
+
+    def alive(self) -> bool:
+        """The newest body is a process (a body that ended and was not reaped counts too). False before the first line."""
+        with contextlib.suppress(ProcessLookupError, IndexError):
+            os.kill(self.rows()[-1][0], 0)
+            return True
+        return False
+
+    def next_visit(self) -> tuple:
+        """A new visit does one `look`: the player is free, and the body is a new one."""
+        bot = _Bot(self.path)
+        got = [_said(bot.open()), _said(bot.ask(bot.act(1))), _said(bot.ask(bot.act(2, op="close")))]
+        return got == [("ok", "")] * 3, got
+
+
+class _Bot:
+    """The other end of the socket. It can break each rule."""
+
+    socks: list[socket.socket] = []
+
+    def __init__(self, path: str) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(8)
+        self.sock.connect(path)
+        self.socks.append(self.sock)
+        self.file = self.sock.makefile("rb")
+        self.who = {"v": 1, "generation": "g1", "session": "", "visit": "v1", "deadline_ms": 5000}
+
+    def ask(self, *lines: str) -> dict:
+        """The answer to the lines, or {} when the stream ends with no answer."""
+        with contextlib.suppress(ConnectionError):
+            self.sock.sendall("".join(line + "\n" for line in lines).encode())
+        return self.read()
+
+    def read(self) -> dict:
+        try:
+            return json.loads(self.file.readline() or "{}")
+        except TimeoutError:
+            return {"reason": "no answer in 8 seconds"}
+        except OSError:  # the stream was cut, or an earlier read had no answer
+            return {}
+
+    def open(self, **more) -> dict:
+        got = self.ask(json.dumps({**self.who, "op": "open", "seq": 0, **more}))
+        self.who["session"] = got.get("session", "")
+        return got
+
+    def act(self, seq: int, name: str = "look", args: dict | None = None, **more) -> str:
+        frame = {**self.who, "op": "act", "seq": seq, "action": {"name": name, "args": args or {}}, **more}
+        if frame["op"] == "close":
+            del frame["action"]
+        return json.dumps(frame)
+
+
+@contextlib.contextmanager
+def _host(on_open: str = "", **config):
+    with tempfile.TemporaryDirectory() as folder, _Host(folder, on_open, **config) as host:
+        yield host
+
+
+def _exit_code(proc: subprocess.Popen) -> int | None:
+    """The exit code, or None for a program that still runs after 10 seconds: it is killed."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        return proc.wait(10)
+    proc.kill()
+    return None
+
+
+def _runs(pid: int) -> bool:
+    """A process that ended and that nobody reaped does not run. The kernel can need some time after SIGKILL."""
+    for _ in range(40):
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        if state in "ZX":
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _said(answer: dict) -> tuple:
+    return answer.get("status"), answer.get("reason")
+
+
+def test_b1_one_visit() -> None:
+    with _host() as host:
+        bot = _Bot(host.path)
+        check("b1_open", _said(bot.open()) == ("ok", "") and len(bot.who["session"]) == 32, bot.who)
+        got = bot.ask(bot.act(1, "env", {"text": "雪\n"}))
+        check("b1_no_other_variable_in_the_body", "PATH" in got["data"]["env"]
+              and "SYNTHETIC_PRIVATE_VALUE" not in got["data"]["env"], got)
+        for seq, status in ((2, "refused"), (3, "partial")):
+            got = bot.ask(bot.act(seq, "say", {"status": status, "reason": "too_far"}))
+            check(f"b1_{status}_goes_through", _said(got) == (status, "too_far") and got["seq"] == seq, got)
+        got = bot.ask(bot.act(4, op="close"))
+        check("b1_close", _said(got) == ("ok", "") and not host.alive(), got)
+        check("b1_next_visit", *host.next_visit())
+        check("b1_ran_one_time_each", host.ran() == ["env", "say", "say", "look"], host.ran())
+        check("b1_socket_mode", os.stat(host.path).st_mode & 0o777 == 0o660)
+
+
+def test_b2_no_action_without_the_right() -> None:
+    """A wrong peer, a second stream, and each frame that does not fit: the body executes nothing."""
+    with _host(peer_uid=os.getuid() + 1) as host:
+        got = _Bot(host.path).open()
+        check("b2_wrong_peer", _said(got) == ("refused", "peer") and host.rows() == [], got)
+    with _host() as host:
+        # The first line of a stream must be an `open` of a new session. Else no body starts.
+        for name, more in (("act_first", {"op": "act", "action": {"name": "look", "args": {}}}),
+                           ("open_with_a_session", {"session": "x"}), ("open_with_a_number", {"seq": 1})):
+            got = _Bot(host.path).open(**more)
+            check(f"b2_{name}", _said(got) == ("refused", "sequence") and host.rows() == [], (got, host.rows()))
+        for name, more in (("bad_visit", {"visit": "a b"}), ("unknown_op", {"op": "jump"})):
+            got = _Bot(host.path).open(**more)
+            check(f"b2_{name}", _said(got) == ("refused", "frame") and host.rows() == [], (got, host.rows()))
+        first = _Bot(host.path)
+        check("b2_first_stream", first.open()["status"] == "ok")
+        second = _Bot(host.path)
+        got = second.open()
+        check("b2_second_stream_is_busy", _said(got) == ("refused", "busy"), got)
+        check("b2_second_stream_does_nothing", second.ask(second.act(1)) == {} and host.ran() == [], host.ran())
+        line = first.act(1)
+        got = [first.ask(line), first.ask(line)]
+        check("b2_a_repeat_gets_the_kept_answer", got[0]["status"] == "ok" and got[0] == got[1]
+              and host.ran() == ["look"], (got, host.ran()))
+        got = first.ask(first.act(1, "dig"))
+        check("b2_changed_repeat", _said(got) == ("refused", "changed") and host.ran() == ["look"]
+              and not host.alive(), (got, host.ran()))
+    lines = {
+        "gap": ("sequence", lambda b: b.act(2)),
+        "second_open": ("sequence", lambda b: b.act(1, op="close").replace('"close"', '"open"')),
+        "old_session": ("session", lambda b: b.act(1, session="0" * 32)),
+        "other_visit": ("session", lambda b: b.act(1, visit="v9")),
+        "other_generation": ("session", lambda b: b.act(1, generation="g0")),
+        # These have no identity that can be trusted, so the stream ends with no answer.
+        "version": (None, lambda b: b.act(1, v=2)),
+        "extra_field": (None, lambda b: b.act(1, more=1)),
+        "boolean_number": (None, lambda b: b.act(True)),
+        "infinite": (None, lambda b: b.act(1).replace('"args": {}', '"args": {"n": 1e999}')),
+        "nan": (None, lambda b: b.act(1).replace('"args": {}', '"args": {"n": NaN}')),
+        "key_two_times": (None, lambda b: b.act(1).replace('"seq": 1', '"seq": 1, "seq": 1')),
+        "bad_name": (None, lambda b: b.act(1, "a b")),
+        "too_deep": (None, lambda b: "[" * 4000),
+        "too_long": (None, lambda b: b.act(1, args={"t": "x" * 4096})),
+        "no_deadline": (None, lambda b: b.act(1, deadline_ms=0)),
+        "long_deadline": (None, lambda b: b.act(1, deadline_ms=60_001)),
+        "extra_field_in_the_action": (None, lambda b: b.act(1, action={"name": "look", "args": {}, "more": 1})),
+        "arguments_that_are_a_list": (None, lambda b: b.act(1, action={"name": "look", "args": []})),
+        "op_after_the_open": (None, lambda b: b.act(1, op="close").replace('"close"', '"jump"')),
+    }
+    with _host() as host:
+        for name, (reason, line) in lines.items():
+            bot = _Bot(host.path)
+            opened, got = bot.open()["status"], bot.ask(line(bot))
+            check(f"b2_{name}", opened == "ok" and _said(got) == ("refused" if reason else None, reason), (opened, got))
+        check("b2_nothing_ran", {(op, seq) for _pid, op, seq, _name in host.rows()} == {("open", 0)}, host.rows())
+        bot = _Bot(host.path)
+        bot.open()
+        got = bot.ask(bot.act(1, "late", {"seconds": 0.5}), bot.act(2, "dig"))
+        check("b2_two_at_a_time", _said(got) == ("unknown", "frame") and "dig" not in host.ran(), (got, host.ran()))
+        got = _Bot(host.path).open(generation="g0")
+        check("b2_wrong_generation", _said(got) == ("refused", "generation"), got)
+        check("b2_next_visit", *host.next_visit())
+
+
+def test_b3_a_body_that_hangs() -> None:
+    for reason, name, config, deadline_ms in (("deadline", "stuck", {}, 400), ("life", "hang", {"life_seconds": 1}, 5000),
+                                              ("memory", "eat", {"memory_mb": 100}, 5000)):
+        with _host(**config) as host:
+            bot = _Bot(host.path)
+            bot.open()
+            bot.sock.sendall((bot.act(1, name, {"mb": 200}, deadline_ms=deadline_ms) + "\n").encode())
+            if name == "stuck":
+                # The body ignores SIGTERM for 1 second: the player stays taken until it is gone.
+                time.sleep(0.8)
+                got = _Bot(host.path).open()
+                check("b3_busy_until_the_body_is_gone", host.alive() and _said(got) == ("refused", "busy"), got)
+            got = bot.read()
+            check(f"b3_{reason}_is_unknown", _said(got) == ("unknown", reason) and got["seq"] == 1, got)
+            check(f"b3_{reason}_body_is_gone", not host.alive())
+            check(f"b3_{reason}_stream_is_over", bot.ask(bot.act(2)) == {})
+            if name == "stuck":
+                check("b3_next_visit", *host.next_visit())
+            check(f"b3_{reason}_ran_one_time", host.ran().count(name) == 1, host.ran())
+    with _host("hang") as host:
+        got = _Bot(host.path).open(deadline_ms=1000)
+        check("b3_open_that_hangs", _said(got) == ("refused", "deadline") and not host.alive(), got)
+    with _host("refuse") as host:
+        bot = _Bot(host.path)
+        got = bot.open()
+        check("b3_open_that_the_body_refuses", _said(got) == ("refused", "no_room") and bot.ask(bot.act(1)) == {}
+              and host.ran() == [] and not host.alive(), (got, host.rows()))
+    with _host() as host:
+        bot = _Bot(host.path)
+        bot.open()
+        bot.ask(bot.act(1, "child"))
+        bot.ask(bot.act(2, op="close"))
+        child = next((pid for pid, op, _seq, _name in host.rows() if op == "child"), 0)
+        check("b3_a_process_of_the_body_is_gone", child > 0 and not _runs(child) and not host.alive(), host.rows())
+        check("b3_visit_after_that_process", *host.next_visit())
+    _silent_connection()
+
+
+def _silent_connection() -> None:
+    """A connection that sends no `open` has the player for a limited time. The wait is 20 times shorter here."""
+    spec = importlib.util.spec_from_file_location("world_body_supervisor", f"{ROOT}/ops/world-body/supervisor.py")
+    program = importlib.util.module_from_spec(spec)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {spec.name: program}):
+        spec.loader.exec_module(program)
+        program.OPEN_WAIT /= 20
+        config = program.Config(socket=f"{folder}/body.sock", lock=f"{folder}/player.lock", peer_uid=os.getuid(),
+                                generation="g1", command=["/nothing/here"])
+        ours, stop, got = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM), threading.Event(), b""
+        with program.listen(config.socket) as server, contextlib.redirect_stderr(io.StringIO()):
+            ours.connect(config.socket)
+            thread = threading.Thread(target=program.serve, args=(config, server.accept()[0], stop))
+            thread.start()
+            with ours, contextlib.suppress(TimeoutError):
+                ours.settimeout(3)
+                got = ours.recv(4096)
+            stop.set()
+            thread.join()
+        check("b3_connection_that_sends_nothing", _said(json.loads(got or b"{}")) == ("refused", "deadline"), got)
+
+
+def test_b4_a_stream_that_is_cut() -> None:
+    cases = [("died", "die", {}), ("deadline", "late", {"seconds": 1.0}), ("body_frame", "big", {}),
+             ("lagging", "say", {"status": "unknown", "reason": "lagging"})]
+    cases += [("body_frame", "edit", {"old": old, "new": new}) for old, new in (
+        ('"visit": "v1"', '"visit": "v3"'), ('"seq": 1', '"seq": true'), ('"data"', '"x": 1, "data"'),
+        ('"data": {}', '"data": {"x": NaN}'), ('"reason": ""', '"reason": "no"'), ('"v"', "v"),
+        ('"ok", "reason": ""', '"done", "reason": "x"'), ('"ok", "reason": ""', '"refused", "reason": "Too Far"'),
+        ('"generation": "g1"', '"generation": "g2"'), ('"session": "', '"session": "0'))]
+    with _host() as host:
+        for reason, name, args in cases:
+            bot = _Bot(host.path)
+            # The player is free after the case before this one.
+            opened, got = bot.open()["status"], bot.ask(bot.act(1, name, args, deadline_ms=500))
+            check(f"b4_{name}_is_unknown", opened == "ok" and _said(got) == ("unknown", reason) and not host.alive(), (args, got))
+        check("b4_no_replay", host.ran() == [name for _reason, name, _args in cases], host.ran())
+        bot = _Bot(host.path)
+        bot.open()
+        got = [bot.ask(bot.act(1, "twice")), bot.ask(bot.act(2, "dig"))]
+        check("b4_second_answer_is_no_answer", got[0]["data"]["did"] == "twice" and got[1].get("status") != "ok"
+              and "dig" not in host.ran(), got)
+
+        # The bot goes away in an action.
+        bot = _Bot(host.path)
+        bot.open()
+        bot.sock.sendall((bot.act(1, "hang") + "\n").encode())
+        time.sleep(0.3)
+        bot.sock.shutdown(socket.SHUT_RDWR)
+        time.sleep(0.5)
+        check("b4_bot_gone_ends_the_body", host.ran()[-1] == "hang" and not host.alive(), host.ran())
+
+        # The supervisor is killed in an action. The body that it leaves keeps the player.
+        bot = _Bot(host.path)
+        bot.open()
+        bot.sock.sendall((bot.act(1, "hang") + "\n").encode())
+        time.sleep(0.3)
+        host.proc.kill()
+        check("b4_supervisor_killed", bot.read() == {} and host.alive())
+        host.proc.wait()
+        host.__enter__()  # with the path of the killed one still there
+        got = _Bot(host.path).open()
+        check("b4_body_left_behind_keeps_the_player", _said(got) == ("refused", "busy"), got)
+        os.kill(host.rows()[-1][0], signal.SIGKILL)
+        time.sleep(0.3)
+        check("b4_then_the_player_is_free", *host.next_visit())
+
+
+def test_b5_start_and_stop() -> None:
+    with _host() as host:
+        bot = _Bot(host.path)
+        bot.open()
+        second = host.start()
+        check("b5_one_supervisor", _exit_code(second) == 1 and bot.ask(bot.act(1))["status"] == "ok")
+        host.proc.terminate()
+        check("b5_stop_ends_the_body", _exit_code(host.proc) == 0 and not host.alive() and not os.path.exists(host.path))
+        text = host.proc.stderr.read()
+        check("b5_no_text_of_the_server_in_the_log", b"reason=stop" in text and b"text of the server" not in text, text)
+        for key, bad in (("life_seconds", 241), ("life_seconds", 0), ("memory_mb", 0), ("peer_uid", True), ("shell", "x"),
+                         ("command", ["node"]), ("command", []), ("lock", "x"), ("lock", f"{host.folder}/none/player.lock"),
+                         ("generation", "")):
+            code, text = host.refused(**{key: bad})
+            check(f"b5_refused_{key}", code == 1 and text.startswith(b"config: "), (bad, code, text))
+        check("b5_no_socket_after_a_refused_start", not os.path.exists(host.path))
+        _paths_of_the_socket(host)
+    with _host(command=["/nothing/here"]) as host:
+        got = _Bot(host.path).open()
+        check("b5_no_such_command", _said(got) == ("refused", "start"), got)
+    for first, second in ((signal.SIGTERM, signal.SIGTERM), (signal.SIGINT, signal.SIGINT), (signal.SIGTERM, signal.SIGINT)):
+        with _host() as host:
+            bot = _Bot(host.path)
+            bot.open()
+            bot.sock.sendall((bot.act(1, "stuck") + "\n").encode())
+            time.sleep(0.3)
+            for each in (first, second):  # the second one comes while the program waits for the body
+                host.proc.send_signal(each)
+                time.sleep(0.3)
+            check(f"b5_{first.name}_then_{second.name}", _exit_code(host.proc) == 0 and host.ran() == ["stuck"] and not host.alive(),
+                  (host.proc.returncode, host.ran()))
+            host.__enter__()
+            check(f"b5_visit_after_{first.name}_then_{second.name}", *host.next_visit())
+    _error_then_signal()
+
+
+def _error_then_signal() -> None:
+    """The system gives no second connection (too many open files), and a signal comes while the program ends the body."""
+    code = f"""
+import sys
+sys.path.insert(0, {f"{ROOT}/ops/world-body"!r})
+import supervisor
+
+class Full:
+    def __init__(self, server):
+        self.server, self.count = server, 0
+    def accept(self):
+        self.count += 1
+        got = self.server.accept()
+        if self.count == 2:
+            raise OSError(24, "synthetic")
+        return got
+
+real = supervisor.listen
+supervisor.listen = lambda path: Full(real(path))
+sys.excepthook = lambda *_: None  # on a slow machine, the signal came while Python printed the error, and not in the wait
+sys.exit(supervisor.main(sys.argv[1:]))
+"""
+    with _host() as host:
+        host.proc.terminate()
+        _exit_code(host.proc)
+        host.program = ("-c", code)
+        host.__enter__()
+        bot = _Bot(host.path)
+        bot.open()
+        bot.sock.sendall((bot.act(1, "stuck") + "\n").encode())
+        time.sleep(0.3)
+        _Bot(host.path)
+        time.sleep(0.4)
+        host.proc.send_signal(signal.SIGTERM)
+        check("b5_error_then_signal_ends_the_body", _exit_code(host.proc) == 1 and host.ran() == ["stuck"] and not host.alive(),
+              (host.proc.returncode, host.ran(), host.alive()))
+
+
+def _paths_of_the_socket(host: _Host) -> None:
+    """A file that is no socket stays, and only the user of the program can replace the socket."""
+    note = host.folder / "note.txt"
+    note.write_text("kept", encoding="utf-8")
+    code, text = host.refused(socket=str(note))
+    check("b5_refused_file_at_the_path", code == 1 and b"in use" in text and note.exists()
+          and note.read_text(encoding="utf-8") == "kept", (code, text))
+    # With no right to give a folder away, the test takes a folder that root has.
+    path = host.path if os.geteuid() == 0 else "/body.sock"
+    if os.geteuid() == 0:
+        os.chown(host.folder, 10001, -1)
+    code, text = host.refused(socket=path)
+    check("b5_refused_folder_of_another_user", code == 1 and text.startswith(b"the folder of the socket"), (code, text))
+    if os.geteuid() == 0:
+        os.chown(host.folder, 0, -1)
+    for mode in (0o720, 0o702):
+        host.folder.chmod(mode)
+        code, text = host.refused()
+        check(f"b5_refused_folder_{mode:o}", code == 1 and text.startswith(b"the folder of the socket"), (code, text))
+
+
 def main() -> int:
     print("=== Domain Suite: her own time in her world (test_suite_world_time.py) ===")
     test_w1_happy_path()
@@ -3913,6 +4659,7 @@ def main() -> int:
     test_w30_the_goal_line_is_a_fact()
     test_w31_the_summary_for_her_state()
     test_w32_the_cli_visit_command()
+    test_w33_a_visit_is_charged_first()
     _w31_time_bound()
     test_p1_bad_portal_answers()
     test_p2_adb_argv_and_base64()
@@ -3926,6 +4673,11 @@ def main() -> int:
     test_p10_unreadable_screen_and_phone_errors()
     test_p11_the_cli_phone_command()
     test_p12_the_network_stays()
+    test_b1_one_visit()
+    test_b2_no_action_without_the_right()
+    test_b3_a_body_that_hangs()
+    test_b4_a_stream_that_is_cut()
+    test_b5_start_and_stop()
     test_o1_a_synthetic_day()
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()
