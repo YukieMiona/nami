@@ -6,7 +6,8 @@ Implements SQLite backup restoration to target destination paths with consistenc
 2. Backup validity check: verifies backup existence, integrity, and schema structure.
 3. Conflict protection: rejects existing target paths by default unless --force is explicitly provided.
 4. Atomic restoration: copies to .part temporary files, verifies integrity and SHA-256 against snapshot, then renames atomically.
-5. Sidecar governance: isolates transient sidecars to trashbin without side effects on read-only validation.
+5. Sidecar governance: isolates transient sidecars to trashbin without side effects on read-only validation. With --force,
+   the -wal, -shm and -journal of the old target are gone before the new file is in place, and an open target is refused.
 6. Row count delta comparison: supports read-only count delta comparisons against online production sources.
 7. Dry-run mode: validates snapshot legitimacy gates without modifying destination files.
 8. Controlled error exits: returns standardized exit codes without leaking unhandled tracebacks.
@@ -104,17 +105,72 @@ def _quarantine_file(p: str | Path, prefix: str = "failed") -> None:
     db_validation.quarantine_file(p, prefix=prefix, owner_file=__file__)
 
 
+_SIDECARS = ("-wal", "-shm", "-journal")
+
+
 def remove_sidecars(db_path: str | Path) -> list[str]:
     """Safely isolate potential sidecar files (-wal, -shm, -journal) into trashbin."""
     deleted: list[str] = []
     base_str = str(db_path)
-    for suffix in ("-wal", "-shm", "-journal"):
+    for suffix in _SIDECARS:
         p = Path(base_str + suffix)
         if p.is_file():
             _quarantine_file(p, prefix="quarantined")
             deleted.append(p.name)
     deleted.sort()
     return deleted
+
+
+def _has_data(path: str) -> bool:
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def _has_wal(path: str | Path) -> bool:
+    """Rows can be in the -wal, so the bytes of the main file alone do not prove the content.
+
+    SQLite follows a symbolic link first: the -wal is beside the real file, and not beside the link.
+    """
+    return _has_data(f"{os.path.realpath(path)}-wal")
+
+
+def _target_exists(target: str | Path) -> bool:
+    """A lone -wal or -journal with data counts: SQLite would read it into the new main file."""
+    return os.path.lexists(target) or _has_wal(target) or _has_data(f"{target}-journal")
+
+
+def _copy_with_wal(backup: Path, copy: Path) -> None:
+    """Copy what SQLite reads, with the rows of the -wal, into one file."""
+    with (contextlib.closing(sqlite3.connect(f"{backup.resolve().as_uri()}?mode=ro", uri=True)) as src,
+          contextlib.closing(sqlite3.connect(copy)) as dst):
+        src.backup(dst)
+
+
+def _close_target(target: Path) -> str:
+    """Leave no -wal, -shm or -journal beside the old target. Returns the reason to stop, or an empty text.
+
+    SQLite first puts the rows of the -wal into the main file. So the target has all of its old rows until the new file
+    replaces it in one step. The change of the journal mode needs the only connection: in WAL mode it fails while a
+    program has the file open, also with no transaction. Without WAL, SQLite shows only a transaction that is open.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        with open(target, "rb") as f:
+            is_database = f.read(16) == b"SQLite format 3\0"
+        # SQLite deletes the -wal of a file that is not a database, so such a target is not opened.
+        if is_database:
+            try:
+                with contextlib.closing(sqlite3.connect(f"{target.resolve().as_uri()}?mode=rw", uri=True, timeout=2,
+                                                        isolation_level=None)) as con:
+                    con.execute("PRAGMA journal_mode = DELETE").fetchall()
+                    con.execute("BEGIN EXCLUSIVE")
+                    con.execute("ROLLBACK")
+            except sqlite3.OperationalError as exc:
+                if "locked" in str(exc):
+                    return f"A program has the target open. Stop it first: {target}"
+                return f"SQLite cannot close the target ({exc}): {target}"
+            except sqlite3.DatabaseError:
+                pass  # A damaged target is a usual reason for a restore.
+    remove_sidecars(target)
+    return ""
 
 
 def is_protected_target(target: str | Path) -> bool:
@@ -298,19 +354,18 @@ def verify_snapshot_match(
     返回 (ok, reason)。
     1. 校验全文件 SHA-256 哈希值（适合 copyfile 模式，确保字节级一致）。
     2. 若 SHA 不一致，深入诊断是表丢失、列重命名、数据行被篡改还是物理损坏。
+    3. A snapshot with rows in its -wal has no file with the same bytes: then each row of each table must be equal.
     """
     snap_p = Path(snapshot_path)
     copy_p = Path(copy_path)
 
-    snap_sha = calc_file_sha256(snap_p)
-    copy_sha = calc_file_sha256(copy_p)
-
-    if snap_sha == copy_sha:
-        return True, "ok"
-
-    details: list[str] = [
-        f"文件 SHA-256 不匹配 (snapshot={snap_sha[:8]}..., copy={copy_sha[:8]}...)"
-    ]
+    details: list[str] = []
+    if not _has_wal(snap_p):
+        snap_sha = calc_file_sha256(snap_p)
+        copy_sha = calc_file_sha256(copy_p)
+        if snap_sha == copy_sha:
+            return True, "ok"
+        details.append(f"文件 SHA-256 不匹配 (snapshot={snap_sha[:8]}..., copy={copy_sha[:8]}...)")
     try:
         con_s = sqlite3.connect(f"file:{snap_p.resolve().as_posix()}?mode=ro", uri=True)
         con_c = sqlite3.connect(f"file:{copy_p.resolve().as_posix()}?mode=ro", uri=True)
@@ -353,9 +408,9 @@ def verify_snapshot_match(
                 continue
 
             col_list_str = ", ".join(f'"{c}"' for c in cols_s)
-            rows_s = cur_s.execute(f"SELECT {col_list_str} FROM \"{tbl}\";").fetchall()
-            rows_c = cur_c.execute(f"SELECT {col_list_str} FROM \"{tbl}\";").fetchall()
-            if rows_s != rows_c:
+            rows_s = cur_s.execute(f"SELECT {col_list_str} FROM \"{tbl}\";")
+            rows_c = cur_c.execute(f"SELECT {col_list_str} FROM \"{tbl}\";")
+            if any(a != b for a, b in zip(rows_s, rows_c, strict=True)):
                 details.append(f"表 '{tbl}' 数据内容被篡改或不匹配 (行数相同但单元格值不同)")
 
         cur_s.close()
@@ -366,7 +421,7 @@ def verify_snapshot_match(
         # The message of a database error can quote a value of a row.
         details.append(f"深层诊断异常: {type(exc).__name__}")
 
-    return False, "; ".join(details)
+    return not details, "; ".join(details) or "ok"
 
 
 def compare_counts(restored: str | Path, source: str | Path) -> dict[str, Any]:
@@ -498,6 +553,9 @@ def restore_backup(
        - 复制到 target.<随机串> + RESTORE_PART_SUFFIX 临时路径。
        - 调用 verify_restored 校验副本完整性；未通过则删除临时文件并报错。
        - 以快照为唯一真值基准校验全文件 SHA-256 及深层内容一致性；未通过则删除并报错。
+       - A backup with rows in its -wal is copied through SQLite, and compared row by row.
+       - force: _close_target first. A program that has the target open stops the restore.
+       - A target that is a symbolic link: the file that it names is replaced, and the link stays.
        - 校验通过后原子发布：force 时 os.replace；否则用 os.link 不覆盖发布，
          目标在检查后被他人创建时同样拒绝。
     5. 在线源库比对：
@@ -520,25 +578,36 @@ def restore_backup(
         return {"ok": False, "reason": f"备份文件校验失败：{v_bk.get('reason')}"}
 
     # 3. 检查目标路径是否已存在
-    target_p = Path(target)
-    if target_p.exists() and not force:
+    if _target_exists(target) and not force:
         return {"ok": False, "reason": f"目标已存在（加 --force 覆盖）：{target}"}
 
     # 4. 复制与原子发布
+    target_p = Path(target).resolve()
     # Each call gets its own temp name, so two restores to one target cannot
     # quarantine or overwrite each other's half-written copy.
-    tmp_p = Path(f"{target}.{uuid.uuid4().hex[:12]}{RESTORE_PART_SUFFIX}")
+    tmp_p = Path(f"{target_p}.{uuid.uuid4().hex[:12]}{RESTORE_PART_SUFFIX}")
+    verified = False
+
+    def _delete_sidecars() -> None:
+        """The program made these files itself, and the backup still has each row."""
+        for suffix in _SIDECARS:
+            Path(f"{tmp_p}{suffix}").unlink(missing_ok=True)
 
     def _cleanup_tmp() -> None:
-        """安全隔离临时半成品及其边车，移入 trashbin 保留排障证据。"""
-        if tmp_p.is_file():
+        """A copy that failed its check goes to the trash folder as evidence. A verified one equals the backup."""
+        _delete_sidecars()
+        if verified:
+            tmp_p.unlink(missing_ok=True)
+        elif tmp_p.is_file():
             _quarantine_file(tmp_p, prefix="failed")
-        remove_sidecars(tmp_p)
 
     try:
         target_p.parent.mkdir(parents=True, exist_ok=True)
         _cleanup_tmp()
-        shutil.copyfile(backup_p, tmp_p)
+        if _has_wal(backup_p):
+            _copy_with_wal(backup_p, tmp_p)
+        else:
+            shutil.copyfile(backup_p, tmp_p)
 
         # 校验副本自身完整性与结构
         v_res = verify_restored(tmp_p)
@@ -553,7 +622,12 @@ def restore_backup(
             _cleanup_tmp()
             return {"ok": False, "reason": f"恢复副本与备份快照内容不一致: {snap_reason}"}
 
+        verified = True
+        _delete_sidecars()  # The checks above leave an empty -wal and a -shm for a backup in WAL mode.
         if force:
+            if reason := _close_target(target_p):
+                _cleanup_tmp()
+                return {"ok": False, "reason": reason}
             os.replace(tmp_p, target_p)
         elif not _publish_no_overwrite(tmp_p, target_p):
             _cleanup_tmp()
@@ -561,6 +635,8 @@ def restore_backup(
         # 校验是在半成品上做的，对外报告要指向真正发布的那个文件
         v_res["path"] = str(target_p)
     except QuarantineError:
+        if verified:
+            _cleanup_tmp()
         raise
     except Exception as exc:
         _cleanup_tmp()
@@ -723,7 +799,7 @@ def _restore(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"错误: {err_msg}\n")
             return 2
 
-        if Path(args.target).exists() and not args.force:
+        if _target_exists(args.target) and not args.force:
             err_msg = f"目标已存在（加 --force 覆盖）：{args.target}"
             if args.json:
                 print(json.dumps({"ok": False, "reason": err_msg}, ensure_ascii=False, sort_keys=True))

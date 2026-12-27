@@ -177,7 +177,7 @@ On a server with the code, three cron jobs do the work:
 sudo bash /opt/nami/ops/install_watchdog.sh
 ```
 
-- One job watches her heartbeat. If it stops, the job tells the owner and starts her again.
+- One job watches her heartbeat. If the heartbeat stops while her container runs, the job tells the owner and restarts her. If you stopped her, for example to copy the folder, the job only tells you. Then start her yourself. If a start by docker failed, the job tries again, also after `docker compose stop`. To keep her down in that case, run `docker compose down`.
 - One job makes a backup each day at 04:15, in `/opt/nami/backups`.
 - One job makes a GitHub issue for each kind of error. It is off until you set `ERROR_ISSUES_REPO`. Use a private repository. It needs the `gh` command, signed in for root.
 
@@ -188,9 +188,12 @@ Check `run/backup.log` for warnings:
 - If the job keeps root privileges, check access to the named directory. The data owner needs traversal access but must not control the deploy root or `000 temp`.
 - If root owns `data/backups`, stop the bot. Check that it is a real directory. Give it to the data owner.
 - Unreadable old files stay past the retention limit. Check them before granting the data owner read access.
-- If the trash directory fills during rotation, the new backup stays valid. Free space for one more copy. The next job tries rotation again.
+- If the trash directory fills during rotation, the new backup stays valid. Free space for one more copy. If that directory is on another disk, 200 MB more must be free. The next job tries rotation again.
 
 To restore, `python3 ops/restore_db.py --help` shows the options. Choose a separate directory writable by the data owner. The program examines the backup and writes it to a new location. It does not write over the live database.
+
+- If a program has the target open, `--force` refuses to replace it. SQLite cannot show each open file, so stop the program first.
+- Before you put the restored file in the place of `data/bot.db`, stop her. Move `bot.db`, `bot.db-wal` and `bot.db-shm` together to a different folder. An old `bot.db-wal` beside a new `bot.db` mixes the old data with the new data.
 
 ## Choose a version
 
