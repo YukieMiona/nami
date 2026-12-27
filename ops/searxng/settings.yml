@@ -2,6 +2,8 @@
 use_default_settings: true
 general:
   instance_name: "nami-search"
+  # Wikipedia, Wikidata and OpenStreetMap ask who sends a request. With no address, SearXNG does not load them.
+  contact_url: "https://github.com/YukieMiona/nami"
 server:
   # Set SEARXNG_SECRET in the environment; this value is replaced at start.
   secret_key: "change-me-by-SEARXNG_SECRET"
