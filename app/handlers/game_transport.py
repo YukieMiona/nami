@@ -15,6 +15,7 @@ from typing import Any
 
 from aiogram.types import Message
 
+from ..db.messages import statement_kind
 from ..game import (
     describe_dice_outcome,
     get_guess_manager,
@@ -25,13 +26,19 @@ from ..game import (
 )
 from ..i18n import current_locale
 from ..i18n import t as i18n_t
+from ..messages import is_statement
 from .games import render_rps_reply
+
+
+def _roll(message: Any) -> Any:
+    """Only a new roll has an outcome and changes the excitement of the chat."""
+    dice = getattr(message, "dice", None)
+    return dice if dice is not None and is_statement(message) else None
 
 
 def render_dice_turn_annotation(turn: Any) -> str | None:
     """提取并渲染 Telegram 原生骰子动效赛果注解，包含动效时返回带注解的文本。"""
-    msg = getattr(turn, "message", None)
-    dice_obj = getattr(msg, "dice", None) if msg is not None else None
+    dice_obj = _roll(getattr(turn, "message", None))
     if dice_obj is None:
         return None
     emoji = getattr(dice_obj, "emoji", "") or "🎲"
@@ -43,7 +50,7 @@ def render_dice_turn_annotation(turn: Any) -> str | None:
 
 def get_dice_arousal_stimulus(message: Any) -> float:
     """计算 Telegram 原生动效骰子对群聊情绪的刺激增量。"""
-    msg_dice = getattr(message, "dice", None)
+    msg_dice = _roll(message)
     if msg_dice is None:
         return 0.0
     emoji = getattr(msg_dice, "emoji", "") or "🎲"
@@ -78,7 +85,7 @@ def _rps_open(ctx: Any, chat_id: int, message_id: int, now: float) -> bool:
     if ctx is None:
         return False
     for row in reversed(ctx.store.messages.recent(chat_id, _RPS_INVITE_LINES + 1)):
-        if int(row.get("message_id") or 0) == message_id:
+        if int(row.get("message_id") or 0) == message_id or not statement_kind(row.get("kind")):
             continue
         if now - float(row.get("ts") or 0) > _RPS_INVITE_SECONDS:
             return False
@@ -110,7 +117,7 @@ async def handle_instant_game_move(
 ) -> bool:
     """处理即时休闲游戏收发与状态流转，包括成语接龙、数字炸弹与猜拳互动。"""
     clean_text = text.strip() if text else ""
-    if not clean_text:
+    if not clean_text or not is_statement(message):
         return False
 
     # 1. 活跃成语接龙游戏判定（4字汉字）

@@ -36,6 +36,7 @@ from ..decide import (
 from ..events import log_event
 from ..i18n import t as i18n_t
 from ..local_time import day_at, start_on
+from ..messages import is_statement
 from ..pacing import window_since
 from ..tg_errors import TELEGRAM_ERRORS
 from ..tools import owner_preview
@@ -116,6 +117,17 @@ def _admit(chat_id: int, rule: str, joined: bool = False, **values: Any) -> bool
     return joined
 
 
+def stop_requested(state: ChatState, message: Any, text: str, now: float, *, reply: bool) -> bool:
+    """Check once, before direct replies, games and joins diverge."""
+    if not (reply or (state.last_reply and now - state.last_reply <= 180.0)):
+        return False
+    if not is_statement(message) or not is_shutup_directive(text):
+        return False
+    state.silence_until = state.told_quiet_until = now + 600.0
+    log.info("Silence started chat=%s reason=member_stop seconds=600 is_reply=%s", message.chat.id, reply)
+    return True
+
+
 def check_early_dismiss(
     state: ChatState,
     *,
@@ -125,30 +137,15 @@ def check_early_dismiss(
     direct: bool,
     addressed_elsewhere: bool,
     now: float,
-    poll: bool = False,
     good_night: bool = False,
 ) -> bool:
     """第一段：前置阻断卫语句。若消息应被直接忽略丢弃则返回 True。
 
-    `poll`: the text is a poll line, so it is not a stop request.
     `good_night`: only a silence that a member asked for holds the line (`held_by_silence`).
     """
     # 1. Ignore interactions addressed to competing bots.
     if addressed_elsewhere:
         _admit(chat_id, "other_addressee")
-        return True
-
-    # 2. Shutup and silence suppression guard.
-    if (
-        is_group
-        and not direct
-        and not poll
-        and is_shutup_directive(text)
-        and state.last_reply
-        and (now - state.last_reply) <= 180.0
-    ):
-        state.silence_until = state.told_quiet_until = now + 600.0
-        log.info("Silence started chat=%s reason=stop_request seconds=600", chat_id)
         return True
 
     if is_group and held_by_silence(state, direct, now, good_night=good_night):
@@ -177,7 +174,6 @@ class GroupLine:
     has_at: bool
     has_mention: bool
     now: float
-    poll: bool = False
     # A good night to the group that she can answer in this night (`good_night_free`).
     good_night: bool = False
 
@@ -272,8 +268,7 @@ def evaluate_interjection_gates(ctx: AppContext, chat_id: int, state: ChatState,
     """Evaluate whether an unaddressed group message warrants an interjection.
 
     Returns True if the bot should speak, or False if silenced by any gate.
-    The writes to `state` are all here, in this order: the line count, a stop
-    request (`check_early_dismiss`), the time of the last member line, and the
+    The writes to `state` are the line count, the time of the last member line, and the
     join odds. `_necessity_score`, `_join_odds` and `_join_gates_open` decide.
 
     A good night needs no reason to speak: the roll, the burst, the cooldown, the hourly cap and the
@@ -290,7 +285,6 @@ def evaluate_interjection_gates(ctx: AppContext, chat_id: int, state: ChatState,
         direct=line.direct,
         addressed_elsewhere=line.addressed_elsewhere,
         now=line.now,
-        poll=line.poll,
         good_night=line.good_night,
     ):
         return False

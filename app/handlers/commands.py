@@ -13,7 +13,7 @@ from aiogram.types import Message
 
 from .. import chat_settings, i18n
 from ..canned import pick as canned_pick
-from ..messages import actor_id
+from ..messages import actor_id, is_statement
 from ..tg_errors import TELEGRAM_ERRORS
 
 if TYPE_CHECKING:
@@ -60,6 +60,6 @@ class Command(filters.Command):  # noqa: TID251
     on as a message of the chat."""
 
     async def __call__(self, message: Message, bot: Bot) -> bool | dict[str, Any]:
-        if getattr(message, "forward_origin", None) is not None:
+        if not is_statement(message):
             return False
         return await super().__call__(message, bot)

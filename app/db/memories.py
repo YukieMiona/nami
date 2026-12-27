@@ -31,7 +31,7 @@ except ImportError:
 from typing import Any, NamedTuple
 
 from ..config import MEMORY_RECENT_FILL_MAX, recent_fill_from_env
-from ..names import ANONYMOUS_BOT_ID, TELEGRAM_SERVICE_USER_IDS, names_in_text
+from ..names import is_member_id, names_in_text, whole_name
 from ..trace import trace
 from .forgetme import Forgetme
 from .profiles import Profiles
@@ -322,6 +322,7 @@ class Memories(TableGroup):
         embedding_model: str = "",
         source_user_id: int = 0,
         bot_id: int = 0,
+        inferred: bool = False,
     ) -> None:
         """Store one memory, collapsing exact and near repeats.
 
@@ -390,6 +391,9 @@ class Memories(TableGroup):
                 " LIMIT 1",
                 (chat_id, digest, content, now),
             ).fetchone()
+            # Only an explicit source can take over a repeat, especially during the /forgetme undo window.
+            if inferred and dup is not None:
+                source_user_id = 0
             dup_live = bool(
                 dup
                 and int(dup["superseded"]) == 0
@@ -1330,6 +1334,26 @@ class Memories(TableGroup):
 
     _STALE_RELATIVE_TIME_RE = re.compile(r"(近期|最近|三个月前|上个月|下个月|下周|上周|近日)")
 
+    def _member_names(self, chat_id: int, bot_id: int) -> list[tuple[int, str]]:
+        """Current profiles supersede old display names. Messages fill gaps for IDs with no profile."""
+        with self._lock:
+            owners = self._conn.execute(
+                "SELECT user_id, name FROM profiles WHERE chat_id = ? UNION SELECT user_id, name FROM messages m"
+                " WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.chat_id=m.chat_id AND p.user_id=m.user_id)",
+                (chat_id, chat_id),
+            )
+            return [(uid, " ".join(name.split()).casefold()) for uid, name in owners if is_member_id(uid, bot_id)]
+
+    def named_member(self, chat_id: int, text: str, *, bot_id: int, shown: tuple[tuple[int, str], ...] = ()) -> int:
+        """Only one full display name can resolve an uncertain source. Shared names stay ambiguous after an opt-out."""
+        folded = " ".join(text.split()).casefold()
+        matched = {uid for uid, name in (*self._member_names(chat_id, bot_id), *shown)
+                   if name.lstrip("@") in folded and names_in_text(text, (whole_name(name),))}
+        if len(matched) != 1:
+            return 0
+        uid = matched.pop()
+        return 0 if self._forgetme.opted_out(uid) else uid
+
     def sample_of_member(
         self,
         chat_id: int,
@@ -1363,15 +1387,8 @@ class Memories(TableGroup):
             return []
 
         with self._lock:
-            # Current profiles supersede old display names. Messages fill gaps for IDs with no profile.
-            owners = self._conn.execute(
-                "SELECT user_id, name FROM profiles WHERE chat_id = ? UNION SELECT user_id, name FROM messages m"
-                " WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.chat_id=m.chat_id AND p.user_id=m.user_id)",
-                (chat_id, chat_id),
-            )
             key = " ".join(raw_name.split()).casefold()
-            same_name = {uid for uid, other in owners if uid > 0 and uid not in (bot_id, ANONYMOUS_BOT_ID)
-                         and uid not in TELEGRAM_SERVICE_USER_IDS and " ".join(other.split()).casefold() == key}
+            same_name = {uid for uid, other in self._member_names(chat_id, bot_id) if other == key}
             if user_id:
                 same_name.add(user_id)
             shared = len(same_name) > 1

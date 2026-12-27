@@ -71,6 +71,14 @@ def stored_kind(message: Message, kind: str, bot_id: int) -> str:
     return kind
 
 
+def is_statement(message: Message) -> bool:
+    """A poll or any forward, even of an earlier line of the sender, is no new request. A reply to it can be one."""
+    return not getattr(message, "is_automatic_forward", False) and all(
+        getattr(message, field, None) is None
+        for field in ("poll", "forward_origin", "forward_from", "forward_from_chat", "forward_sender_name", "forward_date")
+    )
+
+
 # What stays of a message with no content: who sent it, where and when. All other fields can have the content, also a field
 # that a later Bot API adds.
 _KEPT_WITHOUT_CONTENT = frozenset({
