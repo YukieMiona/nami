@@ -2294,6 +2294,7 @@ def test_private_numbers() -> None:
     from unittest.mock import AsyncMock, patch
 
     from app import i18n
+    from app.cost import KIND_LABEL
     from app.db import Store
     from app.handlers import diag, panel, stats
     from tests.doubles import replykit as kit
@@ -2364,16 +2365,24 @@ def test_private_numbers() -> None:
         for cid in many:
             store.llm.record_call(kind="chat", model="m", input_tokens=50 - cid % 50, output_tokens=1, duration_ms=1, chat_id=cid)
         wide = S(**{**vars(ctx), "settings": kit.settings(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset(many))})
+        long_bot = S(get_chat=AsyncMock(side_effect=lambda cid: S(title="\U0001f33b" * 64)))
+        rows = re.findall(r"^· .+?: (\d+) msgs .*?24h (\d+) calls ([\d.]+) CNY", await stats._stats_all(wide, long_bot, 0, 0), re.M)
+        check("stats_rest_under_other", len(rows) == 14 and sum(int(r[1]) for r in rows) == 50, rows, raise_on_fail=False)
+        check("stats_cost_short", all(len(r[2].partition(".")[2]) == 4 for r in rows), rows, raise_on_fail=False)
+        for kind in KIND_LABEL:
+            for attempt in (1, 2):
+                store.llm.record_call(kind=kind, model="m", input_tokens=10**9, output_tokens=10**8, duration_ms=1,
+                                      request_id=kind, attempt=attempt, status="error", usage_known=False)
+        busy = {cid: dict.fromkeys(("msgs", "live", "sent", "back"), 999999) for cid in (*many, owner, 0)}
+        failing = S(failures=9999, no_money="", last_error="W" * 200)
         for lang in ("en", "zh", "zh-tw", "ja"):
             i18n.set_context_locale(lang)
-            long_bot = S(get_chat=AsyncMock(side_effect=lambda cid: S(title="W" * 128)))
-            report = await stats._stats_all(wide, long_bot, 0, 0)
-            check(f"stats_all_fits_one_message_{lang}", len(report) < 4096 and report.count("W" * 40) == 20 and "W" * 41 not in report,
-                  len(report), raise_on_fail=False)
+            with patch.object(store, "activity_by_chat", return_value=busy), patch.object(stats, "HEALTH", failing):
+                report = await stats._stats_all(wide, long_bot, 0, 0)
+            units = len(report.encode("utf-16-le")) // 2
+            check(f"stats_all_fits_one_message_{lang}", units <= 4096 and report.count("\U0001f33b" * 19 + "…") == 12 and "W" * 200 in report,
+                  units, raise_on_fail=False)
         i18n.set_context_locale("en")
-        rows = re.findall(r"^· .+?: (\d+) msgs .*?24h (\d+) calls ([\d.]+) CNY", await stats._stats_all(wide, long_bot, 0, 0), re.M)
-        check("stats_rest_under_other", len(rows) == 22 and sum(int(r[1]) for r in rows) == 50, rows, raise_on_fail=False)
-        check("stats_cost_short", all(len(r[2].partition(".")[2]) == 4 for r in rows), rows, raise_on_fail=False)
         own.text = "/stats all"
         bot.send_message.reset_mock()
         bot.get_chat.side_effect = TimeoutError()

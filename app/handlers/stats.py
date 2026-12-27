@@ -23,6 +23,7 @@ from ..messages import actor_id
 from ..textutil import human_size
 from ..tg_errors import TELEGRAM_ERRORS
 from .commands import Command, owner_report
+from .world import cut_utf16
 
 HEALTH = HealthWatch()
 
@@ -155,8 +156,9 @@ def _stats_overall(ctx: AppContext, since: int, day_start: float, *, money: str 
     return body + tail
 
 
-# Rows of `/stats all` with a name of their own, and the characters of a title in a row.
-_GROUP_ROWS = 20
+# Rows of `/stats all` with a name of their own, and the UTF-16 units of a title in a row. With these values the
+# longest report (each task kind, a failing model, large counts) stays below the 4,096 units of one message.
+_GROUP_ROWS = 12
 _TITLE_CHARS = 40
 
 
@@ -177,7 +179,7 @@ def _breakdown(ctx: AppContext, since: int, today: int) -> tuple[str, dict[int, 
             calls, spent = usage.get(cid, (0, 0.0))
             row["calls"] += calls
             row["money"] += spent
-        # A message of Telegram has at most 4,096 characters: the busiest groups keep a row, the rest go under Other.
+        # The busiest groups keep a row, the rest go under Other.
         groups = sorted(filter(is_group_chat, rows), key=lambda k: (rows[k]["calls"], rows[k]["msgs"]), reverse=True)
         for key in groups[_GROUP_ROWS:]:
             extra = rows.pop(key)
@@ -200,7 +202,7 @@ async def _stats_all(ctx: AppContext, bot: Bot, since: int, today: int) -> str:
             name = str(key)
             try:
                 chat = await bot.get_chat(key)
-                name = (getattr(chat, "title", "") or name)[:_TITLE_CHARS]
+                name = cut_utf16(getattr(chat, "title", "") or name, _TITLE_CHARS)
             except TELEGRAM_ERRORS as exc:
                 log.info("Chat title unavailable chat=%s error=%s", key, type(exc).__name__)
         else:
