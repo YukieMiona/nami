@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from typing import Any
 
 import aiohttp
 from aiogram import Bot
@@ -29,15 +30,15 @@ from aiogram.exceptions import AiogramError, TelegramAPIError
 from aiogram.types import Message
 
 from .clip_frames import (
+    DECODE_LIMIT,
     FFMPEG_SEM,
     FFMPEG_TIMEOUT,
     FFPROBE,
-    FRAME_PX,
-    TILE_COLS,
-    TILE_ROWS,
     clip_seconds,
-    sample_rate,
+    sheet_filter,
 )
+from .config import local_zone
+from .cost import background_over_budget, day_start
 from .db import STICKER_TAG_MAX_TRIES, Store
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
@@ -823,10 +824,11 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
             "-v",
             "error",
             "-y",
+            *DECODE_LIMIT,
             "-i",
             src,
             "-vf",
-            f"fps={sample_rate(clip_seconds(src))},scale={FRAME_PX}:-1:flags=lanczos,tile={TILE_COLS}x{TILE_ROWS}",
+            sheet_filter(clip_seconds(src)),
             "-frames:v",
             "1",
             dst,
@@ -1004,21 +1006,41 @@ def _clean_tags(raw: str, locale: str | None = None) -> str:
     return ",".join(dict.fromkeys(keep))[:200]
 
 
-async def tag_sticker(bot: Bot, llm: LLMClient, store: Store, media, kind: str = "sticker") -> str:
+# The stickers and GIFs that are downloaded and tagged at the same time, for all chats together. The others wait.
+_TAG_SLOTS = asyncio.Semaphore(2)
+
+
+def _tags_over_budget(store: Store, settings: Any) -> bool:
+    """Tags are background work: they stop at the budget of the day less the reserve for replies."""
+    since = day_start(time.time(), local_zone(settings))
+    return background_over_budget(store, settings, since, job="Sticker tag", logger=log)
+
+
+async def tag_sticker(bot: Bot, llm: LLMClient, store: Store, media, kind: str = "sticker", *, settings: Any) -> str:
     """Run the vision tagger once per sticker or GIF and cache the result.
 
     An empty `tags` column means "not done yet", so a failure has to be counted
     separately, otherwise every repost of an unlabelled sticker pays for another
-    download and another vision call.
+    download and another vision call. With no budget left nothing is counted, so
+    the sticker is tagged when it comes again.
     """
     unique_id = (getattr(media, "file_unique_id", "") or "").strip()
     if not unique_id:
         return ""
+    # The checks are inside: while this one waits, another one can tag the same sticker or use the rest of the budget.
+    async with _TAG_SLOTS:
+        return await _tag_in_slot(bot, llm, store, settings, media, unique_id, kind)
+
+
+async def _tag_in_slot(bot: Bot, llm: LLMClient, store: Store, settings: Any, media, unique_id: str, kind: str) -> str:
     row = store.stickers.by_unique(unique_id)
     if row is None or (row.get("tags") or "").strip():
         return ""
     sticker_id = int(row["id"])
     if int(row.get("tag_tries") or 0) >= STICKER_TAG_MAX_TRIES:
+        return ""
+    if _tags_over_budget(store, settings):
+        trace("sticker", "tag skipped", reason="budget", unique_id=unique_id)
         return ""
     store.stickers.bump_tries(sticker_id)
     if kind == "animation":
@@ -1154,11 +1176,14 @@ async def import_sticker_sets(
     for index, row in enumerate(batch):
         if stop is not None and stop.is_set():
             break
+        if _tags_over_budget(store, settings):
+            log.info("Sticker tags stopped reason=budget done=%d of=%d", index, len(batch))
+            break
         if index:
             await _import_pause(stop)
         tags = ""
         try:
-            tags = await tag_sticker(bot, llm, store, objects[row["unique_id"]])
+            tags = await tag_sticker(bot, llm, store, objects[row["unique_id"]], settings=settings)
         except _TAG_ERRORS as exc:
             log.warning("Sticker tagging failed id=%s error=%s", row["id"], type(exc).__name__)
         result["tagged" if tags else "failed"] += 1

@@ -63,6 +63,8 @@ from app.media import (
     _webm_montage,
     choose_sticker,
     describe_photo,
+    harvest_animation,
+    harvest_sticker,
     import_sticker_sets,
     image_sha256,
     sticker_image_data_url,
@@ -2536,7 +2538,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
         store.stickers.add("fid_blind", "uid_blind_stk", "😀", "test_set")
         media_item = SimpleNamespace(file_id="fid_blind", file_unique_id="uid_blind_stk", emoji="😀", file_size=10, thumbnail=None)
         with patch("app.media.sticker_image_data_url", AsyncMock(return_value=("data:image/webp;base64,AAAA", "STATIC"))):
-            tags = asyncio.run(tag_sticker(FakeVisionBot(b"x"), blind_client(), store, media_item))
+            tags = asyncio.run(tag_sticker(FakeVisionBot(b"x"), blind_client(), store, media_item, settings=SimpleNamespace(cost_gate="off")))
         row = store.stickers.by_unique("uid_blind_stk")
         check("s22_sticker_blind_gives_no_tags", tags == "" and not (row.get("tags") or ""), (tags, row))
         check("s22_sticker_blind_does_not_use_a_try", int(row["tag_tries"]) == 0 and "describe" not in requests, (row["tag_tries"], requests))
@@ -2782,6 +2784,108 @@ def test_p11_sticker_pick_is_in_range() -> None:
     check("p11_sticker_pick_bare_number_491", *property_result(prop_bare))
 
 
+def _png_size(url: str) -> tuple[int, int]:
+    import base64
+
+    head = base64.b64decode(url.split(",", 1)[1])[16:24]
+    return int.from_bytes(head[:4], "big"), int.from_bytes(head[4:], "big")
+
+
+def test_s25_the_contact_sheet_has_a_size_limit() -> None:
+    """A clip with a very tall frame, or with a very large one, does not decide how much memory its contact sheet takes.
+    The sheets of the usual clips keep their size. Both users of the sheet: a clip of the chat and the video of a link."""
+    print("\n--- Section 25: the contact sheet has a size limit ---")
+    import struct
+    import subprocess
+
+    from app.media import _webm_montage
+    from app.watch import _contact_sheet
+
+    with tempfile.TemporaryDirectory() as work:
+        path = os.path.join(work, "clip.mp4")
+
+        def sheets() -> dict[str, tuple[int, int] | None]:
+            with open(path, "rb") as handle:
+                url = _webm_montage(handle.read(), ".mp4")
+            try:
+                link = _png_size(_contact_sheet(path, 2.0))
+            except subprocess.CalledProcessError:
+                link = None
+            return {"chat": _png_size(url) if url else None, "link": link}
+
+        for size, want in (("320x180", (1120, 252)), ("180x320", (1120, 796)), ("200x200", (1120, 448)), ("16x1024", (35, 896)), ("1024x16", (1120, 8))):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=red:s={size}:r=5:d=2", "-pix_fmt", "yuv420p", path],
+                           check=True, capture_output=True, timeout=60)
+            got = sheets()
+            for user in ("chat", "link"):
+                check(f"s25_{user}_sheet_{size}", got[user] == want, got)
+        # GIF: a canvas of any size with frames of 1 pixel. The decoder takes 4 bytes for each pixel of the canvas.
+        frame = b"\x21\xf9\x04\x04\x14\0\0\0\x2c" + struct.pack("<HHHH", 0, 0, 1, 1) + b"\0\x02\x02\x44\x01\0"
+        for side, decoded in ((1920, True), (2600, False)):
+            with open(path, "wb") as handle:
+                handle.write(b"GIF89a" + struct.pack("<HH", side, side) + b"\x80\0\0\0\0\0\xff\xff\xff" + frame * 12 + b";")
+            got = sheets()
+            for user in ("chat", "link"):
+                check(f"s25_{user}_canvas_{side}", bool(got[user]) == decoded, got)
+
+
+def test_s26_the_tags_stop_at_the_background_budget() -> None:
+    """New stickers and GIFs: 2 are looked at at a time, and none when the background work of the day has no budget left. Such a
+    sticker keeps its tries, and gets its tags when it comes again on a day with a budget."""
+    print("\n--- Section 26: the tags stop at the background budget ---")
+    from app.handlers import bg
+
+    live = {"now": 0, "max": 0, "downloads": 0}
+
+    class Bot:
+        async def download(self, _file_id: str):
+            live["downloads"] += 1
+            live["now"] += 1
+            live["max"] = max(live["max"], live["now"])
+            await asyncio.sleep(0.01)
+            live["now"] -= 1
+            return io.BytesIO(_WEBP)
+
+    settings = SimpleNamespace(vision_enabled=True, cost_gate="on", cost_budget_daily=10.0, cost_reply_reserve=0.3, cost_prices=None, tz_offset=8.0)
+    store = Store(":memory:")
+    try:
+        llm = _TagLLM()
+        ctx = SimpleNamespace(settings=settings, store=store, llm=llm)
+        stickers = _fake_stickers("s26", 12)
+        for item in stickers:
+            item.set_name = "test_set_s26"
+        messages = [SimpleNamespace(chat=SimpleNamespace(id=-100226), sticker=item, animation=None) for item in stickers[:6]]
+        messages += [SimpleNamespace(chat=SimpleNamespace(id=-100226), sticker=None, animation=item) for item in stickers[6:]]
+        for message in messages:
+            harvest_sticker(store, message) if message.sticker else harvest_animation(store, message)
+
+        async def post(spent: float) -> tuple[int, int, set[int]]:
+            before = llm.calls, live["downloads"]
+            with patch.object(store.llm, "spend_since", return_value=spent):
+                for message in messages:
+                    bg.spawn_sticker_tag(ctx, Bot(), message)
+                await bg.drain_background(20.0)
+            tries = {int(store.stickers.by_unique(item.file_unique_id)["tag_tries"]) for item in stickers}
+            return llm.calls - before[0], live["downloads"] - before[1], tries
+
+        async def both() -> tuple[tuple[int, int, set[int]], ...]:
+            return await post(7.0), await post(6.9), await post(6.9)
+
+        spent, free, again = asyncio.run(both())
+        check("s26_no_budget_no_call", spent == (0, 0, {0}), spent)
+        check("s26_the_next_time_each_one_is_tagged", free[0] == 12 and all(store.stickers.by_unique(item.file_unique_id)["tags"] for item in stickers), free)
+        check("s26_a_tagged_one_is_not_read_again", again[0] == 0, again)
+        check("s26_two_at_a_time", live["max"] == 2, live)
+
+        # The import of the sticker sets of the owner is background work too. It stops, and counts no failure.
+        settings.sticker_sets = ("test_set_a",)
+        with patch.object(store.llm, "spend_since", return_value=7.0):
+            result, _ = _run_import(_SetBot({"test_set_a": _fake_stickers("a", 3)}), llm, store, settings)
+        check("s26_import_stops_without_a_budget", result == {"sets": 1, "tagged": 0, "failed": 0, "left": 3}, result)
+    finally:
+        store.close()
+
+
 def main() -> int:
     test_p11_sticker_pick_is_in_range()
     test_s0_behavioral_invariants()
@@ -2825,6 +2929,8 @@ def main() -> int:
     test_s23_sticker_pick_parse_and_refusal_line()
     test_s24_stickers_stay_in_their_chat()
     test_s24_a_set_sticker_is_for_every_chat()
+    test_s25_the_contact_sheet_has_a_size_limit()
+    test_s26_the_tags_stop_at_the_background_budget()
 
     print("\n==========================================")
     print(f"TEST_SUITE_MEDIA FINISHED: PASS={PASS}, FAIL={FAIL}")

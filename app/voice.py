@@ -37,7 +37,7 @@ from .names import FoldedMutedNames
 from .prompt_files import with_output_language
 from .refusal import Refusal
 from .reply_parse import bubble_spans, mend_directives, parse_reply
-from .speech import chinese_part, is_japanese, synthesize_ja
+from .speech import chinese_part, is_japanese, spoken_text, synthesize_ja
 from .trace import text as trace_text
 from .trace import trace
 from .web_text import one_line
@@ -188,8 +188,6 @@ def send_voice_spec(bot_name: str, locale: str) -> dict[str, Any]:
 
 
 _VOICE_WORDS_RE = re.compile(r"语音|語音|声音|聲音|音声|ボイス|声が|声を|\bvoice\b", re.IGNORECASE)
-# The engine reads square brackets as a direction. A note in round brackets and an emoji have no sound.
-_NOT_SPOKEN_RE = re.compile(r"\[[^\]]*\]|（[^）]*）|\([^)]*\)|[\[\]\U0001f000-\U0001faff\u2600-\u27bf\ufe0f\u200d]")
 
 # A text in double brackets, with the inside that the parse accepts: a quote ([[reply:123|...]]) can have a `[`.
 _BRACKETS_RE = re.compile(r"\[\[(?:[^\[\]]|\[(?!\[))*\]\]")
@@ -359,7 +357,7 @@ class VoiceBox:
             trace("tools", "Voice refused", chat=self.chat_id, reason="already_spoken")
             return Refusal(f"{NOT_SPOKEN}: this answer already has one.")
         raw_text, raw_caption = args.get("text"), args.get("caption")
-        text = one_line(_NOT_SPOKEN_RE.sub(" ", raw_text), 1000) if isinstance(raw_text, str) else ""
+        text = spoken_text(raw_text) if isinstance(raw_text, str) else ""
         line = one_line(mend_directives(raw_caption), 1000) if isinstance(raw_caption, str) else ""
         # The directives first: a bar in one of them ([[react:❤|big]]) is a part of it.
         caption, directives = _take_directives(line)

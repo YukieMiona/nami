@@ -236,6 +236,16 @@ _WAV_MAX_BYTES = 10 * 1024 * 1024
 _FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 
 
+# The engine reads square brackets as a direction. A note in round brackets and an emoji have no sound.
+_NOT_SPOKEN_RE = re.compile(r"\[[^\]]*\]|（[^）]*）|\([^)]*\)|[\[\]\U0001f000-\U0001faff\u2600-\u27bf\ufe0f\u200d]")
+
+
+def spoken_text(raw: str) -> str:
+    """What the Japanese voice says of a text of the model or of a member, as one line. A direction for the engine comes only
+    from the settings."""
+    return " ".join(_NOT_SPOKEN_RE.sub(" ", raw).split())[:1000]
+
+
 def is_japanese(text: str) -> bool:
     """Whether a voice that speaks only Japanese can read `text`: it has kana and no Chinese in it (`chinese_part`)."""
     return bool(_KANA_RE.search(text)) and not chinese_part(text)

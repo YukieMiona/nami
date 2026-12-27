@@ -100,7 +100,7 @@ COST_BUDGET_DAILY=5.0
 COST_GATE=on
 ```
 
-Then her answers and the speech to text stop at the limit until the next day. Her own messages and her visits to her world stop earlier, at 70% of the limit, so that the rest is for answers (`COST_REPLY_RESERVE`). Her memory, her day plan, the descriptions of pictures and her voice continue. If your model is not from DeepSeek, give its price in `COST_PRICES`. For a model that she does not know, she uses the price of DeepSeek Flash.
+Then her answers and the speech to text stop at the limit until the next day. Her own messages, her visits to her world and the keywords for new stickers and GIFs stop earlier, at 70% of the limit, so that the rest is for answers (`COST_REPLY_RESERVE`). Her memory, her day plan, the descriptions of pictures and her voice continue. If your model is not from DeepSeek, give its price in `COST_PRICES`. For a model that she does not know, she uses the price of DeepSeek Flash.
 
 ## Use a different model
 

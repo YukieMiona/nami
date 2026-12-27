@@ -2235,7 +2235,7 @@ async def _muted_jobs(ctx, seen, now):
     await media.describe_photo(S(download=AsyncMock(return_value=io.BytesIO(b"image"))), seen, S(photo=[S(file_size=5, file_id="pic")]))
     db.stickers.add("three", "three", "", "pack", chat_id=_GROUP)
     with patch.object(media, "sticker_image_data_url", AsyncMock(return_value=("image", "webp"))):
-        await media.tag_sticker(None, seen, db, S(file_unique_id="three"))
+        await media.tag_sticker(None, seen, db, S(file_unique_id="three"), settings=s)
     await voice.caption_of(seen, "こんばんは", "en")
     rows = db.messages.recent(_GROUP, 5)
     await summaries.maybe_summarize(db, seen, s, _GROUP, rows)

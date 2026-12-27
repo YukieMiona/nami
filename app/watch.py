@@ -32,7 +32,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .clip_frames import FFMPEG_SEM, FRAME_PX, TILE_COLS, TILE_ROWS, clip_seconds, sample_rate
+from .clip_frames import DECODE_LIMIT, FFMPEG_SEM, clip_seconds, sheet_filter
 from .db import Store
 from .events import log_event
 from .i18n import normalize_locale
@@ -192,8 +192,8 @@ def _contact_sheet(path: str, seconds: float) -> str:
     """Ten frames spread over the first `seconds`, as one PNG data URL (same tiles as media)."""
     out = path + ".png"
     cmd = [
-        _FFMPEG, "-v", "error", "-y", "-t", f"{seconds:.3f}", "-i", path,
-        "-vf", f"fps={sample_rate(seconds)},scale={FRAME_PX}:-1:flags=lanczos,tile={TILE_COLS}x{TILE_ROWS}",
+        _FFMPEG, "-v", "error", "-y", "-t", f"{seconds:.3f}", *DECODE_LIMIT, "-i", path,
+        "-vf", sheet_filter(seconds),
         "-frames:v", "1", out,
     ]
     if seconds >= _KEYFRAME_MIN_SECONDS:

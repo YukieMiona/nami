@@ -48,13 +48,12 @@ import contextlib
 import json
 import logging
 import re
-import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .cost import background_limit
+from .cost import background_over_budget
 from .events import log_event
 from .her_record import take
 from .i18n import normalize_locale
@@ -677,15 +676,8 @@ class PhoneWorker:
     def _over_budget(self, now: float) -> bool:
         """With COST_GATE=on, a day over COST_BUDGET_DAILY less COST_REPLY_RESERVE has no turn: the reserve
         stays for replies."""
-        settings = self.settings
-        if getattr(settings, "cost_gate", "off") != "on" or float(getattr(settings, "cost_budget_daily", 0) or 0) <= 0:
-            return False
-        try:
-            spent = self.store.llm.spend_since(int(her_day(now, settings)[1]), overrides=getattr(settings, "cost_prices", None))
-        except (sqlite3.Error, OSError) as exc:
-            log.warning("Phone cost read unavailable error=%s; over budget is assumed", type(exc).__name__)
-            return True
-        return spent >= background_limit(settings.cost_budget_daily, float(getattr(settings, "cost_reply_reserve", 0.0)))
+        since = int(her_day(now, self.settings)[1])
+        return background_over_budget(self.store, self.settings, since, job="Phone", logger=log)
 
     async def _on_store(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         runner = getattr(self.store, "run", None)

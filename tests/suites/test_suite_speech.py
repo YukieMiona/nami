@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -527,6 +528,13 @@ def test_say_uses_the_japanese_voice() -> None:
         body = {"input": cue + line, "voice": voice, "response_format": "opus", "instructions": manner}
         check(f"say_ja_{default}_{voice}_request", asked == [("http://engine.test:8199/v1/audio/speech", body)], asked)
         check(f"say_ja_{default}_{voice}_sends_ogg", sent.startswith(b"OggS") and not edge, (sent[:8], edge))
+    # A direction in brackets is for the engine: only her settings give one. The other voice gets the text of the member.
+    for text in (f"[shouting] {line}", f"calm [shouting] {line}", f"{line}（小声）(whisper)"):
+        asked, *_ = asyncio.run(say(text, default="calm"))
+        check(f"say_ja_no_direction_{text[:6]}", [b["input"] for _, b in asked] == [line], asked)
+    for text in ("[こんばんは]", "Hello [こ] (there)"):
+        asked, _, edge, _ = asyncio.run(say(text))
+        check(f"say_ja_direction_alone_{text[:5]}", not asked and [spoken for spoken, _ in edge] == [text], (asked, edge))
     # Opus goes out as it is. An engine with no Opus gets a second request for WAV, and from then on WAV only.
     opus = b"OggS" + bytes(24) + b"OpusHead" + bytes(64)
     asked, sent, *_ = asyncio.run(say(line, forms={"opus": (200, opus)}))
@@ -1082,6 +1090,132 @@ def test_say_refuses_muted_names_before_speech() -> None:
         check(f"say_usage_{kind}", got == {"reply": 1}, got)
 
 
+@contextlib.contextmanager
+def _voice_chat(*, answer: bool = False):
+    """(ctx, a function that sends one voice message through the real `_handle`). The reply step is off without `answer`."""
+    import time
+    from types import SimpleNamespace
+
+    from tests.doubles import replykit as kit
+
+    from app.db import Store
+    from app.handlers import core
+
+    ctx = core.AppContext(
+        store=Store(":memory:"), llm=kit.FakeLLM(), memory=AsyncMock(), bot_id=kit.BOT_ID, bot_username="NamiBot",
+        settings=kit.settings(owner_ids=frozenset({111}), stt_base_url="http://127.0.0.1:8000", stt_api_key="",
+                              allowed_chat_ids=frozenset({-100321, -100322})),
+        started_at=time.time() - 100.0,
+    )
+
+    async def send(bot: Any, chat_id: int, message_id: int, *, text: str | None = None, declared: int = 1, size: int | None = 1000) -> None:
+        voice = None if text else SimpleNamespace(file_id=f"v{message_id}", file_unique_id=f"u{message_id}", duration=declared,
+                                                  file_size=size, mime_type="audio/ogg")
+        message = kit.fake_message(text, kit.chat(chat_id), 111, "Mio", message_id=message_id, voice=voice, video=None, video_note=None,
+                                   quote=None, external_reply=None, forward_origin=None, media_group_id=None)
+        await core._handle(ctx, bot, message)
+
+    flush = core._flush_and_assess if answer else AsyncMock()
+    with patch.object(core, "_check_instant_interceptors", AsyncMock(return_value=False)), \
+            patch.object(core, "PRIVATE_SHORT_LINE_WAIT", 0.0), patch.object(core, "_flush_and_assess", flush):
+        try:
+            yield ctx, send
+        finally:
+            ctx.store.close()
+
+
+def test_many_voice_messages_wait_for_a_slot() -> None:
+    """20 voice messages at once: 2 of them are in memory at a time, a text in another chat does not wait for them, and
+    each one is stored with its words."""
+    print("--- Voice intake: 2 downloads and transcripts at a time ---")
+    from tests.doubles import replykit as kit
+
+    from app.handlers import core
+
+    live = {"now": 0, "max": 0}
+
+    async def run() -> tuple[int, list[str], list[str]]:
+        go = asyncio.Event()
+
+        class Bot(kit.FakeBot):
+            async def download(self, _file, destination) -> None:
+                live["now"] += 1
+                live["max"] = max(live["max"], live["now"])
+                await go.wait()
+                destination.write(b"synthetic")
+
+        async def heard(_sound: bytes, **_kw) -> str:
+            await asyncio.sleep(0)
+            live["now"] -= 1
+            return "synthetic words"
+
+        bot = Bot()
+        with patch.object(core, "transcribe_voice", heard):
+            jobs = [asyncio.create_task(send(bot, -100321, 5000 + n)) for n in range(20)]
+            for _ in range(50):
+                await asyncio.sleep(0)
+            started = live["now"]
+            await asyncio.wait_for(send(bot, -100322, 6000, text="a line with no voice"), timeout=5)
+            other = [r["text"] for r in ctx.store.messages.recent(-100322, 5)]
+            go.set()
+            await asyncio.gather(*jobs)
+        return started, other, [r["text"] for r in ctx.store.messages.recent(-100321, 50)]
+
+    with _voice_chat() as (ctx, send):
+        started, other, rows = asyncio.run(run())
+        check("voice_flood_two_at_a_time", started == 2 and live["max"] == 2, (started, live))
+        check("voice_flood_other_chat_does_not_wait", other == ["a line with no voice"], other)
+        check("voice_flood_loses_no_line", len(rows) == 20 and all("synthetic words" in row for row in rows), rows)
+
+
+def test_voice_length_is_measured() -> None:
+    """The sender declares the length of a voice message. A file that is longer than the limit goes to no speech service."""
+    print("--- Voice intake: the real length and size ---")
+    import subprocess
+
+    from tests.doubles import replykit as kit
+
+    from app.handlers import core
+
+    def silence(seconds: int) -> bytes:
+        return subprocess.run(
+            [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", str(seconds),
+             "-c:a", "libopus", "-b:a", "6k", "-f", "ogg", "pipe:1"], capture_output=True, check=True, timeout=60).stdout
+
+    with _voice_chat() as (ctx, send):
+        big = b"x" * (core._STT_MAX_FILE_SIZE + 1)
+        for number, (name, sound, declared, size, calls) in enumerate((
+            ("200_s_declared_1_s", silence(200), 1, 1000, 0), ("120_s_declared_1_s", silence(120), 1, 1000, 1),
+            ("unknown_length", b"synthetic", 1, 1000, 1), ("unknown_length_declared_121_s", b"synthetic", 121, 1000, 0),
+            ("too_many_bytes_with_no_size", big, 1, None, 0),
+        )):
+            class Bot(kit.FakeBot):
+                async def download(self, _file, destination, sound=sound) -> None:
+                    destination.write(sound)
+
+            with patch.object(core, "transcribe_voice", AsyncMock(return_value="synthetic words")) as heard:
+                asyncio.run(send(Bot(), -100321, 7000 + number, declared=declared, size=size))
+            stored = ctx.store.messages.recent(-100321, 1)[-1]["text"]
+            check(f"voice_{name}", heard.await_count == calls and ("synthetic words" in stored) == bool(calls), (heard.await_count, stored))
+
+
+def test_long_transcript_is_cut_in_the_prompt() -> None:
+    """A transcript of 200,000 characters reaches the model as 4,000 with the mark of a cut text. A short one stays as it is."""
+    print("--- Voice intake: a long transcript is cut ---")
+    from tests.doubles import replykit as kit
+
+    class Bot(kit.FakeBot):
+        async def download(self, _file, destination) -> None:
+            destination.write(b"synthetic")
+
+    for name, words, sent in (("long", "啦" * 200_000, "啦" * 4000 + "…"), ("at_the_limit", "啦" * 4000, "啦" * 4000)):
+        with _voice_chat(answer=True) as (ctx, send):
+            with patch("app.handlers.core.transcribe_voice", AsyncMock(return_value=words)):
+                asyncio.run(send(Bot(), 111, 8000))
+            prompt = "".join(str(message.get("content")) for message in (ctx.llm.prompts or [[]])[0])
+            check(f"voice_transcript_{name}", prompt.count("啦") < 6100 and f"{sent}]" in prompt, (len(prompt), prompt.count("啦")))
+
+
 def main() -> int:
     test_settings_speech_defaults()
     test_stt_unconfigured_bypass()
@@ -1100,6 +1234,9 @@ def main() -> int:
     test_stt_telemetry_failure_keeps_transcript()
     test_speech_exception_narrowing_and_boundary_resilience()
     test_say_refuses_muted_names_before_speech()
+    test_many_voice_messages_wait_for_a_slot()
+    test_voice_length_is_measured()
+    test_long_transcript_is_cut_in_the_prompt()
 
     print("==========================================")
     print(f"TEST_SUITE_SPEECH FINISHED: PASS={passed_checks}, FAIL={failed_checks}")
