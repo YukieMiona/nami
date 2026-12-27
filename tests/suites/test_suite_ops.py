@@ -225,6 +225,9 @@ def test_s6_watchdog_decisions() -> None:
     print("\n--- Section 6: Watchdog heartbeat and decision state machine ---")
     import ops.watchdog as wd
 
+    def up(health: str):
+        return wd.ContainerState("running", health)
+
     tmp_dir = Path(tempfile.mkdtemp(prefix="test_ops_wd_"))
     try:
         hb_file = tmp_dir / "heartbeat"
@@ -246,54 +249,54 @@ def test_s6_watchdog_decisions() -> None:
 
         # 1. Healthy container with fresh heartbeat produces no restart or alert
         st_ok = wd.WatchState(restarts=[], last_alert_at=0.0, last_ok=True)
-        d_ok = wd.decide(health="healthy", hb_age=30.0, now=now, state=st_ok)
+        d_ok = wd.decide(container=up("healthy"), hb_age=30.0, now=now, state=st_ok)
         check("s6_healthy_fresh_healthy_true", d_ok.healthy is True and d_ok.stale is False)
         check("s6_healthy_fresh_no_action", d_ok.should_alert is False and d_ok.should_restart is False and d_ok.suppressed is False)
 
         # 2. Unhealthy container triggers restart and alert
         st_unhealthy = wd.WatchState(restarts=[], last_alert_at=0.0, last_ok=True)
-        d_unhealthy = wd.decide(health="unhealthy", hb_age=30.0, now=now, state=st_unhealthy)
+        d_unhealthy = wd.decide(container=up("unhealthy"), hb_age=30.0, now=now, state=st_unhealthy)
         check("s6_unhealthy_triggers_restart_and_alert", d_unhealthy.healthy is False and d_unhealthy.should_restart is True and d_unhealthy.should_alert is True)
 
         # 3. Healthy container with stale heartbeat triggers restart and alert
-        d_stale = wd.decide(health="healthy", hb_age=190.0, now=now, state=st_unhealthy)
+        d_stale = wd.decide(container=up("healthy"), hb_age=190.0, now=now, state=st_unhealthy)
         check("s6_stale_heartbeat_triggers_restart", d_stale.healthy is False and d_stale.stale is True and d_stale.should_restart is True)
 
         # 4. Starting container with fresh heartbeat is considered normal
         st_starting = wd.WatchState(restarts=[], last_alert_at=0.0, last_ok=True)
-        d_starting = wd.decide(health="starting", hb_age=12.0, now=now, state=st_starting)
+        d_starting = wd.decide(container=up("starting"), hb_age=12.0, now=now, state=st_starting)
         check("s6_starting_fresh_no_restart", d_starting.healthy is True and d_starting.should_restart is False)
 
         # 5. Starting container with stale heartbeat still restarts
-        d_starting_stale = wd.decide(health="starting", hb_age=200.0, now=now, state=st_ok)
+        d_starting_stale = wd.decide(container=up("starting"), hb_age=200.0, now=now, state=st_ok)
         check("s6_starting_stale_triggers_restart", d_starting_stale.healthy is False and d_starting_stale.should_restart is True)
 
         # 6. Negative heartbeat age is not treated as failure
-        d_skew = wd.decide(health="healthy", hb_age=-2.0, now=now, state=st_starting)
+        d_skew = wd.decide(container=up("healthy"), hb_age=-2.0, now=now, state=st_starting)
         check("s6_negative_age_healthy", d_skew.healthy is True and d_skew.stale is False)
 
         # 7. Restart cooldown window (< 600s) suppresses restart
         st_cooldown = wd.WatchState(restarts=[now - 300.0], last_alert_at=0.0, last_ok=False)
-        d_cool = wd.decide(health="unhealthy", hb_age=10.0, now=now, state=st_cooldown)
+        d_cool = wd.decide(container=up("unhealthy"), hb_age=10.0, now=now, state=st_cooldown)
         check("s6_restart_cooldown_suppressed", d_cool.suppressed is True and d_cool.should_restart is False)
 
         # 8. Hourly restart cap (3 restarts in 1h) suppresses restart
         st_max_hour = wd.WatchState(restarts=[now - 2000.0, now - 1500.0, now - 700.0], last_alert_at=0.0, last_ok=False)
-        d_hour = wd.decide(health="unhealthy", hb_age=10.0, now=now, state=st_max_hour)
+        d_hour = wd.decide(container=up("unhealthy"), hb_age=10.0, now=now, state=st_max_hour)
         check("s6_max_per_hour_suppressed", d_hour.suppressed is True and d_hour.should_restart is False)
 
         # 9. Recovery transition from unhealthy to healthy sets recovered flag
         st_prev_bad = wd.WatchState(restarts=[], last_alert_at=now - 200.0, last_ok=False)
-        d_recovered = wd.decide(health="healthy", hb_age=10.0, now=now, state=st_prev_bad)
+        d_recovered = wd.decide(container=up("healthy"), hb_age=10.0, now=now, state=st_prev_bad)
         check("s6_recovery_transition_flag", d_recovered.recovered is True and d_recovered.healthy is True)
 
         # 10. Alert repeat throttling within window
         st_alert_silent = wd.WatchState(restarts=[], last_alert_at=now - 1800.0, last_ok=False)
-        d_silent = wd.decide(health="unhealthy", hb_age=10.0, now=now, state=st_alert_silent)
+        d_silent = wd.decide(container=up("unhealthy"), hb_age=10.0, now=now, state=st_alert_silent)
         check("s6_alert_repeat_suppressed", d_silent.should_alert is False)
 
         st_alert_due = wd.WatchState(restarts=[], last_alert_at=now - 3601.0, last_ok=False)
-        d_due = wd.decide(health="unhealthy", hb_age=10.0, now=now, state=st_alert_due)
+        d_due = wd.decide(container=up("unhealthy"), hb_age=10.0, now=now, state=st_alert_due)
         check("s6_alert_repeat_allowed_after_window", d_due.should_alert is True)
 
         # A failed delivery retries after the retry interval, not after the quiet window.
@@ -302,8 +305,8 @@ def test_s6_watchdog_decisions() -> None:
         st_retry_due = wd.WatchState(restarts=[], last_alert_at=now - 1800.0, last_ok=False,
                                      last_alert_attempt_at=now - 61.0)
         check("s6_failed_alert_retries_after_interval",
-              wd.decide(health="unhealthy", hb_age=10.0, now=now, state=st_retry_wait).should_alert is False
-              and wd.decide(health="unhealthy", hb_age=10.0, now=now, state=st_retry_due).should_alert is True)
+              wd.decide(container=up("unhealthy"), hb_age=10.0, now=now, state=st_retry_wait).should_alert is False
+              and wd.decide(container=up("unhealthy"), hb_age=10.0, now=now, state=st_retry_due).should_alert is True)
         b_wait = wd.WatchState(last_backup_alert_at=now - 1800.0, last_backup_alert_attempt_at=now - 30.0)
         b_due = wd.WatchState(last_backup_alert_at=now - 1800.0, last_backup_alert_attempt_at=now - 61.0)
         check("s6_failed_backup_alert_retries_after_interval",
@@ -9445,7 +9448,7 @@ def test_s49_watchdog_state_lock_and_delivery() -> None:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             probed: list[str] = []
-            with patch.object(wd, "container_health", side_effect=lambda c, **k: probed.append(c) or "unhealthy"):
+            with patch.object(wd, "container_state", side_effect=lambda c, **k: probed.append(c) or wd.ContainerState("running", "unhealthy")):
                 rc = wd.run(["--state", str(tmp / "state.json"), "--lock", str(lock_path),
                              "--log", str(tmp / "wd.log"), "--env-file", str(tmp / "env"),
                              "--heartbeat", str(tmp / "hb"), "--no-backup-check"])
@@ -9465,7 +9468,7 @@ def test_s49_watchdog_state_lock_and_delivery() -> None:
         alerts: list[str] = []
         restarted: list[str] = []
         with (
-            patch.object(wd, "container_health", return_value="unhealthy"),
+            patch.object(wd, "container_state", return_value=wd.ContainerState("running", "unhealthy")),
             patch.object(wd, "heartbeat_age", return_value=10.0),
             patch.object(wd, "send_owner_alerts", side_effect=lambda e, t, **k: alerts.append(t) or 0),
             patch.object(wd, "restart_container", side_effect=lambda c, **k: restarted.append(c) or True),
@@ -9518,7 +9521,7 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
         now = 10000.0
         recipients = {"TG_BOT_TOKEN": "synthetic", "OWNER_IDS": "100123"}
         with (
-            patch.object(wd, "container_health", return_value="unhealthy") as health,
+            patch.object(wd, "container_state", return_value=wd.ContainerState("running", "unhealthy")) as health,
             patch.object(wd, "heartbeat_age", return_value=0.0),
             patch.object(wd, "parse_env_file", return_value=recipients) as read_env,
             patch.object(wd, "restart_container", return_value=True) as restart,
@@ -9562,7 +9565,7 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
             saved = wd.load_state(state)
             expect("s49b_restart_keeps_backup_retry", wd.should_alert_backup(saved, now + 61), saved)
 
-            health.return_value = "healthy"
+            health.return_value = wd.ContainerState("running", "healthy")
             send.reset_mock()
             backup_args = [*args, "--state", str(root / "backup")]
             with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -9580,7 +9583,7 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
 
             def tick(case: str, seconds: int, healthy: bool = False, delivered: int = 1) -> str:
                 clock.return_value = now + seconds
-                health.return_value = "healthy" if healthy else "unhealthy"
+                health.return_value = wd.ContainerState("running", "healthy" if healthy else "unhealthy")
                 send.reset_mock()
                 send.return_value = delivered
                 wd.run([*args, "--state", str(root / case), "--no-backup-check"])
@@ -9637,6 +9640,113 @@ def test_s49b_watchdog_alerts_across_runs() -> None:
             paused, resumed = tick("attempt", 0), tick("attempt", 30)
             expect("s49b_restart_keeps_alert_retry", not paused and "Watchdog Alert" in resumed, (paused, resumed))
     check("s49b_watchdog_alerts_across_runs", not failures, "; ".join(failures))
+
+
+def test_s49c_watchdog_restarts_only_when_that_can_help() -> None:
+    """The whole check against a docker that answers as Docker 29 does: a restart is only for a container that runs."""
+    print("\n--- Section 49c: watchdog and the state of the container ---")
+    import json
+    from datetime import datetime, timezone
+
+    import ops.watchdog as wd
+
+    now = 1_800_000_000.0
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        alerts: list[str] = []
+        calls: list[list[str]] = []
+        answer: dict[str, object] = {}
+
+        def docker(cmd, **kwargs):
+            calls.append(cmd)
+            if "restart" in cmd:
+                return SimpleNamespace(returncode=0, stdout="")
+            if isinstance(answer["state"], Exception):
+                raise answer["state"]
+            if isinstance(answer["state"], str):
+                return SimpleNamespace(returncode=0, stdout=answer["state"])
+            if answer["state"] is None:
+                return SimpleNamespace(returncode=1, stdout="\n")
+            return SimpleNamespace(returncode=0, stdout=json.dumps(answer["state"]) + "\n")
+
+        def look(case, status, health, *, hb, up=86400.0, loops=0, at=now, args=("--no-backup-check",)):
+            """One check. Returns (restarted, the text of the alert, the exit code)."""
+            if isinstance(status, str) and health is not None:
+                started = datetime.fromtimestamp(at - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+                state = {"Status": status, "Running": status in ("running", "paused", "restarting"), "StartedAt": started}
+                if health:
+                    state["Health"] = {"Status": health, "FailingStreak": 0, "Log": []}
+                answer["state"] = {"State": state, "RestartCount": loops}
+            else:
+                answer["state"] = status
+            alerts.clear()
+            calls.clear()
+            with (
+                patch.object(wd.subprocess, "run", docker),
+                patch.object(wd, "heartbeat_age", return_value=hb),
+                patch.object(wd, "send_owner_alerts", side_effect=lambda env, text, **k: alerts.append(text) or 1),
+                patch.object(wd.time, "time", return_value=at),
+            ):
+                code = wd.run(["--state", str(root / f"{case}.json"), "--lock", str(root / "lock"),
+                               "--log", str(root / "log"), "--env-file", str(root / "env"), *args])
+            check(f"s49c_{case}_one_inspect", len([c for c in calls if "inspect" in c]) == 1, calls)
+            return any("restart" in c for c in calls), "".join(alerts), code
+
+        # A frozen bot: the process runs and the heartbeat is old.
+        for case, health, loops in (("frozen_unhealthy", "unhealthy", 0), ("frozen_before_the_health_check", "healthy", 0),
+                                    ("frozen_without_a_health_check", "", 0), ("frozen_after_a_crash", "unhealthy", 2)):
+            did, text, code = look(case, "running", health, hb=240.0, loops=loops)
+            check(f"s49c_{case}_is_restarted", did and "automatic restart scheduled" in text and code == 2, (did, text, code))
+
+        # Stopped, paused, or never started: the next start belongs to the operator or to docker.
+        for case, status, health, hb in (("stopped", "exited", "unhealthy", 240.0), ("just_stopped", "exited", "unhealthy", 5.0),
+                                         ("paused", "paused", "healthy", 240.0), ("just_paused", "paused", "healthy", 5.0), ("created", "created", "starting", None),
+                                         ("policy", "restarting", "unhealthy", 240.0)):
+            did, text, code = look(case, status, health, hb=hb, up=600.0)
+            why = "docker already restarts it" if status == "restarting" else f"the container is {status}"
+            check(f"s49c_{case}_only_alerts", not did and f"Health: {status}" in text and f"no restart: {why}" in text and code == 3,
+                  (did, text, code))
+            check(f"s49c_{case}_uses_no_restart_of_the_hour", wd.load_state(root / f"{case}.json").restarts == [])
+        text = look("stopped_no_restart", "exited", "unhealthy", hb=240.0, args=["--no-backup-check", "--no-restart"])[1]
+        check("s49c_no_restart_option_still_names_the_state", "Health: exited" in text, text)
+
+        # Docker gives no state: a restart can start a bot that the operator stopped.
+        for case, reply, hb in (("docker_slow", wd.subprocess.TimeoutExpired("docker", 30), 5.0),
+                                ("docker_slow_and_stale", wd.subprocess.TimeoutExpired("docker", 30), 240.0),
+                                ("no_container", None, 5.0), ("not_json", "Error", 5.0), ("json_null", "null", 5.0),
+                                ("json_no_state", '{"State": null, "RestartCount": 0}', 5.0)):
+            did, text, code = look(case, reply, None, hb=hb)
+            check(f"s49c_{case}_only_alerts", not did and "Health: unknown" in text and "docker gives no state" in text and code == 3, (did, text, code))
+
+        # A boot has no heartbeat. The health check of the image says unhealthy 120 s after the start.
+        for case, health, up, hb in (("boot", "starting", 20.0, None), ("boot_old_heartbeat", "starting", 20.0, 3600.0),
+                                     ("long_boot", "unhealthy", 125.0, None), ("end_of_boot", "unhealthy", 170.0, 5.0)):
+            got = look(case, "running", health, hb=hb, up=up)
+            check(f"s49c_{case}_waits_in_silence", got == (False, "", 0), got)
+            check(f"s49c_{case}_opens_no_outage", not (root / f"{case}.json").exists())
+        got = look("boot_dry_run", "running", "starting", hb=None, up=20.0, args=["--no-backup-check", "--dry-run"])
+        check("s49c_boot_dry_run_waits_too", got == (False, "", 0), got)
+        did, text, code = look("boot_no_backup", "running", "starting", hb=None, up=20.0, args=["--backup-dir", str(root / "none")])
+        check("s49c_boot_does_not_hide_a_missing_backup", not did and text.startswith("[Backup Alert]") and code == 4, (did, text, code))
+        did, text, code = look("boot_too_long", "running", "starting", hb=None, up=181.0)
+        check("s49c_boot_too_long_is_restarted", did and text and code == 2, (did, text, code))
+        # Each run of a crash loop is young. Docker restarts it, and the owner must know.
+        for case, health, up in (("crash_loop", "starting", 8.0), ("slow_boot_after_a_crash", "unhealthy", 130.0)):
+            did, text, code = look(case, "running", health, hb=None, up=up, loops=3)
+            check(f"s49c_{case}_only_alerts", not did and "docker already restarts it" in text and code == 3, (did, text, code))
+        # The clock went back: the start is in the future, and the wait must have an end.
+        check("s49c_start_in_the_future_does_not_wait", look("future", "running", "unhealthy", hb=None, up=-7200.0)[0])
+        got = look("no_health_check", "running", "", hb=5.0)
+        check("s49c_fresh_heartbeat_without_a_health_check_is_healthy", got == (False, "", 0), got)
+
+        # She is stopped for a copy, started again, and the notice of the recovery comes after the boot.
+        steps = [look("copy", "exited", "unhealthy", hb=300.0, up=9000.0),
+                 look("copy", "exited", "unhealthy", hb=420.0, up=9000.0, at=now + 120),
+                 look("copy", "running", "starting", hb=540.0, up=20.0, at=now + 240),
+                 look("copy", "running", "healthy", hb=5.0, up=140.0, at=now + 360)]
+        check("s49c_a_copy_is_not_disturbed", [s[0] for s in steps] == [False] * 4
+              and ["Alert" in s[1] for s in steps] == [True, False, False, False]
+              and not steps[2][1] and "Watchdog Notice" in steps[3][1] and "6.0 min" in steps[3][1], steps)
 
 
 def test_s50_watchdog_backup_validation() -> None:
@@ -9758,7 +9868,7 @@ def test_s51_watchdog_default_roots() -> None:
 
         good = wd.BackupCheckDetails(valid=True, stale=False, reason="synthetic", stage_timings={})
         with (
-            patch.object(wd, "container_health", side_effect=lambda name, **k: keep("container", name, "unhealthy")),
+            patch.object(wd, "container_state", side_effect=lambda name, **k: keep("container", name, wd.ContainerState("running", "unhealthy"))),
             patch.object(wd, "heartbeat_age", side_effect=lambda path, now: keep("heartbeat", str(path), 10.0)),
             patch.object(wd, "verify_backup_freshness", side_effect=lambda path, now, **k: keep("backup", str(path), good)),
             patch.object(wd, "send_owner_alerts", side_effect=lambda env, text, **k: keep("env", dict(env), 0)),
@@ -11325,6 +11435,7 @@ def main() -> int:
     test_app_ui_check_finds_each_mistake()
     test_s49_watchdog_state_lock_and_delivery()
     test_s49b_watchdog_alerts_across_runs()
+    test_s49c_watchdog_restarts_only_when_that_can_help()
     test_s50_watchdog_backup_validation()
     test_s51_watchdog_default_roots()
     test_s53b_the_installer_makes_the_first_backup()

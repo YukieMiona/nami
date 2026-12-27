@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import shutil
 import sqlite3
@@ -429,6 +430,140 @@ def test_restore_never_overwrites_a_target_created_mid_restore() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _rows(path: Path) -> list[str]:
+    with contextlib.closing(sqlite3.connect(path)) as con:
+        return [r[0] for r in con.execute("SELECT text FROM messages ORDER BY id")]
+
+
+def _unclean(path: Path, texts: list[str], *, header: bytes = b"") -> Path:
+    """The files of a WAL database whose program was killed: `texts` are only in its -wal."""
+    live = make_sample_db(path.with_name("live-" + path.name), messages_count=0)
+    with contextlib.closing(sqlite3.connect(live)) as con:
+        con.executemany("INSERT INTO messages (chat_id, user_id, name, text, ts) VALUES (-100, 1000, 'Aster', ?, 1)",
+                        [(t,) for t in texts])
+        con.commit()
+        for suffix in ("", "-wal"):
+            shutil.copyfile(f"{live}{suffix}", f"{path}{suffix}")
+    if header:
+        path.write_bytes(header + path.read_bytes()[len(header):])
+    return path
+
+
+def test_restore_gives_exactly_the_rows_of_the_backup() -> None:
+    """A -wal belongs to its main file: that of the old target must go, and that of the backup must count."""
+    print("\n--- Section 7: Restore And The Files Beside A Database ---")
+    from unittest.mock import patch
+
+    old, new = ["old-1", "old-2", "old-3"], [f"Sample message text {i}" for i in range(4)]
+    with tempfile.TemporaryDirectory(prefix="test_bk_wal_") as folder:
+        root = Path(folder)
+        trash = root / "trash"
+        backup = backup_database(make_sample_db(root / "source.db", messages_count=4), root / "backups")
+
+        def beside(target: Path) -> list[str]:
+            return sorted(p.name for p in target.parent.glob(target.name + "?*"))
+
+        with patch.object(restore_db.db_validation, "quarantine_root", return_value=trash):
+            target = _unclean(root / "stale.db", old)
+            res = restore_backup(backup, target, force=True)
+            check("force over an unclean target gives the rows of the backup",
+                  res["ok"] and _rows(target) == new, (res.get("reason"), _rows(target)))
+            check("force leaves no file of the old target", not beside(target), beside(target))
+
+            # The program stops just before the new file is in place: the target still has each of its rows.
+            for header in (b"", b"damaged header!!"):
+                target = _unclean(root / f"stopped{len(header)}.db", old, header=header)
+                wal = Path(f"{target}-wal").read_bytes()
+                seen: list = []
+
+                def stop(src, dst, _target=target, _seen=seen):
+                    _seen.append(beside(_target))
+                    raise KeyboardInterrupt
+
+                with patch.object(restore_db.os, "replace", stop), contextlib.suppress(KeyboardInterrupt):
+                    restore_backup(backup, target, force=True)
+                left = [n for n in seen[0] if not n.endswith(".part")] if seen else None
+                check(f"no old -wal is left when the new file goes in place (header {header!r})", left == [], left)
+                if header:
+                    kept = [p.read_bytes() for p in trash.glob(target.name + "-wal.*")]
+                    check("the -wal of a damaged target goes to the trash folder",
+                          target.is_file() and kept == [wal], len(kept))
+                else:
+                    check("a stop before the publish loses no row of the target", _rows(target) == old, _rows(target))
+
+            # A program has the target open: in WAL mode also with no transaction, else in a transaction.
+            for mode in ("wal", "delete"):
+                target = _unclean(root / f"open-{mode}.db", old)
+                with contextlib.closing(sqlite3.connect(target, isolation_level=None)) as bot:
+                    bot.execute(f"PRAGMA journal_mode = {mode}")
+                    if mode == "delete":
+                        bot.execute("BEGIN")
+                    bot.execute("SELECT count(*) FROM messages").fetchall()
+                    res = restore_backup(backup, target, force=True)
+                    check(f"force refuses a target that a program has open ({mode})",
+                          not res["ok"] and "open" in res.get("reason", ""), res)
+                    if mode == "delete":
+                        bot.execute("COMMIT")
+                    bot.execute("INSERT INTO messages (chat_id, user_id, name, text, ts) VALUES (-100, 1, 'Aster', 'later', 1)")
+                check(f"the program can write after the refusal ({mode})", _rows(target) == [*old, "later"], _rows(target))
+                check(f"a refused restore leaves no temp copy ({mode})", not beside(target), beside(target))
+
+            # A -wal with no main file would be read into the new one.
+            target = root / "journal.db"
+            Path(f"{target}-journal").write_bytes(b"synthetic")
+            res = restore_backup(backup, target)
+            check("a lone -journal at the target needs --force", not res["ok"] and not target.exists(), res)
+            target = root / "empty-wal.db"
+            for suffix in ("-wal", "-shm"):  # A read-only look at a WAL database leaves these two.
+                Path(f"{target}{suffix}").write_bytes(b"")
+            res = restore_backup(backup, target)
+            check("an empty -wal is no target", res["ok"] and _rows(target) == new, res)
+            target = _unclean(root / "orphan.db", old)
+            target.unlink()
+            res = restore_backup(backup, target)
+            check("a lone -wal at the target needs --force", not res["ok"] and "--force" in res["reason"]
+                  and beside(target) == ["orphan.db-wal"] and not target.exists(), (res, beside(target)))
+            with contextlib.redirect_stderr(io.StringIO()):
+                dry = restore_db.main(["--backup", str(backup), "--target", str(target), "--dry-run"])
+            check("the dry run also refuses a lone -wal", dry == 2, dry)
+            res = restore_backup(backup, target, force=True)
+            check("force replaces a lone -wal", res["ok"] and _rows(target) == new and not beside(target), beside(target))
+
+            # A copy of the folder of a stopped bot: the file is in WAL mode, and its -wal is gone.
+            target = root / "from-folder.db"
+            res = restore_backup(root / "source.db", target)
+            check("a backup in WAL mode leaves no file of the temp copy",
+                  res["ok"] and _rows(target) == new and not beside(target), beside(target))
+
+            # A backup with rows in its -wal.
+            source = _unclean(root / "crashed-copy.db", ["a", "b", "c", "d", "e"])
+            target = root / "from-wal.db"
+            res = restore_backup(source, target)
+            check("the rows in the -wal of a backup are restored",
+                  res["ok"] and res["verify"]["counts"]["messages"] == 5 and _rows(target) == list("abcde"), res)
+            check("the restored file is complete without other files", not beside(target), beside(target))
+            check("the comparison accepts the rows of the -wal", verify_snapshot_match(source, target)[0])
+            main_only = root / "main-only.db"
+            # A program was killed in a transaction without WAL: the main file has rows that were never committed.
+            half = root / "half-written.db"
+            whole = make_sample_db(root / "whole.db", messages_count=400)
+            with contextlib.closing(sqlite3.connect(whole, isolation_level=None)) as con:
+                con.execute("PRAGMA journal_mode = DELETE")
+                con.execute("PRAGMA cache_size = 1")
+                con.execute("BEGIN")
+                con.execute("UPDATE messages SET text = text || ' never committed'")
+                for suffix in ("", "-journal"):
+                    shutil.copyfile(f"{whole}{suffix}", f"{half}{suffix}")
+            res = restore_backup(half, root / "from-half.db")
+            check("a backup with an open transaction is refused", not res["ok"] and not (root / "from-half.db").exists(), res)
+            shutil.copyfile(source, main_only)
+            check("the comparison refuses a copy without the -wal", not verify_snapshot_match(source, main_only)[0])
+            with contextlib.closing(sqlite3.connect(target)) as con:
+                con.execute("UPDATE messages SET text = 'x' WHERE id = 5")
+                con.commit()
+            check("the comparison refuses a changed row", not verify_snapshot_match(source, target)[0])
+
+
 def _installed_backup(tmp: Path, uid: int, gid: int) -> None:
     """Exercise the installed commands with synthetic files, never the host configuration."""
     import subprocess
@@ -708,6 +843,7 @@ def main() -> None:
     test_retention_lifecycle_and_disk_headroom()
     test_database_restore_integrity()
     test_restore_never_overwrites_a_target_created_mid_restore()
+    test_restore_gives_exactly_the_rows_of_the_backup()
     test_backup_job_file_access()
 
     print("\n==========================================")
