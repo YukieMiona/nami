@@ -8,10 +8,11 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import os
 from datetime import date
 from pathlib import Path
 
-from .i18n import normalize_locale
+from .i18n import DEFAULT_LOCALE, normalize_locale
 
 try:
     import holidays as _pkg
@@ -39,8 +40,8 @@ def _normalize_region(region: str | None) -> str:
     """Normalize input locale or region identifier to standard calendar code."""
     raw = (region or "zh").strip().lower().replace("_", "-")
     if raw == "auto":
-        # Her own day has no chat: the language of the bot decides. It was mainland China for each bot.
-        raw = normalize_locale()
+        # Her own day has no chat: the language of the bot decides, also inside the handler of a chat with another language.
+        raw = normalize_locale(os.environ.get("BOT_LOCALE") or DEFAULT_LOCALE)
     if raw in ("zh", "zh-cn", "zh-hans", "cn", ""):
         return "zh"
     if raw in ("zh-tw", "zh-hk", "zh-hant", "tw", "hk"):

@@ -69,7 +69,7 @@ def test_s1_her_own_day_has_the_holidays_of_her_language() -> None:
     """Her day plan and the prompts of her own time have no chat. They had the holidays of mainland China for each bot."""
     from unittest.mock import patch
 
-    from app import own_view
+    from app import i18n, own_view
     from app.planner import default_day_blocks
 
     print("--- Section 1: the holidays of her own day ---")
@@ -81,6 +81,13 @@ def test_s1_her_own_day_has_the_holidays_of_her_language() -> None:
             clock = tuple("public holiday:" in own_view._clock_line(datetime(day.year, day.month, day.day, 12)).replace("Tomorrow is a public holiday:", "")
                           for day in (national, culture))
         check(f"s1_own_day_{locale}", off == blocks == clock == (at_national, at_culture), (off, blocks, clock), raise_on_fail=False)
+    with patch.dict(os.environ, {"BOT_LOCALE": "zh"}):
+        i18n.set_context_locale("ja")
+        try:
+            in_chat = tuple(is_holiday(day)[0] for day in (national, culture))
+        finally:
+            i18n.set_context_locale(None)
+    check("s1_own_day_ignores_the_language_of_a_chat", in_chat == (True, False), in_chat, raise_on_fail=False)
 
 
 def test_s1_holiday_and_workday_detection() -> None:
