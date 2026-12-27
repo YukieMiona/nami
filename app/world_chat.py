@@ -147,7 +147,8 @@ def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[in
         log.warning("World look unavailable error=%s", engine.file_error(exc))
         return UNREADABLE
     running = visit_running()
-    if world is None or not world.visits:
+    # The visit that runs now is in the file from its start: only another one makes this not her first.
+    if world is None or all(start == running for start in world.visits):
         return FIRST_VISIT if running else NOT_YET
     tz = local_zone(settings)
     muted = getattr(settings, "muted_names", ()) or ()

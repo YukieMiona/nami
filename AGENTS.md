@@ -254,7 +254,7 @@ Apart from the files of the repository, the deploy root has only these entries:
 | `logs/` | `app.log`, `events.log` and `errors.log`, and their rotated copies (`app.log.1`). With `DEBUG_TOPICS`: `debug.log`, its rotated copies (`debug.log.1`), and `debug.log.start` (the write time of the first line of `debug.log`, mode 600); a rotated copy is deleted when its first line is 7 days old. |
 | `diary/` | Her diary files (`DIARY_DIR`). |
 | `room/` | `room.json`: the things in her room (`ROOM_DIR`). |
-| `world/` | `visits.json`: her history. `terrain.json`: her land and body. `world.json`: read-only source for the first import (`WORLD_DIR`). |
+| `world/` | `visits.json`: her history, and the ID of the visit that is open. `terrain.json`: her land and body. `world.json`: read-only source for the first import (`WORLD_DIR`). |
 | `android/` | `adbkey` and `adbkey.pub`: the ADB key of the bot for her phone. `adbkey` is mode 600. The container finds it through `ADB_VENDOR_KEYS`. |
 | `env_override.json` | The settings that override `.env`. |
 | `provider_keys.json` | The API keys of the model providers that the owner set in the control app. Mode 600. A key here wins over the key in `.env`. |
