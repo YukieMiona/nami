@@ -15059,7 +15059,7 @@ async def _instant(ctx: Any, bot: Any, state: Any, chat: int, uid: int, text: st
 
 
 def test_n62_an_echo_obeys_the_rate_window() -> None:
-    """An echo (three members say the same line, and she says it too) is a line that nobody asked for. It
+    """An echo (two members say the same line, and she says it too) is a line that nobody asked for. It
     checked only the hourly cap: with the short and the long window full, she still echoed. Now a full window,
     or a count that cannot be read, stops it, and a window with room lets it go. (Synthetic IDs and text.)"""
     print("\n--- Section: an echo obeys the rate window ---")
@@ -15108,7 +15108,7 @@ def test_n62_an_echo_obeys_the_rate_window() -> None:
     check("n62_echo_goes_with_room", echoes(0) == ["冲冲冲"], "")
     # An echo that the window stopped keeps no cooldown: the same line echoes when the window has room.
     detector = RepeatDetector()
-    seen = [detector.observe(uid, "冲冲冲", 1000.0)[0] for uid in (201, 202, 203)]
+    seen = [detector.observe(uid, "冲冲冲", 1000.0)[0] for uid in (201, 201, 202)]
     detector.release("冲冲冲")
     again = [detector.observe(uid, "冲冲冲", 1010.0)[0] for uid in (204,)]
     check("n62_stopped_echo_keeps_no_cooldown", seen == [False, False, True] and again == [True], f"{seen} {again}")
@@ -15142,7 +15142,6 @@ def test_n62_an_echo_rechecks_after_the_pause() -> None:
             with patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False)), \
                     patch.object(core.asyncio, "sleep", pause):
                 await line(301)
-                await line(302)
                 waiting = asyncio.create_task(line(303))
                 await asyncio.wait_for(paused.wait(), timeout=2)
                 async with state.busy:
@@ -15196,7 +15195,7 @@ def test_n62_echo_reset_and_storage_errors() -> None:
             with patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False)), \
                     patch.object(core.asyncio, "sleep", pause), patch.object(core.log, "error") as lost, \
                     patch.object(core.log, "warning") as warn:
-                for uid in (401, 402, 403):
+                for uid in (401, 402):
                     handled = await _instant(ctx, bot, state, chat, uid, text)
                 check("echo_" + action + "_handled", handled is (action != "transport"), handled)
                 check("echo_" + action + "_attempts", bot.send_message.await_count == int(action != "reset"), bot.send_message.await_count)
@@ -15219,6 +15218,7 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
     print("\n--- Section: an echo needs the chat to be at its line ---")
     from unittest.mock import AsyncMock, patch
 
+    from app.decide import RepeatDetector
     from app.handlers import core
     from tests.doubles import replykit as kit
 
@@ -15237,6 +15237,8 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
                 allowed_chat_ids=frozenset({chat.id}), interject_probability=0.0, reply_window_short_cap=0,
                 reply_window_long_cap=0, interject_hourly_cap=int(hour is not None)))
         state, tasks, joins = ctx.state(chat.id), [], []
+        # The third line starts the repeat here, so two lines can come before her reply begins.
+        state.repeat_detector = RepeatDetector(min_repeats=3)
 
         async def say(*messages):
             """Each line runs up to its first wait before the next one comes. A function gets the context."""

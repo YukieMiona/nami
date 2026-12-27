@@ -1883,7 +1883,7 @@ async def _check_instant_interceptors(
         return True
 
     # 3. Zero-token human repetition detection and fun echo.
-    # Three members who say good night are not a chorus: she answers the first one herself.
+    # Two members who say good night are not a chorus: she answers the first one herself.
     if is_group and not direct and text and not is_good_night(text):
         should_echo, echo_text = state.repeat_detector.observe(
             getattr(user, "id", 0) if user else 0, text, now

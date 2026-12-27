@@ -375,9 +375,10 @@ def pass_probability(
 
 
 class RepeatDetector:
-    """Detects consecutive repeated lines from different users (Koishi/MaiBot repeat pattern)."""
+    """Tells when members say one line after the other, word for word: the second member starts it (Koishi/MaiBot
+    repeat pattern). Three members with one exact line in a row almost never occur in a small group."""
 
-    def __init__(self, *, min_repeats: int = 3, cooldown_seconds: float = 300.0):
+    def __init__(self, *, min_repeats: int = 2, cooldown_seconds: float = 300.0):
         self._min_repeats = max(2, min_repeats)
         self._cooldown = max(30.0, cooldown_seconds)
         self._last_text: str = ""
