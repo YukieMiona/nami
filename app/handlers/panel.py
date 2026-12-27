@@ -333,7 +333,8 @@ def _build_status_page(
         text_lines.extend(
             [
                 _DIVIDER,
-                i18n_t("panel_roster_title"),
+                # Her impressions of the members stay out of a group, as the memories do.
+                i18n_t("panel_roster_title" if counts else "panel_roster_title_group"),
             ]
         )
         if not roster:
@@ -342,6 +343,9 @@ def _build_status_page(
             for person in roster:
                 name = card_html(ctx, person.get("name") or i18n_t("quote_someone"))
                 cnt = int(person.get("msg_count") or 0)
+                if not counts:
+                    text_lines.append(i18n_t("panel_roster_item_group", name=name, count=cnt))
+                    continue
                 p_note = (person.get("note") or "").strip()
                 desc = card_html(ctx, p_note) if p_note else i18n_t("panel_roster_no_note")
                 text_lines.append(i18n_t("panel_roster_item", name=name, count=cnt, desc=desc))
