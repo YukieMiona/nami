@@ -1307,7 +1307,7 @@ def test_one_parse_gives_text_ids_and_prefixes() -> None:
          (["嗯嗯没问题", "这个我也想知道"], [40, 41], none2, None, [])),
         ("prefix", "(回复 Mio: 周末去哪) 西山不错|||还有一句", {},
          (["西山不错", "还有一句"], [0, 0], [("Mio", "周末去哪"), ("", "")], None, [])),
-        ("lone_python", "python\n[[回复:5]] 甲甲\n乙乙", {}, (["甲甲", "乙乙"], [5, 0], none2, None, [])),
+        ("lone_python", "python\n[[回复:5]] 甲甲\n乙乙", {}, (["甲甲", "乙乙"], [5, 0], none2, None, ["dropped:language"])),
         ("think_and_sticker", "<think>先想一下</think>[[表情:开心]] 好呀|||好呀|||再见", {},
          (["好呀", "再见"], [0, 0], none2, "happy", ["repeat"])),
         ("merge", "[[回复:1]] 甲\n[[回复:2]] 乙\n丙丙丙", {"max_segments": 2},
@@ -2152,6 +2152,41 @@ def test_p10_her_asides_stay() -> None:
     check("p10_aside_kept_303", *property_result(prop))
 
 
+def test_p16_her_words_stay() -> None:
+    """A minus, `C#`, a power and a comparison lost a character, and `go` alone went out as nothing, with no line."""
+    from app.reply_parse import parse_reply, stream_text
+
+    print("--- P16: words with marks in them stay, marks go, and each loss is a change ---")
+
+    def parsed(raw):
+        changes: list[str] = []
+        return parse_reply(raw, changes=changes)[0], changes
+
+    for name, raw in (("minus", "-5 度啊"), ("option", "--help 看一下"), ("sharp", "我在学 C# 和 F#"), ("power", "2**8 是 256"),
+                      ("product", "a*b 是多少"), ("factor", "2*x+1"), ("comparison", "条件是 a<b and c>d 吧"), ("call", "main() 在哪"),
+                      ("type", "Vec<str> 就行"), ("types", "Map<String, int> 就行"), ("powers", "2**8 和 2**9"), ("fraction", "-1.5 度"), ("go", "go"), ("python", "python"), ("letter", "c")):
+        check(f"p16_words_stay_{name}", parsed(raw) == ([raw], []) and stream_text(raw + "|||好") == raw, (parsed(raw), stream_text(raw + "|||好")), raise_on_fail=False)
+    check("p16_words_stay_two_bubbles", parsed("go|||-3 度也去") == (["go", "-3 度也去"], []), parsed("go|||-3 度也去"), raise_on_fail=False)
+    # The marks of a model still go.
+    for name, raw, want, told in (
+        ("bold", "**重点**：好", "重点：好", []), ("bold_word", "very**bold** 好", "verybold 好", []), ("italic", "I*m* ok", "Im ok", []),
+        ("heading", "## 标题", "标题", []), ("item", "- 5 个苹果", "5 个苹果", []), ("dash", "-好的", "好的", []), ("empty", "好的()", "好的", ["bracket"]),
+        ("tag", "你好<b>粗</b>体", "你好粗体", ["removed:2"]), ("tag_word", "ok<b>粗</b>体", "ok 粗体", ["removed:2"]),
+        ("tag_strong", "<STRONG>好</STRONG>", "好", ["removed:12"]), ("tag_made_up", "<answer>好的</answer>", "好的", ["removed:12"]),
+        ("tag_two_lines", "ok<b>好的</i>", "ok 好的", ["removed:2"]), ("tag_link_open", 'ok<a href="https://example.org">这里', "ok 这里", ["removed:20"]),
+        ("tag_slash", "ok<b/>好", "ok 好", ["removed:1"]), ("tag_odd", '<a  HREF = "x">好</a>', "好", ["removed:7"]), ("tag_break_after_a_word", "ok<br / >好", "ok 好", ["removed:2"]),
+        ("bold_number", "我打了3**8折**", "我打了 38 折", []), ("numbered", "-1. 买菜", "1. 买菜", []), ("powers_close", "2**8和2**9", "2**8 和 2**9", []), ("link", '<a href="https://example.org">这里</a>', "这里", ["removed:21"]),
+        ("break", "看<br/>这里", "看这里", ["removed:2"]), ("line_id", "#12) 好看", "好看", []),
+        ("fence", "```go\n好的\n```", "好的", []), ("fence_left", "好的\n```\ngo\n```", "好的", ["dropped:language"]),
+        ("language", "python\n好的", "好的", ["dropped:language"]), ("note", "【注意: 明天八点停水】\n记得接水", "记得接水", ["note:8"]),
+    ):
+        got = parsed(raw)
+        check(f"p16_marks_go_{name}", got == ([want], told), got, raise_on_fail=False)
+    # A number in the change and no text of hers: the line goes to the log.
+    changes = parsed("（她在想今天要不要说这件事然后笑了）|||好")[1]
+    check("p16_a_dropped_block_is_a_change", changes == ["dropped:bracket"], changes, raise_on_fail=False)
+
+
 def test_p16_her_marks_stay() -> None:
     """The parse cut her tilde and a kaomoji face, a bubble framed by asides such as （笑）好（逃）,
 and her laugh （草草 at an open bracket."""
@@ -2582,6 +2617,7 @@ def main() -> int:
     test_p25_plan_lines_do_not_replace_answers()
     test_p9_name_prefix_goes_and_a_label_stays()
     test_p10_her_asides_stay()
+    test_p16_her_words_stay()
     test_p16_her_marks_stay()
     test_p17_no_bubble_edge_debris()
     test_reasoning_leak_is_not_sent()
