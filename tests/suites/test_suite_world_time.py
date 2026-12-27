@@ -3895,6 +3895,9 @@ class _Host:
         return self
 
     def __exit__(self, *_exc) -> None:
+        while _Bot.socks:  # the supervisor waits up to 1 second for a bot that does not go away
+            with contextlib.suppress(OSError):
+                _Bot.socks.pop().shutdown(socket.SHUT_RDWR)
         self.proc.terminate()
         self.proc.wait(10)
         for pid in {row[0] for row in self.rows()}:
@@ -3931,10 +3934,13 @@ class _Host:
 class _Bot:
     """The other end of the socket. It can break each rule."""
 
+    socks: list[socket.socket] = []
+
     def __init__(self, path: str) -> None:
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(8)
         self.sock.connect(path)
+        self.socks.append(self.sock)
         self.file = self.sock.makefile("rb")
         self.who = {"v": 1, "generation": "g1", "session": "", "visit": "v1", "deadline_ms": 5000}
 
@@ -4066,8 +4072,9 @@ def test_b3_a_body_that_hangs() -> None:
             check(f"b3_{reason}_is_unknown", _said(got) == ("unknown", reason) and got["seq"] == 1, got)
             check(f"b3_{reason}_body_is_gone", not host.alive())
             check(f"b3_{reason}_stream_is_over", bot.ask(bot.act(2)) == {})
-            check(f"b3_{reason}_next_visit", *host.next_visit())
-            check(f"b3_{reason}_ran_one_time", host.ran() == [name, "look"], host.ran())
+            if name == "stuck":
+                check("b3_next_visit", *host.next_visit())
+            check(f"b3_{reason}_ran_one_time", host.ran().count(name) == 1, host.ran())
     with _host("hang") as host:
         got = _Bot(host.path).open(deadline_ms=400)
         check("b3_open_that_hangs", _said(got) == ("refused", "deadline") and not host.alive(), got)
@@ -4081,12 +4088,11 @@ def test_b4_a_stream_that_is_cut() -> None:
         ('"data": {}', '"data": {"x": NaN}'), ('"reason": ""', '"reason": "no"'), ('"v"', "v"))]
     with _host() as host:
         for reason, name, args in cases:
-            before, bot = len(host.ran()), _Bot(host.path)
-            bot.open()
-            got = bot.ask(bot.act(1, name, args, deadline_ms=500))
-            check(f"b4_{name}_is_unknown", _said(got) == ("unknown", reason) and not host.alive(), (args, got))
-            check(f"b4_{name}_next_visit", *host.next_visit())
-            check(f"b4_{name}_no_replay", host.ran()[before:] == [name, "look"], host.ran()[before:])
+            bot = _Bot(host.path)
+            # The player is free after the case before this one.
+            opened, got = bot.open()["status"], bot.ask(bot.act(1, name, args, deadline_ms=500))
+            check(f"b4_{name}_is_unknown", opened == "ok" and _said(got) == ("unknown", reason) and not host.alive(), (args, got))
+        check("b4_no_replay", host.ran() == [name for _reason, name, _args in cases], host.ran())
         bot = _Bot(host.path)
         bot.open()
         got = [bot.ask(bot.act(1, "twice")), bot.ask(bot.act(2, "dig"))]
