@@ -30,11 +30,12 @@ from aiogram.exceptions import AiogramError, TelegramAPIError
 from aiogram.types import Message
 
 from .clip_frames import (
-    DECODE_LIMIT,
+    FFMPEG,
     FFMPEG_SEM,
     FFMPEG_TIMEOUT,
     FFPROBE,
     clip_seconds,
+    media_command,
     sheet_filter,
 )
 from .config import local_zone
@@ -302,7 +303,7 @@ def clip_has_audio(path: str) -> bool | None:
     """Whether a clip file has an audio track; None if ffprobe cannot tell."""
     if not os.path.exists(FFPROBE):
         return None
-    cmd = [FFPROBE, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path]
+    cmd = media_command((path,), then=("-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"), probe=True)
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError):
@@ -776,8 +777,6 @@ def _sniff_mime(data: bytes) -> str:
 
 # ------------------------------------------------------------- sticker frames
 
-_FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
-
 
 def _video_kind(data: bytes) -> str:
     """Container format of a sticker or a clip, told apart by magic bytes."""
@@ -808,7 +807,7 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
     Synchronous on purpose; callers hand it to ``asyncio.to_thread`` so the
     polling loop keeps running while ffmpeg works.
     """
-    if not os.path.exists(_FFMPEG):
+    if not os.path.exists(FFMPEG):
         log.warning("ffmpeg not found; animations fall back to the thumbnail")
         return None
     work = None
@@ -819,20 +818,7 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
         dst = os.path.join(work, "out.png")
         with open(src, "wb") as handle:
             handle.write(data)
-        cmd = [
-            _FFMPEG,
-            "-v",
-            "error",
-            "-y",
-            *DECODE_LIMIT,
-            "-i",
-            src,
-            "-vf",
-            sheet_filter(clip_seconds(src)),
-            "-frames:v",
-            "1",
-            dst,
-        ]
+        cmd = media_command((src,), then=("-y", "-vf", sheet_filter(clip_seconds(src)), "-frames:v", "1", dst))
         try:
             done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
         except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
@@ -1008,6 +994,8 @@ def _clean_tags(raw: str, locale: str | None = None) -> str:
 
 # The stickers and GIFs that are downloaded and tagged at the same time, for all chats together. The others wait.
 _TAG_SLOTS = asyncio.Semaphore(2)
+# The IDs of the stickers and GIFs that are tagged now or wait for it.
+_tagging: set[str] = set()
 
 
 def _tags_over_budget(store: Store, settings: Any) -> bool:
@@ -1022,14 +1010,19 @@ async def tag_sticker(bot: Bot, llm: LLMClient, store: Store, media, kind: str =
     An empty `tags` column means "not done yet", so a failure has to be counted
     separately, otherwise every repost of an unlabelled sticker pays for another
     download and another vision call. With no budget left nothing is counted, so
-    the sticker is tagged when it comes again.
+    the sticker is tagged when it comes again. One that is tagged now, or waits for
+    it, is not started again: each of its posts would be a download and a call.
     """
     unique_id = (getattr(media, "file_unique_id", "") or "").strip()
-    if not unique_id:
+    if not unique_id or unique_id in _tagging:
         return ""
-    # The checks are inside: while this one waits, another one can tag the same sticker or use the rest of the budget.
-    async with _TAG_SLOTS:
-        return await _tag_in_slot(bot, llm, store, settings, media, unique_id, kind)
+    _tagging.add(unique_id)
+    try:
+        # The checks are inside: while this one waits, another one can use the rest of the budget.
+        async with _TAG_SLOTS:
+            return await _tag_in_slot(bot, llm, store, settings, media, unique_id, kind)
+    finally:
+        _tagging.discard(unique_id)
 
 
 async def _tag_in_slot(bot: Bot, llm: LLMClient, store: Store, settings: Any, media, unique_id: str, kind: str) -> str:

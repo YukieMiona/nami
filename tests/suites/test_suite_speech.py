@@ -1104,7 +1104,7 @@ def _voice_chat(*, answer: bool = False):
     ctx = core.AppContext(
         store=Store(":memory:"), llm=kit.FakeLLM(), memory=AsyncMock(), bot_id=kit.BOT_ID, bot_username="NamiBot",
         settings=kit.settings(owner_ids=frozenset({111}), stt_base_url="http://127.0.0.1:8000", stt_api_key="",
-                              allowed_chat_ids=frozenset({-100321, -100322})),
+                              allowed_chat_ids=frozenset({-100321, -100322, -100323})),
         started_at=time.time() - 100.0,
     )
 
@@ -1125,75 +1125,103 @@ def _voice_chat(*, answer: bool = False):
 
 
 def test_many_voice_messages_wait_for_a_slot() -> None:
-    """20 voice messages at once: 2 of them are in memory at a time, a text in another chat does not wait for them, and
-    each one is stored with its words."""
-    print("--- Voice intake: 2 downloads and transcripts at a time ---")
+    """20 voice messages of one chat at once: 1 of them is in memory, and 2 of all chats. The voice of another chat does not
+    wait for the 20, a text does not wait at all, and each voice message is stored with its words, in the order of the chat."""
+    print("--- Voice intake: 1 of a chat and 2 of all chats at a time ---")
     from tests.doubles import replykit as kit
 
     from app.handlers import core
 
-    live = {"now": 0, "max": 0}
+    flood, other, third = -100321, -100322, -100323
+    live: list[int] = []
+    most = [0, 0]
 
-    async def run() -> tuple[int, list[str], list[str]]:
-        go = asyncio.Event()
+    async def run() -> tuple[list[int], list[str], list[str]]:
+        go = {flood: asyncio.Event(), other: asyncio.Event(), third: asyncio.Event()}
+        chat_of = {5: flood, 6: other, 7: third}
 
         class Bot(kit.FakeBot):
-            async def download(self, _file, destination) -> None:
-                live["now"] += 1
-                live["max"] = max(live["max"], live["now"])
-                await go.wait()
-                destination.write(b"synthetic")
+            async def download(self, voice, destination) -> None:
+                number = int(voice.file_id[1:])
+                live.append(number)
+                most[:] = max(most[0], len(live)), max(most[1], sum(n // 1000 == 5 for n in live))
+                await go[chat_of[number // 1000]].wait()
+                destination.write(b"%d" % number)
 
-        async def heard(_sound: bytes, **_kw) -> str:
-            await asyncio.sleep(0)
-            live["now"] -= 1
-            return "synthetic words"
+        async def heard(sound: bytes, **_kw) -> str:
+            # An even one takes longer than the next one.
+            await asyncio.sleep(0.0 if int(sound) % 2 else 0.02)
+            live.remove(int(sound))
+            return f"synthetic words {int(sound)}"
+
+        async def until(ready) -> bool:
+            for _ in range(2000):
+                if ready():
+                    return True
+                await asyncio.sleep(0.01)
+            return False
 
         bot = Bot()
-        with patch.object(core, "transcribe_voice", heard):
-            jobs = [asyncio.create_task(send(bot, -100321, 5000 + n)) for n in range(20)]
-            for _ in range(50):
-                await asyncio.sleep(0)
-            started = live["now"]
-            await asyncio.wait_for(send(bot, -100322, 6000, text="a line with no voice"), timeout=5)
-            other = [r["text"] for r in ctx.store.messages.recent(-100322, 5)]
-            go.set()
-            await asyncio.gather(*jobs)
-        return started, other, [r["text"] for r in ctx.store.messages.recent(-100321, 50)]
+        # The other chats take the state of the flooded one out of the cache. No ffmpeg: each length is the declared one.
+        with patch.object(core, "transcribe_voice", heard), patch.object(core, "_STT_SLOTS", asyncio.Semaphore(2)), \
+                patch.object(core, "_MAX_CHAT_STATES", 1), patch("app.clip_frames.FFMPEG", "/no/ffmpeg"):
+            jobs = [asyncio.create_task(send(bot, flood, 5000 + n)) for n in range(20)]
+            late = [asyncio.create_task(send(bot, chat, number)) for chat, number in ((other, 6000), (third, 7000))]
+            await until(lambda: len(live) >= 2)
+            started = sorted(live)
+            await asyncio.wait_for(send(bot, other, 6001, text="a line with no voice"), timeout=20)
+            text = [r["text"] for r in ctx.store.messages.recent(other, 5)]
+            jobs.append(asyncio.create_task(send(bot, flood, 5020)))
+            # The 20 still wait. The other two chats end one after the other.
+            go[other].set(), go[third].set()
+            await asyncio.wait(late, timeout=20)
+            passed = [job.done() for job in late]
+            go[flood].set()
+            await asyncio.gather(*jobs, *late)
+        return started, text, passed
 
     with _voice_chat() as (ctx, send):
-        started, other, rows = asyncio.run(run())
-        check("voice_flood_two_at_a_time", started == 2 and live["max"] == 2, (started, live))
-        check("voice_flood_other_chat_does_not_wait", other == ["a line with no voice"], other)
-        check("voice_flood_loses_no_line", len(rows) == 20 and all("synthetic words" in row for row in rows), rows)
+        started, text, passed = asyncio.run(run())
+        rows = [r["text"] for r in ctx.store.messages.recent(flood, 50)]
+        check("voice_flood_two_at_a_time", started == [5000, 6000] and most[0] == 2, (started, most))
+        check("voice_flood_one_of_a_chat", most[1] == 1, most)
+        check("voice_flood_text_does_not_wait", text == ["a line with no voice"], text)
+        check("voice_flood_voice_of_other_chats_does_not_wait", passed == [True, True], passed)
+        check("voice_flood_loses_no_line_and_no_order", [row.split()[-1][:4] for row in rows] == [str(5000 + n) for n in range(21)], rows)
 
 
 def test_voice_length_is_measured() -> None:
-    """The sender declares the length of a voice message. A file that is longer than the limit goes to no speech service."""
+    """The sender declares the length of a voice message. A file with more sound than the limit goes to no speech service, and a
+    header with a wrong length costs nobody a transcript."""
     print("--- Voice intake: the real length and size ---")
     import subprocess
 
     from tests.doubles import replykit as kit
+    from tests.doubles.large_cover import mp3
 
     from app.handlers import core
 
-    def silence(seconds: int) -> bytes:
-        return subprocess.run(
-            [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", str(seconds),
-             "-c:a", "libopus", "-b:a", "6k", "-f", "ogg", "pipe:1"], capture_output=True, check=True, timeout=60).stdout
-
+    voice = subprocess.run(
+        [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "5",
+         "-c:a", "libopus", "-b:a", "6k", "-f", "ogg", "pipe:1"], capture_output=True, check=True, timeout=60).stdout
     with _voice_chat() as (ctx, send):
         big = b"x" * (core._STT_MAX_FILE_SIZE + 1)
         for number, (name, sound, declared, size, calls) in enumerate((
-            ("200_s_declared_1_s", silence(200), 1, 1000, 0), ("120_s_declared_1_s", silence(120), 1, 1000, 1),
+            ("200_s_declared_1_s", mp3(200), 1, 1000, 0), ("120_s_declared_1_s", mp3(120), 1, 1000, 1),
             ("unknown_length", b"synthetic", 1, 1000, 1), ("unknown_length_declared_121_s", b"synthetic", 121, 1000, 0),
             ("too_many_bytes_with_no_size", big, 1, None, 0),
+            # The header of the first gives 5 s and its sound is 200 s. The second is an MP3 with a variable rate and no Xing
+            # header: ffprobe gives 321 s for its 100 s.
+            ("40_ogg_files_in_one", voice * 40, 1, 1000, 0), ("100_s_variable_rate", mp3(26, 32) + mp3(74), 100, 1000, 1),
+            ("no_ffmpeg", voice, 5, 1000, 1), ("no_end_in_time", voice, 5, 1000, 0),
         )):
             class Bot(kit.FakeBot):
                 async def download(self, _file, destination, sound=sound) -> None:
                     destination.write(sound)
 
-            with patch.object(core, "transcribe_voice", AsyncMock(return_value="synthetic words")) as heard:
+            broken = {"no_ffmpeg": ("FFMPEG", "/no/ffmpeg"), "no_end_in_time": ("FFMPEG_TIMEOUT", 0.001)}.get(name)
+            with patch.object(core, "transcribe_voice", AsyncMock(return_value="synthetic words")) as heard, \
+                    patch(f"app.clip_frames.{broken[0]}", broken[1]) if broken else contextlib.nullcontext():
                 asyncio.run(send(Bot(), -100321, 7000 + number, declared=declared, size=size))
             stored = ctx.store.messages.recent(-100321, 1)[-1]["text"]
             check(f"voice_{name}", heard.await_count == calls and ("synthetic words" in stored) == bool(calls), (heard.await_count, stored))

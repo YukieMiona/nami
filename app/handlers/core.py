@@ -298,6 +298,8 @@ class ChatState:
     # When she last spoke and the counters that limit how often: one writer, `app/pacing.py`.
     _pacing: Pacing = field(default_factory=Pacing)
     busy: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Held while a voice message of the chat is read (`_transcribe_voice_attachment`).
+    sound: asyncio.Lock = field(default_factory=asyncio.Lock)
     pending: list[PendingTurn] = field(default_factory=list)
     flush_task: asyncio.Task | None = None
     # Flushes that have started: one composing or sending, others waiting for
@@ -1971,11 +1973,14 @@ async def _transcribe_voice_attachment(
     is_group: bool,
 ) -> str | None:
     """Download and transcribe a voice/audio message with budget and bounds gating. At most 2 at a time, for all chats
-    together: each download is in memory, and polling starts a task for each message. The others wait here."""
+    together: each download is in memory, and polling starts a task for each message. The others wait here.
+    A chat has one of the 2 at most, so its voice messages keep their order and do not hold those of another chat."""
     if _sound_over_limit(getattr(voice_obj, "file_size", 0) or 0, getattr(voice_obj, "duration", 0) or 0):
         note_decision(Decision("intake", "change", "sound_limit", "Transcription skipped"), chat_id=chat_id)
         return None
-    async with _STT_SLOTS:
+    # Keep the state, not its lock alone: a state that nothing holds can leave the cache, and the next one has a free lock.
+    state = ctx.state(chat_id)
+    async with state.sound, _STT_SLOTS:
         words = await _transcribe_in_slot(ctx, bot, message, voice_obj, chat_id, is_group)
     if words and len(words) > _TRANSCRIPT_MAX_CHARS:
         log.info("Transcript cut chat=%s chars=%d limit=%d", chat_id, len(words), _TRANSCRIPT_MAX_CHARS)
@@ -1986,7 +1991,7 @@ async def _transcribe_voice_attachment(
 def _sound_over_limit(size: int, seconds: float) -> bool:
     """Whether a sound is too large or too long for a transcript. Telegram gives whole seconds, so a part of a second is free.
     0 is unknown."""
-    return size > _STT_MAX_FILE_SIZE or int(seconds) > _STT_MAX_DURATION_SECONDS
+    return size > _STT_MAX_FILE_SIZE or seconds >= _STT_MAX_DURATION_SECONDS + 1
 
 
 async def _transcribe_in_slot(
@@ -2039,8 +2044,8 @@ async def _transcribe_in_slot(
         if not voice_bytes:
             note_decision(Decision("intake", "change", "empty_download", "Transcription skipped"), chat_id=chat_id)
             return None
-        # The sender declares the length, so it is measured. A file that ffprobe cannot read counts with the declared one.
-        real_seconds = await asyncio.to_thread(sound_seconds, voice_bytes)
+        # The sender declares the length, so it is measured. A file with no sound for ffmpeg counts with the declared one.
+        real_seconds = await asyncio.to_thread(sound_seconds, voice_bytes, _STT_MAX_DURATION_SECONDS + 2)
         if _sound_over_limit(len(voice_bytes), real_seconds):
             log.info("Transcript skipped chat=%s reason=sound_limit bytes=%d seconds=%.0f declared=%s", chat_id, len(voice_bytes),
                      real_seconds, getattr(voice_obj, "duration", 0))

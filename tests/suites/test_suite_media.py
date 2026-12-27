@@ -1533,7 +1533,7 @@ open(args[-1], "w").write("video")
 """)
         os.chmod(stand_in, 0o755)
         out = os.path.join(work, "v.mp4")
-        with patch.object(watch_mod, "_FFMPEG", stand_in):
+        with patch("app.clip_frames.FFMPEG", stand_in):
             try:
                 watch_mod._fetch(stream, out)
                 got = os.path.getsize(out)
@@ -2821,12 +2821,66 @@ def test_s25_the_contact_sheet_has_a_size_limit() -> None:
                 check(f"s25_{user}_sheet_{size}", got[user] == want, got)
         # GIF: a canvas of any size with frames of 1 pixel. The decoder takes 4 bytes for each pixel of the canvas.
         frame = b"\x21\xf9\x04\x04\x14\0\0\0\x2c" + struct.pack("<HHHH", 0, 0, 1, 1) + b"\0\x02\x02\x44\x01\0"
-        for side, decoded in ((1920, True), (2600, False)):
+        # 1440x3200 is the screen of a phone.
+        for wide, high, decoded in ((1440, 3200, True), (2600, 2600, False)):
             with open(path, "wb") as handle:
-                handle.write(b"GIF89a" + struct.pack("<HH", side, side) + b"\x80\0\0\0\0\0\xff\xff\xff" + frame * 12 + b";")
+                handle.write(b"GIF89a" + struct.pack("<HH", wide, high) + b"\x80\0\0\0\0\0\xff\xff\xff" + frame * 12 + b";")
             got = sheets()
             for user in ("chat", "link"):
-                check(f"s25_{user}_canvas_{side}", bool(got[user]) == decoded, got)
+                check(f"s25_{user}_canvas_{wide}x{high}", bool(got[user]) == decoded, got)
+
+
+def test_s25_no_reader_decodes_a_large_picture() -> None:
+    """Each program that reads a file of a member decodes the first picture of it, also when it wants the length or the sound. A
+    sound file of 500 KB has a cover of 9000x9000, which takes 490 MB. Each reader leaves it."""
+    print("\n--- Section 25: a large cover picture ---")
+    import subprocess
+
+    from app import clip_frames, media, speech, watch
+    from tests import offline_guard
+    from tests.doubles.large_cover import child_peaks, covered_mp3, mp3
+
+    sound = covered_mp3()
+    with tempfile.TemporaryDirectory() as work:
+        path, flac = os.path.join(work, "in.mp3"), os.path.join(work, "in.flac")
+        with open(path, "wb") as handle:
+            handle.write(sound)
+        for name, read, want in (
+            ("sound_length", lambda: clip_frames.sound_seconds(sound, 122), 2.012),
+            ("clip_length", lambda: round(clip_frames.clip_seconds(path)), 2),
+            ("clip_has_audio", lambda: media.clip_has_audio(path), True),
+            ("chat_sheet", lambda: media._webm_montage(sound, ".mp4"), None),
+            ("link_sheet", lambda: watch._contact_sheet(path, 2.0), "CalledProcessError"),
+            ("link_copy", lambda: watch._fetch({"url": path}, os.path.join(work, "out.mp4")), "CalledProcessError"),
+            ("link_sound", lambda: len(watch._soundtrack(path, 2.0)), 1),
+            ("her_voice", lambda: speech._wav_to_ogg(sound), None),
+        ):
+            with child_peaks() as peaks:
+                try:
+                    got = read()
+                except (subprocess.CalledProcessError, OSError) as exc:
+                    got = type(exc).__name__
+            check(f"s25_large_cover_{name}", got == want and peaks and max(peaks) < 350, (got, peaks))
+
+        seconds = clip_frames.sound_seconds(mp3(400), 122)
+        check("s25_the_decoder_stops_after_the_limit", 122 <= seconds < 125, seconds)
+        # A sound with 1 sample for a second: 65,535 of them are one frame, and 65 MB at 1000 for a second.
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=1:cl=mono:n=65535", "-t", "300000", "-c:a", "flac",
+                        "-frame_size", "65535", flac], check=True, capture_output=True, timeout=60)
+        with open(flac, "rb") as handle, child_peaks() as peaks:
+            seconds = clip_frames.sound_seconds(handle.read(), 122)
+        check("s25_one_sample_for_a_second", seconds >= 122 and max(peaks) < 350, (seconds, peaks))
+
+        # A new reader in `app/` cannot forget the limit: the guard of the tests refuses its command.
+        for name, cmd, refused in (("probe", ["ffprobe", path], True), ("one_of_two", ["ffmpeg", "-max_pixels", "9", "-i", path, "-i", path], True),
+                                   ("media_command", clip_frames.media_command((path,), then=("-show_format",), probe=True), False)):
+            reader = compile("run(cmd, stdout=-3, stderr=-3).wait()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
+            try:
+                exec(reader, {"run": offline_guard.GuardedPopen, "cmd": cmd})
+                got = False
+            except PermissionError:
+                got = True
+            check(f"s25_guard_{name}", got == refused, got)
 
 
 def test_s26_the_tags_stop_at_the_background_budget() -> None:
@@ -2868,14 +2922,33 @@ def test_s26_the_tags_stop_at_the_background_budget() -> None:
             tries = {int(store.stickers.by_unique(item.file_unique_id)["tag_tries"]) for item in stickers}
             return llm.calls - before[0], live["downloads"] - before[1], tries
 
-        async def both() -> tuple[tuple[int, int, set[int]], ...]:
-            return await post(7.0), await post(6.9), await post(6.9)
+        async def both(start: float) -> tuple[tuple[int, int, set[int]], ...]:
+            return await post(start), await post(6.9), await post(6.9)
 
-        spent, free, again = asyncio.run(both())
+        spent, free, again = asyncio.run(both(7.0))
         check("s26_no_budget_no_call", spent == (0, 0, {0}), spent)
         check("s26_the_next_time_each_one_is_tagged", free[0] == 12 and all(store.stickers.by_unique(item.file_unique_id)["tags"] for item in stickers), free)
         check("s26_a_tagged_one_is_not_read_again", again[0] == 0, again)
         check("s26_two_at_a_time", live["max"] == 2, live)
+
+        # One sticker many times at once is one download and one call, also when the model gives no answer and no try counts.
+        from app.llm import PrimaryUnavailable
+
+        class AwayLLM(_TagLLM):
+            async def describe_image(self, **kw) -> str:
+                await super().describe_image(**kw)
+                raise PrimaryUnavailable("synthetic")
+
+        ctx.llm = llm = AwayLLM()
+        item = _fake_stickers("s26_away", 1)[0]
+        item.set_name = "test_set_s26"
+        messages = [SimpleNamespace(chat=SimpleNamespace(id=-100226), sticker=item, animation=None)] * 100
+        harvest_sticker(store, messages[0])
+        stickers = [item]
+        with patch("app.media._TAG_SLOTS", asyncio.Semaphore(2)):
+            first, later, _ = asyncio.run(both(6.9))
+        check("s26_a_sticker_that_waits_is_not_started_again", first == (1, 1, {0}), first)
+        check("s26_it_is_started_when_it_comes_later", later == (1, 1, {0}), later)
 
         # The import of the sticker sets of the owner is background work too. It stops, and counts no failure.
         settings.sticker_sets = ("test_set_a",)
@@ -2930,6 +3003,7 @@ def main() -> int:
     test_s24_stickers_stay_in_their_chat()
     test_s24_a_set_sticker_is_for_every_chat()
     test_s25_the_contact_sheet_has_a_size_limit()
+    test_s25_no_reader_decodes_a_large_picture()
     test_s26_the_tags_stop_at_the_background_budget()
 
     print("\n==========================================")

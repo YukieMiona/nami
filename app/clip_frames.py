@@ -12,27 +12,43 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Sequence
 
+FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "/usr/bin/ffprobe"
 FPS = 4
 TILE_COLS = 5
 TILE_ROWS = 2
 FRAME_PX = 224
 FFMPEG_TIMEOUT = 25.0
-# The options of ffmpeg before `-i` for a clip that another person sent. The decoder takes memory for the size that the file
-# declares: a GIF of 296 bytes with a canvas of 9000x9000 took more than 600 MB. 2560x1440 passes. A clip with a larger
-# frame has no contact sheet, and the caller uses the thumbnail.
-DECODE_LIMIT = ("-max_pixels", "4000000")
+# The largest frame that a decoder opens (`media_command`). It takes memory for the size that the file declares: a GIF of 296
+# bytes with a canvas of 9000x9000 took more than 600 MB. The decoder rounds the width up to a multiple of 64 and the height to
+# 16 or more before it compares, so a phone recording of 1440x3200 needs 4.71 million. A clip with a larger frame has no contact
+# sheet, and the caller uses the thumbnail.
+_MAX_PIXELS = 4_800_000
 
 # Limit concurrency to at most 2 ffmpeg subprocesses to protect CPU and memory resources.
 FFMPEG_SEM = asyncio.Semaphore(2)
+
+
+def media_command(*inputs: Sequence[str], then: Sequence[str], probe: bool = False) -> list[str]:
+    """The command of ffmpeg, or of ffprobe with `probe`, for files of another person. Each call of the two in `app/` is made
+    here, and `tests/offline_guard.py` refuses another one.
+
+    An input is its options and then its address. Each one gets the limit of the decoder: ffprobe, a copy and a run for the
+    sound alone also decode the first picture of a file, such as the cover of an MP3. `then` has the options after the inputs.
+    """
+    cmd = [FFPROBE if probe else FFMPEG, "-v", "error"]
+    for *options, source in inputs:
+        cmd += [*options, "-max_pixels", str(_MAX_PIXELS), "-i", source]
+    return [*cmd, *then]
 
 
 def clip_seconds(path: str) -> float:
     """Length of a clip in seconds, or 0.0 if ffprobe cannot tell."""
     if not os.path.exists(FFPROBE):
         return 0.0
-    cmd = [FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path]
+    cmd = media_command((path,), then=("-show_entries", "format=duration", "-of", "default=nw=1:nk=1"), probe=True)
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
         seconds = float((done.stdout or b"").strip() or 0)
@@ -41,15 +57,26 @@ def clip_seconds(path: str) -> float:
     return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
 
-def sound_seconds(data: bytes) -> float:
-    """Length of a sound file in seconds, or 0.0 if ffprobe cannot tell."""
+def sound_seconds(data: bytes, most: float) -> float:
+    """Length of the sound that a speech service hears in a file, in seconds. The decoder stops at `most`.
+
+    The header can give another length: an MP3 with a variable rate and no Xing header gave 200 s for 100 s, and 200 Ogg files
+    in one gave the length of the first. So the sound is decoded, to 1000 samples of 1 byte for a second.
+    0.0: the decoder found no sound. Infinity: it did not end in time.
+    """
+    # 256 samples at a time: a file can declare 1 sample for a second, and then a frame of it becomes many MB at 1000.
+    out = ("-af", "asetnsamples=n=256:p=0", "-ac", "1", "-ar", "1000", "-f", "u8", "-fs", str(int(most * 1000)), "pipe:1")
     try:
         with tempfile.NamedTemporaryFile(prefix="sound-") as handle:
             handle.write(data)
             handle.flush()
-            return clip_seconds(handle.name)
-    except OSError:
+            cmd = media_command(("-threads", "1", handle.name), then=out)
+            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return math.inf
+    except (subprocess.SubprocessError, OSError):
         return 0.0
+    return len(done.stdout or b"") / 1000
 
 
 def sheet_filter(seconds: float) -> str:

@@ -32,7 +32,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .clip_frames import DECODE_LIMIT, FFMPEG_SEM, clip_seconds, sheet_filter
+from .clip_frames import FFMPEG_SEM, clip_seconds, media_command, sheet_filter
 from .db import Store
 from .events import log_event
 from .i18n import normalize_locale
@@ -81,7 +81,6 @@ _STT_CALL_SECONDS = 60.0
 # Characters of the transcript kept in her note; transcription stops there.
 _HEARD_CHARS = 200
 _CACHE_RETRY_SECONDS = 6 * 3600
-_FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 
 # A letter, digit or CJK character: what a transcript needs to count as speech.
 _WORD_RE = re.compile(r"[^\W_]")
@@ -165,21 +164,22 @@ def _fetch(info: dict[str, Any], out: str) -> None:
     inputs = [(f["url"], f.get("http_headers") or info.get("http_headers") or {}) for f in formats if f.get("url")]
     if not inputs:
         raise ValueError("no stream URL")
-    cmd = [_FFMPEG, "-v", "error", "-y"]
+    asked = []
     for stream_url, headers in inputs[:2]:
+        options = []
         header_text = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
         if header_text:
-            cmd += ["-headers", header_text]
+            options += ["-headers", header_text]
         if stream_url.startswith("http"):
             # With no end, one of the video servers of Bilibili answers 403.
-            cmd += ["-end_offset", str(MAX_DOWNLOAD_BYTES)]
-        cmd += ["-t", str(WATCH_SECONDS), "-i", stream_url]
-    if len(inputs) >= 2:
-        cmd += ["-map", "0:v:0", "-map", "1:a:0"]
+            options += ["-end_offset", str(MAX_DOWNLOAD_BYTES)]
+        asked.append((*options, "-t", str(WATCH_SECONDS), stream_url))
+    both = ("-map", "0:v:0", "-map", "1:a:0") if len(asked) == 2 else ()
     # A fragmented MP4 stays readable when ffmpeg is killed at the deadline,
     # so a slow stream gives a shorter clip instead of nothing. A fragment ends
     # at a keyframe, so -fs can overshoot by one keyframe interval.
-    cmd += ["-c", "copy", "-movflags", "frag_keyframe+empty_moov", "-fs", str(MAX_DOWNLOAD_BYTES), out]
+    cmd = media_command(
+        *asked, then=("-y", *both, "-c", "copy", "-movflags", "frag_keyframe+empty_moov", "-fs", str(MAX_DOWNLOAD_BYTES), out))
     try:
         subprocess.run(cmd, capture_output=True, timeout=DOWNLOAD_TIMEOUT, check=True)
     except subprocess.TimeoutExpired:
@@ -191,15 +191,12 @@ def _fetch(info: dict[str, Any], out: str) -> None:
 def _contact_sheet(path: str, seconds: float) -> str:
     """Ten frames spread over the first `seconds`, as one PNG data URL (same tiles as media)."""
     out = path + ".png"
-    cmd = [
-        _FFMPEG, "-v", "error", "-y", "-t", f"{seconds:.3f}", *DECODE_LIMIT, "-i", path,
-        "-vf", sheet_filter(seconds),
-        "-frames:v", "1", out,
-    ]
+    start = ("-t", f"{seconds:.3f}")
+    sheet = ("-y", "-vf", sheet_filter(seconds), "-frames:v", "1", out)
     if seconds >= _KEYFRAME_MIN_SECONDS:
         # Decode keyframes only. On the production host (0.75 CPU, AV1 852x480 at 30 fps, 300 s)
         # the full decode took 67.8 s, past the 60 s timeout; keyframes only took 1.8 s.
-        keyframes = [*cmd[:6], "-skip_frame", "nokey", *cmd[6:]]
+        keyframes = media_command((*start, "-skip_frame", "nokey", path), then=sheet)
         try:
             subprocess.run(keyframes, capture_output=True, timeout=60, check=True)
             if os.path.exists(out) and os.path.getsize(out) > 0:
@@ -207,7 +204,7 @@ def _contact_sheet(path: str, seconds: float) -> str:
         except subprocess.CalledProcessError:
             pass  # Only a command error permits another run. A timeout propagates to _look.
         log.warning("Link frames from keyframes only unavailable; the full decode runs")
-    subprocess.run(cmd, capture_output=True, timeout=60, check=True)
+    subprocess.run(media_command((*start, path), then=sheet), capture_output=True, timeout=60, check=True)
     return _png_data_url(out)
 
 
@@ -227,11 +224,11 @@ def _soundtrack(path: str, seconds: float) -> list[bytes]:
     240 s timeout on this host (2026-11-05), so the sound goes in pieces.
     """
     pattern = path + ".part%02d.ogg"
-    cmd = [
-        _FFMPEG, "-v", "error", "-y", "-i", path, "-t", f"{seconds:.3f}", "-vn",
+    cmd = media_command((path,), then=(
+        "-y", "-t", f"{seconds:.3f}", "-vn",
         "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k",
         "-f", "segment", "-segment_time", str(_SOUND_PIECE_SECONDS), pattern,
-    ]
+    ))
     subprocess.run(cmd, capture_output=True, timeout=60, check=True)
     folder = os.path.dirname(path)
     names = sorted(n for n in os.listdir(folder) if n.startswith(os.path.basename(path) + ".part"))

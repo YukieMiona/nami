@@ -12,13 +12,12 @@ import html
 import io
 import logging
 import re
-import shutil
 import subprocess
 from collections.abc import Callable
 
 import aiohttp
 
-from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT
+from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT, media_command
 from .config import JA_STYLES, default_stt_model
 
 log = logging.getLogger(__name__)
@@ -233,7 +232,6 @@ _JA_HAN = _NAME_HAN | frozenset("琲燵饂蕁逡躙丼鋏贔屓罠箒縋蒟蒻�
 _SHORT_START_RE = re.compile(r"^([^\s。、，,！？!?]{1,2})[。！？!?]+(?=\s*[^\s。！？!?])")
 # The longest answer of the engine that is read: 100 s at 48 kHz. 200 characters take about 40 s.
 _WAV_MAX_BYTES = 10 * 1024 * 1024
-_FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 
 
 # The engine reads square brackets as a direction. A note in round brackets and an emoji have no sound.
@@ -305,7 +303,7 @@ def _speech_url(base_url: str) -> str:
 
 def _wav_to_ogg(wav: bytes) -> bytes | None:
     """OGG with Opus, the format of a Telegram voice note, from a WAV file."""
-    cmd = [_FFMPEG, "-v", "error", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"]
+    cmd = media_command(("pipe:0",), then=("-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"))
     try:
         done = subprocess.run(cmd, input=wav, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError) as exc:

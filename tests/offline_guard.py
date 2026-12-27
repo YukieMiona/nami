@@ -372,6 +372,18 @@ def check_python_cmd_flags(cmd_args: Any, executable: Any = None) -> None:
         idx += 1
 
 
+def check_decoder_limit(cmd_args: Any) -> None:
+    """Refuse a run of ffmpeg or ffprobe from `app/` that has an input with no limit for the decoder. `clip_frames.media_command`
+    gives each input its limit: without it, one picture that declares a large size takes the memory of the bot."""
+    if not isinstance(cmd_args, (list, tuple)) or not cmd_args or Path(str(cmd_args[0])).stem.lower() not in ("ffmpeg", "ffprobe"):
+        return
+    app, frame = str(get_source_root() / "app") + os.sep, sys._getframe(1)
+    while frame is not None and not frame.f_code.co_filename.startswith(app):
+        frame = frame.f_back
+    if frame is not None and not 0 < cmd_args.count("-i") == cmd_args.count("-max_pixels"):
+        _deny(f"{cmd_args[0]} from {frame.f_code.co_filename} has no -max_pixels; use clip_frames.media_command")
+
+
 def inject_mock_credentials(env: dict[str, str]) -> None:
     """Inject synthetic test credentials and mock endpoints."""
     env["TG_BOT_TOKEN"] = "123456:MOCK_TOKEN_FOR_TESTS"
@@ -390,6 +402,7 @@ class GuardedPopen(_orig_popen):
         # 1. Check Python options, blocking flags that bypass hooks (-S, -I, -E, etc.)
         cmd_args = kw.get("args") if "args" in kw else (args[0] if args else [])
         check_python_cmd_flags(cmd_args, kw.get("executable"))
+        check_decoder_limit(cmd_args)
 
         # 2. Environment sanitization and guard bootstrap propagation
         env = dict(kw.get("env") if kw.get("env") is not None else os.environ)
