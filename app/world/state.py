@@ -2,6 +2,8 @@
 
 The visit record owns her history. The terrain can lag by one save after an interruption.
 The first writable open imports the old world file without changing it. Replies only read.
+A visit is in the record before it does anything (`reserve_visit`). A visit that is still open in the
+record when a worker starts was cut off by the end of its process: `close_interrupted` keeps its count.
 """
 
 from __future__ import annotations
@@ -9,6 +11,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import stat
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -23,7 +27,10 @@ from .gen import MAX_SEED, Terrain, col, generate, index, inside
 FILE_NAME = "world.json"  # Read-only import source.
 RECORD_FILE = "visits.json"
 TERRAIN_FILE = "terrain.json"
-RECORD_VERSION = 1
+RECORD_VERSION = 2  # Version 1 has no `active`.
+VISIT_ID = re.compile(r"[0-9a-f]{16}")
+# The names that `_staged` gives to the temporary files of a save.
+_STAGED = re.compile(rf"(?:{re.escape(RECORD_FILE)}|{re.escape(TERRAIN_FILE)})\.[a-z0-9_]{{8}}\.tmp")
 MAX_RECORD_BYTES = 128 * 1024
 _FILES = threading.RLock()
 VERSION = 1
@@ -108,6 +115,8 @@ class World:
     acts: list[list[str]] = field(default_factory=list)
     # How many visits she made in all (visits keeps only the last MAX_VISITS times).
     visit_count: int = 0
+    # The ID of the visit that is open ("": none). Its start is the last one of `visits`.
+    active: str = ""
     # When a wish from a visit last went to her open thoughts (0: never).
     told: float = 0.0
     # She is inside her home, in her room (app/world/inside.py). Her place on the land stays `pos`.
@@ -297,6 +306,7 @@ def to_json(world: World) -> dict:
         "wished": wish_times(world),
         "visits": world.visits,
         "visit_count": world.visit_count,
+        "active": world.active,
         "told": world.told,
         "acts": world.acts,
         "inside": world.inside,
@@ -437,6 +447,7 @@ class VisitRecord:
     created: float
     visits: list[float]
     visit_count: int
+    active: str
     acts: list[list[str]]
     wishes: list[str]
     wished: list[float]
@@ -465,6 +476,8 @@ def _history(data: dict) -> VisitRecord:
     count, wished = data.get("visit_count", len(visits)), data.get("wished", [])
     _need(_int(count, len(visits), 10**9), "visit_count")
     _need(count == 0 or bool(visits), "missing starts")
+    active = data.get("active", "")
+    _need(active == "" or (isinstance(active, str) and VISIT_ID.fullmatch(active) is not None and bool(visits)), "active")
     _need(isinstance(wished, list) and len(wished) <= MAX_WISHES and all(is_time(t) for t in wished), "wished")
     # A file from before the kinds of action has no "acts": it is optional.
     acts = data.get("acts", [])
@@ -472,7 +485,7 @@ def _history(data: dict) -> VisitRecord:
         isinstance(one, list) and len(one) <= ACT_KINDS and all(isinstance(k, str) and 0 < len(k) <= ACT_CHARS for k in one)
         for one in acts), "acts")
     wishes = _need(_text_list(data.get("wishes"), MAX_WISHES, WISH_CHARS), "wishes")
-    return VisitRecord(RECORD_VERSION, float(data["created"]), list(map(float, visits)), count,
+    return VisitRecord(RECORD_VERSION, float(data["created"]), list(map(float, visits)), count, active,
                        [list(one) for one in acts], wishes, list(map(float, wished)), float(told),
                        MapHistory("blocks", data["seed"], goal, list(places)))
 
@@ -534,8 +547,11 @@ def read_record(folder: Path) -> VisitRecord:
         data = _read(folder / RECORD_FILE, MAX_RECORD_BYTES)
     except FileNotFoundError as exc:
         raise WorldUnreadable("missing record") from exc
+    if _int(data.get("version"), 1, 2):
+        _need("active" not in data, "record")
+        data["active"] = ""
     _need(data.keys() == VisitRecord.__annotations__.keys(), "record")
-    _need(_int(data["version"], RECORD_VERSION, RECORD_VERSION + 1), "record version")
+    _need(_int(data["version"], 1, RECORD_VERSION + 1), "record version")
     history = data.pop("map_history")
     _need(isinstance(history, dict) and history.keys() == MapHistory.__annotations__.keys(), "history")
     _need(history["source"] == "blocks", "source")
@@ -600,6 +616,7 @@ def open_world(settings: Any, *, now: float, seed: int | None = None) -> World:
     with _FILES:
         folder = Path(world_dir(settings))
         found = _load(folder)
+        _remove_staged(folder)
         if found is None:
             # A first visit must not leave a nonempty record with no terrain to recover.
             found = new_world(seed_for(now) if seed is None else seed, now)
@@ -611,6 +628,51 @@ def open_world(settings: Any, *, now: float, seed: int | None = None) -> World:
                 os.replace(temp, folder / TERRAIN_FILE)
                 _sync(folder)
         return found
+
+
+def reserve_visit(settings: Any, *, now: float, visit_id: str) -> World:
+    """Charge a visit: its start, the lifetime count and its ID, in one rename of the record.
+
+    Call it before the first model call or action, and act only on the world that it returns. A check that can
+    fail with no charge goes before this call. When it raises, no visit starts; read the counts from the file again,
+    because the rename can be done (RecordCommitted). A charge is never taken back.
+    """
+    with _FILES:
+        world = open_world(settings, now=now)
+        note_visit(world, now)
+        world.active = visit_id
+        _commit_record(settings, world)
+        return world
+
+
+def close_interrupted(settings: Any, *, now: float) -> World:
+    """Close the visit that a stopped process left open. Its start and the count stay."""
+    with _FILES:
+        world = open_world(settings, now=now)
+        world.active = ""
+        _commit_record(settings, world)
+        return world
+
+
+def _commit_record(settings: Any, world: World) -> None:
+    """Replace the record only. The terrain is encoded too: a world that cannot be saved starts no visit."""
+    folder = Path(world_dir(settings))
+    record, _ = _encode_pair(world)
+    with _staged(folder / RECORD_FILE, record) as temp:
+        os.replace(temp, folder / RECORD_FILE)
+        try:
+            _sync(folder)
+        except OSError as exc:
+            raise RecordCommitted(exc, False) from exc
+
+
+def _remove_staged(folder: Path) -> None:
+    """Remove what a killed save left. The caller holds _FILES, so no save of this process runs."""
+    if not folder.is_dir():
+        return
+    for path in folder.iterdir():
+        if _STAGED.fullmatch(path.name) and stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
 
 
 def _encode_pair(world: World) -> tuple[bytes, bytes]:

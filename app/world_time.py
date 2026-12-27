@@ -8,8 +8,10 @@ there, and makes what she did there a part of her life.
   the hobby job and the proactive worker). A visit can start when
   WORLD_GAP_MINUTES (and a random part of up to GAP_SPREAD of it) passed since
   the last one, and when fewer than WORLD_VISITS_PER_DAY started on her day (her
-  day starts at PLANNER_HOUR). The start times are kept in the world file
-  (`world.note_visit`), so a restart keeps the count and the gap. She does one
+  day starts at PLANNER_HOUR). The start, the count and the ID of a visit are saved
+  before its first model call (`world.reserve_visit`), so a visit is charged also when the
+  process stops in it: the next worker closes it with one line, gives no visit
+  back and catches up none. When the charge cannot be saved, no visit starts. She does one
   thing at a time (`her_record.take`): a visit also waits for the end of
   another thing of her own, and until her last page or rest is PAUSE_SECONDS old.
   A visit that waits does not count, and the next tick asks again.
@@ -39,7 +41,7 @@ there, and makes what she did there a part of her life.
   planted, placed, dug, crafted, named) that the record does not have as done,
   is not kept (she talks only about what happened). The words come
   from the engine (`app/world/names.py`).
-- The world is saved one time at the end of the visit, also after an error (what
+- What she did is saved one time at the end of the visit, also after an error (what
   she did so far is kept).
 
 This module has the worker and the loop of a visit. The gates are in `app/world_gates.py`, the prompts and
@@ -53,6 +55,7 @@ import json
 import logging
 import random
 import re
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable
@@ -112,8 +115,6 @@ TELL_HOURS = 24
 ROUND_TOKENS = 500
 # The deadline that the model client gets is this much later than the time limit of the visit.
 CLIENT_SLACK = 5.0
-# The most visits in a day (the top of WORLD_VISITS_PER_DAY); the times in memory keep two days.
-MAX_VISITS_PER_DAY = 48
 NOTE_TOKENS = 400
 RECORD_CHARS = 9000
 RESULT_CHARS = 1500
@@ -145,6 +146,8 @@ class Visit:
     """What one visit did, for the log line, the tests and tests/eval/world_visits.py."""
 
     started: float
+    # The ID that was charged for it ("": the charge was not saved, so no visit started).
+    id: str = ""
     steps: list[Step] = field(default_factory=list)
     changed: int = 0
     refused: int = 0
@@ -196,7 +199,8 @@ class WorldWorker:
         self.clock = clock
         self.monotonic = monotonic
         self._next_try = 0.0
-        # The start times of her visits from the world file, read one time (None: not read yet).
+        # The start times of her visits, as the file has them: from the first read, then from each charge (None: the
+        # next tick reads the file).
         self._visits: list[float] | None = None
         self._spread = self.rng.random() * GAP_SPREAD
 
@@ -222,6 +226,10 @@ class WorldWorker:
         if self._visits is None:
             try:
                 found = await asyncio.to_thread(engine.load, settings)
+                if found is not None and found.active:
+                    log.warning("World visit interrupted visit=%s number=%d started=%d; it stays counted", found.active,
+                                found.visit_count, int(found.visits[-1]))
+                    found = await asyncio.to_thread(engine.close_interrupted, settings, now=now)
             except (engine.WorldUnreadable, OSError) as exc:
                 log.warning("World file unavailable error=%s; the next try is in %d s", engine.file_error(exc), RETRY_SECONDS)
                 # No summary: her state has no `where` and no `wants` until a read is good.
@@ -238,12 +246,11 @@ class WorldWorker:
         with take(WORLD_KIND, now) as free:
             if not free:
                 return "busy"
-            # Counted before the visit, in memory: an exception, a failed save or a model error cannot
-            # give a new visit before the gap, and each visit that started counts for the cap of her day.
-            self._visits = [*self._visits, now][-2 * MAX_VISITS_PER_DAY:]
             self._spread = self.rng.random() * GAP_SPREAD
             self._next_try = now + RETRY_SECONDS
             visit = await self.visit(now)
+        if not visit.id:
+            return "not_started"
         if not visit.saved:
             return "not_saved"
         if not (visit.end == "error" and not visit.steps):
@@ -270,69 +277,43 @@ class WorldWorker:
     def _owner(self) -> int:
         return min(int(i) for i in self.settings.owner_ids)
 
+    async def _admit(self, now: float) -> engine.World | None:
+        """Charge a visit and give the world for it, or None: then nothing may run. The one way into a visit."""
+        try:
+            world = await asyncio.to_thread(engine.reserve_visit, self.settings, now=now, visit_id=secrets.token_hex(8))
+        except (engine.WorldUnreadable, OSError) as exc:
+            log.warning("World visit unavailable error=%s", engine.file_error(exc))
+            # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
+            clear_summary()
+            # The charge can be in the file or not: the next tick reads it.
+            self._visits = None
+            return None
+        self._visits = list(world.visits)
+        trace("world", "visit charged", visit=world.active, number=world.visit_count)
+        return world
+
     async def visit(self, now: float) -> Visit:
-        """One visit at `now`: the actions, the note, the line to tell, one save. Gates are in `tick`.
+        """One visit at `now`: the charge, the actions, the note, the line to tell, one save. Gates are in `tick`.
 
         `tick` runs it in `her_record.take`: so `visit_running()` gives `now`, world_look and her state in a reply
         know that she is there, and her other jobs wait. A program that runs one visit alone needs no `take`.
         """
         settings = self.settings
         started = self.monotonic()
-        tz = local_zone(settings)
         visit = Visit(started=now)
         record_kept = False
-        try:
-            world = await asyncio.to_thread(engine.open_world, settings, now=now)
-        except (engine.WorldUnreadable, OSError) as exc:
-            log.warning("World visit unavailable error=%s", engine.file_error(exc))
-            # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
-            clear_summary()
+        world = await self._admit(now)
+        if world is None:
             return visit
-        since = engine.last_visit(world) or world.created
-        changed = (
-            await asyncio.to_thread(engine.what_changed, world, since, now, tz) if since < now - 60
-            else "This is your first visit: your world is new."
-        )
+        visit.id = world.active
         # The door of her room (None with ROOM_ENABLED=false): the room is the inside of her home.
         door = room_door(settings)
-        look = await asyncio.to_thread(engine.look_here, world, now, tz, door)
-        engine.note_visit(world, now)
-        goal_before = world.goal
-        notes = await self._notes(now)
-        locale = normalize_locale()
-        muted = getattr(settings, "muted_names", ()) or ()
-        changed = "\n".join(line for line in changed.split("\n") if not mentions_muted(line, muted))
-        look = _shown(world, look, muted)
-        notes = [line for line in notes if not mentions_muted(line, muted)]
-        # Keep the original numbers and times for the done_wish action.
-        wishes = ["" if mentions_muted(w, muted) else w for w in world.wishes]
-        # Her own view: her clock, her mood and her last other activities. No chat text.
         try:
-            own = await self._on_store(own_view, self.store, settings, now=now)
-        except RuntimeError as exc:  # a store that is closing; `own_view` catches the errors of its reads
-            log.warning("Own view unavailable error=%s; the visit has no own view", type(exc).__name__)
-            own = OwnState()
-        limit = int(getattr(settings, "world_steps_per_visit", 8))
-        record = [f"When you came:\n{changed}\n{look}"]
-        day = world_clock(now, tz).day - world_clock(world.created, tz).day + 1
-        try:
-            system = visit_prompt(
-                name=self._name(), changed=changed, look=look, wishes=wishes,
-                goal="" if mentions_muted(world.goal, muted) else world.goal,
-                notes=notes, steps=limit, locale=locale, wished=engine.wish_times(world), now=now,
-                visit_no=world.visit_count, day=max(1, day), acts=list(world.acts),
-                room=await asyncio.to_thread(engine.room_fact, world, door),
-                project=engine.project_text(world), own=own,
-            )
-            await self._actions(world, visit, limit=limit, tz=tz, muted=muted, started=started, record=record,
-                                system=system, door=door)
-            visit.goal, visit.goal_changed = world.goal, world.goal != goal_before
-            if visit.end != "error" and (visit.steps or visit.end != "time"):
-                await self._note(world, visit, record="\n\n".join(record), muted=muted, started=started,
-                                 now=now, locale=locale, own=own)
+            await self._spend(world, visit, now=now, started=started, door=door)
         finally:
             engine.note_acts(world, act_kinds(visit.steps))
             visit.same = same_run(world.acts)
+            world.active = ""
             # One save for the visit, also after an error: what she did so far is kept. Off the event
             # loop: the file can be 4 MB, with an fsync.
             try:
@@ -340,6 +321,9 @@ class WorldWorker:
                 visit.saved = True
             except (engine.WorldUnreadable, OSError) as exc:
                 record_kept = isinstance(exc, engine.RecordCommitted)
+                if not record_kept:
+                    # The visit is still open in the file: the next tick reads the file and closes it.
+                    self._visits = None
                 terrain_replaced = isinstance(exc, engine.RecordCommitted) and exc.terrain_replaced
                 log.warning("World not saved after a visit type=%s record=%s terrain=%s", engine.file_error(exc),
                             "kept" if record_kept else "not_saved", "unsynced" if terrain_replaced else "not_saved")
@@ -358,6 +342,51 @@ class WorldWorker:
         visit.seconds = self.monotonic() - started
         self._log(visit)
         return visit
+
+    async def _spend(self, world: engine.World, visit: Visit, *, now: float, started: float, door: Any) -> None:
+        """What a charged visit does: her view, her actions and her note. Each error ends in the save of `visit`."""
+        settings = self.settings
+        tz = local_zone(settings)
+        # Her first visit is the first one that was charged, as its number in the prompt: a world that was made for
+        # a visit that did not start is still new to her, and a visit that was cut off was a visit.
+        earlier = world.visits[:-1]
+        changed = (
+            await asyncio.to_thread(engine.what_changed, world, max(earlier), now, tz) if earlier
+            else "This is your first visit: your world is new."
+        )
+        look = await asyncio.to_thread(engine.look_here, world, now, tz, door)
+        goal_before = world.goal
+        notes = await self._notes(now)
+        locale = normalize_locale()
+        muted = getattr(settings, "muted_names", ()) or ()
+        changed = "\n".join(line for line in changed.split("\n") if not mentions_muted(line, muted))
+        look = _shown(world, look, muted)
+        notes = [line for line in notes if not mentions_muted(line, muted)]
+        # Keep the original numbers and times for the done_wish action.
+        wishes = ["" if mentions_muted(w, muted) else w for w in world.wishes]
+        # Her own view: her clock, her mood and her last other activities. No chat text.
+        try:
+            own = await self._on_store(own_view, self.store, settings, now=now)
+        except RuntimeError as exc:  # a store that is closing; `own_view` catches the errors of its reads
+            log.warning("Own view unavailable error=%s; the visit has no own view", type(exc).__name__)
+            own = OwnState()
+        limit = int(getattr(settings, "world_steps_per_visit", 8))
+        record = [f"When you came:\n{changed}\n{look}"]
+        day = world_clock(now, tz).day - world_clock(world.created, tz).day + 1
+        system = visit_prompt(
+            name=self._name(), changed=changed, look=look, wishes=wishes,
+            goal="" if mentions_muted(world.goal, muted) else world.goal,
+            notes=notes, steps=limit, locale=locale, wished=engine.wish_times(world), now=now,
+            visit_no=world.visit_count, day=max(1, day), acts=list(world.acts),
+            room=await asyncio.to_thread(engine.room_fact, world, door),
+            project=engine.project_text(world), own=own,
+        )
+        await self._actions(world, visit, limit=limit, tz=tz, muted=muted, started=started, record=record,
+                            system=system, door=door)
+        visit.goal, visit.goal_changed = world.goal, world.goal != goal_before
+        if visit.end != "error" and (visit.steps or visit.end != "time"):
+            await self._note(world, visit, record="\n\n".join(record), muted=muted, started=started,
+                             now=now, locale=locale, own=own)
 
     async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: Zone, muted: Any,
                        started: float, record: list[str], system: str, door: Any = None) -> None:

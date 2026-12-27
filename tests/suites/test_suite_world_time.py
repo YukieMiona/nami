@@ -876,7 +876,7 @@ def test_w13_record() -> None:
             saved = json.loads(history.read_bytes())
             check("record_map_history", saved["map_history"] == {"source": "blocks", "seed": 1234,
                   "goal": "Plant reeds", "places": original.places})
-            keys = {"created", "visits", "visit_count", "acts", "wishes", "wished", "told", "goal", "places", "map_history"}
+            keys = {"created", "visits", "visit_count", "acts", "wishes", "wished", "told", "goal", "places", "map_history", "active"}
             check("record_no_history_in_terrain", keys.isdisjoint(json.loads(terrain.read_bytes())))
             check("record_private_small", history.stat().st_mode & 0o777 == 0o600 and history.stat().st_size < 2000)
             check("record_notes_stay_in_store", b"I saw reeds" not in history.read_bytes() and len(world_rows(store)) == 1)
@@ -920,7 +920,7 @@ def test_w13_record() -> None:
                         data["map_history"]["seed"] += 1
                     else:
                         data.update({"bad_count": {"visit_count": False}, "bad_time": {"told": float("inf")},
-                                     "version": {"version": 2}, "times": {"wished": []},
+                                     "version": {"version": 3}, "times": {"wished": []},
                                      "empty_starts": {"visits": []}, "overlarge_time": {"created": 10**400}}[name])
                     history.write_text(json.dumps(data), encoding="utf-8")
             before = {f: f.read_bytes() for f in root.iterdir()}
@@ -2088,6 +2088,7 @@ def test_w27_review_of_the_room() -> None:
     _w27_world_look_while_she_is_there()
     _w27_world_look_cut()
     _w27_put_back_when_the_save_fails()
+    _w27_terrain_replaced_keeps_the_room()
 
 
 def _w27_one_rule_for_words() -> None:
@@ -2847,6 +2848,248 @@ def _w31_time_bound() -> None:
     check("w31_time_bound_top_visit_is_dropped", found.last_visit == AFTERNOON, repr(found.last_visit))
     check("w31_time_bound_limit_is_not_a_time", world_chat._when(TIME_LIMIT) == 0.0, repr(world_chat._when(TIME_LIMIT)))
     check("w31_time_bound_below_limit_is_kept", world_chat._when(TIME_LIMIT - 1) == TIME_LIMIT - 1)
+
+
+def _record(s) -> dict:
+    return json.loads((Path(s.world_dir) / "visits.json").read_bytes())
+
+
+def _killed_visit(s, now: float) -> int:
+    """A process of its own runs `tick` at `now` and stops inside the first model call, as a kill does."""
+    import subprocess
+
+    code = """
+import asyncio, json, os, random, sys
+from types import SimpleNamespace
+import app.planner
+from app.db import Store
+from app.world_time import WorldWorker
+app.planner.sleep_state = lambda *a, **k: False
+class Model:
+    async def chat_with_tools(self, *a, **k):
+        os._exit(73)
+s = SimpleNamespace(**{**json.loads(sys.argv[1]), "owner_ids": frozenset(), "muted_names": ()})
+now = float(sys.argv[2])
+print(asyncio.run(WorldWorker(Store(":memory:"), Model(), s, clock=lambda: now, rng=random.Random(1)).tick()))
+"""
+    plain = {k: v for k, v in vars(s).items() if k not in ("owner_ids", "muted_names")}
+    done = subprocess.run([sys.executable, "-B", "-", json.dumps(plain), str(now)], input=code, text=True, cwd=ROOT, timeout=60)
+    return done.returncode
+
+
+def test_w33_a_visit_is_charged_first() -> None:
+    print("\n--- Section W33: a visit is in the record before the first model call ---")
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        seen: list[dict] = []
+
+        async def read():
+            seen.append(_record(s))
+            return ("bye", [])
+
+        w = worker(store, ScriptLLM([read]), s, [AFTERNOON])
+        check("w33_visited", tick(w) == "visited" and len(seen) == 1)
+        open_ = seen[0]
+        check("w33_charged_before_the_model", open_["visits"] == [AFTERNOON] and open_["visit_count"] == 1, open_)
+        check("w33_active_id_before_the_model", len(open_.get("active", "")) == 16, open_.get("active"))
+        check("w33_closed_after_the_visit", _record(s).get("active") == "" and _record(s)["visit_count"] == 1, _record(s))
+        tick(worker(store, ScriptLLM([read]), s, [AFTERNOON + 7200]))
+        check("w33_each_visit_has_its_id", seen[1].get("active") not in ("", None, open_.get("active")), seen[1].get("active"))
+        # A fault before the first model call is inside the paid visit: it is closed.
+        w = worker(store, ScriptLLM(), s, [AFTERNOON + 4 * 3600])
+        with patch.object(engine, "what_changed", side_effect=ValueError("bug")):
+            with contextlib.suppress(ValueError):
+                tick(w)
+        check("w33_fault_is_charged_and_closed", _record(s)["visit_count"] == 3 and _record(s).get("active") == "", _record(s))
+        # The counts in memory are the counts of the commit.
+        check("w33_memory_is_the_commit", w._visits == _record(s)["visits"], (w._visits, _record(s)["visits"]))
+    _w33_killed()
+    _w33_not_reserved()
+    _w33_first_visit()
+    _w33_old_record()
+    _w33_temp_files()
+
+
+def _w33_killed() -> None:
+    """Kill at 03:50, 10 minutes before the start of her day (PLANNER_HOUR=4), and at 04:00:00, its first second."""
+    four = datetime(2026, 11, 11, 4, 0, tzinfo=TZ).timestamp()
+    for name, killed, old_day in (("before", four - 600, True), ("at", four, False)):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder, world_visits_per_day=1, world_gap_minutes=1)
+            check(f"w33_killed_{name}_in_the_model_call", _killed_visit(s, killed) == 73)
+            GRAB.lines.clear()
+            model = ScriptLLM()
+            clock = [four - 1 if old_day else four + 3600]
+            w = worker(store, model, s, clock)
+            outcome = tick(w)
+            check(f"w33_killed_{name}_no_extra_visit", outcome == "cap" and not model.tool_rounds, outcome)
+            found = [x for x in lines() if "World visit interrupted" in x]
+            check(f"w33_killed_{name}_one_line", len(found) == 1 and found[0].startswith("WARNING")
+                  and f"number=1 started={int(killed)}" in found[0], lines())
+            kept = _record(s)
+            check(f"w33_killed_{name}_closed_and_kept", kept.get("active") == "" and kept["visits"] == [killed]
+                  and kept["visit_count"] == 1, kept)
+            check(f"w33_killed_{name}_next_start_is_silent", tick(worker(store, model, s, clock)) == "cap"
+                  and sum("World visit interrupted" in x for x in lines()) == 1, lines())
+            # Her next day gives its own visits, and none for the one that was lost.
+            clock[0] = four if old_day else four + 24 * 3600
+            check(f"w33_killed_{name}_next_day", tick(w) == "visited" and len(model.tool_rounds) == 1)
+            clock[0] += 3600
+            check(f"w33_killed_{name}_no_catch_up", tick(w) == "cap" and _record(s)["visit_count"] == 2, _record(s))
+
+
+def _w33_not_reserved() -> None:
+    """The commit of the charge fails: no visit, no model call. After the rename the charge stays."""
+    real_replace, real_sync = os.replace, os.fsync
+
+    def no_rename(src, dst):
+        if Path(dst).name == "visits.json":
+            raise OSError("disk")
+        real_replace(src, dst)
+
+    def no_folder_sync(fd):
+        import stat
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("disk")
+        real_sync(fd)
+
+    for name, target, fault, charged in (("rename", "os.replace", no_rename, 0), ("sync", "os.fsync", no_folder_sync, 1)):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder, world_visits_per_day=1)
+            engine.save(s, engine.new_world(1234, AFTERNOON))
+            model = ScriptLLM()
+            clock = [AFTERNOON]
+            w = worker(store, model, s, clock)
+            with patch(target, fault):
+                outcome = tick(w)
+            check(f"w33_{name}_fails_no_visit", outcome == "not_started" and not model.tool_rounds and not model.note_calls,
+                  (outcome, len(model.tool_rounds)))
+            check(f"w33_{name}_fails_count", _record(s)["visit_count"] == charged, _record(s)["visit_count"])
+            check(f"w33_{name}_fails_then_wait", tick(w) == "wait")
+            clock[0] = AFTERNOON + 1801
+            check(f"w33_{name}_fails_then_the_file_decides", tick(w) == ("cap" if charged else "visited"), w._visits)
+    # The end of a visit cannot be saved: the visit stays open in the file, and the next read closes it.
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        clock = [AFTERNOON]
+        w = worker(store, ScriptLLM(), s, clock)
+        with patch.object(engine, "save", side_effect=OSError("disk")):
+            check("w33_end_not_saved", tick(w) == "not_saved" and _record(s)["visit_count"] == 1, _record(s))
+        GRAB.lines.clear()
+        clock[0] += 1801
+        check("w33_end_not_saved_keeps_the_gap", tick(w) == "too_soon" and _record(s).get("active") == "", _record(s))
+        check("w33_end_not_saved_one_line", sum("World visit interrupted" in x for x in lines()) == 1, lines())
+
+
+def _w33_first_visit() -> None:
+    """The first visit is the first one that was charged. The words and the number in the prompt agree."""
+    first = "This is your first visit: your world is new."
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        model = ScriptLLM()
+        # Her world was made, and the charge was not saved: the retry is still her first visit.
+        engine.open_world(s, now=AFTERNOON)
+        tick(worker(store, model, s, [AFTERNOON + 1801]))
+        check("w33_retry_is_the_first_visit", first in model.sent() and "1st visit" in model.sent(), model.sent()[:600])
+        again = ScriptLLM()
+        asyncio.run(worker(store, again, s, [AFTERNOON + 1831]).visit(AFTERNOON + 1831))
+        check("w33_second_visit_is_not_the_first", first not in again.sent() and "2nd visit" in again.sent(), again.sent()[:600])
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        model = ScriptLLM()
+        _killed_visit(s, AFTERNOON)
+        tick(worker(store, model, s, [AFTERNOON + 3 * 3600]))
+        check("w33_after_a_killed_first_visit", first not in model.sent() and "2nd visit" in model.sent()
+              and "You were away for 3 hours." in model.sent(), model.sent()[:600])
+
+
+def _w33_old_record() -> None:
+    """A record of version 1 has no `active`: it is read, and the next visit writes version 2."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        world = engine.new_world(1234, AFTERNOON - 7200)
+        engine.note_visit(world, AFTERNOON - 7200)
+        engine.save(s, world)
+        path = Path(s.world_dir) / "visits.json"
+        old = {k: v for k, v in _record(s).items() if k != "active"} | {"version": 1}
+        path.write_text(json.dumps(old), encoding="utf-8")
+        try:
+            found = engine.load(s).visits
+        except engine.WorldUnreadable as exc:
+            found = str(exc)
+        check("w33_version_1_is_read", found == [AFTERNOON - 7200] and _record(s) == old, found)
+        check("w33_version_1_goes_on", tick(worker(store, ScriptLLM(), s, [AFTERNOON])) == "visited"
+              and _record(s)["version"] == 2 and _record(s)["visit_count"] == 2, _record(s))
+        good = _record(s)
+        for name, bad in (("version_1_with_active", {"version": 1}), ("number", {"active": 7}), ("null", {"active": None}),
+                          ("text", {"active": "../x"}), ("no_start", {"active": "0" * 16, "visits": [], "visit_count": 0})):
+            path.write_text(json.dumps({**good, **bad}), encoding="utf-8")
+            model = ScriptLLM()
+            try:
+                outcome = tick(worker(store, model, s, [AFTERNOON + 7200]))
+            except IndexError:
+                outcome = "no start"
+            check(f"w33_bad_active_{name}", outcome == "unreadable" and not model.tool_rounds, outcome)
+
+
+def _w33_temp_files() -> None:
+    """A killed save leaves its temporary files. The next writable open removes them, and nothing else."""
+    from app.world.state import _staged
+
+    with tempfile.TemporaryDirectory() as folder:
+        s = settings(folder)
+        engine.open_world(s, now=AFTERNOON)
+        root = Path(s.world_dir)
+        for name in ("visits.json", "terrain.json"):
+            with _staged(root / name, b"part") as temp:
+                Path(temp).rename(root / "kept")
+            (root / "kept").rename(temp)
+        others = ["visits.json.bak", "visits.json.tmp", "terrain.json.copy-of-mine.tmp", "world.json.abcdefgh.tmp",
+                  "xvisits.json.abcdefgh.tmp"]
+        for name in others:
+            (root / name).write_bytes(b"mine")
+        (root / "terrain.json.abcdefgh.tmp").mkdir()
+        outside = Path(folder) / "visits.json.abcdefgh.tmp"
+        outside.write_bytes(b"mine")
+        before = sorted(p.name for p in root.iterdir())
+        engine.load(s)
+        check("w33_temp_a_read_removes_nothing", sorted(p.name for p in root.iterdir()) == before and len(before) == 10, before)
+        try:
+            engine.open_world(s, now=AFTERNOON + 60)
+        except OSError as exc:
+            check("w33_temp_a_folder_is_no_fault", False, type(exc).__name__)
+        left = sorted(p.name for p in root.iterdir())
+        check("w33_temp_only_the_files_of_a_save", left == sorted(["visits.json", "terrain.json", "terrain.json.abcdefgh.tmp",
+                                                                   *others]) and outside.exists(), left)
+
+
+def _w27_terrain_replaced_keeps_the_room() -> None:
+    """The terrain with her bag was replaced, and only the sync of the folder failed: the bench is in her bag, so it
+    does not also go back into her room."""
+    with tempfile.TemporaryDirectory() as folder:
+        s = settings(folder, room_enabled=True, room_dir="")
+        path = _write_room(folder, REVIEW_ROOM)
+        engine.save(s, engine.new_world(1234, AFTERNOON))
+        llm = ScriptLLM([("", [call("use", {"do": "enter"}), call("remove", {"id": 4}, n=1)]), ("bye", [])])
+        from app.world import state
+        real, replaced = state._sync, []
+        real_replace = os.replace
+
+        def replace(src, dst):
+            real_replace(src, dst)
+            replaced.append(Path(dst).name)
+
+        def sync(where):
+            if replaced and replaced[-1] == "terrain.json":
+                raise OSError("disk")
+            real(where)
+
+        with patch.object(state, "_sync", sync), patch("os.replace", replace):
+            visit = asyncio.run(worker(Store(":memory:"), llm, s, [AFTERNOON]).visit(AFTERNOON))
+        check("w27_unsynced_visit", not visit.saved and visit.steps[-1].result.startswith("Done. #4 is out"),
+              [one.result[:60] for one in visit.steps])
+        check("w27_unsynced_bench_is_only_in_her_bag", engine.load(s).bag.get("bench") == 1
+              and not any(t.get("item") == "bench" for t in _room_now(path)), _room_now(path))
 
 
 # ---- Her own phone -------------------------------------------------------------------------------------
@@ -3913,6 +4156,7 @@ def main() -> int:
     test_w30_the_goal_line_is_a_fact()
     test_w31_the_summary_for_her_state()
     test_w32_the_cli_visit_command()
+    test_w33_a_visit_is_charged_first()
     _w31_time_bound()
     test_p1_bad_portal_answers()
     test_p2_adb_argv_and_base64()

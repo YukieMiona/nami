@@ -7,6 +7,7 @@
 - `map_png(world, now, tz_offset)` and `view_png(world, now, tz_offset)` are the two pictures.
 - `note_visit`, `last_visit`, `note_told`, `add_wish` and `wish_times` keep the times of her visits
   and her wishes in the file, for the worker of her own time (app/world_time.py).
+- `reserve_visit` charges a visit before it does anything, and `close_interrupted` closes one whose process stopped.
 - `load`, `save`, `open_world` and `world_dir` use the visit record and terrain in WORLD_DIR
   (default `<DATA_DIR>/world`). A file that cannot be read raises WorldUnreadable and is kept.
 
@@ -27,6 +28,7 @@ from .state import (
     World,
     WorldUnreadable,
     add_wish,
+    close_interrupted,
     file_error,
     last_visit,
     load,
@@ -35,14 +37,15 @@ from .state import (
     note_told,
     note_visit,
     open_world,
+    reserve_visit,
     save,
     wish_times,
     world_dir,
 )
 
 __all__ = [
-    "ACTIONS", "FROM_BAG", "NOT_DONE", "RecordCommitted", "World", "WorldUnreadable", "act", "add_wish", "file_error", "last_visit", "load", "look_here",
-    "look_text", "map_png", "new_world", "note_acts", "note_told", "note_visit", "open_world", "project_text", "room_count_text",
+    "ACTIONS", "FROM_BAG", "NOT_DONE", "RecordCommitted", "World", "WorldUnreadable", "act", "add_wish", "close_interrupted", "file_error", "last_visit", "load", "look_here",
+    "look_text", "map_png", "new_world", "note_acts", "note_told", "note_visit", "open_world", "project_text", "reserve_visit", "room_count_text",
     "room_fact", "save", "view_png", "what_changed", "window_of", "window_text",
     "wish_times", "world_dir",
 ]
