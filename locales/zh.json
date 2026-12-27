@@ -290,6 +290,8 @@
     "panel_probe_result": "⚡ <b>探活结果</b>：{info}",
     "panel_op_feedback": "⚡ <b>操作反馈</b>：{info}",
     "panel_roster_title": "👤 <b>本群活跃成员印象 Top 5：</b>",
+    "panel_roster_title_group": "👤 <b>本群活跃成员 Top 5：</b>",
+    "panel_roster_item_group": "• <b>{name}</b> — {count}条",
     "panel_roster_empty": "<i>本群暂无活跃群友记录。</i>",
     "panel_roster_item": "• <b>{name}</b> — {count}条 · {desc}",
     "panel_roster_no_note": "暂无深入印象",

@@ -290,6 +290,8 @@
     "panel_probe_result": "⚡ <b>Probe Result</b>: {info}",
     "panel_op_feedback": "⚡ <b>Action Feedback</b>: {info}",
     "panel_roster_title": "👤 <b>Active Members Impression Top 5:</b>",
+    "panel_roster_title_group": "👤 <b>Most active members, top 5:</b>",
+    "panel_roster_item_group": "• <b>{name}</b> — {count} msgs",
     "panel_roster_empty": "<i>No active member records in this group yet.</i>",
     "panel_roster_item": "• <b>{name}</b> — {count} msgs · {desc}",
     "panel_roster_no_note": "No deep impression yet",

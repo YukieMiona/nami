@@ -290,6 +290,8 @@
     "panel_probe_result": "⚡ <b>測定結果</b>：{info}",
     "panel_op_feedback": "⚡ <b>操作結果</b>：{info}",
     "panel_roster_title": "👤 <b>アクティブメンバーの印象 TOP5：</b>",
+    "panel_roster_title_group": "👤 <b>アクティブメンバー TOP5：</b>",
+    "panel_roster_item_group": "• <b>{name}</b> — {count} 件",
     "panel_roster_empty": "<i>このグループにはまだアクティブメンバーの記録がありません。</i>",
     "panel_roster_item": "• <b>{name}</b> — {count} 件 · {desc}",
     "panel_roster_no_note": "まだ深い印象はありません",

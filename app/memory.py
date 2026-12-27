@@ -945,8 +945,7 @@ class MemoryWorker:
                     {
                         "observed": by_id.get(source, observed),
                         "source_user_id": sender,
-                        # A shared ID cannot consent, so it does not take over the fact of a member either.
-                        "inferred": inferred or (sender != self.bot_id and not is_member_id(sender, self.bot_id)),
+                        "inferred": inferred,
                         "expires_in": expires_in,
                         "privacy": privacy,
                         "reweight": reweight,
