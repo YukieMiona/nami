@@ -6,7 +6,7 @@ It needs Linux and Python 3.11, and no package. Start it as a user of its own: `
 
 | Key of the config | Value |
 |---|---|
-| `socket` | The absolute path of the socket (mode 0660). Give the bot the group of the socket. Its folder must not be writable for the group or for others. Mount only this folder in the container. |
+| `socket` | The absolute path of the socket (mode 0660). Give the bot the group of the socket. Its folder must belong to the user of `supervisor.py`, and must not be writable for the group or for others. Mount only this folder in the container. |
 | `lock` | The absolute path of the lock file of the player, in a folder that the container does not see. |
 | `peer_uid` | The user of the bot as the host sees it: 10001 for the image of this repository. |
 | `generation` | The name of the world that the body goes to. A different name in `open` is refused. |
@@ -15,6 +15,8 @@ It needs Linux and Python 3.11, and no package. Start it as a user of its own: `
 | `memory_mb` | The resident memory of the body, default 256. It looks each 0.25 seconds, and only at the process of `command`. If you start it with systemd, set `MemoryMax` as the hard limit for all processes. |
 
 The body gets only `PATH`, `HOME` and `LANG` of the environment. Its stderr is dropped, because it can have text of the server.
+
+The limits need a supervisor that runs. If it is killed, a body that hangs stays, and each `open` gets `busy`. So start the supervisor as a systemd service with the default `KillMode`: systemd then ends the body too.
 
 ## Frames
 
@@ -31,5 +33,5 @@ Each frame is one line of JSON: at most 4096 bytes to the body, and at most 1638
 - The bot sends the next frame after the answer. `seq` goes up by 1. A repeat of the last line gets the same answer, and the body does not see it.
 - `status` is `ok`, `refused` (nothing was done), `partial`, or `unknown` (the action possibly was done). `reason` is empty only for `ok`.
 - After `unknown`, or after a frame that does not fit, the stream is closed. Do not send the action again: look at the world in the next visit.
-- A `refused` from this program for a stream that is not open has no visit and no session: `peer`, `busy`, `frame`, `version`, `sequence`, `generation`, `start`, `deadline`, `died`, `life`, `memory`, `stop`, or the reason of the body.
+- A `refused` from this program for a stream that is not open has no visit and no session: `peer`, `busy`, `frame`, `version`, `sequence`, `generation`, `start`, `deadline`, `died`, `body_frame`, `life`, `memory`, `gone`, `stop`, or the reason of the body. A client must accept a reason that is not in this list.
 - The body reads the same frames from stdin and must write one answer for each. At the end of stdin or at SIGTERM, it must leave the server and stop. After 1 second it gets SIGKILL.

@@ -334,8 +334,9 @@ def serve(config: Config, sock: socket.socket, stop: threading.Event) -> None:
 
 def listen(path: str) -> socket.socket:
     """The socket of mode 0660, in a folder where only the user of this program can replace it."""
-    if os.stat(os.path.dirname(path)).st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise SystemExit("the folder of the socket is writable for its group or for others")
+    folder = os.stat(os.path.dirname(path))
+    if folder.st_uid != os.geteuid() or folder.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise SystemExit("the folder of the socket must belong to the user of this program, and only that user can write in it")
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     if os.path.lexists(path):
         if server.connect_ex(path) == 0 or not stat.S_ISSOCK(os.lstat(path).st_mode):
@@ -350,6 +351,13 @@ def listen(path: str) -> socket.socket:
     return server
 
 
+def _leave(*_signal) -> None:
+    """The first signal ends the program. A second one must not stop the end of the child."""
+    for each in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(each, signal.SIG_IGN)
+    sys.exit(0)
+
+
 def main(argv: list[str]) -> int:
     try:
         with open(argv[0], encoding="utf-8") as file:
@@ -357,9 +365,16 @@ def main(argv: list[str]) -> int:
     except (IndexError, OSError, TypeError, ValueError) as error:
         raise SystemExit(f"config: {type(error).__name__}: {error}") from None
     server, stop = listen(config.socket), threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    log("ready")
+    for each in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(each, _leave)
     try:
+        try:
+            lock = take_lock(config.lock)
+        except OSError as error:
+            raise SystemExit(f"config: lock: {type(error).__name__}: {error}") from None
+        if lock is not None:  # a body that a killed supervisor left can have it: then `open` gets `busy`
+            os.close(lock)
+        log("ready")
         while True:
             threading.Thread(target=serve, args=(config, server.accept()[0], stop)).start()
     finally:

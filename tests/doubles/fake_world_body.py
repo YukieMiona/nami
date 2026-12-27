@@ -11,6 +11,9 @@ it does; each other name gives an `ok`:
     die     the process ends with no answer             big     an answer that is longer than the limit
     eat     takes `mb` of memory, then no answer        edit    the answer, with `old` replaced by `new` in its text
     env     the names of its environment variables      say     the `status` and the `reason` of the arguments
+    refuse  a `refused` with the reason `no_room`       child   an `ok`, and a process that ignores SIGTERM stays
+
+The process of `child` has a line of its own in LOG: `[pid, "child", seq, name]`.
 """
 
 from __future__ import annotations
@@ -40,6 +43,8 @@ def act(frame: dict, what: str, args: dict) -> str:
         del held
     if what == "late":
         time.sleep(args["seconds"])
+    if what == "refuse":
+        return answer(frame, "refused", "no_room")
     if what == "say":
         return answer(frame, args["status"], args["reason"])
     if what == "edit":
@@ -48,12 +53,26 @@ def act(frame: dict, what: str, args: dict) -> str:
     return line * 2 if what == "twice" else line
 
 
+def leave_a_child() -> int:
+    """A process of the same group that ignores SIGTERM. It ignores the signal before it starts."""
+    old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pid = os.fork()
+    if pid == 0:
+        time.sleep(600)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, old)
+    return pid
+
+
 def main() -> None:
     log, on_open = sys.argv[1], [*sys.argv[2:], ""][0]
+    print("text of the server", file=sys.stderr, flush=True)
     for text in sys.stdin:
         frame = json.loads(text)
         action = frame.get("action") or {"name": on_open if frame["op"] == "open" else "", "args": {}}
         with open(log, "a", encoding="utf-8") as out:
+            if action["name"] == "child":
+                out.write(json.dumps([leave_a_child(), "child", frame["seq"], action["name"]]) + "\n")
             out.write(json.dumps([os.getpid(), frame["op"], frame["seq"], action["name"]]) + "\n")
         sys.stdout.write(act(frame, action["name"], action["args"]))
         sys.stdout.flush()

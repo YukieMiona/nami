@@ -36,6 +36,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -3899,7 +3900,7 @@ class _Host:
             with contextlib.suppress(OSError):
                 _Bot.socks.pop().shutdown(socket.SHUT_RDWR)
         self.proc.terminate()
-        self.proc.wait(10)
+        _exit_code(self.proc)
         for pid in {row[0] for row in self.rows()}:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
@@ -3910,6 +3911,11 @@ class _Host:
         return subprocess.Popen([sys.executable, f"{ROOT}/ops/world-body/supervisor.py", str(path)],
                                 env={**os.environ, "SYNTHETIC_PRIVATE_VALUE": "x"}, stderr=subprocess.PIPE)
 
+    def refused(self, **config) -> tuple:
+        """The exit code and the text of a program that must not start."""
+        proc = self.start(**config)
+        return _exit_code(proc), proc.stderr.read()
+
     def rows(self) -> list:
         text = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
         return [json.loads(line) for line in text.splitlines()]
@@ -3918,8 +3924,8 @@ class _Host:
         return [name for _pid, op, _seq, name in self.rows() if op == "act"]
 
     def alive(self) -> bool:
-        """The newest body is a process (a body that ended and was not reaped counts too)."""
-        with contextlib.suppress(ProcessLookupError):
+        """The newest body is a process (a body that ended and was not reaped counts too). False before the first line."""
+        with contextlib.suppress(ProcessLookupError, IndexError):
             os.kill(self.rows()[-1][0], 0)
             return True
         return False
@@ -3955,7 +3961,7 @@ class _Bot:
             return json.loads(self.file.readline() or "{}")
         except TimeoutError:
             return {"reason": "no answer in 8 seconds"}
-        except ConnectionError:
+        except OSError:  # the stream was cut, or an earlier read had no answer
             return {}
 
     def open(self, **more) -> dict:
@@ -3982,6 +3988,19 @@ def _exit_code(proc: subprocess.Popen) -> int | None:
         return proc.wait(10)
     proc.kill()
     return None
+
+
+def _runs(pid: int) -> bool:
+    """A process that ended and that nobody reaped does not run. The kernel can need some time after SIGKILL."""
+    for _ in range(40):
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        if state in "ZX":
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _said(answer: dict) -> tuple:
@@ -4011,6 +4030,14 @@ def test_b2_no_action_without_the_right() -> None:
         got = _Bot(host.path).open()
         check("b2_wrong_peer", _said(got) == ("refused", "peer") and host.rows() == [], got)
     with _host() as host:
+        # The first line of a stream must be an `open` of a new session. Else no body starts.
+        for name, more in (("act_first", {"op": "act", "action": {"name": "look", "args": {}}}),
+                           ("open_with_a_session", {"session": "x"}), ("open_with_a_number", {"seq": 1})):
+            got = _Bot(host.path).open(**more)
+            check(f"b2_{name}", _said(got) == ("refused", "sequence") and host.rows() == [], (got, host.rows()))
+        for name, more in (("bad_visit", {"visit": "a b"}), ("unknown_op", {"op": "jump"})):
+            got = _Bot(host.path).open(**more)
+            check(f"b2_{name}", _said(got) == ("refused", "frame") and host.rows() == [], (got, host.rows()))
         first = _Bot(host.path)
         check("b2_first_stream", first.open()["status"] == "ok")
         second = _Bot(host.path)
@@ -4026,6 +4053,7 @@ def test_b2_no_action_without_the_right() -> None:
               and not host.alive(), (got, host.ran()))
     lines = {
         "gap": ("sequence", lambda b: b.act(2)),
+        "second_open": ("sequence", lambda b: b.act(1, op="close").replace('"close"', '"open"')),
         "old_session": ("session", lambda b: b.act(1, session="0" * 32)),
         "other_visit": ("session", lambda b: b.act(1, visit="v9")),
         "other_generation": ("session", lambda b: b.act(1, generation="g0")),
@@ -4040,13 +4068,17 @@ def test_b2_no_action_without_the_right() -> None:
         "too_deep": (None, lambda b: "[" * 4000),
         "too_long": (None, lambda b: b.act(1, args={"t": "x" * 4096})),
         "no_deadline": (None, lambda b: b.act(1, deadline_ms=0)),
+        "long_deadline": (None, lambda b: b.act(1, deadline_ms=60_001)),
+        "extra_field_in_the_action": (None, lambda b: b.act(1, action={"name": "look", "args": {}, "more": 1})),
+        "arguments_that_are_a_list": (None, lambda b: b.act(1, action={"name": "look", "args": []})),
+        "op_after_the_open": (None, lambda b: b.act(1, op="close").replace('"close"', '"jump"')),
     }
     with _host() as host:
         for name, (reason, line) in lines.items():
             bot = _Bot(host.path)
             opened, got = bot.open()["status"], bot.ask(line(bot))
             check(f"b2_{name}", opened == "ok" and _said(got) == ("refused" if reason else None, reason), (opened, got))
-        check("b2_nothing_ran", host.ran() == [], host.ran())
+        check("b2_nothing_ran", {(op, seq) for _pid, op, seq, _name in host.rows()} == {("open", 0)}, host.rows())
         bot = _Bot(host.path)
         bot.open()
         got = bot.ask(bot.act(1, "late", {"seconds": 0.5}), bot.act(2, "dig"))
@@ -4076,8 +4108,45 @@ def test_b3_a_body_that_hangs() -> None:
                 check("b3_next_visit", *host.next_visit())
             check(f"b3_{reason}_ran_one_time", host.ran().count(name) == 1, host.ran())
     with _host("hang") as host:
-        got = _Bot(host.path).open(deadline_ms=400)
+        got = _Bot(host.path).open(deadline_ms=1000)
         check("b3_open_that_hangs", _said(got) == ("refused", "deadline") and not host.alive(), got)
+    with _host("refuse") as host:
+        bot = _Bot(host.path)
+        got = bot.open()
+        check("b3_open_that_the_body_refuses", _said(got) == ("refused", "no_room") and bot.ask(bot.act(1)) == {}
+              and host.ran() == [] and not host.alive(), (got, host.rows()))
+    with _host() as host:
+        bot = _Bot(host.path)
+        bot.open()
+        bot.ask(bot.act(1, "child"))
+        bot.ask(bot.act(2, op="close"))
+        child = next((pid for pid, op, _seq, _name in host.rows() if op == "child"), 0)
+        check("b3_a_process_of_the_body_is_gone", child > 0 and not _runs(child) and not host.alive(), host.rows())
+        check("b3_visit_after_that_process", *host.next_visit())
+    _silent_connection()
+
+
+def _silent_connection() -> None:
+    """A connection that sends no `open` has the player for a limited time. The wait is 20 times shorter here."""
+    spec = importlib.util.spec_from_file_location("world_body_supervisor", f"{ROOT}/ops/world-body/supervisor.py")
+    program = importlib.util.module_from_spec(spec)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {spec.name: program}):
+        spec.loader.exec_module(program)
+        program.OPEN_WAIT /= 20
+        config = program.Config(socket=f"{folder}/body.sock", lock=f"{folder}/player.lock", peer_uid=os.getuid(),
+                                generation="g1", command=["/nothing/here"])
+        ours, theirs = socket.socketpair()
+        stop = threading.Event()
+        thread = threading.Thread(target=program.serve, args=(config, theirs, stop))
+        got = b""
+        with contextlib.redirect_stderr(io.StringIO()):
+            thread.start()
+            with ours, contextlib.suppress(TimeoutError):
+                ours.settimeout(3)
+                got = ours.recv(4096)
+            stop.set()
+            thread.join()
+        check("b3_connection_that_sends_nothing", _said(json.loads(got or b"{}")) == ("refused", "deadline"), got)
 
 
 def test_b4_a_stream_that_is_cut() -> None:
@@ -4085,7 +4154,9 @@ def test_b4_a_stream_that_is_cut() -> None:
              ("lagging", "say", {"status": "unknown", "reason": "lagging"})]
     cases += [("body_frame", "edit", {"old": old, "new": new}) for old, new in (
         ('"visit": "v1"', '"visit": "v3"'), ('"seq": 1', '"seq": true'), ('"data"', '"x": 1, "data"'),
-        ('"data": {}', '"data": {"x": NaN}'), ('"reason": ""', '"reason": "no"'), ('"v"', "v"))]
+        ('"data": {}', '"data": {"x": NaN}'), ('"reason": ""', '"reason": "no"'), ('"v"', "v"),
+        ('"ok", "reason": ""', '"done", "reason": "x"'), ('"ok", "reason": ""', '"refused", "reason": "Too Far"'),
+        ('"generation": "g1"', '"generation": "g2"'), ('"session": "', '"session": "0'))]
     with _host() as host:
         for reason, name, args in cases:
             bot = _Bot(host.path)
@@ -4132,16 +4203,52 @@ def test_b5_start_and_stop() -> None:
         check("b5_one_supervisor", _exit_code(second) == 1 and bot.ask(bot.act(1))["status"] == "ok")
         host.proc.terminate()
         check("b5_stop_ends_the_body", _exit_code(host.proc) == 0 and not host.alive() and not os.path.exists(host.path))
-        started = {key: host.start(**{key: bad}) for key, bad in (
-            ("life_seconds", 241), ("peer_uid", True), ("shell", "x"), ("command", ["node"]), ("lock", "x"),
-            ("generation", ""))}
-        for name, proc in started.items():
-            code, text = _exit_code(proc), proc.stderr.read()
-            check(f"b5_refused_{name}", code == 1 and text.startswith(b"config: "), (code, text))
-        host.folder.chmod(0o770)
-        proc = host.start()
-        code, text = _exit_code(proc), proc.stderr.read()
-        check("b5_refused_folder", code == 1 and text.startswith(b"the folder of the socket"), (code, text))
+        text = host.proc.stderr.read()
+        check("b5_no_text_of_the_server_in_the_log", b"reason=stop" in text and b"text of the server" not in text, text)
+        for key, bad in (("life_seconds", 241), ("life_seconds", 0), ("memory_mb", 0), ("peer_uid", True), ("shell", "x"),
+                         ("command", ["node"]), ("command", []), ("lock", "x"), ("lock", f"{host.folder}/none/player.lock"),
+                         ("generation", "")):
+            code, text = host.refused(**{key: bad})
+            check(f"b5_refused_{key}", code == 1 and text.startswith(b"config: "), (bad, code, text))
+        check("b5_no_socket_after_a_refused_start", not os.path.exists(host.path))
+        _paths_of_the_socket(host)
+    with _host(command=["/nothing/here"]) as host:
+        got = _Bot(host.path).open()
+        check("b5_no_such_command", _said(got) == ("refused", "start"), got)
+    for each in (signal.SIGTERM, signal.SIGINT):
+        with _host() as host:
+            bot = _Bot(host.path)
+            bot.open()
+            bot.sock.sendall((bot.act(1, "stuck") + "\n").encode())
+            time.sleep(0.3)
+            for _ in range(2):  # the second one comes while the program waits for the body
+                host.proc.send_signal(each)
+                time.sleep(0.3)
+            check(f"b5_{each.name}_two_times", _exit_code(host.proc) == 0 and host.ran() == ["stuck"] and not host.alive(),
+                  (host.proc.returncode, host.ran()))
+            host.__enter__()
+            check(f"b5_visit_after_{each.name}", *host.next_visit())
+
+
+def _paths_of_the_socket(host: _Host) -> None:
+    """A file that is no socket stays, and only the user of the program can replace the socket."""
+    note = host.folder / "note.txt"
+    note.write_text("kept", encoding="utf-8")
+    code, text = host.refused(socket=str(note))
+    check("b5_refused_file_at_the_path", code == 1 and b"in use" in text and note.exists()
+          and note.read_text(encoding="utf-8") == "kept", (code, text))
+    # With no right to give a folder away, the test takes a folder that root has.
+    path = host.path if os.geteuid() == 0 else "/body.sock"
+    if os.geteuid() == 0:
+        os.chown(host.folder, 10001, -1)
+    code, text = host.refused(socket=path)
+    check("b5_refused_folder_of_another_user", code == 1 and text.startswith(b"the folder of the socket"), (code, text))
+    if os.geteuid() == 0:
+        os.chown(host.folder, 0, -1)
+    for mode in (0o720, 0o702):
+        host.folder.chmod(mode)
+        code, text = host.refused()
+        check(f"b5_refused_folder_{mode:o}", code == 1 and text.startswith(b"the folder of the socket"), (code, text))
 
 
 def main() -> int:
