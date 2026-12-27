@@ -2464,6 +2464,7 @@ def main() -> int:
     test_p7_mood_values_from_the_model_are_validated()
     test_s20_only_real_activity_reaches_prompt()
     print("=== Domain Test Suite: Circadian Planner (test_suite_planner.py) ===")
+    test_s1_her_own_day_has_the_holidays_of_her_language()
     test_s1_holiday_and_workday_detection()
     test_s2_ascii_timeline_and_render_status()
     test_s3_arousal_and_vibe_engine()
