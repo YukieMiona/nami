@@ -2907,6 +2907,7 @@ def test_w33_a_visit_is_charged_first() -> None:
     _w33_not_reserved()
     _w33_close_refused()
     _w33_no_visit_for_a_world_that_cannot_be_saved()
+    _w33_no_read_at_the_charge()
     _w33_first_visit()
     _w33_old_record()
     _w33_temp_files()
@@ -3034,7 +3035,9 @@ def _w33_no_visit_for_a_world_that_cannot_be_saved() -> None:
     """The terrain can be read and not written (a lone surrogate on a sign): its end could not be saved, so no visit starts."""
     with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
         s = settings(folder)
-        engine.save(s, engine.new_world(1234, AFTERNOON))
+        made = engine.new_world(1234, AFTERNOON)
+        made.goal = "a garden w33"
+        engine.save(s, made)
         path = Path(s.world_dir) / "terrain.json"
         terrain = json.loads(path.read_bytes())
         terrain["signs"] = [[1, 1, 5, "\ud800"]]
@@ -3044,6 +3047,23 @@ def _w33_no_visit_for_a_world_that_cannot_be_saved() -> None:
         outcome = tick(worker(store, model, s, [AFTERNOON]))
         check("w33_unsaveable_world_starts_no_visit", outcome == "not_started" and not model.tool_rounds
               and _visits_file(s)["visit_count"] == 0, (outcome, len(model.tool_rounds), _visits_file(s)["visit_count"]))
+        kept = her_record.summary()
+        check("w33_unsaveable_world_keeps_the_summary", kept is not None and kept.goal == made.goal, repr(kept))
+
+
+def _w33_no_read_at_the_charge() -> None:
+    """The counts are in memory, and then the system refuses to open the record: no visit, and no old summary."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, world_gap_minutes=60)
+        clock = [AFTERNOON]
+        model = ScriptLLM()
+        w = worker(store, model, s, clock)
+        check("w33_before_a_refused_read", tick(w) == "visited" and her_record.summary() is not None)
+        clock[0] += 3 * 3600
+        with patch("app.world.state._read", side_effect=PermissionError("disk")):
+            outcome = tick(w)
+        check("w33_refused_read_at_the_charge", outcome == "not_started" and len(model.tool_rounds) == 1, outcome)
+        check("w33_refused_read_clears_the_summary", her_record.summary() is None, repr(her_record.summary()))
 
 
 def _w33_first_visit() -> None:

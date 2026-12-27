@@ -290,8 +290,10 @@ class WorldWorker:
             world = await asyncio.to_thread(engine.reserve_visit, self.settings, now=now, visit_id=secrets.token_hex(8))
         except (engine.WorldUnreadable, OSError) as exc:
             log.warning("World visit unavailable error=%s", engine.file_error(exc))
-            if isinstance(exc, engine.WorldUnreadable):
-                # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
+            # The type of the error does not tell if the file can be read. A read decides if her state keeps `where` and `wants`.
+            try:
+                keep_summary(await asyncio.to_thread(engine.load, self.settings), self.settings)
+            except (engine.WorldUnreadable, OSError):
                 clear_summary()
             # The charge can be in the file or not: the next tick reads it.
             self._visits = None
