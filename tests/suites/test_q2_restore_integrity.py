@@ -1297,7 +1297,7 @@ def s8_quarantine_failclosed() -> None:
     with mock.patch.dict(os.environ, {"TEST_TMPDIR": str(tmp)}):
         for module in (backup_db, restore_db):
             shared = module.db_validation
-            for number in (18, 13):
+            for number in (1, 5):
                 artifact = tmp / (module.__name__ + str(number) + ".part")
                 artifact.write_bytes(b"owned failure evidence")
                 propagated = False
@@ -1310,7 +1310,7 @@ def s8_quarantine_failclosed() -> None:
             sidecar = tmp / (module.__name__ + ".db-wal")
             sidecar.write_bytes(b"owned closed sidecar")
             propagated = False
-            with mock.patch.object(shared.os, "rename", side_effect=OSError(18, "synthetic refusal")) as move:
+            with mock.patch.object(shared.os, "rename", side_effect=OSError(1, "synthetic refusal")) as move:
                 try:
                     module.remove_sidecars(str(sidecar)[:-4])
                 except shared.QuarantineError:
@@ -1342,7 +1342,7 @@ def s8_quarantine_failclosed() -> None:
         stale = tmp / "bot-20261008-0000.db.part"
         stale.write_bytes(b"owned aged partial")
         os.utime(stale, (0, 0))
-        with mock.patch.object(shared.os, "rename", side_effect=OSError(18, "synthetic refusal")) as move:
+        with mock.patch.object(shared.os, "rename", side_effect=OSError(1, "synthetic refusal")) as move:
             propagated = False
             try:
                 backup_db.cleanup_parts(tmp, now=100000, max_age_seconds=1)
