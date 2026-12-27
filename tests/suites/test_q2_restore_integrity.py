@@ -1297,7 +1297,7 @@ def s8_quarantine_failclosed() -> None:
     with mock.patch.dict(os.environ, {"TEST_TMPDIR": str(tmp)}):
         for module in (backup_db, restore_db):
             shared = module.db_validation
-            for number in (1, 13):
+            for number in (1, 5):
                 artifact = tmp / (module.__name__ + str(number) + ".part")
                 artifact.write_bytes(b"owned failure evidence")
                 propagated = False

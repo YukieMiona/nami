@@ -66,6 +66,10 @@ def quarantine_root(owner_file: str | Path) -> Path:
     return container / "trashbin"
 
 
+# A copy to a trash folder on another disk leaves at least this much free there.
+COPY_FREE_BYTES = 200 * 1024 * 1024
+
+
 def _copy_legacy(source: Path, destination: Path, info: os.stat_result) -> Path:
     """Copy to the trash, then delete the original: the worker cannot set its mtime, or the trash is on another disk."""
     created = False
@@ -118,6 +122,9 @@ def quarantine_file(p: str | Path, prefix: str = "failed", *, owner_file: str | 
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
+            # A retired backup is a full database, and one comes each day: the copies must not fill a disk that others use.
+            if shutil.disk_usage(root).free < info.st_size + COPY_FREE_BYTES:
+                raise OSError(errno.ENOSPC, "no space for a copy in the trash directory") from exc
             return _copy_legacy(source, destination, info)
     except OSError as exc:
         raise QuarantineError("atomic quarantine failed; source retained: " + str(source)) from exc

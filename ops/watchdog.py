@@ -1140,6 +1140,7 @@ def run(argv: list[str] | None = None) -> int:
                 state.last_ok = False
                 state.bad_since = now
                 state.recovered_at = 0.0
+                state.restart_failed = False  # A refusal in an outage that ended does not make this one old news.
             restarts_1h = len([t for t in state.restarts if 0 <= now - t < 3600.0])
             will_restart = decision.should_restart and not args.no_restart
 

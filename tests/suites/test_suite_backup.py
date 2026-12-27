@@ -597,6 +597,7 @@ def test_restore_when_the_trash_folder_gets_no_file() -> None:
     """The trash folder is on another disk, or the user cannot write there. Only files of the old target need it."""
     print("\n--- Section 8: Restore And A Trash Folder Out Of Reach ---")
     import errno
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     old, new = ["old-1", "old-2"], [f"Sample message text {i}" for i in range(4)]
@@ -641,6 +642,17 @@ def test_restore_when_the_trash_folder_gets_no_file() -> None:
                     check(f"{name}: the -wal of a damaged target is copied to the trash folder",
                           res["ok"] and _rows(target) == new and kept == [(before[1], 0o600)], (res, len(kept)))
                     check(f"{name}: force leaves no other file", not left(target), left(target))
+                    backup = root / "retired.db"
+                    backup.write_bytes(b"synthetic backup")
+                    keep = restore_db.db_validation.COPY_FREE_BYTES + backup.stat().st_size
+                    for free, moved in ((keep - 1, False), (keep, True)):
+                        with patch.object(restore_db.db_validation.shutil, "disk_usage", return_value=SimpleNamespace(free=free)):
+                            try:
+                                cause = restore_db.db_validation.quarantine_file(backup, prefix="retired") and None
+                            except restore_db.QuarantineError as exc:
+                                cause = getattr(exc.__cause__, "errno", 0)
+                        check(f"{name}: a copy that {'fits' if moved else 'does not fit'} in the trash folder",
+                              backup.exists() != moved and cause == (None if moved else errno.ENOSPC), (free, cause))
                 else:
                     check(f"{name}: a damaged target with a -wal stays as it was",
                           not res["ok"] and (target.read_bytes(), wal.read_bytes()) == before, res)

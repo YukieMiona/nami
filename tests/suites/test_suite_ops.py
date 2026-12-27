@@ -9750,6 +9750,10 @@ def test_s49c_watchdog_restarts_only_when_that_can_help() -> None:
                                                          last_alert_attempt_at=now - 700, restarts=[now - 700]))
         text = refused("quiet", 0)
         check("s49c_refused_restart_is_told_in_the_quiet_period", text.count("Watchdog Alert") == 1 and "docker restart failed" in text, text)
+        wd.save_state(root / "old_refusal.json", wd.WatchState(restart_failed=True, last_alert_at=now - 300,
+                                                               last_alert_attempt_at=now - 300, restarts=[now - 7200]))
+        text = refused("old_refusal", 0)
+        check("s49c_a_refusal_in_a_new_outage_is_news", "docker restart failed" in text, text)
         refused("works", 0)
         refused("works", 10, restart=0)
         text = refused("works", 20)
