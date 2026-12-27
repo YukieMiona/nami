@@ -12208,6 +12208,7 @@ def test_line_source_history() -> None:
 def _forwarded_material() -> None:
     from app.closure import lines_for_hint, local_hint
     from app.handlers import game_transport
+    from tests.doubles import replykit as kit
 
     k = _forward_kit(forgotten=False)
     try:
@@ -12216,6 +12217,10 @@ def _forwarded_material() -> None:
         k.handle(k.message(32, FORWARDER, "晚安", forward_origin=k.origin(NORMAL)))
         lines = lines_for_hint(k.store, k.group, k.ctx.bot_id)
         check("forward_night_does_not_close", local_hint(lines).label == "continue" and "晚安" not in lines[-1], lines)
+        k.handle(k.message(34, FORWARDER, "The library opens at noon", forward_origin=k.origin(NORMAL)))
+        k.handle(_poll_message(kit.chat(k.group), 35, _poll()))
+        lines = lines_for_hint(k.store, k.group, k.ctx.bot_id)
+        check("shared_words_stay_in_the_hint", "library opens" in lines[-2] and "withheld" not in lines[-1], lines)
         for shared in (False, True):
             msg = k.message(33, FORWARDER, dice={"emoji": "🎲", "value": 6}, forward_origin=k.origin(NORMAL) if shared else None)
             turn = SimpleNamespace(message=msg, text="", stored="Dice", media_kind="")

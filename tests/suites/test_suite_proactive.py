@@ -2465,7 +2465,8 @@ def _follow_up_after_a_forward() -> None:
     try:
         j = _s22_story(store)
         for i, kinds in enumerate((("member_forward:text",), ("own_forward",), ("poll",), ("text",),
-                                   ("text", "member_forward:text"), ("member_forward:text", "text"), ("poll", "own_forward"))):
+                                   ("text", "member_forward:text"), ("member_forward:text", "text"), ("poll", "own_forward"),
+                                   ("text", *["member_forward:photo"] * 12))):
             at = int(j.now) + 1000 * i
             # A statement from an earlier exchange cannot invite a follow-up to this one.
             j.exchange(at - 20)

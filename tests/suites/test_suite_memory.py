@@ -3646,6 +3646,12 @@ def _fact_sources_and_dates() -> None:
         for uid, text in sources:
             check(f"source_explicit_{uid}", saved.get(text) == uid, saved)
         check("source_no_inferred_channel", "An uncited announcement" not in saved, saved)
+        store.memories.add(-100712, "Plays the harp", source_user_id=106)
+        store.forgetme.set(106, True)
+        llm.complete.return_value = json.dumps([{"text": "Plays the harp", "msg_id": 2}])
+        asyncio.run(worker._extract_rows(-100712, "Hall", rows))
+        owner = store._conn.execute("SELECT source_user_id FROM memories WHERE content='Plays the harp'").fetchall()
+        check("source_channel_takes_no_hidden_fact", [r[0] for r in owner] == [106] and "Plays the harp" not in store.memories.texts(-100712), owner)
 
         fact = "The sailing club won a blue ribbon"
         rows = [dict(id=11, user_id=101, name="Ash", text="A walk on the river bank. " * 4, ts=1700000000),

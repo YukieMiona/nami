@@ -104,8 +104,8 @@ def lines_for_hint(
         if not raw:
             continue
         who = "Her" if user_id == bot_id else letters.setdefault(user_id, f"Member{len(letters) + 1}")
-        # She can repeat what a member said, so her own words stay out as well.
-        if user_id == bot_id or id(row) not in kept or not statement_kind(row.get("kind")):
+        # She can repeat what a member said, so her own words stay out as well. A forwarded goodbye is not from its sender.
+        if user_id == bot_id or id(row) not in kept or (not statement_kind(row.get("kind")) and _GOODBYE_RE.search(raw)):
             # The words stay out, but an open question still must stop a false close.
             lines.append(f"{who}: {_WITHHELD}{'?' if _has_question(full) else ''}")
             continue

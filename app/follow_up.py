@@ -21,7 +21,7 @@ from .i18n import get_chat_locale
 from .jev import looks_like_a_plan
 from .llm_types import LLMError
 from .own_prompts import follow_up_task
-from .proactive import HUMAN_LOOKBACK, Delivery, OwnMessages, SendPause, SpeakOutcome
+from .proactive import Delivery, OwnMessages, SendPause, SpeakOutcome
 from .reply_parse import is_pass, is_reasoning_leak, said_thought
 from .tools import PageSources
 from .trace import forget_change, trace, trace_poll
@@ -117,6 +117,10 @@ def _waiting(chat_id: int, reason: str, **values: Any) -> None:
     trace_poll("Follow-up waiting", chat_id, reason, chat=chat_id, **values)
 
 
+# The rows of one exchange: a comment, an album of 10 forwards or more, and the bubbles of her answer.
+_EXCHANGE_ROWS = 40
+
+
 class FollowUpWorker(OwnMessages):
     """One more line of hers in an active private conversation with an owner.
 
@@ -129,12 +133,12 @@ class FollowUpWorker(OwnMessages):
 
     def _exchange_times(self, chat_id: int) -> tuple[int, int]:
         """(the time of the owner's last line, the time of her last line) from one read of the
-        last HUMAN_LOOKBACK messages. (0, 0) when they cannot be read: then no turn."""
+        last _EXCHANGE_ROWS messages. (0, 0) when they cannot be read: then no turn."""
         bot_id = int(getattr(self.ctx, "bot_id", 0) or 0)
         if not bot_id:
             return 0, 0
         try:
-            rows = self.store.messages.recent(chat_id, HUMAN_LOOKBACK)
+            rows = self.store.messages.recent(chat_id, _EXCHANGE_ROWS)
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Follow-up read unavailable chat=%s: %s", chat_id, type(exc).__name__)
             return 0, 0
