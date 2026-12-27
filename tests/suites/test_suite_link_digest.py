@@ -375,6 +375,57 @@ def test_s9_search_items() -> None:
     check("s9_news_asks_the_news_engines", [(one.get("categories"), one.get("time_range")) for one in asked] == [(None, None), ("news", "month")], asked)
 
 
+def test_s9_the_box_of_an_encyclopedia() -> None:
+    """The summary of Wikipedia is the first result of her search, and her own reading has none."""
+    print("\n--- Section 9: the box of an encyclopedia ---")
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import app.tools as tools
+    import app.web_text as web_text
+
+    summary = "A comet is a small icy body that warms and releases gases when it passes close to the Sun. " * 9
+    page = "https://zh.wikipedia.org/wiki/%E5%BD%97%E6%98%9F"
+    wiki = {"infobox": "Comet", "id": page, "content": summary, "engines": ["wikidata", "wikipedia"]}
+    rows = [{"title": f"R{n}", "url": f"https://example.org/{n}", "content": ""} for n in range(6)]
+    same = {"title": "The same page", "url": "https://zh.wikipedia.org/wiki/\u5f57\u661f", "content": "x"}
+    resp = MagicMock()
+
+    def search(body, query="comet", backup=None, **options):
+        resp.json.return_value = body
+        with (patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp) as get,
+              patch.object(web_text, "_backup_items", new_callable=AsyncMock, return_value=backup) as second):
+            found = asyncio.run(web_text.search_items("http://s", query, backup=backup is not None, **options))
+        return found, get.await_args.kwargs["params"].get("language"), second.await_count
+
+    found, _, _ = search({"results": [same, *rows], "infoboxes": [wiki]}, box=True)
+    check("s9_box_is_first_and_its_page_comes_once", [one["title"] for one in found] == ["Comet", "R0", "R1", "R2", "R3"], found)
+    check("s9_box_text_is_cut", found[0]["url"] == page and found[0]["content"] == summary[:400], found[0])
+    check("s9_no_box_for_her_own_reading", search({"results": rows, "infoboxes": [wiki]}, "\u5f57\u661f")[:2]
+          == ([{**one} for one in rows[:5]], None))
+    for name, box in (("short", wiki | {"content": "celestial body"}), ("no_address", wiki | {"id": None}), ("no_host", wiki | {"id": "http:///x"}),
+                      ("text", "Comet"), ("wikidata_alone", wiki | {"engines": ["wikidata"]}), ("odd_engines", wiki | {"engines": None}), ("odd", wiki | {"content": None}), ("no_list", None)):
+        found, _, _ = search({"results": rows, "infoboxes": box if box is None else [box]}, box=True)
+        check(f"s9_box_left_out_{name}", [one["title"] for one in found] == ["R0", "R1", "R2", "R3", "R4"], found)
+    for query, language in (("comet", None), ("\u5f57\u661f", "zh"), ("\u30cd\u30b3 \u732b", "ja"), ("\u54c8\u5229\u30fb\u6ce2\u7279", "zh")):
+        check(f"s9_box_language_{language} {ascii(query)}", search({"results": rows}, query, box=True)[1] == language, query)
+    with patch.object(web_text, "normalize_locale", return_value="ja"):
+        check("s9_box_language_of_a_japanese_bot", search({"results": rows}, "\u6771\u4eac", box=True)[1] == "ja")
+    # Each search engine refused, and Wikipedia answered: the backup is asked, as before.
+    more = [{"title": "From the backup", "url": "https://example.net/b", "content": "y"}]
+    found, _, asked = search({"results": [], "infoboxes": [wiki]}, backup=more, box=True)
+    check("s9_box_alone_does_not_stop_the_backup", asked == 1 and [one["title"] for one in found] == ["Comet", "From the backup"], (asked, found))
+    # A page that lists the things with one name is no result: it stopped the backup and took a place.
+    names = {"title": "Mercury", "url": "https://en.wikipedia.org/wiki/Mercury", "content": "Topics", "engines": ["wikipedia"]}
+    found, _, asked = search({"results": [names]}, backup=more)
+    check("s9_a_list_of_names_does_not_stop_the_backup", asked == 1 and found == more, (asked, found))
+    both = names | {"engines": ["google cse", "wikipedia"]}
+    check("s9_a_page_that_an_engine_found_stays", [one["title"] for one in search({"results": [names, both]})[0]] == ["Mercury"])
+    resp.json.return_value = {"results": rows, "infoboxes": [wiki]}
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp):
+        got = asyncio.run(tools.web_search("http://s", "comet"))
+    check("s9_her_search_starts_with_the_box", "\n1. Comet | " in got and "\n2. R0 | " in got, got[:200])
+
+
 def test_s9_backup_search() -> None:
     """The backup search gets her search words only with its setting, and only when SearXNG gives no result."""
     print("\n--- Section 9: the backup search ---")
@@ -3422,6 +3473,7 @@ def main() -> int:
     test_s8_bilibili_title_from_yt_dlp()
     test_s8_watch_supplies_the_title()
     test_s9_search_items()
+    test_s9_the_box_of_an_encyclopedia()
     test_s9_backup_search()
     test_s9_the_time_of_a_search()
     test_s9_web_tools()

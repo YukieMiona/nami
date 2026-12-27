@@ -1,6 +1,6 @@
 # nami-search（SearXNG）
 
-这是给 Nami 的 `web_search` 工具用的自建 SearXNG。Nami 只发送搜索关键词。SearXNG 把关键词发给公共搜索引擎（Brave、DuckDuckGo、Google 等）。群聊的原话不离开本机。
+这是给 Nami 的 `web_search` 工具用的自建 SearXNG。Nami 只发送搜索关键词。SearXNG 把关键词发给公共搜索引擎（Brave、DuckDuckGo、Google 等），以及维基百科和 Wikidata。群聊的原话不离开本机。
 
 ## 构建
 
@@ -24,8 +24,9 @@ docker build -t nami-search:<tag> ops/searxng
    ```
 
 2. 把 `SEARXNG_SECRET` 设为一个不少于 24 个字符的随机值。
-3. `mem_limit` 保持 300m。在 2 核、4 GB 的主机上测试时，服务用了 157 MB。
-4. 在 `nami` 的环境里设置 `SEARXNG_BASE_URL=http://nami-search:8080` 和 `TOOLS_ENABLED=true`。
+3. 维基百科、Wikidata 和 OpenStreetMap 要求每个请求带上联系地址。`settings.yml` 里填的是本项目的网址。如果要用你自己的地址，在 `nami-search` 的 `environment` 里设置 `SEARXNG_CONTACT_URL`。
+4. `mem_limit` 保持 300m。在 2 核、4 GB 的主机上测试时，服务用了 157 MB。
+5. 在 `nami` 的环境里设置 `SEARXNG_BASE_URL=http://nami-search:8080` 和 `TOOLS_ENABLED=true`。
 
 ## 检查
 
