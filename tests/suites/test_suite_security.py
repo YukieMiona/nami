@@ -2288,6 +2288,8 @@ async def _muted_jev(ctx, seen):
 
 def test_private_numbers() -> None:
     import asyncio
+    import re
+    from decimal import Decimal
     from types import SimpleNamespace as S
     from unittest.mock import AsyncMock, patch
 
@@ -2341,9 +2343,6 @@ def test_private_numbers() -> None:
             check(f"receipt_{name}", msg.reply.await_count == 1 and msg.reply.await_args.args[0] == i18n.t("memories_private_sent", locale="ja"),
                   msg.reply.await_args_list, raise_on_fail=False)
             if name == "stats all":
-                import re
-                from decimal import Decimal
-
                 check("stats_only_allowed_groups", [call.args[0] for call in bot.get_chat.await_args_list] == [group],
                       bot.get_chat.await_args_list, raise_on_fail=False)
                 report = sent.args[1] if sent else ""
@@ -2361,6 +2360,20 @@ def test_private_numbers() -> None:
             check(f"no_public_retry_{name}", msg.reply.await_count == 1 and msg.reply.await_args.args[0] == i18n.t("memories_private_failed", locale="ja"),
                   msg.reply.await_args_list, raise_on_fail=False)
             bot.send_message.side_effect = None
+        many = tuple(range(-100800, -100755))
+        for cid in many:
+            store.llm.record_call(kind="chat", model="m", input_tokens=50 - cid % 50, output_tokens=1, duration_ms=1, chat_id=cid)
+        wide = S(**{**vars(ctx), "settings": kit.settings(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset(many))})
+        for lang in ("en", "zh", "zh-tw", "ja"):
+            i18n.set_context_locale(lang)
+            long_bot = S(get_chat=AsyncMock(side_effect=lambda cid: S(title="W" * 128)))
+            report = await stats._stats_all(wide, long_bot, 0, 0)
+            check(f"stats_all_fits_one_message_{lang}", len(report) < 4096 and report.count("W" * 40) == 20 and "W" * 41 not in report,
+                  len(report), raise_on_fail=False)
+        i18n.set_context_locale("en")
+        rows = re.findall(r"^· .+?: (\d+) msgs .*?24h (\d+) calls ([\d.]+) CNY", await stats._stats_all(wide, long_bot, 0, 0), re.M)
+        check("stats_rest_under_other", len(rows) == 22 and sum(int(r[1]) for r in rows) == 50, rows, raise_on_fail=False)
+        check("stats_cost_short", all(len(r[2].partition(".")[2]) == 4 for r in rows), rows, raise_on_fail=False)
         own.text = "/stats all"
         bot.send_message.reset_mock()
         bot.get_chat.side_effect = TimeoutError()

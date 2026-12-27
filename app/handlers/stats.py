@@ -155,6 +155,11 @@ def _stats_overall(ctx: AppContext, since: int, day_start: float, *, money: str 
     return body + tail
 
 
+# Rows of `/stats all` with a name of their own, and the characters of a title in a row.
+_GROUP_ROWS = 20
+_TITLE_CHARS = 40
+
+
 def _breakdown(ctx: AppContext, since: int, today: int) -> tuple[str, dict[int, dict]]:
     """Keep one snapshot for the totals and the rows. Only allowed groups get a title lookup."""
     with ctx.store.transaction():
@@ -172,10 +177,17 @@ def _breakdown(ctx: AppContext, since: int, today: int) -> tuple[str, dict[int, 
             calls, spent = usage.get(cid, (0, 0.0))
             row["calls"] += calls
             row["money"] += spent
+        # A message of Telegram has at most 4,096 characters: the busiest groups keep a row, the rest go under Other.
+        groups = sorted(filter(is_group_chat, rows), key=lambda k: (rows[k]["calls"], rows[k]["msgs"]), reverse=True)
+        for key in groups[_GROUP_ROWS:]:
+            extra = rows.pop(key)
+            other = rows.setdefault(0, dict.fromkeys(extra, 0))
+            for field, count in extra.items():
+                other[field] += count
         # Keep fractions of a cent in this view. The displayed total is the sum of the displayed rows.
         total = Decimal(0)
         for row in rows.values():
-            row["money"] = f"{row['money']:.8f}".rstrip("0").rstrip(".")
+            row["money"] = f"{row['money']:.4f}"
             total += Decimal(row["money"])
         return _stats_overall(ctx, since, today, money=format(total, "f")), rows
 
@@ -188,7 +200,7 @@ async def _stats_all(ctx: AppContext, bot: Bot, since: int, today: int) -> str:
             name = str(key)
             try:
                 chat = await bot.get_chat(key)
-                name = getattr(chat, "title", "") or name
+                name = (getattr(chat, "title", "") or name)[:_TITLE_CHARS]
             except TELEGRAM_ERRORS as exc:
                 log.info("Chat title unavailable chat=%s error=%s", key, type(exc).__name__)
         else:
