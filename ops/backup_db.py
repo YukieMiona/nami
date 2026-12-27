@@ -64,6 +64,9 @@ DEFAULT_LOCK = "/opt/nami/run/backup.lock"  # Single-instance lock file
 EXIT_BUSY = 3                               # Another backup runs, so this run made none (deploy.sh waits and tries again)
 PART_MAX_AGE_SECONDS = 7200.0               # Only parts older than this threshold are purged
 DEFAULT_MIN_HEADROOM_BYTES = 50 * 1024 * 1024  # Minimum safety headroom before backup (50MB)
+# A retired backup is a full database, and one comes each day. If the trash folder is on another disk, the copies must not
+# fill that disk: this much stays free.
+TRASH_FREE_BYTES = 200 * 1024 * 1024
 
 __all__ = [
     "BACKUP_KEEP_DAILY",
@@ -131,11 +134,11 @@ def _parse_env_file_fallback(path: str | Path) -> dict[str, str]:
 
 QuarantineError = db_validation.QuarantineError if db_validation is not None else RuntimeError
 
-def _quarantine_file(p: str | Path, prefix: str = "failed") -> None:
+def _quarantine_file(p: str | Path, prefix: str = "failed", *, keep_free: int = 0) -> None:
     """Delegate owned artifacts to the single fail-closed quarantine owner."""
     if db_validation is None:
         raise QuarantineError("db_validation is required for quarantine")
-    db_validation.quarantine_file(p, prefix=prefix, owner_file=__file__)
+    db_validation.quarantine_file(p, prefix=prefix, owner_file=__file__, keep_free=keep_free)
 
 
 # getattr: the copy of ops/ in a deploy root is put there by hand, so an older db_validation.py can be next to this file.
@@ -530,7 +533,7 @@ def prune_backups(
         if target.is_file():
             if not os.access(target, os.R_OK):
                 continue  # Keep an unreadable copy in place and report it after rotation.
-            _quarantine_file(target, prefix="retired")
+            _quarantine_file(target, prefix="retired", keep_free=TRASH_FREE_BYTES)
         remove_sidecars(target)
         deleted.append(fname)
 
