@@ -1412,14 +1412,14 @@ def test_s11_anonymous_senders_and_whoami_privacy() -> None:
         store.profiles.set_note(-1001, 55555, "Public visible note", hidden_note="Confidential internal note")
 
         # Group context (is_private=False)
-        who_grp, _ = build_whoami_content(ctx, -1001, 55555, "Normal Human", is_private=False)
+        who_grp, _ = build_whoami_content(ctx, -1001, 55555, "Normal Human")
         check("s11_whoami_group_shows_public_note", "Public visible note" in who_grp)
         check("s11_whoami_group_hides_confidential_note", "Confidential internal note" not in who_grp)
 
         # Private context (is_private=True)
-        who_priv, _ = build_whoami_content(ctx, -1001, 55555, "Normal Human", is_private=True)
+        who_priv, _ = build_whoami_content(ctx, -1001, 55555, "Normal Human", private_chat_id=55555)
         check("s11_whoami_private_shows_public_note", "Public visible note" in who_priv)
-        check("s11_whoami_private_shows_confidential_note", "Confidential internal note" in who_priv)
+        check("s11_whoami_private_omits_group_secret", "Confidential internal note" not in who_priv)
     finally:
         store.close()
 
@@ -12697,17 +12697,17 @@ def test_s160_whoami_in_a_group_has_only_its_data() -> None:
         ctx = SimpleNamespace(store=store, settings=SimpleNamespace(owner_ids=frozenset(), tz_offset=8.0))
         global_line = i18n_t("profile_active_global", global_count=503)
         other_seen = "2020-09-13"
-        group, _kb = build_whoami_content(ctx, -100123, uid, "Mio", is_private=False)
+        group, _kb = build_whoami_content(ctx, -100123, uid, "Mio")
         check("s160_group_card_has_no_global_count", global_line not in group and "503" not in group, group)
         check("s160_group_card_has_no_note_of_another_group", "SYNTH_NOTE_OF_456" not in group, group)
         check("s160_group_card_has_no_affinity_of_another_group", "87" not in group, group)
         check("s160_group_card_has_no_first_seen_of_another_group", other_seen not in group, group)
         check("s160_group_card_has_its_first_seen", "2023-11-14" in group, group)
         # A member with no profile in this group: the card has nothing of the other group.
-        alone, _kb = build_whoami_content(ctx, -100123, stranger, "Ren", is_private=False)
+        alone, _kb = build_whoami_content(ctx, -100123, stranger, "Ren")
         check("s160_stranger_card_has_no_note_of_another_group", "SYNTH_NOTE_OF_STRANGER" not in alone, alone)
         check("s160_stranger_card_has_no_first_seen_of_another_group", other_seen not in alone, alone)
-        private, _kb = build_whoami_content(ctx, -100123, uid, "Mio", is_private=True)
+        private, _kb = build_whoami_content(ctx, -100123, uid, "Mio", private_chat_id=uid)
         check("s160_private_card_has_the_global_count", global_line in private, private)
         check("s160_private_card_has_the_note_of_another_group", "SYNTH_NOTE_OF_456" in private, private)
     finally:

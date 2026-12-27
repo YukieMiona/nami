@@ -627,16 +627,22 @@ class Store:
             "reactions": int(reacts["n"]) if reacts else 0,
         }
 
-    def chat_ids_seen(self) -> list[int]:
-        """Get ascending list of all group IDs that have interaction records (messages, memories, or stickers)."""
+    def activity_by_chat(self) -> dict[int, dict[str, int]]:
+        """Counts for the private breakdown. Include chats that only have sticker sends or memories."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT chat_id FROM messages WHERE chat_id > 0"
-                " UNION SELECT chat_id FROM memories WHERE chat_id > 0"
-                " UNION SELECT chat_id FROM reactions WHERE chat_id > 0"
-                " ORDER BY chat_id"
+                "SELECT chat_id, COUNT(*) AS msgs, 0 AS live, 0 AS sent, 0 AS back FROM messages GROUP BY chat_id"
+                " UNION ALL SELECT chat_id, 0, COUNT(*), 0, 0 FROM memories WHERE superseded = 0 GROUP BY chat_id"
+                " UNION ALL SELECT s.chat_id, 0, 0, COUNT(*), SUM(EXISTS (SELECT 1 FROM reactions AS r"
+                " WHERE r.chat_id = s.chat_id AND r.message_id = s.message_id AND r.new_emoji <> ''))"
+                " FROM sticker_sends AS s GROUP BY s.chat_id"
             ).fetchall()
-        return [int(row["chat_id"]) for row in rows]
+        totals: dict[int, dict[str, int]] = {}
+        for row in rows:
+            counts = totals.setdefault(row["chat_id"], {})
+            for key in ("msgs", "live", "sent", "back"):
+                counts[key] = counts.get(key, 0) + row[key]
+        return totals
 
     # ------------------------------------------------- a group that becomes a supergroup
 

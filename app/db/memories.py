@@ -3,8 +3,8 @@
 `add` writes one memory with its keys, bigrams and vector. The recall reads (`recall_dated`, `newest`,
 `search_global`, `sample_of_member`, `texts`, `vectors`) can go to a prompt or to a user. Each one
 hides the memories from members who used /forgetme (`not_opted_out()`, AGENTS.md rule 1), and the
-memories that have a name of such a member. The maintenance reads (`unembedded`, `dedupe`,
-`count`) do not hide them. The vector scan reads through a read-only connection of its own.
+memories that have a name of such a member. `unembedded` sends text to a service and uses the same
+filter. Local maintenance (`dedupe`, `count`) keeps hidden rows. The vector scan reads through a read-only connection of its own.
 """
 
 from __future__ import annotations
@@ -1024,7 +1024,7 @@ class Memories(TableGroup):
         return updated
 
     def _unembedded_filter(self, chat_id: int | None, model: str) -> tuple[str, list[int | str]]:
-        clauses = ["superseded = 0", "(invalid_at = 0 OR invalid_at > ?)"]
+        clauses = [_live()]
         params: list[int | str] = [self._clock.now()]
         if chat_id is not None:
             clauses.append("chat_id = ?")
@@ -1043,16 +1043,25 @@ class Memories(TableGroup):
         limit: int = 100,
         skip: Iterable[int] = (),
     ) -> list[dict]:
-        """Fetch active memory rows that lack embeddings or were computed with a different model. `skip`: IDs to leave out."""
+        """Oldest texts for the embedding service. A hidden row never takes a slot in the batch."""
         where_sql, params = self._unembedded_filter(chat_id, model)
         where_sql += " AND id NOT IN (SELECT value FROM json_each(?))"
         params.append(json.dumps(sorted(skip)))
+        size = max(1, int(limit))
         with self._lock:
+            names = self._forgetme.names()
+            # Check names with the same matcher as recall. Stop the cursor after `size` visible rows.
             rows = self._conn.execute(
-                f"SELECT id, chat_id, content, ts FROM memories WHERE {where_sql} ORDER BY id ASC LIMIT ?",
-                (*params, max(1, int(limit))),
-            ).fetchall()
-            return [dict(r) for r in rows]
+                f"SELECT id, chat_id, content, ts FROM memories WHERE {where_sql} ORDER BY id ASC", params,
+            )
+            visible = []
+            for row in rows:
+                if names and names_in_text(row["content"], names):
+                    continue
+                visible.append(dict(row))
+                if len(visible) == size:
+                    break
+            return visible
 
     def recall_dated(
         self,

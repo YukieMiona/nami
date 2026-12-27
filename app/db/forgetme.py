@@ -334,7 +334,8 @@ class Forgetme(TableGroup):
                                 (note, hidden_note, ts, int(chat_id), uid),
                             )
                             count += int(cur.rowcount or 0)
-        self.changes += 1
+            # A waiting vector writer must see this change as soon as it gets the store lock.
+            self.changes += 1
         return count
 
     def move_stash(self, old: int, new: int) -> None:

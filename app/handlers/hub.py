@@ -400,13 +400,7 @@ async def on_hub_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | None
         return
 
     if action == "whoami":
-        msg_chat = getattr(target_msg, "chat", None) if target_msg is not None else None
-        is_private = (
-            getattr(msg_chat, "type", "") in (ChatType.PRIVATE, "private")
-            if msg_chat is not None
-            else False
-        )
-        text, kb = build_whoami_content(ctx, chat_id, caller_id, caller_name, is_private=is_private)
+        text, kb = build_whoami_content(ctx, chat_id, caller_id, caller_name, private_chat_id=msg_chat_id if is_private_msg else 0)
         if target_msg and hasattr(target_msg, "edit_text"):
             with contextlib.suppress(Exception):
                 await target_msg.edit_text(text, reply_markup=kb, parse_mode="HTML")
