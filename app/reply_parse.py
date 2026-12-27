@@ -462,8 +462,15 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
 # `a > b` or `->`, is her words (2026-11-11: `一上来就 >< 犯规` went out as `一上来就 < 犯规`).
 # For the same reason one `_` is removed only around a word (`_word_`), not in `>_<` or `a_b`.
 # A single star between a number or `)` and a number or `(` is multiplication, not Markdown,
-# with a space on both sides or on none.
-_MD_RE = re.compile(r"(?P<product>(?<=[0-9)])\*(?=[(0-9])|(?<=[0-9)] )\*(?= [(0-9]))|[*#]+|_{2,}")
+# with a space on both sides or on none. The same for a letter alone (`a*b`, `2*x`) and for a power (`2**8`), but not when
+# more stars follow the word: `I*m*` and `3**5**` are marks. `C#` and `F#` are names; any other `#` is a mark.
+_MD_RE = re.compile(
+    r"(?P<product>(?<=[0-9)])\*(?=[(0-9])|(?<=[0-9)] )\*(?= [(0-9])"
+    r"|(?:(?<=[0-9)])|(?<![A-Za-z0-9*][A-Za-z])(?<=[A-Za-z]))\*(?=(?:[A-Za-z]|\d{1,9})(?![A-Za-z0-9*])|\()"
+    r"|(?<=[0-9)])\*\*(?=\d{1,9}(?![0-9*])|\()"
+    r"|(?<![A-Za-z0-9][A-Za-z])(?<=[A-Za-z])#(?![A-Za-z0-9#]))"
+    r"|[*#]+|_{2,}"
+)
 # `code` loses its marks. One backtick alone stays: a face can have one, as (´･ω･`).
 _MD_CODE_RE = re.compile(r"`+([^`\n]+)`+")
 # `~~x~~` is struck text. One `~`, or `~~~` after a word, is her own mark and stays (2026-11-11).
@@ -481,9 +488,10 @@ _QUOTE_MARK_RE = re.compile(r"^[ \t]*(?:>[ \t]*)+(?=[^\W\d_])(?![^\s<]{0,2}<)", 
 _EMOTICON_EYE = r"[-^>=<.;:'TQUOouvx0@¬~]"
 _LEAD_EMOTICON_RE = re.compile(rf"^(?:{_EMOTICON_EYE}_+{_EMOTICON_EYE}|{_COLON_FACE})")
 _TRAIL_EMOTICON_RE = re.compile(rf"{_EMOTICON_EYE}_+{_EMOTICON_EYE}$")
-# Filter stray HTML tags (tg-spoiler, b, i, code, br) to maintain clean dialogue presentation.
+# Stray HTML tags go. Only the name, attributes with a value and a slash can be in a tag: with any text in it, `a<b and c>d`
+# went out as `ad`, and `Vec<str>` as `Vec`.
 _HTML_TAG_RE = re.compile(
-    r"</?(?:tg-spoiler|b|i|u|s|code|pre|a|p|div|span|br)[^>]*>", re.IGNORECASE
+    r"</?(?:tg-spoiler|b|i|u|s|code|pre|a|p|div|span|br)(?:\s+[a-z-]{1,20}=(?:\"[^\"<>]*\"|'[^'<>]*'|[^\s<>\"']+))*\s*/?>", re.IGNORECASE
 )
 # Filter trailing incomplete directives at line end to prevent internal syntax leakage. A directive that closes on
 # a later line is complete (a quote can have a line break or a `[`): `_take_bubble_tags`
@@ -857,10 +865,14 @@ def strip_quote_edges(text: str) -> str:
     return text[start:end]
 
 
+_LEAD_SIGN_RE = re.compile(r"[ ，,、:：—·]*(-(?=\d)|--(?=[a-z]))")
+
+
 def _strip_edges(text: str, chars: str) -> str:
     """`text.strip(chars)`, but an emoticon such as `-_-` at the start or the end, or `:)` at the start, stays whole.
 
-    Before, `-_-` alone went out as `_`, and `行吧 -_-` as `行吧 -_`.
+    Before, `-_-` alone went out as `_`, and `行吧 -_-` as `行吧 -_`. The minus of a number (`-5`) and the two of an
+    option (`--help`) stay too; a dash and a space start an item of a list.
     """
     body = text.strip(" ")
     lead = _LEAD_EMOTICON_RE.match(body)
@@ -871,7 +883,8 @@ def _strip_edges(text: str, chars: str) -> str:
     end = trail.group(0) if trail else ""
     middle = body[len(start) : len(body) - len(end)]
     if not start:
-        middle = middle.lstrip(chars)
+        signed = _LEAD_SIGN_RE.match(middle)
+        middle = middle[signed.start(1):] if signed else middle.lstrip(chars)
     if not end:
         middle = middle.rstrip(chars)
     return start + middle + end
@@ -976,7 +989,7 @@ _OPERAND = r"(?:[A-Za-z_][A-Za-z_0-9]{0,23}|\d{1,10}(?:\.\d{1,6})?)"
 _TERM = r"(?:[A-Za-z](?![A-Za-z])|\d{1,10}(?:\.\d{1,6})?)"
 _UNIT = r"(?:[mkcμ]?m[²³]?|[mk]?g|[mk]?L|[km]?m/[sh]|km/h|ms|s|min|h|Hz|kHz|MHz|GB|MB|°[CF]|米|千米|公里|厘米|毫米|公斤|千克|克|毫升|升|秒|小时|小時)"
 _ARGUMENT = (
-    rf"(?<=[a-zA-Z])\([a-zA-Z]\)|{_INDEX_RE.pattern}|"
+    rf"(?<=[a-zA-Z])\([a-zA-Z]\)|{_INDEX_RE.pattern}|(?<=[a-zA-Z_])(?:\(\)|\[\])|"
     rf"(?<![a-zA-Z0-9_])(?:(?:len|max|min|range|abs|sqrt|sin|cos)\({_OPERAND}|[A-Za-z]\({_TERM})\)|"
     rf"\( *{_TERM}(?: *[+*/^×÷-] *{_TERM}){{1,5}} *\)|"
     rf"(?<=[\w」”》]) ?[(（](?:(?:19|20)\d{{2}}年?|\d{{1,9}}(?:\.\d{{1,6}})? ?{_UNIT})[)）]"
@@ -1008,12 +1021,17 @@ def _put_for_details(text: str, put: Callable[[re.Match], str]) -> str:
 _ASIDE_SLOT = "\ue000{}\ue001"
 
 
+def _letters(text: str) -> int:
+    return sum(char.isalnum() for char in text)
+
+
 def _clean_segment(
     raw: str, *, max_sentences: int = 0, hour: int = -1, names: Iterable[str] = (),
     changes: list[str] | None = None,
 ) -> str:
     """One bubble, cleaned. `names`: a name of these and a colon at the start is removed. `changes` (if given)
     gets each change of her words (`parse_reply`)."""
+    before = len(changes or ())
     text = _mark_sad_faces(raw.strip())
     # A reply prefix or a name inside a 「…」 around the whole bubble goes with the marks.
     if len(text) >= 2 and (text[0], text[-1]) in (("「", "」"), ("『", "』")):
@@ -1075,6 +1093,9 @@ def _clean_segment(
     text = _MD_ITALIC_RE.sub(r"\1", text)
     text = _HTML_TAG_RE.sub("", text)
     changes = [] if changes is None else changes
+    # The marks and the copied forms that no rule above names: the number of letters and digits that went with them.
+    if len(changes) == before and (lost := _letters(raw) - _letters(text)) > 0:
+        changes.append(f"removed:{lost}")
     text, tells = _AI_TELL_RE.subn("", text)
     if tells:
         changes.append("ai_tell")
@@ -1616,6 +1637,7 @@ def _parse_bubbles(
     `python` line before tagged bubbles moved each quote to the wrong bubble).
     """
     text = raw.strip()
+    fenced = "```" in text
     # The client of the model took its thoughts out before (`ThoughtsInText`): a pair that is here is a pair.
     text = _UNCLOSED_TRAILING_THINKING_RE.sub("", without_thoughts(text, clean=True))
     # Some providers wrap the answer in a fenced block, or embed code fences inside.
@@ -1666,11 +1688,22 @@ def _parse_bubbles(
         first = True
         repeated = False
         subs = [] if block else _split_long_chunk(chunk)
+        if block and changes is not None and _letters(chunk):
+            changes.append("dropped:bracket")
         for sub in subs:
             if _is_standalone_bracket_block(sub):
+                if changes is not None:
+                    changes.append("dropped:bracket")
                 continue
             clean = _clean_segment(sub, max_sentences=limit, hour=hour, names=names, changes=changes)
-            if not clean or clean.lower() in _ORPHAN_CODE_LANGS:
+            if not clean:
+                continue
+            # The name of a language on a line of its own is left from a code block. With no block it can be her answer:
+            # `go` or `python` alone went out as nothing.
+            word = clean.lower()
+            if word in _ORPHAN_CODE_LANGS and (fenced or (len(spans) > 1 and word not in ("go", "c"))):
+                if changes is not None:
+                    changes.append("dropped:language")
                 continue
             piece = _finish_bubble(clean, changes)
             if bubbles and seen is None:
@@ -1722,7 +1755,7 @@ def parse_reply(
     bubble that is not the last is left out). A sentence in the voice of an assistant is removed, a
     greeting gets the time of `hour`, and `max_sentences` cuts a bubble. With a `changes` list, each
     such change is added to it (`cut:<chars>`, `repeat`, `merged:<count>`, `left_out:<count>`, `ai_tell`,
-    `greeting`, `sentence_cap:<words>`), so the caller can write a log line (AGENTS.md, "Logs"). The
+    `greeting`, `sentence_cap:<words>`, `removed:<letters>` for marks and copied forms, `dropped:<reason>` for a bubble), so the caller can write a log line (AGENTS.md, "Logs"). The
     spaces that the parse adds between Chinese and Latin text do not count in the 200 characters.
 
     `names`: her names and the names of the members in the prompt. A bubble that starts with one

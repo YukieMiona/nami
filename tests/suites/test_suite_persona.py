@@ -2152,6 +2152,37 @@ def test_p10_her_asides_stay() -> None:
     check("p10_aside_kept_303", *property_result(prop))
 
 
+def test_p16_her_words_stay() -> None:
+    """A minus, `C#`, a power and a comparison lost a character, and `go` alone went out as nothing, with no line."""
+    from app.reply_parse import parse_reply, stream_text
+
+    print("--- P16: words with marks in them stay, marks go, and each loss is a change ---")
+
+    def parsed(raw):
+        changes: list[str] = []
+        return parse_reply(raw, changes=changes)[0], changes
+
+    for name, raw in (("minus", "-5 度啊"), ("option", "--help 看一下"), ("sharp", "我在学 C# 和 F#"), ("power", "2**8 是 256"),
+                      ("product", "a*b 是多少"), ("factor", "2*x+1"), ("comparison", "条件是 a<b and c>d 吧"), ("call", "main() 在哪"),
+                      ("type", "Vec<str> 就行"), ("go", "go"), ("python", "python"), ("letter", "c")):
+        check(f"p16_words_stay_{name}", parsed(raw) == ([raw], []) and stream_text(raw + "|||好") == raw, (parsed(raw), stream_text(raw + "|||好")), raise_on_fail=False)
+    check("p16_words_stay_two_bubbles", parsed("go|||-3 度也去") == (["go", "-3 度也去"], []), parsed("go|||-3 度也去"), raise_on_fail=False)
+    # The marks of a model still go.
+    for name, raw, want, told in (
+        ("bold", "**重点**：好", "重点：好", []), ("bold_word", "very**bold** 好", "verybold 好", []), ("italic", "I*m* ok", "Im ok", []),
+        ("heading", "## 标题", "标题", []), ("item", "- 5 个苹果", "5 个苹果", []), ("dash", "-好的", "好的", []), ("empty", "好的()", "好的", ["bracket"]),
+        ("tag", "你好<b>粗</b>体", "你好粗体", ["removed:2"]), ("link", '<a href="https://example.org">这里</a>', "这里", ["removed:21"]),
+        ("break", "看<br/>这里", "看这里", ["removed:2"]), ("line_id", "#12) 好看", "好看", ["removed:2"]),
+        ("fence", "```go\n好的\n```", "好的", []), ("fence_left", "好的\n```\ngo\n```", "好的", ["dropped:language"]),
+        ("language", "python\n好的", "好的", ["dropped:language"]), ("block", "[思考] 她在笑\n好的", None, None),
+    ):
+        got = parsed(raw)
+        check(f"p16_marks_go_{name}", got == ([want], told) if want else "好的" in got[0], got, raise_on_fail=False)
+    # A number in the change and no text of hers: the line goes to the log.
+    changes = parsed("（她在想今天要不要说这件事然后笑了）|||好")[1]
+    check("p16_a_dropped_block_is_a_change", changes == ["dropped:bracket"], changes, raise_on_fail=False)
+
+
 def test_p16_her_marks_stay() -> None:
     """The parse cut her tilde and a kaomoji face, a bubble framed by asides such as （笑）好（逃）,
 and her laugh （草草 at an open bracket."""
@@ -2582,6 +2613,7 @@ def main() -> int:
     test_p25_plan_lines_do_not_replace_answers()
     test_p9_name_prefix_goes_and_a_label_stays()
     test_p10_her_asides_stay()
+    test_p16_her_words_stay()
     test_p16_her_marks_stay()
     test_p17_no_bubble_edge_debris()
     test_reasoning_leak_is_not_sent()
