@@ -1910,14 +1910,15 @@ def test_a_name_cannot_hold_the_words_of_another_member() -> None:
         # A model reads the double quotes of a name as single ones, and each test for a name still finds it.
         cat, seen = '小"猫"', "今天小'猫'来了"
         muted = types.SimpleNamespace(muted_names=(cat,))
-        found = {
-            "names_in_text": names_in_text(seen, [cat]), "name_spans": name_spans(seen, [cat]) == [(2, 6)],
-            "diary": _names_in(seen, [cat]), "mentions_muted": mentions_muted(seen, [cat]),
-            "muted_send": FoldedMutedNames(muted).matches(seen),
-            "named_member": store.memories.named_member(chat, seen, bot_id=9, shown=((4, cat),)) == 4,
-            "other_name": not names_in_text("小猫来了", [cat]),
-        }
-        check("a_quoted_name_is_found_again", all(found.values()), found)
+        found = {"other_name": not names_in_text("小猫来了", [cat])}
+        for form, seen in (("single", seen), ("double", seen.replace("'", '"'))):
+            found |= {f"{form}_{read}": hit for read, hit in {
+                "names_in_text": names_in_text(seen, [cat]), "name_spans": name_spans(seen, [cat]) == [(2, 6)],
+                "diary": _names_in(seen, [cat]), "mentions_muted": mentions_muted(seen, [cat]),
+                "muted_send": FoldedMutedNames(muted).matches(seen),
+                "named_member": store.memories.named_member(chat, seen, bot_id=9, shown=((4, cat),)) == 4,
+            }.items()}
+        check("a_quoted_name_is_found_again", all(found.values()), [read for read, hit in found.items() if not hit])
     finally:
         store.close()
 
@@ -2814,6 +2815,37 @@ def test_a_sticker_flood_stays_in_its_chat() -> None:
         check("flood_is_cut_in_its_chat", left(flood) == {"USED", "N4", "N5", "N6", "N7"}, left(flood))
         check("flood_counts_the_stickers", removed == 4 and s.by_unique("N0") is None and s.by_unique("BOTH") is not None, removed)
         check("flood_second_run_is_quiet", s.prune(max_stickers=5, min_keep_days=30) == 0, s.count())
+
+
+def test_a_sticker_pick_reads_only_its_chat() -> None:
+    """The pick of a quiet chat walked the stickers of each full chat, on the event loop."""
+    print("\n--- The work of a sticker pick ---")
+    quiet, steps = -100456, []
+    with contextlib.closing(Store(":memory:")) as store:
+        s = store.stickers
+        s.add("FQ", "Q", "😂", "", chat_id=quiet)
+        s.add("FG", "G", "", "", chat_id=quiet, kind="animation", tags="开心")
+
+        def work(pick) -> tuple[list[str], int]:
+            steps.clear()
+            store._conn.set_progress_handler(lambda: steps.append(1), 100)
+            try:
+                return [row["unique_id"] for row in pick()], len(steps)
+            finally:
+                store._conn.set_progress_handler(None, 0)
+
+        picks = {
+            "emoji": (lambda: s.candidates(["😊"], 1, chat_id=quiet), ["Q"]),
+            "same_emoji": (lambda: s.candidates(["😂"], 1, chat_id=quiet), ["Q"]),
+            "gif": (lambda: s.animation_candidates(["开心"], 3, chat_id=quiet), ["G"]),
+        }
+        alone = {name: work(pick)[1] for name, (pick, _) in picks.items()}
+        rows = [(f"N{n}", "animation" if n % 2 else "sticker", "开心" if n % 2 else "", 5) for n in range(2000)]
+        store._conn.executemany("INSERT INTO stickers (file_id, unique_id, kind, emoji, tags, score, ts) VALUES ('F', ?, ?, '😂', ?, ?, 1)", rows)
+        store._conn.executemany("INSERT INTO sticker_chats VALUES (?, -100123)", [(row[0],) for row in rows])
+        for name, (pick, want) in picks.items():
+            got, count = work(pick)
+            check(f"sticker_pick_reads_its_chat_{name}", got == want and count <= alone[name] + 5, (got, alone[name], count), raise_on_fail=False)
 
 
 def test_sticker_chats_migration_of_an_old_database() -> None:
@@ -3822,6 +3854,7 @@ def main() -> None:
     test_sticker_chats_on_each_read_path()
     test_sticker_chats_after_prune()
     test_a_sticker_flood_stays_in_its_chat()
+    test_a_sticker_pick_reads_only_its_chat()
     test_a_name_cannot_hold_the_words_of_another_member()
     test_a_note_has_no_marks_of_a_name()
     test_sticker_chats_migration_of_an_old_database()

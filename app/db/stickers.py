@@ -22,10 +22,8 @@ STICKER_ALL_CHATS = 0
 # told her, for each chat), `payload` the text and `source` the ID of the member.
 STICKER_NOTE = "sticker_note"
 # A chat reuses only the stickers and GIFs seen in it, and those of every chat. The one value is the chat ID.
-_SAME_ORIGIN = (
-    " AND EXISTS (SELECT 1 FROM sticker_chats sc WHERE sc.unique_id = stickers.unique_id"
-    f" AND sc.chat_id IN (?, {STICKER_ALL_CHATS}))"
-)
+# Each pick starts from this list: the `+` keeps SQLite off the index of the kind or the emoji, which has the stickers of each chat.
+_SAME_ORIGIN = f" AND unique_id IN (SELECT unique_id FROM sticker_chats WHERE chat_id IN (?, {STICKER_ALL_CHATS}))"
 
 
 class Stickers(TableGroup):
@@ -225,9 +223,9 @@ class Stickers(TableGroup):
         only, names = self._in_sets(sets)
         with self._lock:
             if emojis:
-                clause = " OR ".join("emoji = ?" for _ in emojis)
+                clause = " OR ".join("+emoji = ?" for _ in emojis)
                 for row in self._conn.execute(
-                    f"SELECT * FROM stickers WHERE kind = 'sticker' AND ({clause}){only}{_SAME_ORIGIN}"
+                    f"SELECT * FROM stickers WHERE +kind = 'sticker' AND ({clause}){only}{_SAME_ORIGIN}"
                     " ORDER BY score DESC, use_count ASC, last_used ASC LIMIT ?",
                     (*emojis, *names, int(chat_id), limit),
                 ).fetchall():
@@ -235,7 +233,7 @@ class Stickers(TableGroup):
                     rows.append(row)
             if len(rows) < limit:
                 for row in self._conn.execute(
-                    f"SELECT * FROM stickers WHERE kind = 'sticker'{only}{_SAME_ORIGIN}"
+                    f"SELECT * FROM stickers WHERE +kind = 'sticker'{only}{_SAME_ORIGIN}"
                     " ORDER BY score DESC, use_count ASC, last_used ASC LIMIT ?",
                     (*names, int(chat_id), limit * 3),
                 ).fetchall():
@@ -260,7 +258,7 @@ class Stickers(TableGroup):
         clause = " OR ".join("tags LIKE ?" for _ in keywords)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM stickers WHERE kind = 'animation' AND tags <> ''"
+                "SELECT * FROM stickers WHERE +kind = 'animation' AND tags <> ''"
                 f" AND ({clause}){_SAME_ORIGIN}"
                 " ORDER BY score DESC, use_count ASC, last_used ASC LIMIT ?",
                 (*[f"%{word}%" for word in keywords], int(chat_id), limit),
