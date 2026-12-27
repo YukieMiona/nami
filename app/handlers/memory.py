@@ -16,7 +16,7 @@ except ImportError:
     UTC = timezone.utc  # noqa: UP017 - Python 3.10 compatibility
 from typing import TYPE_CHECKING
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -26,6 +26,7 @@ from ..config import local_zone
 from ..i18n import t as i18n_t
 from ..messages import actor_id, is_anonymous_sender
 from ..planner import render_status
+from ..tg_errors import TELEGRAM_ERRORS
 from .cards import card_html
 from .commands import Command
 
@@ -83,8 +84,10 @@ def _memory_line(row: dict, tz: tzinfo) -> str:
 
 
 @router.message(Command("memories"))
-async def on_memories(message: Message, ctx: AppContext) -> None:
-    if actor_id(message) not in ctx.settings.owner_ids:
+async def on_memories(message: Message, bot: Bot, ctx: AppContext) -> None:
+    """The memories of the group where an owner asks, sent to the private chat of that owner: no member reads them."""
+    owner_id = actor_id(message)
+    if owner_id not in ctx.settings.owner_ids:
         await message.reply(canned_pick("not_owner"))
         return
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
@@ -100,7 +103,15 @@ async def on_memories(message: Message, ctx: AppContext) -> None:
         return
     tz = local_zone(ctx.settings)
     lines = "\n".join(_memory_line(row, tz) for row in rows)
-    await message.reply(i18n_t("history_page_content", page=page, count=len(rows), lines=lines))
+    text = i18n_t("memories_private_page", title=message.chat.title or message.chat.id, page=page, count=len(rows), lines=lines)
+    try:
+        await bot.send_message(owner_id, text)
+    except TELEGRAM_ERRORS as exc:
+        # Telegram refuses the first message to a person who never opened the private chat.
+        log.warning("Memory page not sent chat=%s error=%s", message.chat.id, type(exc).__name__)
+        await message.reply(i18n_t("memories_private_failed"))
+        return
+    await message.reply(i18n_t("memories_private_sent"))
 
 
 @router.message(Command("forget_id"))

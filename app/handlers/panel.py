@@ -23,6 +23,7 @@ from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import chat_settings, settings_table
+from ..access import is_private_chat
 from ..canned import pick as canned_pick
 from ..config import (
     LLM_MAX_TOKENS_MAX,
@@ -387,13 +388,18 @@ def _build_status_page(
         InlineKeyboardButton(
             text=i18n_t("btn_tab_status_active", locale=loc), callback_data=f"pnl:page:{chat_id}:status"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops"
-        ),
+        *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
     keyboard = InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3])
     return text, keyboard
+
+
+def _ops_tab(chat_id: int, loc: str) -> list[InlineKeyboardButton]:
+    """The button of the page `ops`. Not in a group: each member can read a panel that is open there."""
+    if not is_private_chat(chat_id):
+        return []
+    return [InlineKeyboardButton(text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops")]
 
 
 def _build_ops_page(
@@ -642,9 +648,7 @@ def _build_config_page(
         InlineKeyboardButton(
             text=i18n_t("btn_tab_status", locale=loc), callback_data=f"pnl:page:{chat_id}:status"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops"
-        ),
+        *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
 
@@ -731,9 +735,7 @@ def _build_settings_page(
         InlineKeyboardButton(
             text=i18n_t("btn_tab_status_next", locale=loc), callback_data=f"pnl:page:{chat_id}:status"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops"
-        ),
+        *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
 
@@ -766,7 +768,8 @@ def build_panel_content(
     Pages:
     - page="settings" (persona & pacing): tone switching, interjection pacing, reset;
     - page="status" (status & schedule): biological rhythm, mood, daily schedule, active roster;
-    - page="ops" (ops & data): endpoint latency probes, defragmentation, data overview, memories;
+    - page="ops" (ops & data): endpoint latency probes, defragmentation, data overview, memories. Only for a panel in a private chat:
+      the callers check it;
     - page="config" (config & parameters): configuration inspection and dynamic tuning.
 
     `counts`: the page "status" tells how many times she spoke first today, and how many notes she has open. Only for an
@@ -1019,6 +1022,13 @@ _VIEW_TAPS = {
 }
 
 
+def _opens_ops(action: str, parts: list[str]) -> bool:
+    """Whether a tap shows the page `ops` (memories, spend, counts of the database)."""
+    if action == "page":
+        return len(parts) >= 4 and parts[3] == "ops"
+    return action == "weekly" or (action in _VIEW_TAPS and _VIEW_TAPS[action][1] == "ops")
+
+
 def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) -> _Redraw | None:
     """The taps of the panel that show one page: do the change of the tap, and tell which page to draw.
 
@@ -1134,6 +1144,12 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
     if action in panel_table.ACTIONS:
         # The pages "all settings". The owner check is above.
         await panel_table.handle(query, ctx, parts, chat_id, user_id)
+        return
+
+    if _opens_ops(action, parts) and not _in_private(target_msg):
+        # A panel from before this rule can still have the button.
+        with contextlib.suppress(Exception):
+            await query.answer(i18n_t("toast_private_only"), show_alert=True)
         return
 
     probe_info = ""

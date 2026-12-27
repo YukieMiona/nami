@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 if hasattr(sys.stdout, "reconfigure"):
     with contextlib.suppress(Exception):
@@ -954,7 +955,7 @@ def test_privacy_tiers_avoidance_and_injection_defense() -> None:
         class MockCmdMsg:
             def __init__(self, text: str, user_id: int):
                 self.text = text
-                self.chat = SimpleNamespace(id=-1001, type="group")
+                self.chat = SimpleNamespace(id=-1001, type="group", title="Group")
                 self.from_user = SimpleNamespace(id=user_id, full_name="User", username="user")
                 self.replies: list[tuple[str, dict]] = []
             async def reply(self, text: str, **kwargs):
@@ -969,12 +970,12 @@ def test_privacy_tiers_avoidance_and_injection_defense() -> None:
         from app.i18n import CANNED_I18N
         not_owner = CANNED_I18N["en"]["not_owner"]
         msg_stranger = MockCmdMsg("/memories", user_id=12345)
-        asyncio.run(handlers.on_memories(msg_stranger, ctx_mem))
+        asyncio.run(handlers.on_memories(msg_stranger, AsyncMock(), ctx_mem))
         check("s7_memories_non_owner_blocked", any(p in msg_stranger.replies[0][0] for p in not_owner))
 
         # Owner allowed on_memories
         msg_owner = MockCmdMsg("/memories", user_id=88888888)
-        asyncio.run(handlers.on_memories(msg_owner, ctx_mem))
+        asyncio.run(handlers.on_memories(msg_owner, AsyncMock(), ctx_mem))
         check("s7_memories_owner_allowed", len(msg_owner.replies) == 1 and bool(msg_owner.replies[0][0]))
 
         # Non-owner blocked from on_forget_id
