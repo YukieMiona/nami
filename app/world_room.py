@@ -26,6 +26,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from . import room
@@ -34,7 +35,7 @@ from .config import local_zone
 from .refusal import Refusal
 from .world.common import refuse
 from .world.gen import MAX_SEED
-from .world.state import FILE_NAME, MAX_FILE_BYTES
+from .world.state import FILE_NAME, MAX_FILE_BYTES, RECORD_FILE, TERRAIN_FILE, read_record
 from .world_facts import TIME_LIMIT
 
 log = logging.getLogger(__name__)
@@ -135,6 +136,9 @@ _CLOCKS_LOCK = threading.Lock()
 
 def _read_clock(path: str) -> tuple[int, float]:
     """The seed and `created` of a world file. Raises WorldUnreadable or OSError."""
+    if os.path.basename(path) == RECORD_FILE:
+        record = read_record(Path(path).parent)
+        return record.map_history.seed, record.created
     with open(path, "rb") as handle:
         raw = handle.read(MAX_FILE_BYTES + 1)
     if len(raw) > MAX_FILE_BYTES:
@@ -160,15 +164,21 @@ def window_line(settings: Any, now: float) -> str:
     """
     if not getattr(settings, "world_enabled", False):
         return ""
-    path = os.path.join(engine.world_dir(settings), FILE_NAME)
+    folder = engine.world_dir(settings)
+    path = os.path.join(folder, RECORD_FILE)
+    if not os.path.lexists(path) and not os.path.lexists(os.path.join(folder, TERRAIN_FILE)):
+        path = os.path.join(folder, FILE_NAME)
     try:
         info = os.stat(path)
+        stamp = (info.st_mtime_ns, info.st_size)
     except FileNotFoundError:
-        return ""
+        if os.path.basename(path) != RECORD_FILE:
+            return ""
+        # Cache a missing record like an unreadable one until a new file appears.
+        stamp = (-1, -1)
     except OSError as exc:
         log.warning("World for the room window unavailable type=%s", type(exc).__name__)
         return ""
-    stamp = (info.st_mtime_ns, info.st_size)
     with _CLOCKS_LOCK:
         kept = _CLOCKS.get(path)
         if kept is None or kept[0] != stamp:
@@ -176,7 +186,7 @@ def window_line(settings: Any, now: float) -> str:
                 value: tuple[int, float] | None = _read_clock(path)
             except (engine.WorldUnreadable, OSError) as exc:
                 log.warning("World for the room window unavailable type=%s; no line again until the file changes",
-                            type(exc).__name__)
+                            engine.file_error(exc))
                 value = None
             kept = _CLOCKS[path] = (stamp, value)
     if kept[1] is None:

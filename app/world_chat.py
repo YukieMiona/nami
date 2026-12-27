@@ -144,7 +144,7 @@ def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[in
     try:
         world = engine.load(settings)
     except (engine.WorldUnreadable, OSError) as exc:
-        log.warning("World look unavailable error=%s", type(exc).__name__)
+        log.warning("World look unavailable error=%s", engine.file_error(exc))
         return UNREADABLE
     running = visit_running()
     if world is None or not world.visits:

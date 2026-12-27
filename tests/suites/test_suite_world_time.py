@@ -839,6 +839,255 @@ def test_w12_eval_program() -> None:
         check("w12_counts_notes", "notes_kept=1 notes_dropped=0 notes_name_a_page=1" in counts, counts)
 
 
+def test_w13_record() -> None:
+    """An import keeps the legacy file. Missing or broken history never restarts the count."""
+    from app.world.state import to_json
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, world_visits_per_day=2)
+        root = Path(s.world_dir)
+        root.mkdir()
+        old, history, terrain = (root / name for name in ("world.json", "visits.json", "terrain.json"))
+        original = engine.new_world(1234, AFTERNOON - 7200)
+        original.goal = "Find the creek"
+        engine.act(original, "name_place", {"name": "Creek", "note": "By the bridge"}, now=AFTERNOON)
+        engine.note_visit(original, AFTERNOON - 3600)
+        original.visit_count = 90
+        engine.note_acts(original, ["look", "move"])
+        engine.note_told(original, AFTERNOON - 3500)
+        engine.add_wish(original, "Return here", AFTERNOON - 3400)
+        source = json.dumps(to_json(original)).encode()
+        old.write_bytes(source)
+        store.activities.add("world", "I saw reeds", now=AFTERNOON - 3000, hours=36)
+        first = engine.open_world(s, now=AFTERNOON)
+        check("import_splits_history_on_open", history.is_file() and terrain.is_file())
+        check("import_preserves_world", to_json(first) == to_json(original) and bool(first.places))
+        before = {f: _stat(f) for f in root.iterdir()}
+        again = engine.open_world(s, now=AFTERNOON)
+        check("import_twice_no_write", before == {f: _stat(f) for f in root.iterdir()} and to_json(again) == to_json(first))
+        model = ScriptLLM([("", [call("set_goal", {"goal": "Plant reeds"})]), ("bye", [])])
+        check("import_visit", tick(worker(store, model, s, [AFTERNOON])) == "visited")
+        missing = [w for w in ("Find the creek", "Return here", "I saw reeds") if w not in model.sent()]
+        check("import_prior_words", not missing, missing)
+        check("import_source_unchanged", old.read_bytes() == source)
+        check("record_daily_cap", tick(worker(store, model, s, [AFTERNOON + 3600])) == "cap")
+        check("record_retains_progress", engine.load(s).visit_count == 91 and engine.load(s).goal == "Plant reeds")
+        if history.is_file():
+            saved = json.loads(history.read_bytes())
+            check("record_map_history", saved["map_history"] == {"source": "blocks", "seed": 1234,
+                  "goal": "Plant reeds", "places": original.places})
+            keys = {"created", "visits", "visit_count", "acts", "wishes", "wished", "told", "goal", "places", "map_history"}
+            check("record_no_history_in_terrain", keys.isdisjoint(json.loads(terrain.read_bytes())))
+            check("record_private_small", history.stat().st_mode & 0o777 == 0o600 and history.stat().st_size < 2000)
+            check("record_notes_stay_in_store", b"I saw reeds" not in history.read_bytes() and len(world_rows(store)) == 1)
+
+    for name in ("missing", "broken", "no_visits", "bad_count", "bad_time", "other_map", "version", "long", "duplicate",
+                 "source", "times", "overlarge_time", "shadow", "empty_starts", "lost_terrain", "no_told", "extra_map"):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder)
+            root = Path(s.world_dir)
+            root.mkdir()
+            (root / "world.json").write_bytes(source)
+            engine.open_world(s, now=AFTERNOON)
+            history = root / "visits.json"
+            if history.is_file():
+                data = json.loads(history.read_bytes())
+                if name == "missing":
+                    history.unlink()
+                elif name == "lost_terrain":
+                    (root / "terrain.json").unlink()
+                    data["map_history"]["goal"] = "A different goal"
+                    history.write_text(json.dumps(data), encoding="utf-8")
+                elif name == "shadow":
+                    path = root / "terrain.json"
+                    path.write_text(json.dumps({**json.loads(path.read_bytes()), "visits": []}), encoding="utf-8")
+                elif name == "broken":
+                    history.write_bytes(b"{")
+                elif name == "long":
+                    history.write_bytes(history.read_bytes() + b" " * 200_000)
+                elif name == "duplicate":
+                    history.write_bytes(b'{"visits":[],' + history.read_bytes()[1:])
+                else:
+                    if name == "no_visits":
+                        del data["visits"]
+                    elif name == "no_told":
+                        del data["told"]
+                    elif name == "extra_map":
+                        data["map_history"]["told"] = 0
+                    elif name == "source":
+                        data["map_history"]["source"] = "another"
+                    elif name == "other_map":
+                        data["map_history"]["seed"] += 1
+                    else:
+                        data.update({"bad_count": {"visit_count": False}, "bad_time": {"told": float("inf")},
+                                     "version": {"version": 2}, "times": {"wished": []},
+                                     "empty_starts": {"visits": []}, "overlarge_time": {"created": 10**400}}[name])
+                    history.write_text(json.dumps(data), encoding="utf-8")
+            before = {f: f.read_bytes() for f in root.iterdir()}
+            model = ScriptLLM()
+            outcome = tick(worker(store, model, s, [AFTERNOON]))
+            check(f"record_stops_{name}", outcome == "unreadable" and not model.tool_rounds
+                  and before == {f: f.read_bytes() for f in root.iterdir()}, outcome)
+
+
+def test_w13_first_save() -> None:
+    """A full disk or invalid text must not leave a record without its first terrain."""
+    from app.world.state import to_json
+
+    for mode in ("new", "import", "surrogate"):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = settings(folder)
+            root = Path(cfg.world_dir)
+            root.mkdir()
+            world = engine.new_world(1234, AFTERNOON)
+            if mode == "import":
+                engine.note_visit(world, AFTERNOON)
+                (root / "world.json").write_text(json.dumps(to_json(world)), encoding="utf-8")
+            if mode == "surrogate":
+                world.signs[0] = "\ud800"
+            before = {f: _stat(f) for f in root.iterdir()}
+            real = os.fsync
+            writes = []
+
+            def full(fd):
+                import stat
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    writes.append(fd)
+                    if len(writes) == 2:
+                        raise OSError("disk full")
+                real(fd)
+
+            outcome = "saved"
+            with patch("os.fsync", full):
+                try:
+                    if mode == "import":
+                        engine.open_world(cfg, now=AFTERNOON)
+                    else:
+                        engine.save(cfg, world)
+                except (OSError, UnicodeError, engine.WorldUnreadable) as exc:
+                    outcome = type(exc).__name__
+            check(f"first_{mode}_refused", outcome == ("WorldUnreadable" if mode == "surrogate" else "OSError"), outcome)
+            check(f"first_{mode}_unchanged", before == {f: _stat(f) for f in root.iterdir()})
+            if mode == "surrogate":
+                check("first_encode_before_write", not writes)
+            if mode != "surrogate":
+                try:
+                    recovered = engine.open_world(cfg, now=AFTERNOON, seed=1234)
+                except engine.WorldUnreadable:
+                    recovered = None
+                check(f"first_{mode}_retry", recovered is not None and to_json(recovered) == to_json(world))
+
+
+def test_w13_interrupted_import() -> None:
+    """Exit the writer after the first rename. Only a matching history permits recovery."""
+    import subprocess
+    from app.world.state import to_json
+
+    for mode in ("import", "new"):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = settings(folder)
+            root = Path(cfg.world_dir)
+            root.mkdir()
+            world = engine.new_world(1234, AFTERNOON)
+            old = root / "world.json"
+            if mode == "import":
+                engine.note_visit(world, AFTERNOON)
+                world.goal = "Observe a cloud"
+                world.bag["log"] = 3
+                old.write_text(json.dumps(to_json(world)), encoding="utf-8")
+            code = """
+import os, sys
+from types import SimpleNamespace
+from app import world
+cfg = SimpleNamespace(world_dir=sys.argv[1])
+replace = os.replace
+def stop(src, dst):
+    replace(src, dst)
+    if os.path.basename(dst) == 'visits.json':
+        os._exit(73)
+os.replace = stop
+world.open_world(cfg, now=float(sys.argv[2]), seed=1234)
+"""
+            result = subprocess.run([sys.executable, "-B", "-", str(root), str(AFTERNOON)], input=code,
+                                    text=True, cwd=ROOT, timeout=30)
+            record, terrain = root / "visits.json", root / "terrain.json"
+            check(f"kill_{mode}_between_renames", result.returncode == 73 and record.exists() and not terrain.exists())
+            before = {f: _stat(f) for f in root.iterdir()}
+            try:
+                view = engine.load(cfg)
+                check(f"kill_{mode}_read_only", view is not None and to_json(view) == to_json(world)
+                      and before == {f: _stat(f) for f in root.iterdir()})
+                engine.open_world(cfg, now=AFTERNOON + 3600, seed=5678)
+                recovered = engine.load(cfg)
+            except engine.WorldUnreadable:
+                recovered = None
+            check(f"kill_{mode}_recovers", recovered is not None and to_json(recovered) == to_json(world)
+                  and terrain.exists() and _stat(record) == before[record])
+            if old.exists():
+                check("kill_archive_intact", _stat(old) == before[old])
+            if recovered is not None:
+                recovered.goal = "A new plan"
+                engine.save(cfg, recovered)
+                terrain.unlink()
+                with contextlib.closing(Store(":memory:")) as store:
+                    model = ScriptLLM()
+                    result = tick(worker(store, model, cfg, [AFTERNOON + 7200]))
+                    check(f"kill_{mode}_reject_changed", result == "unreadable" and not model.tool_rounds)
+
+
+def test_w13_record_logs() -> None:
+    from app import world_chat, world_room
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        cfg = settings(folder)
+        engine.save(cfg, engine.new_world(1234, AFTERNOON))
+        (Path(cfg.world_dir) / "visits.json").unlink()
+        GRAB.lines.clear()
+        logger = logging.getLogger("app.world_room")
+        logger.addHandler(GRAB)
+        try:
+            w = worker(store, ScriptLLM(), cfg, [AFTERNOON])
+            tick(w)
+            asyncio.run(w.visit(AFTERNOON))
+            world_chat.look_text(cfg, [], AFTERNOON)
+            world_room.window_line(cfg, AFTERNOON)
+            world_room.window_line(cfg, AFTERNOON + 60)
+            check("reason_clock_once", sum("room window unavailable" in line for line in lines()) == 1)
+            for name, prefix in (("tick", "World file unavailable"), ("visit", "World visit unavailable"),
+                                 ("look", "World look unavailable"), ("clock", "World for the room window unavailable")):
+                check(f"reason_{name}", any(prefix in line and "missing record" in line for line in lines()))
+            GRAB.lines.clear()
+            with patch.object(engine, "load", side_effect=OSError("private detail")):
+                world_chat.look_text(cfg, [], AFTERNOON)
+            check("reason_os_type_only", len(lines()) == 1 and "OSError" in lines()[0] and "private detail" not in lines()[0])
+        finally:
+            logger.removeHandler(GRAB)
+
+
+def test_w13_record_failure() -> None:
+    """Stop a write between the history and the terrain. A restart still applies the daily cap."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, world_visits_per_day=1, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
+        engine.save(s, engine.new_world(1234, AFTERNOON))
+        real = os.replace
+
+        def interrupt(src, dst):
+            if Path(dst).name != "visits.json":
+                raise OSError("disk")
+            real(src, dst)
+
+        GRAB.lines.clear()
+        model = ScriptLLM([("", [call("set_goal", {"goal": "Find a hill"})])], note("I set a goal.", "", "I set a goal."))
+        with patch("app.world.state.os.replace", interrupt):
+            check("record_terrain_failure", tick(worker(store, model, s, [AFTERNOON])) == "not_saved")
+        check("record_first_goal", engine.load(s).goal == "Find a hill")
+        check("record_partial_log", any("record=kept terrain=not_saved" in line for line in lines()))
+        check("record_partial_note", [r["observed"] for r in world_rows(store)] == ["I set a goal."])
+        check("record_partial_tell", [r["text"] for r in store.thoughts.open(OWNER, now=AFTERNOON)] == ["I set a goal."])
+        check("record_first_cap", tick(worker(store, ScriptLLM(), s, [AFTERNOON + 3600])) == "cap")
+        check("record_no_temp", not list(Path(s.world_dir).glob("*.tmp")))
+
+
 def test_w13_visit_times_in_the_file() -> None:
     print("\n--- Section W13: the visit times and the told time in world.json ---")
     from app.world.state import MAX_VISITS, from_json, to_json
@@ -1141,6 +1390,7 @@ def test_w17_world_look() -> None:
                             json.dumps({"did": "我在家门口定了一个新目标。", "felt": "很期待。", "next": ""}))
             asyncio.run(worker(store, llm, on, [then]).visit(then))
             store.activities.add("world", "我和 Alpha 去了湖边。", felt="开心", hours=36, now=then - 600)
+            path = os.path.join(folder, "world", "visits.json")
             before = _stat(path)
             _time.sleep(0.01)
             with patch("time.time", return_value=now):
@@ -1673,11 +1923,11 @@ def test_w25_a_visit_that_repeats() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder)
         world = engine.new_world(1234, AFTERNOON)
-        engine.save(s, world)
+        from app.world.state import to_json
+        os.makedirs(s.world_dir)
         path = os.path.join(s.world_dir, "world.json")
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        data.pop("acts", None)
+        data = to_json(world)
+        data.pop("acts")
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(data, handle)
         check("w25_old_file_loads", engine.load(s).acts == [])
@@ -2166,7 +2416,7 @@ def _w27_window_read_once() -> None:
             s = settings(folder, room_enabled=True, room_dir="")
             world = engine.new_world(1234, AFTERNOON)
             engine.save(s, world)
-            path = os.path.join(folder, "world", "world.json")
+            path = os.path.join(folder, "world", "visits.json")
             reads = []
             real = world_room._read_clock
 
@@ -2469,11 +2719,19 @@ def test_w32_the_cli_visit_command() -> None:
         # A world file of its own: the copy is used, and the file stays as it was.
         from app import world as engine
         made = engine.new_world(7, 1795240000.0)
-        engine.save(SimpleNamespace(world_dir=folder, data_dir=folder), made)
+        from app.world.state import to_json
+        source.write_text(json.dumps(to_json(made)), encoding="utf-8")
         before = source.read_bytes()
         moved = nami_cli.visit(['move:{"dir": "north", "steps": 2}'], world=str(source), at="2026-11-21 15:00")
         check("w32_cli_visit_starts_from_a_given_world", moved["steps"][0]["result"].startswith("You walked"), moved["steps"])
         check("w32_cli_visit_does_not_write_the_given_file", source.read_bytes() == before)
+        made.goal = "Observe a cloud"
+        engine.save(SimpleNamespace(world_dir=folder), made)
+        record = Path(folder) / "visits.json"
+        before = {f: _stat(f) for f in Path(folder).iterdir()}
+        latest = nami_cli.visit(["look"], world=str(record), at="2026-11-21 15:00")
+        check("w32_current_record", latest["goal"] == made.goal and made.goal in latest["prompt"])
+        check("w32_current_read_only", {f: _stat(f) for f in Path(folder).iterdir()} == before)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = nami_cli.main(["visit", "move:{bad", "--json"])
@@ -2512,7 +2770,7 @@ def _w31_review_fixes() -> None:
                   and her_record.summary() is None, f"{warned!r} {her_record.summary()!r}")
             # The file becomes unreadable after a good read: the visit clears the summary.
             her_record.remember(her_record.Summary(last_visit=AFTERNOON, goal="an old goal w31"))
-            with open(os.path.join(s.world_dir, "world.json"), "w", encoding="utf-8") as handle:
+            with open(os.path.join(s.world_dir, "visits.json"), "w", encoding="utf-8") as handle:
                 handle.write("{not a world")
             GRAB.lines.clear()
             visit = asyncio.run(w.visit(AFTERNOON + 3600))
@@ -3631,6 +3889,11 @@ def main() -> int:
     test_w11_debug_lines()
     test_w12_eval_program()
     test_w13_visit_times_in_the_file()
+    test_w13_record()
+    test_w13_record_failure()
+    test_w13_first_save()
+    test_w13_interrupted_import()
+    test_w13_record_logs()
     test_w14_review_fixes()
     test_w15_what_she_wants_next()
     test_w16_near_wishes()

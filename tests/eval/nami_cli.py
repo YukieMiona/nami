@@ -1313,13 +1313,14 @@ def visit(
     then the model answers with no call (end=stopped, or end=steps at the step limit). `note` is the JSON
     answer for her note. The world is a copy of `world` or a new one; nothing is written back."""
     import asyncio
-    import shutil
     from datetime import datetime
 
+    from app import world as engine
     from app import world_prompt, world_time
     from app.config import Settings, local_zone
     from app.db import Store
     from app.llm_types import ToolCall
+    from app.world.state import snapshot
 
     steps = [_action(spec) for spec in actions]
     base = Settings.load()
@@ -1338,9 +1339,9 @@ def visit(
         if world:
             try:
                 Path(settings.world_dir).mkdir(parents=True)
-                shutil.copyfile(world, Path(settings.world_dir) / "world.json")
-            except OSError as exc:
-                raise CliError(f"cannot copy --world {world}: {type(exc).__name__}", "give the path of a world.json file") from None
+                engine.save(settings, snapshot(Path(world)))
+            except (engine.WorldUnreadable, OSError) as exc:
+                raise CliError(f"cannot copy --world {world}: {type(exc).__name__}", "give visits.json or a legacy world.json") from None
 
         class Script:
             """The fake model: one tool call for each action, then no call; `chat` gives the note."""
@@ -1675,7 +1676,7 @@ def _parser() -> argparse.ArgumentParser:
         description="app.world_time.WorldWorker.visit with a fake model: the actions in order, then no call.",
     )
     trip.add_argument("actions", nargs="*", metavar="ACTION", help="NAME or 'NAME:JSON', for example 'move:{\"to\": \"tree\"}'")
-    trip.add_argument("--world", default="", help="a world.json to start from (a copy is used; default: a new world)")
+    trip.add_argument("--world", default="", help="visits.json or a legacy world.json (copied; default: a new world)")
     trip.add_argument("--at", default="", help='the time on her clock, "YYYY-MM-DD HH:MM" (default now)')
     trip.add_argument("--note", default="", help='the JSON answer for her note (default: an empty note)')
     trip.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", dest="sets",

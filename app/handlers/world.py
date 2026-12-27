@@ -126,7 +126,7 @@ async def on_world(message: Message, bot: Bot, ctx: AppContext) -> None:
     try:
         world = await asyncio.to_thread(engine.load, settings)
     except (engine.WorldUnreadable, OSError) as exc:
-        log.warning("World file unavailable for /world error=%s", type(exc).__name__)
+        log.warning("World file unavailable for /world error=%s", engine.file_error(exc))
         await message.reply(i18n_t("world_unreadable"))
         return
     if world is None or not world.visits:

@@ -7,7 +7,7 @@
 - `map_png(world, now, tz_offset)` and `view_png(world, now, tz_offset)` are the two pictures.
 - `note_visit`, `last_visit`, `note_told`, `add_wish` and `wish_times` keep the times of her visits
   and her wishes in the file, for the worker of her own time (app/world_time.py).
-- `load`, `save`, `open_world` and `world_dir` are the file `world.json` in WORLD_DIR
+- `load`, `save`, `open_world` and `world_dir` use the visit record and terrain in WORLD_DIR
   (default `<DATA_DIR>/world`). A file that cannot be read raises WorldUnreadable and is kept.
 
 The caller supplies `now` in seconds and `tz_offset` as a time zone or an offset in hours.
@@ -23,9 +23,11 @@ from .house import project_text
 from .inside import FROM_BAG, look_here, room_count_text, room_fact, window_of, window_text
 from .picture import map_png, view_png
 from .state import (
+    RecordCommitted,
     World,
     WorldUnreadable,
     add_wish,
+    file_error,
     last_visit,
     load,
     new_world,
@@ -39,7 +41,7 @@ from .state import (
 )
 
 __all__ = [
-    "ACTIONS", "FROM_BAG", "NOT_DONE", "World", "WorldUnreadable", "act", "add_wish", "last_visit", "load", "look_here",
+    "ACTIONS", "FROM_BAG", "NOT_DONE", "RecordCommitted", "World", "WorldUnreadable", "act", "add_wish", "file_error", "last_visit", "load", "look_here",
     "look_text", "map_png", "new_world", "note_acts", "note_told", "note_visit", "open_world", "project_text", "room_count_text",
     "room_fact", "save", "view_png", "what_changed", "window_of", "window_text",
     "wish_times", "world_dir",

@@ -223,7 +223,7 @@ class WorldWorker:
             try:
                 found = await asyncio.to_thread(engine.load, settings)
             except (engine.WorldUnreadable, OSError) as exc:
-                log.warning("World file unavailable error=%s; the next try is in %d s", type(exc).__name__, RETRY_SECONDS)
+                log.warning("World file unavailable error=%s; the next try is in %d s", engine.file_error(exc), RETRY_SECONDS)
                 # No summary: her state has no `where` and no `wants` until a read is good.
                 clear_summary()
                 self._next_try = now + RETRY_SECONDS
@@ -280,10 +280,11 @@ class WorldWorker:
         started = self.monotonic()
         tz = local_zone(settings)
         visit = Visit(started=now)
+        record_kept = False
         try:
             world = await asyncio.to_thread(engine.open_world, settings, now=now)
         except (engine.WorldUnreadable, OSError) as exc:
-            log.warning("World visit unavailable error=%s", type(exc).__name__)
+            log.warning("World visit unavailable error=%s", engine.file_error(exc))
             # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
             clear_summary()
             return visit
@@ -337,11 +338,14 @@ class WorldWorker:
             try:
                 await asyncio.to_thread(engine.save, settings, world)
                 visit.saved = True
-            except OSError as exc:
-                log.warning("World not saved after a visit type=%s; the visit is not kept", type(exc).__name__)
+            except (engine.WorldUnreadable, OSError) as exc:
+                record_kept = isinstance(exc, engine.RecordCommitted)
+                terrain_replaced = isinstance(exc, engine.RecordCommitted) and exc.terrain_replaced
+                log.warning("World not saved after a visit type=%s record=%s terrain=%s", engine.file_error(exc),
+                            "kept" if record_kept else "not_saved", "unsynced" if terrain_replaced else "not_saved")
                 # Her bag is not saved, so a thing from her bag that she took out of her room goes back into
                 # her room: it must not be lost in both files.
-                back = await asyncio.to_thread(door.put_back) if door is not None else 0
+                back = await asyncio.to_thread(door.put_back) if door is not None and not terrain_replaced else 0
                 if back:
                     log.warning("Room things put back after a world save failed count=%d", back)
         if visit.saved:
@@ -349,6 +353,7 @@ class WorldWorker:
             # After the save and outside its `try`: `keep_summary` raises no error of a summary (a WARN line
             # and no summary), so her note is kept and the visit is logged.
             keep_summary(world, settings)
+        if visit.saved or record_kept:
             await self._keep(visit, now)
         visit.seconds = self.monotonic() - started
         self._log(visit)

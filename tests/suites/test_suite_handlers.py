@@ -9755,7 +9755,7 @@ def test_s39_world_command() -> None:
     with tempfile.TemporaryDirectory() as folder:
         now = time.time()
         _world_after_a_visit(folder, now)
-        path = os.path.join(folder, "world.json")
+        path = os.path.join(folder, "visits.json")
         with open(path, "rb") as handle:
             before = handle.read()
         mtime = os.stat(path).st_mtime_ns
@@ -9988,6 +9988,10 @@ def test_s39_world_command_failures() -> None:
     try:
         with tempfile.TemporaryDirectory() as folder:
             _world_after_a_visit(folder, time.time())
+            from app import world as engine
+            with patch.object(engine, "load", side_effect=engine.WorldUnreadable("missing record")):
+                _world_command(_WORLD_OWNER, _WORLD_OWNER, folder=folder)
+            check("s39_unreadable_reason", any("/world" in x and "missing record" in x for x in grab.lines), grab.lines)
             refused = kit.FakeBot()
             refused.send_media_group = AsyncMock(
                 side_effect=TelegramBadRequest(method=SimpleNamespace(), message="caption is too long"))

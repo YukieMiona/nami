@@ -1,9 +1,7 @@
 """Her world as data: the seed, her body, her bag, and only the blocks that differ from the land.
 
-The file is `world.json` in WORLD_DIR (default `<DATA_DIR>/world`). Only this
-code writes it, with a temporary file and a rename, so a reader sees the old
-world or the new one. A file that this code cannot read raises WorldUnreadable
-and is never replaced by a new world.
+The visit record owns her history. The terrain can lag by one save after an interruption.
+The first writable open imports the old world file without changing it. Replies only read.
 """
 
 from __future__ import annotations
@@ -12,14 +10,22 @@ import contextlib
 import json
 import os
 import tempfile
-from dataclasses import dataclass, field
+import threading
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..world_facts import GOAL_CHARS, MAX_WISHES, NAME_CHARS, WISH_CHARS, is_time, one_line
 from .blocks import AIR, BLOCKS, ID, ITEMS, SIZE_X, SIZE_Y, SIZE_Z
 from .gen import MAX_SEED, Terrain, col, generate, index, inside
 
-FILE_NAME = "world.json"
+FILE_NAME = "world.json"  # Read-only import source.
+RECORD_FILE = "visits.json"
+TERRAIN_FILE = "terrain.json"
+RECORD_VERSION = 1
+MAX_RECORD_BYTES = 128 * 1024
+_FILES = threading.RLock()
 VERSION = 1
 MAX_FILE_BYTES = 4_000_000
 MAX_CHANGES = 20_000
@@ -51,6 +57,23 @@ START_BAG = {"torch": 4, "sapling": 2, "seeds": 6, "bread": 2}
 
 class WorldUnreadable(Exception):
     """The world file is there, and it is not a world that this code can read."""
+
+
+class RecordCommitted(OSError):
+    """The history was replaced. Only a failed terrain rename still needs a bag rollback."""
+
+    def __init__(self, error: OSError, terrain_replaced: bool) -> None:
+        super().__init__(type(error).__name__)
+        self.terrain_replaced = terrain_replaced
+
+
+def file_error(exc: WorldUnreadable | OSError) -> str:
+    """Only the fixed validation reasons are safe to log. OS errors can include paths."""
+    if isinstance(exc, WorldUnreadable):
+        return f"WorldUnreadable reason={exc}"
+    if isinstance(exc, RecordCommitted):
+        return str(exc)
+    return type(exc).__name__
 
 
 def world_dir(settings: Any) -> str:
@@ -390,14 +413,68 @@ def _project_ok(project: Any) -> bool:
     return door is None or _where(door, 0) is not None
 
 
-def _body(data: dict) -> tuple[int, float, list[int], str]:
-    seed, created, pos, facing = data.get("seed"), data.get("created"), data.get("pos"), data.get("facing")
-    _need(_int(seed, 0, MAX_SEED), "seed")
-    _need(is_time(created), "created")
+def _body(data: dict) -> tuple[list[int], str]:
+    pos, facing = data.get("pos"), data.get("facing")
     _need(isinstance(pos, list) and len(pos) == 3, "pos")
     _need(_int(pos[0], 0, SIZE_X) and _int(pos[1], 0, SIZE_Y) and _int(pos[2], 0, SIZE_Z), "pos")
     _need(facing in FACINGS, "facing")
-    return seed, float(created), list(pos), facing
+    return list(pos), facing
+
+
+@dataclass(frozen=True)
+class MapHistory:
+    """These words and coordinates belong only to the block world that she visited."""
+
+    source: str
+    seed: int
+    goal: str
+    places: list[dict]
+
+
+@dataclass(frozen=True)
+class VisitRecord:
+    version: int
+    created: float
+    visits: list[float]
+    visit_count: int
+    acts: list[list[str]]
+    wishes: list[str]
+    wished: list[float]
+    told: float
+    map_history: MapHistory
+
+    def for_blocks(self) -> dict:
+        data = asdict(self)
+        history = data.pop("map_history")
+        del data["version"]
+        return {**data, "goal": history["goal"], "places": history["places"]}
+
+
+def _history(data: dict) -> VisitRecord:
+    """Validate the shared fields. Only the old import format permits absent fields."""
+    _need(_int(data.get("seed"), 0, MAX_SEED), "seed")
+    _need(is_time(data.get("created")), "created")
+    places = data.get("places")
+    _need(isinstance(places, list) and len(places) <= MAX_PLACES and all(_place_ok(p) for p in places), "places")
+    goal = data.get("goal")
+    _need(isinstance(goal, str) and len(goal) <= GOAL_CHARS, "goal")
+    # An older file has no visits and no told time: both are optional.
+    visits, told = data.get("visits", []), data.get("told", 0.0)
+    _need(isinstance(visits, list) and len(visits) <= MAX_VISITS and all(is_time(t) for t in visits), "visits")
+    _need(is_time(told), "told")
+    count, wished = data.get("visit_count", len(visits)), data.get("wished", [])
+    _need(_int(count, len(visits), 10**9), "visit_count")
+    _need(count == 0 or bool(visits), "missing starts")
+    _need(isinstance(wished, list) and len(wished) <= MAX_WISHES and all(is_time(t) for t in wished), "wished")
+    # A file from before the kinds of action has no "acts": it is optional.
+    acts = data.get("acts", [])
+    _need(isinstance(acts, list) and len(acts) <= MAX_ACTS and all(
+        isinstance(one, list) and len(one) <= ACT_KINDS and all(isinstance(k, str) and 0 < len(k) <= ACT_CHARS for k in one)
+        for one in acts), "acts")
+    wishes = _need(_text_list(data.get("wishes"), MAX_WISHES, WISH_CHARS), "wishes")
+    return VisitRecord(RECORD_VERSION, float(data["created"]), list(map(float, visits)), count,
+                       [list(one) for one in acts], wishes, list(map(float, wished)), float(told),
+                       MapHistory("blocks", data["seed"], goal, list(places)))
 
 
 def from_json(data: Any) -> World:
@@ -407,26 +484,12 @@ def from_json(data: Any) -> World:
     _need(_int(version, 1, 10**6), "version")
     if version > VERSION:
         raise WorldUnreadable(f"version:{version}")
-    seed, created, pos, facing = _body(data)
-    places, animals = data.get("places"), data.get("animals")
-    _need(isinstance(places, list) and len(places) <= MAX_PLACES and all(_place_ok(p) for p in places), "places")
+    pos, facing = _body(data)
+    record = _history(data)
+    animals, grown = data.get("animals"), data.get("grown")
     _need(isinstance(animals, dict) and all(_animal_ok(k, v) for k, v in animals.items()), "animals")
-    goal, grown = data.get("goal"), data.get("grown")
-    _need(isinstance(goal, str) and len(goal) <= GOAL_CHARS, "goal")
     _need(isinstance(grown, list) and len(grown) <= MAX_GROWN and all(_grown_ok(g) for g in grown), "grown")
     signs, chests = _signs_and_chests(data)
-    # An older file has no visits and no told time: both are optional.
-    visits, told = data.get("visits", []), data.get("told", 0.0)
-    _need(isinstance(visits, list) and len(visits) <= MAX_VISITS and all(is_time(t) for t in visits), "visits")
-    _need(is_time(told), "told")
-    count, wished = data.get("visit_count", len(visits)), data.get("wished", [])
-    _need(_int(count, len(visits), 10**9), "visit_count")
-    _need(isinstance(wished, list) and len(wished) <= MAX_WISHES and all(is_time(t) for t in wished), "wished")
-    # A file from before the kinds of action has no "acts": it is optional.
-    acts = data.get("acts", [])
-    _need(isinstance(acts, list) and len(acts) <= MAX_ACTS and all(
-        isinstance(one, list) and len(one) <= ACT_KINDS and all(isinstance(k, str) and 0 < len(k) <= ACT_CHARS for k in one)
-        for one in acts), "acts")
     # A file from before her room was the inside of her home has no "inside": she is outside.
     in_home = data.get("inside", False)
     _need(isinstance(in_home, bool) or None, "inside")
@@ -435,13 +498,10 @@ def from_json(data: Any) -> World:
     _need(home_door is None or _where(home_door, 0) is not None, "home")
     _need(project is None or _project_ok(project), "project")
     world = World(
-        seed=seed, created=created, pos=pos, facing=facing,
+        seed=record.map_history.seed, pos=pos, facing=facing, **record.for_blocks(),
         bag=_need(_counts(data.get("bag"), BAG_KINDS), "bag"),
         changes=_changes(data.get("changes")), plants=_plants(data.get("plants")),
-        signs=signs, chests=chests, places=list(places), animals=dict(animals), goal=goal,
-        wishes=_need(_text_list(data.get("wishes"), MAX_WISHES, WISH_CHARS), "wishes"), grown=list(grown),
-        visits=[float(t) for t in visits], told=float(told), visit_count=count, wished=[float(t) for t in wished],
-        acts=[list(one) for one in acts], inside=in_home,
+        signs=signs, chests=chests, animals=dict(animals), grown=list(grown), inside=in_home,
         home_door=list(home_door) if home_door else None,
         project={**project, "todo": [list(e) for e in project["todo"]]} if project else None,
     )
@@ -449,49 +509,169 @@ def from_json(data: Any) -> World:
     return world
 
 
-def load(settings: Any) -> World | None:
-    """Her world from the file, or None when there is no file.
+def _unique(pairs: list[tuple[str, Any]]) -> dict:
+    data = dict(pairs)
+    _need(len(data) == len(pairs), "duplicate")
+    return data
 
-    Raises WorldUnreadable for a file that is not a world of this code, and OSError when it cannot be read.
-    """
-    path = os.path.join(world_dir(settings), FILE_NAME)
-    try:
-        with open(path, "rb") as handle:
-            raw = handle.read(MAX_FILE_BYTES + 1)
-    except FileNotFoundError:
-        return None
-    if len(raw) > MAX_FILE_BYTES:
+
+def _read(path: Path, limit: int = MAX_FILE_BYTES) -> dict:
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
         raise WorldUnreadable("size")
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     except (ValueError, RecursionError) as exc:
         raise WorldUnreadable(type(exc).__name__) from exc
-    return from_json(data)
+    _need(isinstance(data, dict), "root")
+    return data
+
+
+def read_record(folder: Path) -> VisitRecord:
+    """Read only the record. A missing record is never an empty visit history."""
+    try:
+        data = _read(folder / RECORD_FILE, MAX_RECORD_BYTES)
+    except FileNotFoundError as exc:
+        raise WorldUnreadable("missing record") from exc
+    _need(data.keys() == VisitRecord.__annotations__.keys(), "record")
+    _need(_int(data["version"], RECORD_VERSION, RECORD_VERSION + 1), "record version")
+    history = data.pop("map_history")
+    _need(isinstance(history, dict) and history.keys() == MapHistory.__annotations__.keys(), "history")
+    _need(history["source"] == "blocks", "source")
+    record = _history({**data, **history})
+    _need(len(record.wishes) == len(record.wished), "wish times")
+    return record
+
+
+def _present(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _split(folder: Path) -> bool:
+    return _present(folder / TERRAIN_FILE) or _present(folder / RECORD_FILE)
+
+
+def _load(folder: Path) -> World | None:
+    if not _split(folder):
+        return from_json(_read(folder / FILE_NAME)) if _present(folder / FILE_NAME) else None
+    return _pair(folder)
+
+
+def _pair(folder: Path) -> World:
+    record = read_record(folder)
+    try:
+        terrain = _read(folder / TERRAIN_FILE)
+    except FileNotFoundError:
+        # Read-only callers can see a recovered view. Only open_world repairs the pair.
+        if _present(folder / TERRAIN_FILE):
+            raise WorldUnreadable("missing terrain") from None
+        old = folder / FILE_NAME
+        candidate = (from_json(_read(old)) if _present(old)
+                     else new_world(record.map_history.seed, record.created))
+        if _history(to_json(candidate)) != record:
+            raise WorldUnreadable("missing terrain") from None
+        return candidate
+    _need(terrain.get("seed") == record.map_history.seed and type(terrain.get("seed")) is int, "different map")
+    fields = record.for_blocks()
+    _need(fields.keys().isdisjoint(terrain), "history in terrain")
+    return from_json({**terrain, **fields})
+
+
+def snapshot(path: Path) -> World:
+    """Load a split record with its terrain, or a legacy file, for a read-only evaluation."""
+    if path.name == RECORD_FILE:
+        return _pair(path.parent)
+    return from_json(_read(path))
+
+
+def load(settings: Any) -> World | None:
+    """Read without migration, including on the reply path."""
+    with _FILES:
+        return _load(Path(world_dir(settings)))
 
 
 def open_world(settings: Any, *, now: float, seed: int | None = None) -> World:
-    """Her world from the file, or a new world (seed `seed`, else from `now`) when there is no file."""
-    found = load(settings)
-    if found is not None:
+    """Import once on a writable open. Only a new installation starts with empty counters."""
+    with _FILES:
+        folder = Path(world_dir(settings))
+        found = _load(folder)
+        if found is None:
+            # A first visit must not leave a nonempty record with no terrain to recover.
+            found = new_world(seed_for(now) if seed is None else seed, now)
+        if not _split(folder):
+            save(settings, found)
+        elif not _present(folder / TERRAIN_FILE):
+            _, terrain = _encode_pair(found)
+            with _staged(folder / TERRAIN_FILE, terrain) as temp:
+                os.replace(temp, folder / TERRAIN_FILE)
+                _sync(folder)
         return found
-    return new_world(seed_for(now) if seed is None else seed, now)
+
+
+def _encode_pair(world: World) -> tuple[bytes, bytes]:
+    terrain = to_json(world)
+    record = _history(terrain)
+    for key in record.for_blocks():
+        del terrain[key]
+
+    def encode(data: dict, limit: int) -> bytes:
+        try:
+            raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (ValueError, RecursionError) as exc:
+            raise WorldUnreadable("encoding") from exc
+        if len(raw) > limit:
+            raise WorldUnreadable("size")
+        return raw
+
+    return encode(asdict(record), MAX_RECORD_BYTES), encode(terrain, MAX_FILE_BYTES)
+
+
+@contextlib.contextmanager
+def _staged(path: Path, raw: bytes) -> Iterator[str]:
+    fd, temp = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        yield temp
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+
+
+def _sync(folder: Path) -> None:
+    if os.name == "posix":
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 def save(settings: Any, world: World) -> None:
-    """Write the world: a temporary file in the same folder, then one rename."""
-    folder = world_dir(settings)
-    # Mode 700 only for a folder that this code makes: WORLD_DIR can be a folder that other programs read.
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    path = os.path.join(folder, FILE_NAME)
-    fd, temp = tempfile.mkstemp(prefix=f"{FILE_NAME}.", suffix=".tmp", dir=folder)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(to_json(world), handle, ensure_ascii=False, separators=(",", ":"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.unlink(temp)
-        raise
-    world.revision = 0
+    """Stage both files before either rename. Commit the count and goal first."""
+    with _FILES:
+        folder = Path(world_dir(settings))
+        if _split(folder):
+            prior = read_record(folder)
+            _need(prior.map_history.seed == world.seed, "different map")
+        record, terrain = _encode_pair(world)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (_staged(folder / RECORD_FILE, record) as first,
+              _staged(folder / TERRAIN_FILE, terrain) as second):
+            os.replace(first, folder / RECORD_FILE)
+            replaced = False
+            try:
+                _sync(folder)
+                os.replace(second, folder / TERRAIN_FILE)
+                replaced = True
+                _sync(folder)
+            except OSError as exc:
+                raise RecordCommitted(exc, replaced) from exc
+        world.revision = 0
