@@ -18,9 +18,10 @@ from typing import TYPE_CHECKING
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from .. import chat_settings
 from ..canned import pick as canned_pick
 from ..config import local_zone
 from ..i18n import t as i18n_t
@@ -71,7 +72,7 @@ def _page_of(text: str) -> int:
     return 1
 
 
-def _memory_line(row: dict, tz: tzinfo) -> str:
+def _memory_line(row: dict, tz: tzinfo, loc: str) -> str:
     """One `#id date content` line for the owner listing."""
     observed = int(row.get("observed") or 0)
     day = datetime.fromtimestamp(observed, tz).strftime("%m-%d") if observed else "----"
@@ -79,7 +80,7 @@ def _memory_line(row: dict, tz: tzinfo) -> str:
     if len(body) > 40:
         body = body[:40] + "…"
     invalid_at = int(row.get("invalid_at") or 0)
-    mark = i18n_t("memory_expired_mark") if invalid_at and invalid_at <= int(time.time()) else ""
+    mark = i18n_t("memory_expired_mark", locale=loc) if invalid_at and invalid_at <= int(time.time()) else ""
     return f"#{int(row.get('id') or 0)} {day} {body}{mark}"
 
 
@@ -102,14 +103,17 @@ async def on_memories(message: Message, bot: Bot, ctx: AppContext) -> None:
         )
         return
     tz = local_zone(ctx.settings)
-    lines = "\n".join(_memory_line(row, tz) for row in rows)
-    text = i18n_t("memories_private_page", title=message.chat.title or message.chat.id, page=page, count=len(rows), lines=lines)
+    loc = chat_settings.owner_locale(ctx.store, owner_id)
+    lines = "\n".join(_memory_line(row, tz, loc) for row in rows)
+    text = i18n_t("memories_private_page", locale=loc, title=message.chat.title or message.chat.id, page=page, count=len(rows),
+                  lines=lines)
     try:
         await bot.send_message(owner_id, text)
     except TELEGRAM_ERRORS as exc:
         # Telegram refuses the first message to a person who never opened the private chat.
+        closed = isinstance(exc, TelegramForbiddenError)
         log.warning("Memory page not sent chat=%s error=%s", message.chat.id, type(exc).__name__)
-        await message.reply(i18n_t("memories_private_failed"))
+        await message.reply(i18n_t("memories_private_closed" if closed else "memories_private_failed"))
         return
     await message.reply(i18n_t("memories_private_sent"))
 

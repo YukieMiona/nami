@@ -2033,6 +2033,7 @@ async def _owner_cards(ctx):
     from types import SimpleNamespace as S
     from unittest.mock import AsyncMock, patch
     from aiogram.exceptions import TelegramForbiddenError
+    from app import i18n
     from app.handlers import hub, memory, panel, stats, world
     from app.handlers.commands import Command
     from tests.doubles import replykit as kit
@@ -2062,21 +2063,32 @@ async def _owner_cards(ctx):
         bot.send_message = AsyncMock()
         await memory.on_memories(shared, bot, ctx)
         sent = bot.send_message.await_args.args
-        check("owner_memories", sent[0] == _OWNER and _MARK in sent[1] and "#" in sent[1], sent, raise_on_fail=False)
+        check("owner_memories", sent[0] == _OWNER and "bluebird memory" in sent[1] and "#" in sent[1], sent, raise_on_fail=False)
         said = shared.reply.await_args.args[0]
         check("group_reads_no_memory", shared.reply.await_count == 1 and _MARK not in said and "#" not in said, said, raise_on_fail=False)
         bot.send_message = AsyncMock(side_effect=TelegramForbiddenError(method=None, message="bot can't initiate conversation"))
         await memory.on_memories(shared, bot, ctx)
-        again = shared.reply.await_args.args[0]
-        check("group_reads_no_memory_after_a_failure", _MARK not in again and "#" not in again and again != said, again, raise_on_fail=False)
+        closed = shared.reply.await_args.args[0]
+        bot.send_message = AsyncMock(side_effect=TimeoutError())
+        await memory.on_memories(shared, bot, ctx)
+        failed = shared.reply.await_args.args[0]
+        check("group_reads_no_memory_after_a_failure", not any(_MARK in x or "#" in x for x in (closed, failed))
+              and len({said, closed, failed}) == 3, (closed, failed), raise_on_fail=False)
+        ctx.store.plans.put("chat_locale", str(_GROUP), payload="ja")
+        ctx.store.plans.put("chat_locale", str(_OWNER), payload="zh")
+        bot.send_message = AsyncMock()
+        await memory.on_memories(shared, bot, ctx)
+        page = bot.send_message.await_args.args[1]
+        check("owner_memories_in_the_language_of_the_owner", "第 1 页" in page, page, raise_on_fail=False)
+        for chat in (_GROUP, _OWNER):
+            ctx.store.plans.put("chat_locale", str(chat), payload="default")
         shared.text = "/stats all"
         await stats.on_stats(shared, bot, ctx)
         check("owner_cost", _MARK in shared.reply.await_args.args[0])
         shared.text = "/panel"
         await panel.on_panel(shared, ctx)
         check("owner_panel", bool(shared.reply.await_args.kwargs.get("reply_markup")))
-        for data in ("hub:panel", "hub:stats", "pnl:page:{}:settings", "pnl:page:{}:feelings", "pnl:page:{}:ops", "pnl:mems:{}:1", "pnl:stats:{}:1",
-                     "pnl:weekly:{}"):
+        for data in ("hub:panel", "hub:stats", "pnl:page:{}:settings", "pnl:page:{}:feelings", "pnl:page:{}:ops", "pnl:mems:{}:1", "pnl:stats:{}:1"):
             is_hub = data.startswith("hub:")
             handler = hub.on_hub_callback if is_hub else panel.on_panel_callback
             query = S(data=f"{data}:{_GROUP}" if is_hub else data.format(_GROUP), message=shared,
@@ -2098,6 +2110,12 @@ async def _owner_cards(ctx):
             private = S(data=query.data.replace(str(_GROUP), str(_OWNER)), message=own, from_user=own.from_user, answer=AsyncMock())
             await handler(private, ctx)
             check("ops_in_the_private_chat_" + data, own.edit_text.await_count == 1, private.answer.await_args, raise_on_fail=False)
+        weekly = S(data=f"pnl:weekly:{_GROUP}", message=shared, from_user=shared.from_user, answer=AsyncMock())
+        shared.edit_text.reset_mock()
+        await panel.on_panel_callback(weekly, ctx)
+        report = shared.edit_text.await_args.args[0]
+        check("group_weekly_report_has_no_memory", "bluebird memory" not in report and i18n.t("panel_ops_24h_overview") not in report
+              and i18n.t("panel_probe_result", info="")[:6] in report, report, raise_on_fail=False)
         for chat in (_GROUP, _OWNER):
             found = [b.callback_data for _, kb in [hub._build_hub_content(ctx, chat, chat > 0, True),
                      *(panel.build_panel_content(ctx, chat, page=page) for page in ("settings", "status", "config"))]

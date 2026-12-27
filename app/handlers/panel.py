@@ -396,9 +396,10 @@ def _build_status_page(
 
 
 def _ops_tab(chat_id: int, loc: str) -> list[InlineKeyboardButton]:
-    """The button of the page `ops`. Not in a group: each member can read a panel that is open there."""
+    """The button of the page `ops`. Each member can read a panel that is open in a group: the button is the weekly report
+    there, which has counts and names only."""
     if not is_private_chat(chat_id):
-        return []
+        return [InlineKeyboardButton(text=i18n_t("btn_weekly_report", locale=loc), callback_data=f"pnl:weekly:{chat_id}")]
     return [InlineKeyboardButton(text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops")]
 
 
@@ -1023,13 +1024,14 @@ _VIEW_TAPS = {
 
 
 def _opens_ops(action: str, parts: list[str]) -> bool:
-    """Whether a tap shows the page `ops` (memories, spend, counts of the database)."""
+    """Whether a tap shows the page `ops` (memories, spend, counts of the database). The weekly report has a page of its own
+    choice (`_redraw_tap`)."""
     if action == "page":
         return len(parts) >= 4 and parts[3] == "ops"
-    return action == "weekly" or (action in _VIEW_TAPS and _VIEW_TAPS[action][1] == "ops")
+    return action in _VIEW_TAPS and _VIEW_TAPS[action][1] == "ops"
 
 
-def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) -> _Redraw | None:
+def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str], *, private: bool = False) -> _Redraw | None:
     """The taps of the panel that show one page: do the change of the tap, and tell which page to draw.
 
     None: the action is not one of these (`on_panel_callback` then shows the main page). The
@@ -1080,7 +1082,10 @@ def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) ->
         probe_info = i18n_t(
             "panel_week_summary", msgs=rep.get("messages_7d", 0), mems=rep.get("new_memories_7d", 0), talkers=t_str,
         )
-        return _Redraw("ops", i18n_t("toast_weekly_generated"), probe_info, {"show_stats": True})
+        toast = i18n_t("toast_weekly_generated")
+        if not private:
+            return _Redraw("status", toast, probe_info)
+        return _Redraw("ops", toast, probe_info, {"show_stats": True})
     return None
 
 
@@ -1159,7 +1164,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         toast_msg, probe_info = await _apply_setting_action(
             ctx, chat_id, action, parts, toast_msg, probe_info,
         )
-        tap = _redraw_tap(ctx, chat_id, action, parts)
+        tap = _redraw_tap(ctx, chat_id, action, parts, private=_in_private(target_msg))
         if tap is not None:
             if tap.page is None:
                 return
