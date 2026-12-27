@@ -2455,8 +2455,36 @@ def test_idle_follow_up_keeps_the_recorder() -> None:
             trace.recorder_reset()
 
 
+def _follow_up_after_a_forward() -> None:
+    from app import follow_up as fu
+    from app import proactive as pm
+    from app.db import Store
+
+    store = Store(":memory:")
+    real_time, real_assess = pm.time.time, fu.assess
+    try:
+        j = _s22_story(store)
+        for i, kinds in enumerate((("member_forward:text",), ("own_forward",), ("poll",), ("text",),
+                                   ("text", "member_forward:text"), ("member_forward:text", "text"), ("poll", "own_forward"),
+                                   ("text", *["member_forward:photo"] * 12))):
+            at = int(j.now) + 1000 * i
+            # A statement from an earlier exchange cannot invite a follow-up to this one.
+            j.exchange(at - 20)
+            for offset, kind in enumerate(kinds, 1 - len(kinds)):
+                store.messages._add(j.owner, j.owner, "Owner", "one more thing", kind=kind, message_id=next(j.mids), ts=at + offset)
+            for delta in (4, 5):
+                store.messages._add(j.owner, j.bot_id, "Tide", "What is it?", message_id=next(j.mids), ts=at + delta)
+            got = j.run(j.w, at)
+            expected = (1, 1, 1) if "text" in kinds else (0, 0, 0)
+            check(f"follow_up_on_{'_'.join(kinds)}", got == expected and (not expected[0] or j.w._followed_turn(j.owner) == at), got)
+    finally:
+        pm.time.time, fu.assess = real_time, real_assess
+        store.close()
+
+
 def test_s22_private_follow_up() -> None:
     """The follow-up worker in one private chat: each scenario adds an exchange on the same store."""
+    _follow_up_after_a_forward()
     from app import follow_up as fu
     from app import proactive as pm
     from app.db import Store

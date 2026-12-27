@@ -195,6 +195,10 @@ def test_s0_a_forward_starts_no_command() -> None:
                         if not plain or passed:
                             wrong.append((name, bool(plain), passed))
         check("s0_each_command_ignores_a_forward", count > 30 and wrong == [], (count, wrong))
+        command = core.Command("new")
+        for field, value in (("is_automatic_forward", True), ("forward_from", other)):
+            forwarded = message("/new").model_copy(update={field: value})
+            check(f"command_ignores_{field}", not await command(forwarded, bot))
 
         store = Store(":memory:")
         try:
@@ -697,7 +701,8 @@ def test_s7_guard_clauses_and_topic_focus() -> None:
 
     # 2. Silence directive triggered and active silence_until window -> dismissed
     _set_pacing(st_dismiss, last_reply=now_ts - 10.0)
-    dismissed_shutup = check_early_dismiss(st_dismiss, chat_id=-1001, text="闭嘴", is_group=True, direct=False, addressed_elsewhere=False, now=now_ts)
+    from app.handlers.gates import stop_requested
+    dismissed_shutup = stop_requested(st_dismiss, MockMessage("闭嘴", chat_id=-1001), "闭嘴", now_ts, reply=False)
     check("s7_dismiss_shutup_directive_triggered", dismissed_shutup is True and st_dismiss.silence_until > now_ts)
 
     # Subsequent message during active silence window -> dismissed
@@ -12041,6 +12046,115 @@ def _forward_kit(*, forgotten: bool = True) -> SimpleNamespace:
     return k
 
 
+def _forwarded_actions() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from app.game import GuessNumberManager, WordplayManager
+    from app.handlers import core, game_transport
+    from tests.doubles import replykit as kit
+
+    k = _forward_kit(forgotten=False)
+    try:
+        chat, ctx, bot = k.group, k.ctx, kit.FakeBot()
+        state = ctx.state(chat)
+        origin = k.origin(NORMAL)
+        words, numbers = WordplayManager(), GuessNumberManager()
+        chain = words.start_game(chat, "心旷神怡")
+        bomb = numbers.start_game(chat)
+        with patch.object(game_transport, "get_wordplay_manager", return_value=words), \
+                patch.object(game_transport, "get_guess_manager", return_value=numbers), \
+                patch.object(core.gates, "she_joins", AsyncMock(return_value=False)), \
+                patch.object(core, "_flush_and_assess", AsyncMock()), patch.object(core.asyncio, "sleep", AsyncMock()):
+            def send(mid, uid, text, **fields):
+                asyncio.run(core._handle(ctx, bot, k.message(mid, uid, text, **fields)))
+
+            send(1, FORWARDER, "怡然自得", forward_origin=origin)
+            check("forward_no_game_points", words.get_leaderboard(chat) == [] and chain.history == ["心旷神怡"], chain.history)
+            send(2, FORWARDER, str(bomb.target), forward_origin=k.hidden("Ash"))
+            check("forward_no_guess", numbers.get_session(chat) is bomb and bomb.attempts == 0, bomb.attempts)
+            send(3, FORWARDER, "好耶", forward_origin=origin)
+            send(4, NORMAL, "好耶", forward_origin=origin)
+            check("forward_no_echo", not bot.sends, bot.sends)
+            send(5, NORMAL, "加油啦")
+            send(6, FORWARDER, "加油啦", forward_origin=origin)
+            send(7, FORWARDER, "加油啦")
+            check("forward_breaks_row", not bot.sends, bot.sends)
+            send(8, NORMAL, "加油啦")
+            check("forward_fresh_row", [s.text for s in bot.sends] == ["加油啦"], bot.sends)
+            send(9, NORMAL, "再来呀")
+            send(10, FORWARDER, ctx.answer_names()[0], forward_origin=origin)
+            check("forward_direct_reply", len(state.pending) == 1 and state.pending[0].direct, state.pending)
+            state.pending.clear()
+            send(11, FORWARDER, "再来呀")
+            check("forward_direct_breaks_row", [s.text for s in bot.sends] == ["加油啦"], bot.sends)
+            send(12, FORWARDER, "怡然自得")
+            check("original_move_scores", words.get_leaderboard(chat) == [{"user_id": FORWARDER, "name": "Bea", "score": 1}])
+            _set_pacing(state, last_reply=time.time())
+            for mid, form in enumerate(({"forward_origin": origin}, {"is_automatic_forward": True}, {"forward_from": k.users[NORMAL]}), 13):
+                state.silence_until = state.told_quiet_until = 0.0
+                send(mid, FORWARDER, "闭嘴", **form)
+                check(f"forward_stop_{mid}", state.told_quiet_until == 0.0, state.told_quiet_until)
+            send(16, FORWARDER, "闭嘴")
+            check("original_stop", state.told_quiet_until > time.time())
+            check("forward_counts_as_activity", k.store.profiles.get(chat, FORWARDER)["msg_count"] == 13,
+                  k.store.profiles.get(chat, FORWARDER))
+    finally:
+        k.close()
+
+
+def _forwarded_requests() -> None:
+    from app.handlers import core, game_transport
+    from app.llm_types import ToolCall
+    from tests.doubles import replykit as kit
+
+    for case in ("shared", "self", "reply", "mixed", "last_forward", "only_forwards", "owner", "poll"):
+        k = _forward_kit(forgotten=False)
+        try:
+            chat = FORWARDER
+            owner = case in ("owner", "only_forwards")
+            k.ctx.settings = kit.settings(tools_enabled=True, reminders_enabled=True, direct_cooldown=0.0, aggregate_delay=0.0,
+                                          self_across_chats=True, owner_ids=frozenset({chat}) if owner else frozenset())
+            origin = k.origin(FORWARDER if case == "self" else NORMAL)
+            first = k.message(1, chat, "提醒我去借书", forward_origin=origin, private=True)
+            request = k.message(2, chat, "提醒我做这件事", reply_to_message=first, private=True)
+            k.llm.script = [("", [ToolCall(id="r", name="set_reminder", arguments={"note": "Return the book", "when": 30})])]
+            k.llm.answer = "今天去图书馆吗 [[felt:rude]] [[quiet:30]]"
+            if case in ("mixed", "only_forwards", "owner"):
+                k.handle(first)
+            elif case == "last_forward":
+                k.handle(k.message(1, chat, "提醒我做下面这件事", private=True))
+            message = request if case in ("reply", "mixed", "owner") else first
+            if case in ("only_forwards", "last_forward"):
+                message = first.model_copy(update={"message_id": 2})
+            if case == "poll":
+                message = _poll_message(kit.chat(chat), 3, _poll())
+            prompt = k.reply(message)
+            saved = k.store.thoughts.open(chat, now=time.time() + 1900)
+            requested = case in ("reply", "mixed", "last_forward", "owner")
+            check(f"forward_reminder_{case}", "set_reminder" in k.llm.offered and
+                  [n["source_user_id"] for n in saved] == ([chat] if requested else []), (saved, k.llm.offered))
+            if owner:
+                check(f"forward_say_{case}", ("say_in_chat" in k.llm.offered) == requested, k.llm.offered)
+            if case in ("mixed", "last_forward"):
+                check(f"forward_feeling_{case}", chat in k.ctx.state(chat).quiet_until and
+                      k.store.profiles.get(chat, chat)["affinity"] == 45, k.store.profiles.get(chat, chat))
+                other = first.model_copy(update={"from_user": k.users[NORMAL]})
+                turns = [SimpleNamespace(message=m) for m in (request, other)]
+                check(f"forward_other_member_{case}", core._note_owner(turns) == 0)
+            if case == "shared":
+                check("forward_reply_context", "提醒我去借书" in prompt and bool(k.bot.sends), prompt)
+                check("forward_no_blame", not k.ctx.state(chat).quiet_until and k.store.profiles.get(chat, chat)["affinity"] == 50,
+                      (k.ctx.state(chat).quiet_until, k.store.profiles.get(chat, chat)))
+                k.handle(k.message(4, chat, "来猜拳", private=True, forward_origin=origin))
+                check("forward_no_invitation", not game_transport._rps_open(k.ctx, chat, 5, time.time()))
+                k.handle(k.message(6, chat, "来猜拳", private=True))
+                check("original_invitation", game_transport._rps_open(k.ctx, chat, 7, time.time()))
+            if case == "poll":
+                check("poll_no_note_owner", not core._note_owner([SimpleNamespace(message=message)]))
+        finally:
+            k.close()
+
+
 def test_a_forward_of_a_forgotten_member_keeps_no_words() -> None:
     """A visible forward stays in the chat but never becomes a fact or profile sample of the sender."""
     print("\n--- A forwarded message of a member who used /forgetme ---")
@@ -12091,7 +12205,36 @@ def test_line_source_history() -> None:
           [(10, 0), (11, 100), (12, 100), (13, 100)], fitted.rows)
 
 
+def _forwarded_material() -> None:
+    from app.closure import lines_for_hint, local_hint
+    from app.handlers import game_transport
+    from tests.doubles import replykit as kit
+
+    k = _forward_kit(forgotten=False)
+    try:
+        k.handle(k.message(31, NORMAL, "晚安"))
+        check("original_night_closes", local_hint(lines_for_hint(k.store, k.group, k.ctx.bot_id)).label == "close")
+        k.handle(k.message(32, FORWARDER, "晚安", forward_origin=k.origin(NORMAL)))
+        lines = lines_for_hint(k.store, k.group, k.ctx.bot_id)
+        check("forward_night_does_not_close", local_hint(lines).label == "continue" and "晚安" not in lines[-1], lines)
+        k.handle(k.message(34, FORWARDER, "The library opens at noon", forward_origin=k.origin(NORMAL)))
+        k.handle(_poll_message(kit.chat(k.group), 35, _poll()))
+        lines = lines_for_hint(k.store, k.group, k.ctx.bot_id)
+        check("shared_words_stay_in_the_hint", "library opens" in lines[-2] and "withheld" not in lines[-1], lines)
+        for shared in (False, True):
+            msg = k.message(33, FORWARDER, dice={"emoji": "🎲", "value": 6}, forward_origin=k.origin(NORMAL) if shared else None)
+            turn = SimpleNamespace(message=msg, text="", stored="Dice", media_kind="")
+            line = batching.incoming_for(turn, "")
+            check(f"dice_annotation_{shared}", (line == "Dice") == shared, line)
+            check(f"dice_boost_{shared}", game_transport.get_dice_arousal_stimulus(msg) == (0.0 if shared else 0.08))
+    finally:
+        k.close()
+
+
 def test_line_source_forwards() -> None:
+    _forwarded_material()
+    _forwarded_actions()
+    _forwarded_requests()
     from app import tools
     from app.closure import lines_for_hint, local_hint
     from app.db.messages import member_parts
@@ -12267,7 +12410,8 @@ def test_own_words_after_sharing() -> None:
             asyncio.run(batching.build_batch_lines(k.ctx, None, chat, k.ctx.state(chat), [turn], direct=True, watch_links_on=False, link_watch={}, link_partial={}))
         check("words_writeback", k.row(24)["text"] == caption + " ｜ " + fact and caption in card() and fact not in card(), card())
         add(25, "I typed [photo shows: nothing] in items[shows:] of code")
-        k.llm.complete_answer = json.dumps({"memories": [fact], "slangs": [{"term": "joined", "meaning": "a greeting"}]})
+        k.llm.complete_answer = json.dumps({"memories": [{"text": fact, "msg_id": rid}],
+                                            "slangs": [{"term": "joined", "meaning": "a greeting"}]})
         asyncio.run(worker._extract_rows(chat, "Hall", store.messages.after(chat, 0, 50)))
         text = k.llm.completes[-1][1]
         check("words_event", "Dan joined" in text and "joined" not in store.plans.list_slangs(chat), text)
@@ -12628,8 +12772,7 @@ def test_s46_a_poll_is_a_turn_with_its_text() -> None:
         # The same guard in the interjection gate: a poll line is not a stop request.
         gate = core.ChatState()
         _set_pacing(gate, last_reply=time.time())
-        dismissed = gates.check_early_dismiss(gate, chat_id=-100125, text="闭嘴", is_group=True, direct=False,
-                                              addressed_elsewhere=False, now=time.time(), poll=True)
+        dismissed = gates.stop_requested(gate, _poll_message(group, 4607, _poll()), "闭嘴", time.time(), reply=False)
         check("s46_gate_poll_is_not_a_stop_word", not dismissed and gate.silence_until <= time.time(),
               (dismissed, gate.silence_until))
     finally:
@@ -15272,6 +15415,7 @@ def _n78_what_two_members_can_start() -> None:
         check(f"n78_no_echo_of_a_bare_{kind}", run(text, second={"entities": entities}) == [])
     check("n78_no_echo_of_a_tag_after_a_caption", run("听听\n[语音: 好的]", first={"caption": "听听", "raw": None}, second={"caption": "听听", "raw": None}) == [])
     check("n78_one_member_alone", run(line, uid=201) == [])
+    check("n78_no_echo_start_from_forward", run(line, first={"forward_origin": SimpleNamespace(type="user")}) == [])
     channel = {"sender_chat": SimpleNamespace(id=-100777, type="channel", title="C")}
     check("n78_one_person_as_a_channel", run(line, uid=136817688, second=channel) == [])
     check("n78_no_echo_after_an_hour", run(line, gap=3600.0) == [])
@@ -15383,8 +15527,7 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
 
     async def told_at_the_gate(state, _say):
         state.pacing.note_reply(direct=True)
-        core.gates.check_early_dismiss(state, chat_id=chat.id, text="闭嘴", is_group=True, direct=False,
-                                       addressed_elsewhere=False, now=time.time())
+        core.gates.stop_requested(state, msg(207, "闭嘴"), "闭嘴", time.time(), reply=False)
 
     async def she_spoke(state, _say):
         state.pacing.note_reply(direct=True)
@@ -15403,6 +15546,8 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
     check("n77_echo_waits_for_her_reply", got.held == [] and got.sent == [line], str(got))
     got = run([msg(204, line)])
     check("n77_echo_goes_after_one_more_equal_line", got.held == [] and got.sent == [line], str(got))
+    got = run([msg(204, line, forward_origin=SimpleNamespace(type="user"))], after=more)
+    check("n77_same_forward_cancels_waiting_echo", got.sent == [] and got.later == [line], str(got))
     # The chat left the line.
     got = run([msg(204, other)], after=more)
     check("n77_no_echo_after_another_line", got.sent == [], str(got))

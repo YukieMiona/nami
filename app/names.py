@@ -30,6 +30,11 @@ _COMMON_NAME_WORDS = frozenset({
 _WHOLE_MARK = "\x00"
 
 
+def is_member_id(uid: int, bot_id: int) -> bool:
+    """Exclude channels, anonymous senders, Telegram services and her own account from authorship."""
+    return uid > 0 and uid not in (bot_id, ANONYMOUS_BOT_ID) and uid not in TELEGRAM_SERVICE_USER_IDS
+
+
 def name_to_show(name: str) -> str:
     """The name of an answered person for a prompt or a member, or "" when it is only a user ID (`用户<id>`).
 

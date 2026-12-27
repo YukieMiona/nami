@@ -736,7 +736,7 @@ def test_section_16_memory_expiry_rps_and_privacy_field() -> None:
     try:
         worker = MemoryWorker(store=mem_store, llm=MockLLM(), extract_every=10, profile_every=50)
         long_text = "I really prefer quiet library corners and reading alone without noisy parties or crowds"
-        rows = [{"id": 101, "text": long_text, "from_id": 123, "name": "Alice", "ts": 1700000000}]
+        rows = [{"id": 101, "text": long_text, "user_id": 123, "name": "Alice", "ts": 1700000000}]
         added = asyncio.run(worker._extract_rows(-100999, "TestChat", rows))
         check("privacy_avoid_extracted", added == 1)
         row = mem_store._conn.execute(
@@ -753,7 +753,7 @@ def test_section_16_memory_expiry_rps_and_privacy_field() -> None:
             store=mem_store, llm=MockStrLLM(), extract_every=10, profile_every=50
         )
         long_chat = "Bob and Charlie chatting in library about books and morning routines, discussing upcoming exams and coffee preferences in great detail"
-        rows_str = [{"id": 102, "text": long_chat, "from_id": 124, "name": "Bob", "ts": 1700000001}]
+        rows_str = [{"id": 102, "text": long_chat, "user_id": 124, "name": "Bob", "ts": 1700000001}]
         added_str = asyncio.run(worker_str._extract_rows(-100999, "TestChat", rows_str))
         check("pure_string_memories_extracted", added_str == 2)
 

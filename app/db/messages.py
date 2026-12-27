@@ -44,6 +44,11 @@ def forward_kind(kind: str | None, *, store: bool = False) -> str:
     return kind[len(prefix):] if kind and kind.startswith(prefix) else ""
 
 
+def statement_kind(kind: str | None) -> bool:
+    """A poll or a marked forward counts as activity without acting for the sender."""
+    return kind != "poll" and not forward_kind(kind)
+
+
 def forward_mark(row: dict) -> str:
     """Identify forwarded content without guessing who wrote it."""
     return "[forwarded] " if forward_kind(row.get("kind")) else ""

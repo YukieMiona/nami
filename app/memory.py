@@ -27,6 +27,7 @@ from .llm import LLMClient, error_text
 from .llm_types import LLMError
 from .local_time import Zone, zone_of
 from .model_json import Refused, get_object, memory_text, parse_extraction, parse_object
+from .names import is_member_id
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -140,8 +141,8 @@ def _closest_row(text: str, rows: list[dict]) -> int:
     return best_id
 
 
-def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple[str, int, int]:
-    """One model item as (text, id of its message, lifetime in days).
+def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple[str, list[int], int]:
+    """One model item as (text, cited message IDs, lifetime in days). Reject the item on any invalid citation.
 
     The lifetime is optional and only meant for facts that stop being true on
     their own. A missing or unusable value means the memory is kept forever,
@@ -149,12 +150,12 @@ def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple
     string items and the dict items stay readable.
     """
     if isinstance(item, str):
-        return item.strip(), 0, 0
+        return item.strip(), [], 0
     if not isinstance(item, dict):
-        return "", 0, 0
+        return "", [], 0
     text = memory_text(item)
     if not text:
-        return "", 0, 0
+        return "", [], 0
     for key in ("msg_id", "message_id", "id"):
         raw = item.get(key)
         if isinstance(raw, bool) or raw not in (None, "", 0):
@@ -167,9 +168,8 @@ def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple
             value = int(value)
         match = re.fullmatch(r"#?([0-9]{1,19})|\[#([0-9]{1,19})\]", str(value).strip())
         if not match or (senders is not None and int(match[1] or match[2]) not in senders):
-            return text, -1, 0
+            return "", [], 0
         ids.append(int(match[1] or match[2]))
-    source = ids[0] if ids and (senders is None or len({senders[mid] for mid in ids}) == 1) else 0
     days = item.get("expires_in_days") or item.get("expires_in") or 0
     try:
         days = int(float(days))
@@ -177,7 +177,12 @@ def _memory_source(item: object, senders: dict[int, int] | None = None) -> tuple
         days = 0
     if days <= 0 or days > 36500:
         days = 0
-    return text.strip(), source, days
+    return text.strip(), ids, days
+
+
+def _one_source(ids: list[int], senders: dict[int, int]) -> int:
+    """Only explicit citations from one speaker can support a thought or an exact repeat."""
+    return ids[0] if len({senders[mid] for mid in ids}) == 1 else 0
 
 
 _PROFILE_SYSTEM_EN = """You are maintaining member profile impressions for a group chat bot.
@@ -889,18 +894,29 @@ class MemoryWorker:
                 initial_mark=initial_mark,
             )
         candidates: list[tuple[str, dict]] = []
+        shown = tuple((uid, " ".join(str(r["name"]).split()).casefold()) for r in lines
+                      if is_member_id(uid := sender_of[int(r["id"])], self.bot_id))
+        ambiguous = 0
         for item in items:
-            text, source, expires_in = _memory_source(item, sender_of)
-            if not 4 <= len(text) <= 120:
+            text, ids, expires_in = _memory_source(item, sender_of)
+            if not 4 <= len(text) <= 120 or is_injection_memory(text):
                 continue
-            if is_injection_memory(text):
-                continue
-            # Only a message the model named says whose fact this is; a guessed
-            # line is close enough to date the memory but not to attribute it.
-            if source and source not in by_id:
-                continue
+            source = _one_source(ids, sender_of)
             sender = sender_of.get(source, 0)
             if not source:
+                # Only the cited rows count when present. Similarity can date a fact but cannot identify its author.
+                humans = {sender_of[mid] for mid in ids or sender_of if is_member_id(sender_of[mid], self.bot_id)}
+                sender = humans.pop() if len(humans) == 1 else self._store.memories.named_member(
+                    chat_id, text, bot_id=self.bot_id, shown=shown,
+                )
+            # An explicit citation can identify a channel. Only inference needs a human member.
+            if not sender:
+                ambiguous += 1
+                continue
+            inferred = not source
+            if inferred:
+                # A member named in a fact can opt out during embedding without having spoken in this batch.
+                speakers.add(sender)
                 source = _closest_row(text, lines)
             # Privacy tier determination: honor model's privacy tag while preserving keyword avoidance fallback.
             raw_priv = str(item.get("privacy") if isinstance(item, dict) else "").strip().lower()
@@ -929,6 +945,8 @@ class MemoryWorker:
                     {
                         "observed": by_id.get(source, observed),
                         "source_user_id": sender,
+                        # A shared ID cannot consent, so it does not take over the fact of a member either.
+                        "inferred": inferred or (sender != self.bot_id and not is_member_id(sender, self.bot_id)),
                         "expires_in": expires_in,
                         "privacy": privacy,
                         "reweight": reweight,
@@ -950,6 +968,8 @@ class MemoryWorker:
                 shard_mark=shard_mark,
                 initial_mark=initial_mark,
             )
+        if ambiguous:
+            log.info("Memories skipped chat=%s reason=ambiguous_author count=%d", chat_id, ambiguous)
         added = 0
         for (text, fields), vec in zip(candidates, vectors, strict=True):
             self._store.memories.add(
@@ -1015,8 +1035,9 @@ class MemoryWorker:
         for item in items[:3]:
             if not isinstance(item, dict):
                 continue
-            text, source, _ = _memory_source(item, sender_of)
+            text, ids, _ = _memory_source(item, sender_of)
             # Without a known message, /forgetme could not find this thought later.
+            source = _one_source(ids, sender_of)
             sender = sender_of.get(source, 0)
             if not 4 <= len(text) <= 120 or sender in (0, self.bot_id) or is_injection_memory(text):
                 continue
