@@ -337,7 +337,7 @@ class WorldWorker:
             try:
                 await asyncio.to_thread(engine.save, settings, world)
                 visit.saved = True
-            except OSError as exc:
+            except (engine.WorldUnreadable, OSError) as exc:
                 log.warning("World not saved after a visit type=%s; the visit is not kept", type(exc).__name__)
                 # Her bag is not saved, so a thing from her bag that she took out of her room goes back into
                 # her room: it must not be lost in both files.

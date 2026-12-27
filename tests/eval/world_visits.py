@@ -20,8 +20,8 @@ Run it in the test image, with the model settings of a deploy in the environment
 
     python tests/eval/world_visits.py --visits 6 --gap-minutes 45 --out /tmp/world-eval
 
-With `--world <file>` the run starts from a copy of that `world.json` (the copy is in the temp folder; the
-file is only read). At the end it prints counts: build actions, set_goal with a goal, goal changes, steps for
+With `--world <file>`, the run copies the record and terrain or a legacy `world.json` to a temporary folder.
+It leaves the input unchanged. At the end it prints counts: build actions, set_goal with a goal, goal changes, steps for
 each visit and the end reasons, and the notes kept, dropped, and that name one of the synthetic pages.
 
 With `--day` the store gets a synthetic day before the first visit: 2 pages that the hobby
@@ -36,7 +36,6 @@ import asyncio
 import dataclasses
 import json
 import os
-import shutil
 import sys
 import tempfile
 from collections import Counter
@@ -51,7 +50,7 @@ if str(ROOT) not in sys.path:
 from app import world as engine
 from app.config import Settings, local_zone
 from app.db import Store
-from app.world.state import FILE_NAME
+from app.world.state import RECORD_FILE, TERRAIN_FILE, snapshot
 from app.world_time import Visit, WorldWorker
 
 OWNER = 4242
@@ -234,7 +233,7 @@ async def _main(args: argparse.Namespace) -> int:
         try:
             if args.world:
                 os.makedirs(settings.world_dir, exist_ok=True)
-                shutil.copyfile(args.world, os.path.join(settings.world_dir, FILE_NAME))
+                engine.save(settings, snapshot(Path(args.world)))
             done = await run_visits(llm, settings, visits=args.visits, gap_minutes=args.gap_minutes, out=args.out,
                              start=_start_after(args, local_zone(settings)), day=args.day)
             print(summary(done))
@@ -278,6 +277,8 @@ def _start_after(args: argparse.Namespace, tz: timezone) -> float:
     start = _start(args.start, tz)
     if args.world and not args.start:
         newest = _newest_time(args.world)
+        if Path(args.world).name == RECORD_FILE:
+            newest = max(newest, _newest_time(str(Path(args.world).with_name(TERRAIN_FILE))))
         if newest >= start:
             start = newest + args.gap_minutes * 60
     return start
@@ -289,7 +290,7 @@ def main() -> int:
     parser.add_argument("--gap-minutes", type=float, default=45.0)
     parser.add_argument("--steps", type=int, default=0, help="actions in one visit (default: WORLD_STEPS_PER_VISIT)")
     parser.add_argument("--start", default="", help="the first visit, YYYY-MM-DD HH:MM on her clock (default 10:00 today)")
-    parser.add_argument("--world", default="", help="start from a copy of this world.json (read only)")
+    parser.add_argument("--world", default="", help="copy visits.json with terrain, or a legacy world.json (read only)")
     parser.add_argument("--out", default="/tmp/world-eval")
     parser.add_argument("--day", action="store_true", help="give the store a synthetic day: 2 pages and a mood curve")
     return asyncio.run(_main(parser.parse_args()))

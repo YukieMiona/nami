@@ -899,7 +899,7 @@ class Settings:
     # choice, in her waking hours. The gap is the least time between two visits (a random part
     # of up to half of it is added), and each visit has at most the given number of actions.
     world_enabled: bool = False
-    # Folder for the world file (world.json); empty: <DATA_DIR>/world.
+    # Folder for the visit record and terrain; empty: <DATA_DIR>/world.
     world_dir: str = ""
     world_gap_minutes: int = 30
     world_visits_per_day: int = 24

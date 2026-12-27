@@ -839,6 +839,115 @@ def test_w12_eval_program() -> None:
         check("w12_counts_notes", "notes_kept=1 notes_dropped=0 notes_name_a_page=1" in counts, counts)
 
 
+def test_w13_record() -> None:
+    """An import keeps the legacy file. Missing or broken history never restarts the count."""
+    from app.world.state import to_json
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, world_visits_per_day=2)
+        root = Path(s.world_dir)
+        root.mkdir()
+        old, history, terrain = (root / name for name in ("world.json", "visits.json", "terrain.json"))
+        original = engine.new_world(1234, AFTERNOON - 7200)
+        original.goal = "Find the creek"
+        engine.act(original, "name_place", {"name": "Creek", "note": "By the bridge"}, now=AFTERNOON)
+        engine.note_visit(original, AFTERNOON - 3600)
+        original.visit_count = 90
+        engine.note_acts(original, ["look", "move"])
+        engine.note_told(original, AFTERNOON - 3500)
+        engine.add_wish(original, "Return here", AFTERNOON - 3400)
+        source = json.dumps(to_json(original)).encode()
+        old.write_bytes(source)
+        store.activities.add("world", "I saw reeds", now=AFTERNOON - 3000, hours=36)
+        first = engine.open_world(s, now=AFTERNOON)
+        check("import_splits_history_on_open", history.is_file() and terrain.is_file())
+        check("import_preserves_world", to_json(first) == to_json(original) and bool(first.places))
+        before = {f: _stat(f) for f in root.iterdir()}
+        again = engine.open_world(s, now=AFTERNOON)
+        check("import_twice_no_write", before == {f: _stat(f) for f in root.iterdir()} and to_json(again) == to_json(first))
+        model = ScriptLLM([("", [call("set_goal", {"goal": "Plant reeds"})]), ("bye", [])])
+        check("import_visit", tick(worker(store, model, s, [AFTERNOON])) == "visited")
+        missing = [w for w in ("Find the creek", "Return here", "I saw reeds") if w not in model.sent()]
+        check("import_prior_words", not missing, missing)
+        check("import_source_unchanged", old.read_bytes() == source)
+        check("record_daily_cap", tick(worker(store, model, s, [AFTERNOON + 3600])) == "cap")
+        check("record_retains_progress", engine.load(s).visit_count == 91 and engine.load(s).goal == "Plant reeds")
+        if history.is_file():
+            saved = json.loads(history.read_bytes())
+            check("record_map_history", saved["map_history"] == {"source": "blocks", "seed": 1234,
+                  "goal": "Plant reeds", "places": original.places})
+            keys = {"created", "visits", "visit_count", "acts", "wishes", "wished", "told", "goal", "places", "map_history"}
+            check("record_no_history_in_terrain", keys.isdisjoint(json.loads(terrain.read_bytes())))
+            check("record_private_small", history.stat().st_mode & 0o777 == 0o600 and history.stat().st_size < 2000)
+            check("record_notes_stay_in_store", b"I saw reeds" not in history.read_bytes() and len(world_rows(store)) == 1)
+
+    for name in ("missing", "broken", "no_visits", "bad_count", "bad_time", "other_map", "version", "long", "duplicate",
+                 "source", "times", "overlarge_time", "shadow", "empty_starts", "lost_terrain", "no_told", "extra_map"):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder)
+            root = Path(s.world_dir)
+            root.mkdir()
+            (root / "world.json").write_bytes(source)
+            engine.open_world(s, now=AFTERNOON)
+            history = root / "visits.json"
+            if history.is_file():
+                data = json.loads(history.read_bytes())
+                if name == "missing":
+                    history.unlink()
+                elif name == "lost_terrain":
+                    (root / "terrain.json").unlink()
+                elif name == "shadow":
+                    path = root / "terrain.json"
+                    path.write_text(json.dumps({**json.loads(path.read_bytes()), "visits": []}), encoding="utf-8")
+                elif name == "broken":
+                    history.write_bytes(b"{")
+                elif name == "long":
+                    history.write_bytes(history.read_bytes() + b" " * 200_000)
+                elif name == "duplicate":
+                    history.write_bytes(b'{"visits":[],' + history.read_bytes()[1:])
+                else:
+                    if name == "no_visits":
+                        del data["visits"]
+                    elif name == "no_told":
+                        del data["told"]
+                    elif name == "extra_map":
+                        data["map_history"]["told"] = 0
+                    elif name == "source":
+                        data["map_history"]["source"] = "another"
+                    elif name == "other_map":
+                        data["map_history"]["seed"] += 1
+                    else:
+                        data.update({"bad_count": {"visit_count": False}, "bad_time": {"told": float("inf")},
+                                     "version": {"version": 2}, "times": {"wished": []},
+                                     "empty_starts": {"visits": []}, "overlarge_time": {"created": 10**400}}[name])
+                    history.write_text(json.dumps(data), encoding="utf-8")
+            before = {f: f.read_bytes() for f in root.iterdir()}
+            model = ScriptLLM()
+            outcome = tick(worker(store, model, s, [AFTERNOON]))
+            check(f"record_stops_{name}", outcome == "unreadable" and not model.tool_rounds
+                  and before == {f: f.read_bytes() for f in root.iterdir()}, outcome)
+
+
+def test_w13_record_failure() -> None:
+    """Stop a write between the history and the terrain. A restart still applies the daily cap."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder, world_visits_per_day=1)
+        engine.save(s, engine.new_world(1234, AFTERNOON))
+        real = os.replace
+
+        def interrupt(src, dst):
+            if Path(dst).name != "visits.json":
+                raise OSError("disk")
+            real(src, dst)
+
+        model = ScriptLLM([("", [call("set_goal", {"goal": "Find a hill"})])])
+        with patch("app.world.state.os.replace", interrupt):
+            check("record_terrain_failure", tick(worker(store, model, s, [AFTERNOON])) == "not_saved")
+        check("record_first_goal", engine.load(s).goal == "Find a hill")
+        check("record_first_cap", tick(worker(store, ScriptLLM(), s, [AFTERNOON + 3600])) == "cap")
+        check("record_no_temp", not list(Path(s.world_dir).glob("*.tmp")))
+
+
 def test_w13_visit_times_in_the_file() -> None:
     print("\n--- Section W13: the visit times and the told time in world.json ---")
     from app.world.state import MAX_VISITS, from_json, to_json
@@ -1141,6 +1250,7 @@ def test_w17_world_look() -> None:
                             json.dumps({"did": "我在家门口定了一个新目标。", "felt": "很期待。", "next": ""}))
             asyncio.run(worker(store, llm, on, [then]).visit(then))
             store.activities.add("world", "我和 Alpha 去了湖边。", felt="开心", hours=36, now=then - 600)
+            path = os.path.join(folder, "world", "visits.json")
             before = _stat(path)
             _time.sleep(0.01)
             with patch("time.time", return_value=now):
@@ -1646,11 +1756,11 @@ def test_w25_a_visit_that_repeats() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder)
         world = engine.new_world(1234, AFTERNOON)
-        engine.save(s, world)
+        from app.world.state import to_json
+        os.makedirs(s.world_dir)
         path = os.path.join(s.world_dir, "world.json")
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        data.pop("acts", None)
+        data = to_json(world)
+        data.pop("acts")
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(data, handle)
         check("w25_old_file_loads", engine.load(s).acts == [])
@@ -2139,7 +2249,7 @@ def _w27_window_read_once() -> None:
             s = settings(folder, room_enabled=True, room_dir="")
             world = engine.new_world(1234, AFTERNOON)
             engine.save(s, world)
-            path = os.path.join(folder, "world", "world.json")
+            path = os.path.join(folder, "world", "visits.json")
             reads = []
             real = world_room._read_clock
 
@@ -2442,11 +2552,19 @@ def test_w32_the_cli_visit_command() -> None:
         # A world file of its own: the copy is used, and the file stays as it was.
         from app import world as engine
         made = engine.new_world(7, 1795240000.0)
-        engine.save(SimpleNamespace(world_dir=folder, data_dir=folder), made)
+        from app.world.state import to_json
+        source.write_text(json.dumps(to_json(made)), encoding="utf-8")
         before = source.read_bytes()
         moved = nami_cli.visit(['move:{"dir": "north", "steps": 2}'], world=str(source), at="2026-11-21 15:00")
         check("w32_cli_visit_starts_from_a_given_world", moved["steps"][0]["result"].startswith("You walked"), moved["steps"])
         check("w32_cli_visit_does_not_write_the_given_file", source.read_bytes() == before)
+        made.goal = "Observe a cloud"
+        engine.save(SimpleNamespace(world_dir=folder), made)
+        record = Path(folder) / "visits.json"
+        before = {f: _stat(f) for f in Path(folder).iterdir()}
+        latest = nami_cli.visit(["look"], world=str(record), at="2026-11-21 15:00")
+        check("w32_current_record", latest["goal"] == made.goal and made.goal in latest["prompt"])
+        check("w32_current_read_only", {f: _stat(f) for f in Path(folder).iterdir()} == before)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = nami_cli.main(["visit", "move:{bad", "--json"])
@@ -2485,7 +2603,7 @@ def _w31_review_fixes() -> None:
                   and her_record.summary() is None, f"{warned!r} {her_record.summary()!r}")
             # The file becomes unreadable after a good read: the visit clears the summary.
             her_record.remember(her_record.Summary(last_visit=AFTERNOON, goal="an old goal w31"))
-            with open(os.path.join(s.world_dir, "world.json"), "w", encoding="utf-8") as handle:
+            with open(os.path.join(s.world_dir, "visits.json"), "w", encoding="utf-8") as handle:
                 handle.write("{not a world")
             GRAB.lines.clear()
             visit = asyncio.run(w.visit(AFTERNOON + 3600))
@@ -3604,6 +3722,8 @@ def main() -> int:
     test_w11_debug_lines()
     test_w12_eval_program()
     test_w13_visit_times_in_the_file()
+    test_w13_record()
+    test_w13_record_failure()
     test_w14_review_fixes()
     test_w15_what_she_wants_next()
     test_w16_near_wishes()

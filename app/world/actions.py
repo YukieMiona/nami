@@ -410,7 +410,7 @@ def act(
         if fresh or changed:
             try:
                 save(target, world)
-            except OSError as exc:
+            except (WorldUnreadable, OSError) as exc:
                 log.warning("World not saved type=%s", type(exc).__name__)
                 return refuse("your world cannot be saved right now, so this did not happen.")
         return text

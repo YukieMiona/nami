@@ -7,7 +7,7 @@
 - `map_png(world, now, tz_offset)` and `view_png(world, now, tz_offset)` are the two pictures.
 - `note_visit`, `last_visit`, `note_told`, `add_wish` and `wish_times` keep the times of her visits
   and her wishes in the file, for the worker of her own time (app/world_time.py).
-- `load`, `save`, `open_world` and `world_dir` are the file `world.json` in WORLD_DIR
+- `load`, `save`, `open_world` and `world_dir` use the visit record and terrain in WORLD_DIR
   (default `<DATA_DIR>/world`). A file that cannot be read raises WorldUnreadable and is kept.
 
 The caller supplies `now` in seconds and `tz_offset` as a time zone or an offset in hours.

@@ -194,7 +194,7 @@ def test_s3_file() -> None:
     print("\n--- Section 3: the file world.json ---")
     with tempfile.TemporaryDirectory() as data:
         settings = _settings(data)
-        path = os.path.join(data, "world", "world.json")
+        path = os.path.join(data, "world", "terrain.json")
         check("s3_default_folder_beside_the_room", world_dir(settings) == os.path.join(data, "world"))
         check("s3_world_dir_setting_wins", world_dir(_settings(data, world_dir="/x/w")) == "/x/w")
         out = act(settings, "look", {}, now=DAY, tz_offset=TZ, seed=SEED)
@@ -202,7 +202,7 @@ def test_s3_file() -> None:
         raw = json.load(open(path, encoding="utf-8"))
         check("s3_file_has_version_and_seed", raw.get("version") == 1 and raw.get("seed") == SEED and raw.get("changes") == [])
         size = os.path.getsize(path)
-        print(f"  measured: a new world.json has {size} bytes")
+        print(f"  measured: a new terrain.json has {size} bytes")
         check("s3_new_file_is_small", size < 2000, size)
         check("s3_file_is_private", oct(os.stat(path).st_mode & 0o777) == "0o600"
               and oct(os.stat(os.path.dirname(path)).st_mode & 0o777) == "0o700")
@@ -217,15 +217,18 @@ def test_s3_file() -> None:
         out = act(settings, "dig", {"dir": "west", "height": -1}, now=DAY, tz_offset=TZ)
         world = load(settings)
         check("s3_change_is_written", not no(out) and world is not None and len(world.changes) >= 1, out)
-        check("s3_round_trip", to_json(state.from_json(json.load(open(path, encoding="utf-8")))) == to_json(world))
+        check("s3_round_trip", to_json(state.from_json(to_json(world))) == to_json(world))
 
         # Atomic write: a rename that does not happen leaves the old file and no temporary file.
         before = open(path, "rb").read()
+        record = os.path.join(world_dir(settings), "visits.json")
+        previous = open(record, "rb").read()
         with patch("app.world.state.os.replace", side_effect=OSError("disk")):
             out = act(settings, "dig", {"dir": "east", "height": -1}, now=DAY, tz_offset=TZ)
         left = sorted(os.listdir(os.path.dirname(path)))
         check("s3_failed_save_is_reported", no(out) and "saved" in out, out)
-        check("s3_failed_save_keeps_old_file", open(path, "rb").read() == before and left == ["world.json"], left)
+        check("s3_failed_save_keeps_old_file", open(path, "rb").read() == before and open(record, "rb").read() == previous
+              and left == ["terrain.json", "visits.json"], left)
     _unreadable_files()
     _file_limits()
 
@@ -283,11 +286,11 @@ def _file_limits() -> None:
             world.set_block(n % 90 + 3, n // 90 + 3, 30, "planks")
         world.places = [{"name": f"p{n}", "note": "n" * 100, "x": 1, "y": 1, "z": 1, "t": DAY} for n in range(state.MAX_PLACES)]
         save(settings, world)
-        path = os.path.join(data, "world", "world.json")
+        path = os.path.join(data, "world", "terrain.json")
         started = time.perf_counter()
         loaded = load(settings)
         took = (time.perf_counter() - started) * 1000
-        print(f"  measured: load of a world.json of {os.path.getsize(path)} bytes with 2000 changes: {took:.1f} ms")
+        print(f"  measured: load of a terrain.json of {os.path.getsize(path)} bytes with 2000 changes: {took:.1f} ms")
         check("s3_load_is_fast", took < 500 and loaded is not None and len(loaded.changes) == 2000, took)
 
 
@@ -1846,7 +1849,7 @@ def test_s25_her_room_is_the_inside_of_her_home() -> None:
         out = in_room(world, "look", {}, None)
         check("s25_no_door_she_is_outside", world.inside is False and "You are at home at" in out
               and "your room" not in out, out[:200])
-        _room_file_states(folder)
+        _room_file_states(os.path.join(folder, "legacy"))
 
 
 def _room_bad_words(world: state.World, door: object, folder: str) -> None:
@@ -1999,7 +2002,7 @@ def test_s28_build_a_house() -> None:
         save(cfg, world)
         back = load(cfg)
         check("s28_home_survives_the_file", back is not None and back.home == door and back.project is None)
-        path = os.path.join(folder, "world.json")
+        path = os.path.join(folder, "terrain.json")
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
         data.pop("home"), data.pop("project")

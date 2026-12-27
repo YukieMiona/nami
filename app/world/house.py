@@ -1,7 +1,7 @@
 """The action `build`: a line, a wall, a floor or a house, in a few visits.
 
 - `build` with a `shape` makes a plan from the block in front of her and puts up to BUILD_BLOCKS blocks of it,
-  from her bag. What is not put up yet stays in `world.project` (world.json). `build` with no `shape`
+  from her bag. What is not put up yet stays in `world.project` (terrain.json). `build` with no `shape`
   continues the project; `{"cancel": true}` gives it up. The blocks that were put up stay.
 - A house of `size` blocks (4 to 7): walls 3 blocks high, a roof, a door in the wall that faces her, and a
   window of glass in the wall behind it. When the last block is up, the door is her home (`World.home`): her

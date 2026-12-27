@@ -8,7 +8,6 @@ module of the app, so her state reads it without an import of her world.
 
 from __future__ import annotations
 
-import math
 import re
 from typing import Any
 
@@ -36,7 +35,7 @@ def one_line(value: Any, limit: int) -> str:
 
 
 def is_time(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value < TIME_LIMIT
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < TIME_LIMIT
 
 
 def ago(seconds: float) -> str:

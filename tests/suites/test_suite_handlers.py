@@ -9750,7 +9750,7 @@ def test_s39_world_command() -> None:
     with tempfile.TemporaryDirectory() as folder:
         now = time.time()
         _world_after_a_visit(folder, now)
-        path = os.path.join(folder, "world.json")
+        path = os.path.join(folder, "visits.json")
         with open(path, "rb") as handle:
             before = handle.read()
         mtime = os.stat(path).st_mtime_ns
