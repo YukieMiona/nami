@@ -2073,7 +2073,7 @@ async def _owner_cards(ctx):
         await memory.on_memories(shared, bot, ctx)
         failed = shared.reply.await_args.args[0]
         check("group_reads_no_memory_after_a_failure", not any(_MARK in x or "#" in x for x in (closed, failed))
-              and len({said, closed, failed}) == 3, (closed, failed), raise_on_fail=False)
+              and (closed, failed) == (i18n.t("memories_private_closed"), i18n.t("memories_private_failed")), (closed, failed), raise_on_fail=False)
         ctx.store.plans.put("chat_locale", str(_GROUP), payload="ja")
         ctx.store.plans.put("chat_locale", str(_OWNER), payload="zh")
         bot.send_message = AsyncMock()
@@ -2115,7 +2115,14 @@ async def _owner_cards(ctx):
         await panel.on_panel_callback(weekly, ctx)
         report = shared.edit_text.await_args.args[0]
         check("group_weekly_report_has_no_memory", "bluebird memory" not in report and i18n.t("panel_ops_24h_overview") not in report
-              and i18n.t("panel_probe_result", info="")[:6] in report, report, raise_on_fail=False)
+              and i18n.t("panel_op_feedback", info="")[:4] in report, report, raise_on_fail=False)
+        own.edit_text.reset_mock()
+        weekly = S(data=f"pnl:weekly:{_OWNER}", message=own, from_user=own.from_user, answer=AsyncMock())
+        await panel.on_panel_callback(weekly, ctx)
+        check("private_weekly_report_is_on_the_page_ops", i18n.t("panel_ops_24h_overview") in own.edit_text.await_args.args[0], raise_on_fail=False)
+        for chat, want in ((_GROUP, 1), (_OWNER, 0)):
+            rows = panel.build_panel_content(ctx, chat, page="status")[1].inline_keyboard
+            check(f"status_weekly_button_{want}", sum(b.callback_data == f"pnl:weekly:{chat}" for row in rows for b in row) == want, raise_on_fail=False)
         for chat in (_GROUP, _OWNER):
             found = [b.callback_data for _, kb in [hub._build_hub_content(ctx, chat, chat > 0, True),
                      *(panel.build_panel_content(ctx, chat, page=page) for page in ("settings", "status", "config"))]

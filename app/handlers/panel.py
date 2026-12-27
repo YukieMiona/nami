@@ -326,7 +326,7 @@ def _build_status_page(
             )
         )
     if probe_info:
-        text_lines.append(i18n_t("panel_probe_result", info=probe_info))
+        text_lines.append(i18n_t("panel_op_feedback", info=probe_info))
 
     if show_roster:
         roster = store.profiles.ranked(chat_id, 5)
@@ -391,16 +391,23 @@ def _build_status_page(
         *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3])
+    rows = (row1, row2, _weekly_row(chat_id, loc), row3)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[row for row in rows if row])
     return text, keyboard
 
 
 def _ops_tab(chat_id: int, loc: str) -> list[InlineKeyboardButton]:
-    """The button of the page `ops`. Each member can read a panel that is open in a group: the button is the weekly report
-    there, which has counts and names only."""
+    """The button of the page `ops`. Not in a group: each member can read a panel that is open there."""
     if not is_private_chat(chat_id):
-        return [InlineKeyboardButton(text=i18n_t("btn_weekly_report", locale=loc), callback_data=f"pnl:weekly:{chat_id}")]
+        return []
     return [InlineKeyboardButton(text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops")]
+
+
+def _weekly_row(chat_id: int, loc: str) -> list[InlineKeyboardButton]:
+    """The weekly report on the page `status` of a group: counts and names only. In a private chat it is on the page `ops`."""
+    if is_private_chat(chat_id):
+        return []
+    return [InlineKeyboardButton(text=i18n_t("btn_weekly_report", locale=loc), callback_data=f"pnl:weekly:{chat_id}")]
 
 
 def _build_ops_page(
