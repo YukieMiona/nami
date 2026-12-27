@@ -243,6 +243,7 @@ def test_s0_pacing_change_is_owner_only() -> None:
 # ---------------------------------------------------------------------------
 
 def test_s1_command_dispatch() -> None:
+    _s1_the_probe_report_escapes_a_model_name()
     print("\n--- Section 1: Command dispatch & routing ---")
 
     # Section 1.1: Behavioral assistant-collision avoidance
@@ -328,7 +329,7 @@ def test_s1_command_dispatch() -> None:
 # Section 2: Inline panel, keyboard layout, callbacks, and pagination
 # ---------------------------------------------------------------------------
 
-def test_s1_the_probe_report_escapes_a_model_name() -> None:
+def _s1_the_probe_report_escapes_a_model_name() -> None:
     """The report is HTML. Telegram refuses it when a model name has a `<`, and the owner got no report."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -17722,7 +17723,6 @@ def main() -> int:
     print("=== Domain Test Suite: Handlers and Interaction (test_suite_handlers.py) ===")
     _check_focused_replies()
     _check_commands()
-    test_s1_the_probe_report_escapes_a_model_name()
     test_s2_inline_panel_and_callbacks()
     test_s3_ack_reactions_and_debounce()
     test_s4_outbound_formatting_and_pangu()
