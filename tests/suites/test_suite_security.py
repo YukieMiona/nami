@@ -2429,7 +2429,8 @@ def test_status_member_list() -> None:
         for lang in ("en", "zh", "zh-tw", "ja"):
             i18n.set_context_locale(lang)
             shared, private = (panel.build_panel_content(ctx, group, page="status", show_roster=True, counts=counts)[0] for counts in (False, True))
-            check(f"status_group_has_no_notes_{lang}", "Mio" in shared and "Paints boats" not in shared and "panel_roster" not in shared, shared, raise_on_fail=False)
+            check(f"status_group_has_no_notes_{lang}", "Mio" in shared and "Paints boats" not in shared and "panel_roster" not in shared
+                  and i18n.t("panel_roster_title") not in shared, shared, raise_on_fail=False)
             check(f"status_private_has_notes_{lang}", "Mio" in private and "Paints boats" in private and "storms" not in shared + private, private, raise_on_fail=False)
         i18n.set_context_locale("en")
 
