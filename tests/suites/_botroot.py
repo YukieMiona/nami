@@ -4,8 +4,6 @@
 Consolidates path derivation across local workstations and production containers:
 - code_root(): resolves code root directory containing app/
 - work_dir(): resolves guaranteed writable test temporary directory
-- snapshot_path(): resolves read-only fixture snapshot database path
-- open_ro(): opens read-only SQLite databases even under read-only directory paths
 
 Depends strictly on standard library without importing app or aiogram.
 """
@@ -25,8 +23,6 @@ WORK_DIR_ENV = "BOT_WORK_DIR"
 CODE_ANCHORS = ("app/persona.py", "app/handlers/__init__.py", "app/db/__init__.py")
 #: Work directory name.
 WORK_DIR_NAME = ".test-tmp"
-#: Default fixture snapshot database filename.
-SNAPSHOT_NAME = "bot.db.near_dup_eval.snapshot"
 
 _root_cache: Path | None = None
 _work_cache: Path | None = None
@@ -72,26 +68,6 @@ def code_root() -> Path:
     )
 
 
-def app_dir() -> Path:
-    """Return app/ directory path."""
-    return code_root() / "app"
-
-
-def env_example_path() -> Path:
-    """Return .env.example path (may or may not exist)."""
-    return code_root() / ".env.example"
-
-
-def readme_path() -> Path:
-    """Return README.md path (may or may not exist)."""
-    return code_root() / "README.md"
-
-
-def fixtures_dir() -> Path:
-    """Return read-only fixtures directory (tests/suites)."""
-    return Path(__file__).resolve().parent
-
-
 def work_dir() -> Path:
     """Return writable temporary directory guaranteed to exist with verified ownership."""
     global _work_cache
@@ -128,27 +104,6 @@ def work_dir() -> Path:
 
     _work_cache = work_path
     return _work_cache
-
-
-def snapshot_path(name: str = SNAPSHOT_NAME) -> Path:
-    """Return fixture snapshot database path (caller must check is_file())."""
-    return fixtures_dir() / name
-
-
-def open_ro(path) -> sqlite3.Connection:
-    """Open read-only SQLite database (row_factory = Row) supporting read-only WAL paths.
-
-    When the directory is read-only, SQLite cannot create -shm files and raises
-    'attempt to write a readonly database'. Opens with immutable=1 as fallback
-    for static fixtures where -wal is empty.
-    """
-    p = Path(path)
-    query = "mode=ro"
-    if not os.access(str(p.parent), os.W_OK):
-        query += "&immutable=1"
-    con = sqlite3.connect("file:%s?%s" % (p.as_posix(), query), uri=True)
-    con.row_factory = sqlite3.Row
-    return con
 
 
 # Track and clean temporary directories created via tempfile.mkdtemp()

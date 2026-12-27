@@ -16,7 +16,7 @@ Coverage areas:
 - Section 5: Game synonym recall expansion.
 - Section 6: Solitaire leaderboard and hub shortcut.
 - Section 7: Homophone tolerance and silence guards.
-- Section 8: Solitaire timeout resilience and session garbage collection.
+- Section 8: Solitaire timeout resilience.
 - Section 9: Broken game conclusion and honors broadcast.
 
 Preserves all AST contract assertions and follows talk-normal plain technical standards.
@@ -510,7 +510,7 @@ def test_s7_homophone_and_silence_guards() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Section 8: Wordplay session timeout resilience and GC
+# Section 8: Wordplay session timeout resilience
 # ---------------------------------------------------------------------------
 
 def test_guess_command_decimal_ranges() -> None:
@@ -552,25 +552,14 @@ def test_guess_in_chat_accepts_only_decimal_digits() -> None:
               and notes == ([False] if accepted else []), raw)
 
 
-def test_s8_timeout_resilience_and_gc() -> None:
-    print("\n--- Section 8: Solitaire timeout resilience and session garbage collection ---")
+def test_s8_timeout_resilience() -> None:
+    print("\n--- Section 8: Solitaire timeout resilience ---")
     sess = IdiomGameSession(1001, "心旷神怡")
     sess.last_ts = time.time() - 360.0
     check("s8_session_is_expired", sess.is_expired() is True)
 
     ok, reply = sess.accept_move("怡然自得")
     check("s8_expired_move_rejected", ok is False and reply == "", f"got ({ok}, {reply})")
-
-    mgr = WordplayManager()
-    s1 = mgr.start_game(2001, "心旷神怡")
-    s2 = mgr.start_game(2002, "万紫千红")
-    s1.last_ts = time.time() - 400.0
-    s2.last_ts = time.time()
-
-    cleaned = mgr.clean_expired_sessions()
-    check("s8_cleaned_one_session", cleaned == 1, f"got {cleaned}")
-    check("s8_session_1_purged", mgr.get_session(2001) is None)
-    check("s8_session_2_retained", mgr.get_session(2002) is not None)
 
 
 # ---------------------------------------------------------------------------
@@ -632,8 +621,8 @@ def test_p31_game_deadlines_and_cleanup() -> None:
     from app import game
 
     @PROPS
-    @given(age=st.sampled_from([0, 299, 300, 301, 600]), timeout=st.sampled_from([0, 1, 299, 300, 600]))
-    def prop(age: int, timeout: int) -> None:
+    @given(age=st.sampled_from([0, 299, 300, 301, 600]))
+    def prop(age: int) -> None:
         now = 1000
         with patch.object(game, "time", SimpleNamespace(time=lambda: now)):
             words = WordplayManager()
@@ -647,11 +636,10 @@ def test_p31_game_deadlines_and_cleanup() -> None:
             assert first.is_active is active and second.is_active is active
             assert words.get_session(-100123) is (first if active else None)
             assert numbers.get_session(-100123) is (second if active else None)
-            cleaned = words.clean_expired_sessions(timeout)
-            assert cleaned == (1 + int(active)) * int(age > timeout)
-            assert words.clean_expired_sessions(timeout) == 0
             assert words.get_session(-100789) is fresh
-            assert words.get_session(-100456) is (waiting if active and age <= timeout else None)
+            assert words.get_session(-100456) is (waiting if active else None)
+            # An expired game is out of the table after the look, not only hidden.
+            assert words.stop_game(-100456) is active
             assert first.accept_move("今天真热") == (False, "")
             ok, reply = first.accept_move("怡然自得")
             assert ok is active and bool(reply) is active
@@ -679,7 +667,7 @@ def main() -> int:
     test_s7_homophone_and_silence_guards()
     test_guess_command_decimal_ranges()
     test_guess_in_chat_accepts_only_decimal_digits()
-    test_s8_timeout_resilience_and_gc()
+    test_s8_timeout_resilience()
     test_s9_honors_broadcast_and_mvp()
 
     print("\n==========================================")

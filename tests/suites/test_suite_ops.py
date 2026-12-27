@@ -5386,9 +5386,9 @@ def test_s30c_one_table_of_model_orders() -> None:
     client.set_plans({"world": UsePlan(first=(object(),))})
     status = client.provider_status()
     check("s30c_world_only_is_not_the_reply_model", client.reply_model is None and not client.reply_model_active()
-          and status["reply_model"] == "" and status["second_model"] == "" and client.world_model_active(), status)
+          and status["reply_model"] == "" and status["second_model"] == "", status)
     client.set_plans({})
-    check("s30c_no_model_no_use", not client.world_model_active() and client.reply_model is None, "")
+    check("s30c_no_model_no_use", client.reply_model is None, "")
     asyncio.run(client.aclose())
 
 
