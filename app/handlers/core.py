@@ -1834,15 +1834,26 @@ def _echo_window_full(ctx: AppContext, chat_id: int, now: float) -> bool:
     return True
 
 
+#: The longest line that she repeats: a chorus is short, and a longer line is a statement that two accounts put in her mouth.
+_ECHO_CHARS = 20
+#: What Telegram makes of a part of a line, where a repeat acts again or shows a hidden text.
+_NO_ECHO_ENTITIES = frozenset({"text_mention", "url", "text_link", "bot_command", "spoiler", "phone_number"})
+
+
 def _can_echo(ctx: AppContext, message: Message, text: str) -> bool:
     """Whether a line of a member can start a repeat. Not a command, a mention or a link (it would act again), not a
-    question (it needs an answer), not a muted name, not a voice message (its line has a tag of the prompt), and not a
-    line of a channel or an anonymous administrator (one person can write as both). A good night gets her own answer."""
+    question (it needs an answer), not a muted name, a topic to avoid or a stop word, not a mark of the prompt or the line
+    of a voice message (it has one), and not a line of a channel or an anonymous administrator (one person can write as
+    both). A good night gets her own answer."""
+    if not text or len(text) > _ECHO_CHARS or _written(message) != text:
+        return False
     return bool(
-        text and _written(message) == text and not text.startswith("/") and "@" not in text and "://" not in text
-        and not any(getattr(e, "type", "") in ("text_mention", "url", "bot_command") for e in message.entities or message.caption_entities or ())
+        not text.startswith("/") and not any(mark in text for mark in ("@", "://", "[[", "|||"))
+        and not any(getattr(e, "type", "") in _NO_ECHO_ENTITIES for e in message.entities or message.caption_entities or ())
         and not (is_question(text) and any(c.isalnum() for c in text))
-        and not is_good_night(text) and not is_anonymous_sender(message) and not FoldedMutedNames(ctx.settings).matches(text)
+        and not is_good_night(text) and not is_shutup_directive(text) and not is_anonymous_sender(message)
+        and not FoldedMutedNames(ctx.settings).matches(text)
+        and not any(topic.casefold() in text.casefold() for topic in ctx.store.plans.list_taboos(message.chat.id))
     )
 
 
@@ -1864,6 +1875,8 @@ def _echo_stopped(ctx: AppContext, state: ChatState, message: Message, line: str
         reason = "moved_on"
     elif time.time() < state.told_quiet_until:
         reason = "silence"
+    elif chat_settings.pacing_of(ctx.store, chat_id, ctx.settings.interject_probability)[0] <= 0:
+        reason = "pace_zero"  # she answers only when someone calls her
     elif not state.pacing.allow_hourly(ctx.settings.interject_hourly_cap):
         reason = "hourly_cap"
     if reason:

@@ -15220,17 +15220,20 @@ def _n78_what_two_members_can_start() -> None:
     print("\n--- Section: what two members can start ---")
     from unittest.mock import AsyncMock, patch
 
+    from app import chat_settings
     from app.handlers import core
     from tests.doubles import replykit as kit
 
     chat, line = -100123, "冲冲冲"
 
     async def play(text: str, *, second: dict | None = None, uid: int = 202, gap: float = 1.0, between: Any = None,
-                   first: dict | None = None, **settings: Any) -> list[str]:
+                   first: dict | None = None, before: Any = None, **settings: Any) -> list[str]:
         store, sent, clock = Store(":memory:"), [], [time.time()]
         try:
             ctx = core.AppContext(kit.settings(**settings), store, kit.FakeLLM(), None, bot_id=7)
             state = ctx.state(chat)
+            if before is not None:
+                before(store)
 
             async def send_message(_chat, said, **_kwargs):
                 sent.append(said)
@@ -15253,13 +15256,18 @@ def _n78_what_two_members_can_start() -> None:
 
     for text in (line, "？？？", "哈哈"):
         check(f"n78_echo_{text}", run(text) == [text])
-    for name, text in (("command", "/checkin@other_bot"), ("mention", "@amy_w 出来"), ("link", "https://example.org/a"),
+    for name, text in (("command", "/签到"), ("mention", "@amy_w 出来"), ("link", "https://example.org/a"),
                        ("question", "有人吗"), ("question_mark", "几点集合？"), ("good_night", "晚安")):
         check(f"n78_no_echo_of_a_{name}", run(text) == [], text)
+    for name, text in (("stop_word", "闭嘴"), ("directive", "[[quiet:60]]"), ("bubble_mark", "在|||怎么了"), ("long_line", "冲" * 21)):
+        check(f"n78_no_echo_of_a_{name}", run(text) == [], text)
+    check("n78_echo_of_20_characters", run("冲" * 20) == ["冲" * 20])
+    check("n78_no_echo_of_a_topic_to_avoid", run("Kaya 加油", before=lambda store: store.plans.set_taboo(chat, "kaya", "note")) == [])
+    check("n78_no_echo_with_the_pace_0", run(line, before=lambda store: chat_settings.set_pacing(store, chat, 0.0)) == [])
     check("n78_no_echo_of_a_muted_name", run("Qivra 走好", muted_names=("Qivra",)) == [])
     named = [SimpleNamespace(type="text_mention", offset=0, length=2, user=SimpleNamespace(id=5))]
     check("n78_no_echo_of_a_named_person", run("小林出来", second={"entities": named}) == [])
-    for kind, text in (("url", "t.me/example"), ("bot_command", "快来 /join")):
+    for kind, text in (("url", "t.me/example"), ("bot_command", "快来 /join"), ("spoiler", "凶手是他"), ("phone_number", "5550100")):
         entities = [SimpleNamespace(type=kind, offset=0, length=4)]
         check(f"n78_no_echo_of_a_bare_{kind}", run(text, second={"entities": entities}) == [])
     check("n78_no_echo_of_a_tag_after_a_caption", run("听听\n[语音: 好的]", first={"caption": "听听", "raw": None}, second={"caption": "听听", "raw": None}) == [])
@@ -15325,7 +15333,7 @@ def test_n77_an_echo_goes_out_only_at_its_line() -> None:
         ctx = core.AppContext(
             store=store, llm=kit.FakeLLM("嗯"), memory=AsyncMock(), bot_id=999, bot_username="NamiBot",
             started_at=time.time() - 100, settings=kit.settings(
-                allowed_chat_ids=frozenset({chat.id}), interject_probability=0.0, reply_window_short_cap=0,
+                allowed_chat_ids=frozenset({chat.id}), interject_probability=0.0001, reply_window_short_cap=0,
                 reply_window_long_cap=0, interject_hourly_cap=int(hour is not None)))
         state, tasks, joins = ctx.state(chat.id), [], []
         # The third line starts the repeat here, so two lines can come before her reply begins.
