@@ -202,6 +202,8 @@ class WorldWorker:
         # The start times of her visits, as the file has them: from the first read, then from each charge (None: the
         # next tick reads the file).
         self._visits: list[float] | None = None
+        # The ID of the last visit that the log told as left open: a close that fails is tried again with no new line.
+        self._left_open = ""
         self._spread = self.rng.random() * GAP_SPREAD
 
     @property
@@ -224,21 +226,26 @@ class WorldWorker:
         if now < self._next_try:
             return "wait"
         if self._visits is None:
+            found = None
             try:
                 found = await asyncio.to_thread(engine.load, settings)
+                # Her state reads where she is and what she wants from this summary. The close below changes neither.
+                keep_summary(found, settings)
                 if found is not None and found.active:
-                    log.warning("World visit interrupted visit=%s number=%d started=%d; it stays counted", found.active,
-                                found.visit_count, int(found.visits[-1]))
+                    # Its process stopped, or the save of its charge or of its end failed.
+                    if found.active != self._left_open:
+                        log.warning("World visit left open visit=%s number=%d started=%d; it stays counted", found.active,
+                                    found.visit_count, int(found.visits[-1]))
+                        self._left_open = found.active
                     found = await asyncio.to_thread(engine.close_interrupted, settings, now=now)
             except (engine.WorldUnreadable, OSError) as exc:
                 log.warning("World file unavailable error=%s; the next try is in %d s", engine.file_error(exc), RETRY_SECONDS)
-                # No summary: her state has no `where` and no `wants` until a read is good.
-                clear_summary()
+                if found is None:
+                    # No summary: her state has no `where` and no `wants` until a read is good.
+                    clear_summary()
                 self._next_try = now + RETRY_SECONDS
                 return "unreadable"
             self._visits = list(found.visits) if found is not None else []
-            # Her state reads where she is and what she wants from this summary.
-            keep_summary(found, settings)
         closed = await closed_gate(self.store, settings, self._visits, now, spread=self._spread, run=self._on_store,
                                    logger=log)
         if closed:
@@ -283,8 +290,9 @@ class WorldWorker:
             world = await asyncio.to_thread(engine.reserve_visit, self.settings, now=now, visit_id=secrets.token_hex(8))
         except (engine.WorldUnreadable, OSError) as exc:
             log.warning("World visit unavailable error=%s", engine.file_error(exc))
-            # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
-            clear_summary()
+            if isinstance(exc, engine.WorldUnreadable):
+                # The file changed since the last good read: no summary, so her state has no old `where` and `wants`.
+                clear_summary()
             # The charge can be in the file or not: the next tick reads it.
             self._visits = None
             return None

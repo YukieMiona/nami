@@ -2905,9 +2905,15 @@ def test_w33_a_visit_is_charged_first() -> None:
         check("w33_memory_is_the_commit", w._visits == _visits_file(s)["visits"], (w._visits, _visits_file(s)["visits"]))
     _w33_killed()
     _w33_not_reserved()
+    _w33_close_refused()
+    _w33_no_visit_for_a_world_that_cannot_be_saved()
     _w33_first_visit()
     _w33_old_record()
     _w33_temp_files()
+
+
+def _left_open_lines() -> list[str]:
+    return [x for x in lines() if "it stays counted" in x]
 
 
 def _w33_killed() -> None:
@@ -2923,14 +2929,14 @@ def _w33_killed() -> None:
             w = worker(store, model, s, clock)
             outcome = tick(w)
             check(f"w33_killed_{name}_no_extra_visit", outcome == "cap" and not model.tool_rounds, outcome)
-            found = [x for x in lines() if "World visit interrupted" in x]
-            check(f"w33_killed_{name}_one_line", len(found) == 1 and found[0].startswith("WARNING")
+            found = _left_open_lines()
+            check(f"w33_killed_{name}_one_line", len(found) == 1 and found[0].startswith("WARNING World visit left open ")
                   and f"number=1 started={int(killed)}" in found[0], lines())
             kept = _visits_file(s)
             check(f"w33_killed_{name}_closed_and_kept", kept.get("active") == "" and kept["visits"] == [killed]
                   and kept["visit_count"] == 1, kept)
             check(f"w33_killed_{name}_next_start_is_silent", tick(worker(store, model, s, clock)) == "cap"
-                  and sum("World visit interrupted" in x for x in lines()) == 1, lines())
+                  and len(_left_open_lines()) == 1, lines())
             # Her next day gives its own visits, and none for the one that was lost.
             clock[0] = four if old_day else four + 24 * 3600
             check(f"w33_killed_{name}_next_day", tick(w) == "visited" and len(model.tool_rounds) == 1)
@@ -2938,8 +2944,8 @@ def _w33_killed() -> None:
             check(f"w33_killed_{name}_no_catch_up", tick(w) == "cap" and _visits_file(s)["visit_count"] == 2, _visits_file(s))
 
 
-def _w33_not_reserved() -> None:
-    """The commit of the charge fails: no visit, no model call. After the rename the charge stays."""
+def _w33_disk_faults() -> tuple:
+    """(name, target of the patch, fault, is the record replaced) for a rename and a folder sync that the disk refuses."""
     real_replace, real_sync = os.replace, os.fsync
 
     def no_rename(src, dst):
@@ -2953,10 +2959,17 @@ def _w33_not_reserved() -> None:
             raise OSError("disk")
         real_sync(fd)
 
-    for name, target, fault, charged in (("rename", "os.replace", no_rename, 0), ("sync", "os.fsync", no_folder_sync, 1)):
+    return ("rename", "os.replace", no_rename, 0), ("sync", "os.fsync", no_folder_sync, 1)
+
+
+def _w33_not_reserved() -> None:
+    """The commit of the charge fails: no visit, no model call. After the rename the charge stays."""
+    for name, target, fault, charged in _w33_disk_faults():
         with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
             s = settings(folder, world_visits_per_day=1)
-            engine.save(s, engine.new_world(1234, AFTERNOON))
+            made = engine.new_world(1234, AFTERNOON)
+            made.goal = "a garden w33"
+            engine.save(s, made)
             model = ScriptLLM()
             clock = [AFTERNOON]
             w = worker(store, model, s, clock)
@@ -2965,6 +2978,9 @@ def _w33_not_reserved() -> None:
             check(f"w33_{name}_fails_no_visit", outcome == "not_started" and not model.tool_rounds and not model.note_calls,
                   (outcome, len(model.tool_rounds)))
             check(f"w33_{name}_fails_count", _visits_file(s)["visit_count"] == charged, _visits_file(s)["visit_count"])
+            # Her goal and her place in the file are the same: her replies keep them.
+            kept = her_record.summary()
+            check(f"w33_{name}_fails_keeps_the_summary", kept is not None and kept.goal == made.goal, repr(kept))
             check(f"w33_{name}_fails_then_wait", tick(w) == "wait")
             clock[0] = AFTERNOON + 1801
             check(f"w33_{name}_fails_then_the_file_decides", tick(w) == ("cap" if charged else "visited"), w._visits)
@@ -2978,7 +2994,56 @@ def _w33_not_reserved() -> None:
         GRAB.lines.clear()
         clock[0] += 1801
         check("w33_end_not_saved_keeps_the_gap", tick(w) == "too_soon" and _visits_file(s).get("active") == "", _visits_file(s))
-        check("w33_end_not_saved_one_line", sum("World visit interrupted" in x for x in lines()) == 1, lines())
+        check("w33_end_not_saved_one_line", len(_left_open_lines()) == 1, lines())
+
+
+def _w33_close_refused() -> None:
+    """The disk refuses the close of a visit that is open in the file: one line for the visit, and her summary stays."""
+    for name, target, fault, closed in _w33_disk_faults():
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+            s = settings(folder, world_gap_minutes=180)
+            made = engine.new_world(1234, AFTERNOON - 7200)
+            made.goal = "a garden w33"
+            engine.save(s, made)
+            engine.reserve_visit(s, now=AFTERNOON, visit_id="a" * 16)
+            her_record.clear_summary()
+            GRAB.lines.clear()
+            model = ScriptLLM()
+            clock = [AFTERNOON + 60]
+            w = worker(store, model, s, clock)
+            outcomes = []
+            with patch(target, fault):
+                for _ in range(3):
+                    outcomes.append(tick(w))
+                    clock[0] += 1801
+            check(f"w33_close_{name}_refused", outcomes[0] == "unreadable" and _visits_file(s)["active"] == ("" if closed else "a" * 16)
+                  and not model.tool_rounds, (outcomes, _visits_file(s)))
+            check(f"w33_close_{name}_refused_is_one_line", len(_left_open_lines()) == 1, lines())
+            kept = her_record.summary()
+            check(f"w33_close_{name}_refused_keeps_the_summary", kept is not None and kept.goal == made.goal, repr(kept))
+            # The disk works again. The next visit that stays open in the same worker has its own line.
+            clock[0] = AFTERNOON + 4 * 3600
+            with patch.object(engine, "save", side_effect=OSError("disk")):
+                check(f"w33_close_{name}_then_a_visit", tick(w) == "not_saved" and len(_left_open_lines()) == 1, lines())
+            clock[0] += 1801
+            check(f"w33_close_{name}_next_visit_has_its_line", tick(w) == "too_soon" and len(_left_open_lines()) == 2
+                  and _visits_file(s)["active"] == "", lines())
+
+
+def _w33_no_visit_for_a_world_that_cannot_be_saved() -> None:
+    """The terrain can be read and not written (a lone surrogate on a sign): its end could not be saved, so no visit starts."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        s = settings(folder)
+        engine.save(s, engine.new_world(1234, AFTERNOON))
+        path = Path(s.world_dir) / "terrain.json"
+        terrain = json.loads(path.read_bytes())
+        terrain["signs"] = [[1, 1, 5, "\ud800"]]
+        path.write_text(json.dumps(terrain), encoding="utf-8")
+        check("w33_unsaveable_world_is_read", engine.load(s) is not None)
+        model = ScriptLLM()
+        outcome = tick(worker(store, model, s, [AFTERNOON]))
+        check("w33_unsaveable_world_starts_no_visit", outcome == "not_started" and not model.tool_rounds
+              and _visits_file(s)["visit_count"] == 0, (outcome, len(model.tool_rounds), _visits_file(s)["visit_count"]))
 
 
 def _w33_first_visit() -> None:
