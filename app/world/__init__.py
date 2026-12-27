@@ -23,9 +23,11 @@ from .house import project_text
 from .inside import FROM_BAG, look_here, room_count_text, room_fact, window_of, window_text
 from .picture import map_png, view_png
 from .state import (
+    RecordCommitted,
     World,
     WorldUnreadable,
     add_wish,
+    file_error,
     last_visit,
     load,
     new_world,
@@ -39,7 +41,7 @@ from .state import (
 )
 
 __all__ = [
-    "ACTIONS", "FROM_BAG", "NOT_DONE", "World", "WorldUnreadable", "act", "add_wish", "last_visit", "load", "look_here",
+    "ACTIONS", "FROM_BAG", "NOT_DONE", "RecordCommitted", "World", "WorldUnreadable", "act", "add_wish", "file_error", "last_visit", "load", "look_here",
     "look_text", "map_png", "new_world", "note_acts", "note_told", "note_visit", "open_world", "project_text", "room_count_text",
     "room_fact", "save", "view_png", "what_changed", "window_of", "window_text",
     "wish_times", "world_dir",

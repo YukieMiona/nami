@@ -170,12 +170,15 @@ def window_line(settings: Any, now: float) -> str:
         path = os.path.join(folder, FILE_NAME)
     try:
         info = os.stat(path)
+        stamp = (info.st_mtime_ns, info.st_size)
     except FileNotFoundError:
-        return ""
+        if os.path.basename(path) != RECORD_FILE:
+            return ""
+        # Cache a missing record like an unreadable one until a new file appears.
+        stamp = (-1, -1)
     except OSError as exc:
         log.warning("World for the room window unavailable type=%s", type(exc).__name__)
         return ""
-    stamp = (info.st_mtime_ns, info.st_size)
     with _CLOCKS_LOCK:
         kept = _CLOCKS.get(path)
         if kept is None or kept[0] != stamp:
@@ -183,7 +186,7 @@ def window_line(settings: Any, now: float) -> str:
                 value: tuple[int, float] | None = _read_clock(path)
             except (engine.WorldUnreadable, OSError) as exc:
                 log.warning("World for the room window unavailable type=%s; no line again until the file changes",
-                            type(exc).__name__)
+                            engine.file_error(exc))
                 value = None
             kept = _CLOCKS[path] = (stamp, value)
     if kept[1] is None:

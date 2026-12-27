@@ -11,6 +11,7 @@ import json
 import os
 import tempfile
 import threading
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,23 @@ START_BAG = {"torch": 4, "sapling": 2, "seeds": 6, "bread": 2}
 
 class WorldUnreadable(Exception):
     """The world file is there, and it is not a world that this code can read."""
+
+
+class RecordCommitted(OSError):
+    """The history was replaced. Only a failed terrain rename still needs a bag rollback."""
+
+    def __init__(self, error: OSError, terrain_replaced: bool) -> None:
+        super().__init__(type(error).__name__)
+        self.terrain_replaced = terrain_replaced
+
+
+def file_error(exc: WorldUnreadable | OSError) -> str:
+    """Only the fixed validation reasons are safe to log. OS errors can include paths."""
+    if isinstance(exc, WorldUnreadable):
+        return f"WorldUnreadable reason={exc}"
+    if isinstance(exc, RecordCommitted):
+        return str(exc)
+    return type(exc).__name__
 
 
 def world_dir(settings: Any) -> str:
@@ -548,8 +566,16 @@ def _pair(folder: Path) -> World:
     record = read_record(folder)
     try:
         terrain = _read(folder / TERRAIN_FILE)
-    except FileNotFoundError as exc:
-        raise WorldUnreadable("missing terrain") from exc
+    except FileNotFoundError:
+        # Read-only callers can see a recovered view. Only open_world repairs the pair.
+        if _present(folder / TERRAIN_FILE):
+            raise WorldUnreadable("missing terrain") from None
+        old = folder / FILE_NAME
+        candidate = (from_json(_read(old)) if _present(old)
+                     else new_world(record.map_history.seed, record.created))
+        if _history(to_json(candidate)) != record:
+            raise WorldUnreadable("missing terrain") from None
+        return candidate
     _need(terrain.get("seed") == record.map_history.seed and type(terrain.get("seed")) is int, "different map")
     fields = record.for_blocks()
     _need(fields.keys().isdisjoint(terrain), "history in terrain")
@@ -575,46 +601,77 @@ def open_world(settings: Any, *, now: float, seed: int | None = None) -> World:
         folder = Path(world_dir(settings))
         found = _load(folder)
         if found is None:
-            return new_world(seed_for(now) if seed is None else seed, now)
+            # A first visit must not leave a nonempty record with no terrain to recover.
+            found = new_world(seed_for(now) if seed is None else seed, now)
         if not _split(folder):
             save(settings, found)
+        elif not _present(folder / TERRAIN_FILE):
+            _, terrain = _encode_pair(found)
+            with _staged(folder / TERRAIN_FILE, terrain) as temp:
+                os.replace(temp, folder / TERRAIN_FILE)
+                _sync(folder)
         return found
 
 
-def _write(path: Path, data: dict, limit: int) -> None:
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    if len(raw) > limit:
-        raise WorldUnreadable("size")
+def _encode_pair(world: World) -> tuple[bytes, bytes]:
+    terrain = to_json(world)
+    record = _history(terrain)
+    for key in record.for_blocks():
+        del terrain[key]
+
+    def encode(data: dict, limit: int) -> bytes:
+        try:
+            raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (ValueError, RecursionError) as exc:
+            raise WorldUnreadable("encoding") from exc
+        if len(raw) > limit:
+            raise WorldUnreadable("size")
+        return raw
+
+    return encode(asdict(record), MAX_RECORD_BYTES), encode(terrain, MAX_FILE_BYTES)
+
+
+@contextlib.contextmanager
+def _staged(path: Path, raw: bytes) -> Iterator[str]:
     fd, temp = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
-        if os.name == "posix":
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+        yield temp
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temp)
 
 
+def _sync(folder: Path) -> None:
+    if os.name == "posix":
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
 def save(settings: Any, world: World) -> None:
-    """Commit history first. A later terrain failure cannot undo the count and goal."""
+    """Stage both files before either rename. Commit the count and goal first."""
     with _FILES:
         folder = Path(world_dir(settings))
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if _split(folder):
             prior = read_record(folder)
             _need(prior.map_history.seed == world.seed, "different map")
-        terrain = to_json(world)
-        record = _history(terrain)
-        for key in record.for_blocks():
-            del terrain[key]
-        _write(folder / RECORD_FILE, asdict(record), MAX_RECORD_BYTES)
-        _write(folder / TERRAIN_FILE, terrain, MAX_FILE_BYTES)
+        record, terrain = _encode_pair(world)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (_staged(folder / RECORD_FILE, record) as first,
+              _staged(folder / TERRAIN_FILE, terrain) as second):
+            os.replace(first, folder / RECORD_FILE)
+            replaced = False
+            try:
+                _sync(folder)
+                os.replace(second, folder / TERRAIN_FILE)
+                replaced = True
+                _sync(folder)
+            except OSError as exc:
+                raise RecordCommitted(exc, replaced) from exc
         world.revision = 0

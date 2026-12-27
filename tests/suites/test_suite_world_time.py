@@ -896,6 +896,8 @@ def test_w13_record() -> None:
                     history.unlink()
                 elif name == "lost_terrain":
                     (root / "terrain.json").unlink()
+                    data["map_history"]["goal"] = "A different goal"
+                    history.write_text(json.dumps(data), encoding="utf-8")
                 elif name == "shadow":
                     path = root / "terrain.json"
                     path.write_text(json.dumps({**json.loads(path.read_bytes()), "visits": []}), encoding="utf-8")
@@ -928,10 +930,144 @@ def test_w13_record() -> None:
                   and before == {f: f.read_bytes() for f in root.iterdir()}, outcome)
 
 
+def test_w13_first_save() -> None:
+    """A full disk or invalid text must not leave a record without its first terrain."""
+    from app.world.state import to_json
+
+    for mode in ("new", "import", "surrogate"):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = settings(folder)
+            root = Path(cfg.world_dir)
+            root.mkdir()
+            world = engine.new_world(1234, AFTERNOON)
+            if mode == "import":
+                engine.note_visit(world, AFTERNOON)
+                (root / "world.json").write_text(json.dumps(to_json(world)), encoding="utf-8")
+            if mode == "surrogate":
+                world.signs[0] = "\ud800"
+            before = {f: _stat(f) for f in root.iterdir()}
+            real = os.fsync
+            writes = []
+
+            def full(fd):
+                import stat
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    writes.append(fd)
+                    if len(writes) == 2:
+                        raise OSError("disk full")
+                real(fd)
+
+            outcome = "saved"
+            with patch("os.fsync", full):
+                try:
+                    if mode == "import":
+                        engine.open_world(cfg, now=AFTERNOON)
+                    else:
+                        engine.save(cfg, world)
+                except (OSError, UnicodeError, engine.WorldUnreadable) as exc:
+                    outcome = type(exc).__name__
+            check(f"first_{mode}_refused", outcome == ("WorldUnreadable" if mode == "surrogate" else "OSError"), outcome)
+            check(f"first_{mode}_unchanged", before == {f: _stat(f) for f in root.iterdir()})
+            if mode == "surrogate":
+                check("first_encode_before_write", not writes)
+            if mode != "surrogate":
+                try:
+                    recovered = engine.open_world(cfg, now=AFTERNOON, seed=1234)
+                except engine.WorldUnreadable:
+                    recovered = None
+                check(f"first_{mode}_retry", recovered is not None and to_json(recovered) == to_json(world))
+
+
+def test_w13_interrupted_import() -> None:
+    """Exit the writer after the first rename. Only a matching history permits recovery."""
+    import subprocess
+    from app.world.state import to_json
+
+    for mode in ("import", "new"):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = settings(folder)
+            root = Path(cfg.world_dir)
+            root.mkdir()
+            world = engine.new_world(1234, AFTERNOON)
+            old = root / "world.json"
+            if mode == "import":
+                engine.note_visit(world, AFTERNOON)
+                world.goal = "Observe a cloud"
+                world.bag["log"] = 3
+                old.write_text(json.dumps(to_json(world)), encoding="utf-8")
+            code = """
+import os, sys
+from types import SimpleNamespace
+from app import world
+cfg = SimpleNamespace(world_dir=sys.argv[1])
+replace = os.replace
+def stop(src, dst):
+    replace(src, dst)
+    if os.path.basename(dst) == 'visits.json':
+        os._exit(73)
+os.replace = stop
+world.open_world(cfg, now=float(sys.argv[2]), seed=1234)
+"""
+            result = subprocess.run([sys.executable, "-B", "-", str(root), str(AFTERNOON)], input=code,
+                                    text=True, cwd=ROOT, timeout=30)
+            record, terrain = root / "visits.json", root / "terrain.json"
+            check(f"kill_{mode}_between_renames", result.returncode == 73 and record.exists() and not terrain.exists())
+            before = {f: _stat(f) for f in root.iterdir()}
+            try:
+                view = engine.load(cfg)
+                check(f"kill_{mode}_read_only", view is not None and to_json(view) == to_json(world)
+                      and before == {f: _stat(f) for f in root.iterdir()})
+                engine.open_world(cfg, now=AFTERNOON + 3600, seed=5678)
+                recovered = engine.load(cfg)
+            except engine.WorldUnreadable:
+                recovered = None
+            check(f"kill_{mode}_recovers", recovered is not None and to_json(recovered) == to_json(world)
+                  and terrain.exists() and _stat(record) == before[record])
+            if old.exists():
+                check("kill_archive_intact", _stat(old) == before[old])
+            if recovered is not None:
+                recovered.goal = "A new plan"
+                engine.save(cfg, recovered)
+                terrain.unlink()
+                with contextlib.closing(Store(":memory:")) as store:
+                    model = ScriptLLM()
+                    result = tick(worker(store, model, cfg, [AFTERNOON + 7200]))
+                    check(f"kill_{mode}_reject_changed", result == "unreadable" and not model.tool_rounds)
+
+
+def test_w13_record_logs() -> None:
+    from app import world_chat, world_room
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
+        cfg = settings(folder)
+        engine.save(cfg, engine.new_world(1234, AFTERNOON))
+        (Path(cfg.world_dir) / "visits.json").unlink()
+        GRAB.lines.clear()
+        logger = logging.getLogger("app.world_room")
+        logger.addHandler(GRAB)
+        try:
+            w = worker(store, ScriptLLM(), cfg, [AFTERNOON])
+            tick(w)
+            asyncio.run(w.visit(AFTERNOON))
+            world_chat.look_text(cfg, [], AFTERNOON)
+            world_room.window_line(cfg, AFTERNOON)
+            world_room.window_line(cfg, AFTERNOON + 60)
+            check("reason_clock_once", sum("room window unavailable" in line for line in lines()) == 1)
+            for name, prefix in (("tick", "World file unavailable"), ("visit", "World visit unavailable"),
+                                 ("look", "World look unavailable"), ("clock", "World for the room window unavailable")):
+                check(f"reason_{name}", any(prefix in line and "missing record" in line for line in lines()))
+            GRAB.lines.clear()
+            with patch.object(engine, "load", side_effect=OSError("private detail")):
+                world_chat.look_text(cfg, [], AFTERNOON)
+            check("reason_os_type_only", len(lines()) == 1 and "OSError" in lines()[0] and "private detail" not in lines()[0])
+        finally:
+            logger.removeHandler(GRAB)
+
+
 def test_w13_record_failure() -> None:
     """Stop a write between the history and the terrain. A restart still applies the daily cap."""
     with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store:
-        s = settings(folder, world_visits_per_day=1)
+        s = settings(folder, world_visits_per_day=1, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         engine.save(s, engine.new_world(1234, AFTERNOON))
         real = os.replace
 
@@ -940,10 +1076,14 @@ def test_w13_record_failure() -> None:
                 raise OSError("disk")
             real(src, dst)
 
-        model = ScriptLLM([("", [call("set_goal", {"goal": "Find a hill"})])])
+        GRAB.lines.clear()
+        model = ScriptLLM([("", [call("set_goal", {"goal": "Find a hill"})])], note("I set a goal.", "", "I set a goal."))
         with patch("app.world.state.os.replace", interrupt):
             check("record_terrain_failure", tick(worker(store, model, s, [AFTERNOON])) == "not_saved")
         check("record_first_goal", engine.load(s).goal == "Find a hill")
+        check("record_partial_log", any("record=kept terrain=not_saved" in line for line in lines()))
+        check("record_partial_note", [r["observed"] for r in world_rows(store)] == ["I set a goal."])
+        check("record_partial_tell", [r["text"] for r in store.thoughts.open(OWNER, now=AFTERNOON)] == ["I set a goal."])
         check("record_first_cap", tick(worker(store, ScriptLLM(), s, [AFTERNOON + 3600])) == "cap")
         check("record_no_temp", not list(Path(s.world_dir).glob("*.tmp")))
 
@@ -3724,6 +3864,9 @@ def main() -> int:
     test_w13_visit_times_in_the_file()
     test_w13_record()
     test_w13_record_failure()
+    test_w13_first_save()
+    test_w13_interrupted_import()
+    test_w13_record_logs()
     test_w14_review_fixes()
     test_w15_what_she_wants_next()
     test_w16_near_wishes()
