@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from .i18n import normalize_locale
 from .link_digest import fetch_public_html
 from .model_json import get_list, whole_text
 
@@ -27,8 +28,8 @@ PAGE_TIMEOUT = 6.0
 PAGE_MAX_BYTES = 256 * 1024
 SEARCH_RESULTS = 5
 PAGE_CHARS = 2500
-# The box beside the results: the summary of Wikipedia or Wikidata when the query is the name of an article. A shorter
-# one says less than the title of a result ("Meteorological body").
+# The box beside the results: the summary of Wikipedia when the query is the name of an article. A shorter one says less
+# than the title of a result ("Meteorological body").
 BOX_CHARS = 400
 BOX_MIN_CHARS = 40
 # The backup search: the API of Keenable, a company. It needs no account and no key, only the name of the app. It logs
@@ -54,13 +55,20 @@ def _has_host(url: Any) -> bool:
         return False
 
 
+def _only_wiki(item: dict[str, Any]) -> bool:
+    """True for a result that only Wikipedia or Wikidata gave: a page that lists the things with one name. An article
+    comes as a box, or as a result that a search engine found too."""
+    engines = get_list(item, "engines")
+    return bool(engines) and all(name in ("wikipedia", "wikidata") for name in engines)
+
+
 def _items(data: Any, text_key: str) -> list[dict[str, str]] | None:
     """The top SEARCH_RESULTS results of a search answer (title, url, content), or None for an answer with no list of
     results. `text_key` names the text of a result."""
     results = get_list(whole_text(data), "results")
     if results is None:
         return None
-    usable = [item for item in results if isinstance(item, dict) and _has_host(item.get("url"))]
+    usable = [item for item in results if isinstance(item, dict) and _has_host(item.get("url")) and not _only_wiki(item)]
     return [
         {
             "title": one_line(item.get("title"), 100),
@@ -72,9 +80,10 @@ def _items(data: Any, text_key: str) -> list[dict[str, str]] | None:
 
 
 def _box(data: Any) -> dict[str, str] | None:
-    """The first box of a SearXNG answer that has a text and an address, as a result."""
+    """The first box of a SearXNG answer with a text of Wikipedia and an address, as a result. A box of Wikidata alone
+    does not count: Wikidata searches, so it can be a thing that the query does not name."""
     for box in get_list(whole_text(data), "infoboxes") or ():
-        if isinstance(box, dict) and _has_host(box.get("id")):
+        if isinstance(box, dict) and _has_host(box.get("id")) and "wikipedia" in (get_list(box, "engines") or ()):
             text = one_line(box.get("content"), BOX_CHARS)
             if len(text) >= BOX_MIN_CHARS:
                 return {"title": one_line(box.get("infobox"), 100), "url": one_line(box["id"], 400), "content": text}
@@ -88,10 +97,15 @@ def _with_box(items: list[dict[str, str]], box: dict[str, str]) -> list[dict[str
 
 
 def _language(query: str) -> str:
-    """The language that SearXNG needs to find the article of a name: with none it reads the English Wikipedia."""
-    if re.search(r"[\u3040-\u30ff]", query):
+    """The language that SearXNG needs to find the article of a name: with none it reads the English Wikipedia.
+
+    Han characters alone are Chinese, or Japanese when the bot speaks Japanese. The middle dot is no kana: Chinese
+    names have it too."""
+    if re.search(r"[\u3041-\u3096\u30a1-\u30fa]", query):
         return "ja"
-    return "zh" if re.search(r"[\u4e00-\u9fff]", query) else ""
+    if not re.search(r"[\u4e00-\u9fff]", query):
+        return ""
+    return "ja" if normalize_locale() == "ja" else "zh"
 
 
 async def _backup_items(query: str, *, news: bool, seconds: float) -> list[dict[str, str]] | None:
