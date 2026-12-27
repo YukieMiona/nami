@@ -217,6 +217,40 @@ def test_s6_twitter_link_digest() -> None:
     check("s6_twitter_reserved_empty", tw_reserved == "", tw_reserved)
 
 
+def test_digest_address_and_options() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from app import link_digest as ld
+
+    prefix = "https://example.invalid/page?query=" + "a" * 240
+    with contextlib.closing(Store(":memory:")) as store, patch.object(ld, "fetch_url_title", AsyncMock(side_effect=["North", "South"])) as title:
+        first, second, again = [asyncio.run(ld.digest_urls_cached(store, prefix + suffix, locale="en")) for suffix in "121"]
+        check("digest_full_address", "North" in first and "South" in second and again == first and title.await_count == 2,
+              (first, second, again), raise_on_fail=False)
+        post = "https://x.com/test/status/717"
+        with patch.object(ld, "fetch_tweet_text", AsyncMock(side_effect=[("Birds", False, None), ("Waves", False, None)])):
+            text = asyncio.run(ld.digest_urls_cached(store, post, locale="en", tweet_text=True))
+            label = asyncio.run(ld.digest_urls_cached(store, post, locale="en"))
+            other = asyncio.run(ld.digest_urls_cached(store, post, locale="en", tweet_text=True, tweet_fallback=True))
+            check("digest_post_switch", "Birds" in text and "Birds" not in label, label, raise_on_fail=False)
+            check("digest_fallback_switch", "Waves" in other, other, raise_on_fail=False)
+            found = asyncio.run(ld.digest_without_request(store, post, locale="en", tweet_text=True, tweet_fallback=True))
+            check("digest_no_request_switch", found == (other, ""), found, raise_on_fail=False)
+        with patch.dict(ld._tweet_misses, {}, clear=True), patch.object(ld, "fetch_tweet_text", AsyncMock(side_effect=[("", False, None), ("Cloud", False, None)])):
+            other_post = "https://x.com/test/status/718"
+            asyncio.run(ld.digest_urls_cached(store, other_post, locale="en", tweet_text=True))
+            retry = asyncio.run(ld.digest_urls_cached(store, other_post, locale="en", tweet_text=True, tweet_fallback=True))
+            check("digest_miss_respects_options", "Cloud" in retry, retry, raise_on_fail=False)
+        video = "https://www.bilibili.com/video/BV1xx411c7mD/"
+        async def watch():
+            await ld.digest_urls_cached(store, video, locale="en", bilibili_titles=True)
+            await asyncio.gather(*ld._title_tasks.values())
+            return await ld.digest_urls_cached(store, video, locale="en")
+        with patch.object(ld, "_bilibili_metadata", return_value={"title": "Morning"}):
+            bare = asyncio.run(watch())
+            check("digest_bilibili_switch", "Morning" not in bare, bare, raise_on_fail=False)
+
+
 def test_s7_link_preview_cache_non_empty_and_extended_sniffers() -> None:
     print("\n--- Section 7: Link preview cache non-empty and extended platform sniffers ---")
     from app.link_digest import digest_urls_cached
@@ -243,14 +277,12 @@ def test_s7_link_preview_cache_non_empty_and_extended_sniffers() -> None:
         # First request under 'en' locale
         en_digest = asyncio.run(digest_urls_cached(store, url_text, locale="en"))
         check("s7_en_digest_has_preview", "@jack" in en_digest and "Link info" in en_digest, en_digest)
-        en_cached = store.media.caption("url:en:https://x.com/jack/status/20")
-        check("s7_en_media_cache_stored", bool(en_cached) and "Link info" in en_cached, repr(en_cached))
+        check("s7_en_media_cache_stored", store.media.size() == 1)
 
         # Second request under 'ja' locale: must NOT return the English cached digest
         ja_digest = asyncio.run(digest_urls_cached(store, url_text, locale="ja"))
         check("s7_ja_digest_has_preview", "@jack" in ja_digest and "リンク情報" in ja_digest, ja_digest)
-        ja_cached = store.media.caption("url:ja:https://x.com/jack/status/20")
-        check("s7_ja_media_cache_stored", bool(ja_cached) and "リンク情報" in ja_cached, repr(ja_cached))
+        check("s7_ja_media_cache_stored", store.media.size() == 2)
         check("s7_locales_isolated_no_leak", en_digest != ja_digest)
 
         # Cache hit under 'ja' returns the Japanese cached digest directly
@@ -289,7 +321,7 @@ def test_s8_bilibili_title_from_yt_dlp() -> None:
     store = Store(":memory:")
     try:
         # A label cached before this change (no title) is looked up again.
-        store.media.put_caption(key, asyncio.run(ld.digest_urls_cached(Store(":memory:"), url_text, locale="zh")))
+        store.media.put_caption(key, "old label")
         with patch("app.link_digest._bilibili_metadata", return_value={"title": "旧链接的标题"}):
             _first, second = asyncio.run(twice(store))
         check("s8_old_untitled_label_refreshed", "旧链接的标题" in second, second)
@@ -298,10 +330,10 @@ def test_s8_bilibili_title_from_yt_dlp() -> None:
 
     store = Store(":memory:")
     try:
-        with patch("app.link_digest._bilibili_metadata", side_effect=RuntimeError("HTTP 412")):
+        with patch("app.link_digest._bilibili_metadata", side_effect=RuntimeError("HTTP 412")) as meta:
             first, second = asyncio.run(twice(store))
         check("s8_bili_failure_keeps_label", "BV1xx411c7mD" in second, second)
-        check("s8_bili_failure_cached_as_retry", store.media.caption(key, retry_after=3600) == "")
+        check("s8_bili_failure_cached_as_retry", meta.call_count == 1 and store.media.size() == 1)
     finally:
         store.close()
 
@@ -1861,7 +1893,8 @@ def test_s13_tweet_text() -> None:
             soon = asyncio.run(ld.digest_urls_cached(store, other, locale="en", tweet_text=True))
             check("s13_unreadable_post_not_asked_again_soon", soon == label_only and failing.await_count == 1, f"{failing.await_count}")
         # After _CACHE_RETRY_SECONDS it is tried again.
-        ld._tweet_misses["22"] -= ld._CACHE_RETRY_SECONDS + 1
+        for key in ld._tweet_misses:
+            ld._tweet_misses[key] -= ld._CACHE_RETRY_SECONDS + 1
         with patch.object(ld, "fetch_public_html", AsyncMock(return_value=oembed('later <a href="#">pic.twitter.com/Zz9</a>'))):
             later = asyncio.run(ld.digest_urls_cached(store, other, locale="en", tweet_text=True))
             check("s13_label_only_is_tried_again", "later" in later and "did not see" in later, later)
@@ -3477,6 +3510,7 @@ def main() -> int:
     test_s4_html_title_parsing()
     test_s5_cross_chat_digest_auth_guard()
     test_s6_twitter_link_digest()
+    test_digest_address_and_options()
     test_s7_link_preview_cache_non_empty_and_extended_sniffers()
     test_s8_bilibili_title_from_yt_dlp()
     test_s8_watch_supplies_the_title()

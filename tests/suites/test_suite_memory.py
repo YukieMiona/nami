@@ -2069,6 +2069,81 @@ def test_s733_tool_call_arguments() -> None:
     check("s733_args_none_is_empty", calls(None) == [("web_search", {})] and calls("") == [("web_search", {})])
 
 
+def test_vector_queue_consent() -> None:
+    from unittest.mock import patch
+
+    from app.embedding import EmbeddingBatch
+
+    chat, uid = -100711, 711
+    hidden = "The bridge closes in winter"
+    named = "Coraline repairs old watches"
+    visible = "Blue birds nest in the garden"
+    for scope in ("chat", "steady"):
+        with contextlib.closing(Store(":memory:")) as store:
+            store.profiles.touch(chat, uid, "Coraline", "coraline")
+            store.memories.add(chat, hidden, source_user_id=uid, embedding=[0.1, 0.9], embedding_model="old")
+            store.memories.add(chat, named, source_user_id=712)
+            store.memories.add(chat, visible, source_user_id=713)
+            store.forgetme.set(uid, True)
+            worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0,
+                                  embedding_base_url="https://example.invalid", embedding_model="new")
+            def step():
+                return asyncio.run(worker.backfill_step(limit=1) if scope == "steady" else worker._backfill_embeddings(chat))
+
+            calls = []
+            async def record(texts, **kwargs):
+                calls.extend(texts)
+                return EmbeddingBatch([[0.3, 0.4] for _ in texts])
+
+            with patch("app.memory.get_embeddings", record):
+                check(scope + "_queue_limit_after_privacy", [r["content"] for r in worker._vector_queue(chat, 1)] == [visible])
+                done = step()
+                check(scope + "_only_visible_sent", done == 1 and calls == [visible], calls)
+                check(scope + "_no_more_calls", step() == 0 and calls == [visible], calls)
+                check(scope + "_maintenance_keeps_rows", store.chat_totals(chat, 0)["memories_live"] == 3)
+                store.forgetme.set(uid, False)
+                calls.clear()
+                done = step() + step()
+                check(scope + "_undo_requeues", done == 2 and calls == [hidden, named], calls)
+
+    with contextlib.closing(Store(":memory:")) as store:
+        store.memories.add(chat, visible, source_user_id=712)
+        store.memories.add(chat, hidden, source_user_id=uid)
+        calls = []
+        async def revoke(text):
+            calls.append(text)
+            store.forgetme.set(uid, True)
+            return [0.4, 0.5]
+
+        worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0,
+                              embedding_func=revoke, embedding_model="new")
+        asyncio.run(worker._backfill_embeddings(chat))
+        check("queue_recheck_between_requests", calls == [visible], calls)
+
+    with contextlib.closing(Store(":memory:")) as store:
+        store.memories.add(chat, hidden, source_user_id=uid)
+        worker = MemoryWorker(store=store, llm=None, extract_every=10, profile_every=10, quiet_seconds=0,
+                              embedding_base_url="https://example.invalid", embedding_model="new")
+        read = worker._vector_queue
+        def revoke_after_read(*args):
+            rows = read(*args)
+            store.forgetme.set(uid, True)
+            return rows
+
+        async def revoke_in_flight(texts, **kwargs):
+            store.forgetme.set(uid, True)
+            return EmbeddingBatch([[0.1, 0.2] for _ in texts])
+
+        with patch.object(worker, "_vector_queue", revoke_after_read), patch("app.memory.get_embeddings", AsyncMock(wraps=record)) as send:
+            asyncio.run(worker.backfill_step())
+            check("queue_recheck_before_dispatch", not send.await_count, send.await_args)
+        store.forgetme.set(uid, False)
+        with patch("app.memory.get_embeddings", revoke_in_flight):
+            check("queue_recheck_before_write", asyncio.run(worker.backfill_step()) == 0 and store.forgetme.opted_out(uid))
+        store.forgetme.set(uid, False)
+        check("queue_undo_after_in_flight", [r["content"] for r in read(None, 1)] == [hidden])
+
+
 def test_b35_embedding_backfill() -> None:
     print("\n--- Section 16: Embedding Backfill for Memories Stored Without a Vector ---")
     import asyncio
@@ -4986,6 +5061,7 @@ def main() -> None:
     test_s733_model_json_parsers()
     test_s733_profile_answer_with_wrong_types()
     test_s733_tool_call_arguments()
+    test_vector_queue_consent()
     test_b35_embedding_backfill()
     test_b27_vector_scan_scorer_and_slow_log()
     test_embedding_batch_preserves_slots()

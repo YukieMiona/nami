@@ -79,16 +79,19 @@ _REMOLD_COOLDOWN = 3600.0
 _last_remold_user: dict[int, float] = {}
 
 def build_whoami_content(
-    ctx: AppContext, chat_id: int, user_id: int, display: str, *, is_private: bool = False
+    ctx: AppContext, chat_id: int, user_id: int, display: str, *, private_chat_id: int = 0
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Construct personalized profile card and interactive buttons (with cross-chat acquaintance support)."""
     # A group card shows only the profile of this group: no note, affinity, first_seen or count
     # of another group. The view of all chats shows only in a private chat.
+    is_private = private_chat_id > 0
     prof = ctx.store.profiles.federated(chat_id, user_id) if is_private else ctx.store.profiles.get(chat_id, user_id)
     count = int(prof.get("msg_count") or 0) if prof else 0
     global_count = int(prof.get("global_msg_count") or count) if prof else count
     note = (prof.get("note") or "").strip() if prof else ""
-    hidden_note = (prof.get("hidden_note") or "").strip() if prof else ""
+    # The public profile can come from the main group. A secret belongs to the destination only.
+    local = ctx.store.profiles.get(private_chat_id, user_id) if is_private else None
+    hidden_note = (local.get("hidden_note") or "").strip() if local else ""
     aff_val = int(prof.get("affinity", 50)) if (prof and prof.get("affinity") is not None) else 50
     raw_tier, aff_bar = affinity_tier(aff_val, max(count, global_count))
     raw_bucket = count_bucket(count)
@@ -120,7 +123,7 @@ def build_whoami_content(
         _DIVIDER,
         i18n_t("profile_impression_header", desc=impression_desc),
     ]
-    if hidden_note and is_private:
+    if hidden_note:
         lines.extend(
             [
                 _DIVIDER,
@@ -217,7 +220,7 @@ async def on_whoami(
                 chat_id = p_cid
 
     is_private = getattr(message.chat, "type", "") in (ChatType.PRIVATE, "private")
-    text, kb = build_whoami_content(ctx, chat_id, user_id, display, is_private=is_private)
+    text, kb = build_whoami_content(ctx, chat_id, user_id, display, private_chat_id=message.chat.id if is_private else 0)
     await message.reply(text, reply_markup=kb, parse_mode="HTML")
 
 
@@ -283,7 +286,7 @@ async def on_whoami_callback(query: CallbackQuery, ctx: AppContext) -> None:
             if msg_chat is not None
             else False
         )
-        text, kb = build_whoami_content(ctx, chat_id, target_uid, name, is_private=is_private)
+        text, kb = build_whoami_content(ctx, chat_id, target_uid, name, private_chat_id=msg_chat_id if is_private else 0)
         if target_msg and hasattr(target_msg, "edit_text"):
             with contextlib.suppress(Exception):
                 await target_msg.edit_text(text, reply_markup=kb, parse_mode="HTML")

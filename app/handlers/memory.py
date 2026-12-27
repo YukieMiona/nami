@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import chat_settings
@@ -27,9 +27,8 @@ from ..config import local_zone
 from ..i18n import t as i18n_t
 from ..messages import actor_id, is_anonymous_sender
 from ..planner import render_status
-from ..tg_errors import TELEGRAM_ERRORS
 from .cards import card_html
-from .commands import Command
+from .commands import Command, send_owner_page
 
 if TYPE_CHECKING:
     from ..handlers import AppContext
@@ -107,15 +106,7 @@ async def on_memories(message: Message, bot: Bot, ctx: AppContext) -> None:
     lines = "\n".join(_memory_line(row, tz, loc) for row in rows)
     text = i18n_t("memories_private_page", locale=loc, title=message.chat.title or message.chat.id, page=page, count=len(rows),
                   lines=lines)
-    try:
-        await bot.send_message(owner_id, text)
-    except TELEGRAM_ERRORS as exc:
-        # Telegram refuses the first message to a person who never opened the private chat.
-        closed = isinstance(exc, TelegramForbiddenError)
-        log.warning("Memory page not sent chat=%s error=%s", message.chat.id, type(exc).__name__)
-        await message.reply(i18n_t("memories_private_closed" if closed else "memories_private_failed"))
-        return
-    await message.reply(i18n_t("memories_private_sent"))
+    await send_owner_page(message, bot, owner_id, text)
 
 
 @router.message(Command("forget_id"))

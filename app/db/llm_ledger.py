@@ -142,14 +142,33 @@ class LlmLedger(TableGroup):
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def unattributed_calls(self, since: int) -> int:
-        """Count model calls not associated with a chat (chat_id=0) within the window."""
+    @staticmethod
+    def _cost(row: Any, overrides: dict[str, tuple[float, float, float]] | None) -> float:
+        return cost_of(
+            model=row["model"],
+            input_tokens=int(row["input_tokens"] or 0),
+            cached_tokens=int(row["cached_tokens"] or 0),
+            output_tokens=int(row["output_tokens"] or 0),
+            peak=is_peak(datetime.fromtimestamp(int(row["ts"]), UTC)),
+            overrides=overrides,
+        )
+
+    def calls_by_chat(
+        self, since: int, since_ts: int, overrides: dict[str, tuple[float, float, float]] | None = None,
+    ) -> dict[int, tuple[int, float]]:
+        """Calls since `since` and known spend since `since_ts`, including background work under ID zero."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM llm_calls WHERE ts >= ? AND chat_id = 0",
-                (int(since),),
-            ).fetchone()
-        return int(row["n"]) if row else 0
+            rows = self._conn.execute(
+                "SELECT chat_id, ts, model, input_tokens, cached_tokens, output_tokens, usage_known"
+                " FROM llm_calls WHERE ts >= ?", (min(since, since_ts),),
+            ).fetchall()
+        totals: dict[int, tuple[int, float]] = {}
+        for row in rows:
+            calls, spent = totals.get(row["chat_id"], (0, 0.0))
+            if row["ts"] >= since_ts and row["usage_known"]:
+                spent += self._cost(row, overrides)
+            totals[row["chat_id"]] = (calls + int(row["ts"] >= since), spent)
+        return totals
 
     def spend_since(
         self,
@@ -180,13 +199,5 @@ class LlmLedger(TableGroup):
             ).fetchall()
         total = 0.0
         for row in rows:
-            moment = datetime.fromtimestamp(int(row["ts"]), UTC)
-            total += cost_of(
-                model=row["model"],
-                input_tokens=int(row["input_tokens"] or 0),
-                cached_tokens=int(row["cached_tokens"] or 0),
-                output_tokens=int(row["output_tokens"] or 0),
-                peak=is_peak(moment),
-                overrides=overrides,
-            )
+            total += self._cost(row, overrides)
         return total
