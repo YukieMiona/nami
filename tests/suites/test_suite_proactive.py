@@ -2464,14 +2464,18 @@ def _follow_up_after_a_forward() -> None:
     real_time, real_assess = pm.time.time, fu.assess
     try:
         j = _s22_story(store)
-        for i, kind in enumerate(("member_forward:text", "own_forward", "poll", "text")):
+        for i, kinds in enumerate((("member_forward:text",), ("own_forward",), ("poll",), ("text",),
+                                   ("text", "member_forward:text"), ("member_forward:text", "text"), ("poll", "own_forward"))):
             at = int(j.now) + 1000 * i
-            # A forward ends the older exchange too: do not look through it for an invitation.
+            # A statement from an earlier exchange cannot invite a follow-up to this one.
             j.exchange(at - 20)
-            store.messages._add(j.owner, j.owner, "Owner", "one more thing", kind=kind, message_id=next(j.mids), ts=at)
-            store.messages._add(j.owner, j.bot_id, "Tide", "What is it?", message_id=next(j.mids), ts=at + 5)
+            for offset, kind in enumerate(kinds, 1 - len(kinds)):
+                store.messages._add(j.owner, j.owner, "Owner", "one more thing", kind=kind, message_id=next(j.mids), ts=at + offset)
+            for delta in (4, 5):
+                store.messages._add(j.owner, j.bot_id, "Tide", "What is it?", message_id=next(j.mids), ts=at + delta)
             got = j.run(j.w, at)
-            check(f"follow_up_on_{kind}", got == ((1, 1, 1) if kind == "text" else (0, 0, 0)), got)
+            expected = (1, 1, 1) if "text" in kinds else (0, 0, 0)
+            check(f"follow_up_on_{'_'.join(kinds)}", got == expected and (not expected[0] or j.w._followed_turn(j.owner) == at), got)
     finally:
         pm.time.time, fu.assess = real_time, real_assess
         store.close()

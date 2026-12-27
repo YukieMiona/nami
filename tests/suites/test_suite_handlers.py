@@ -12107,25 +12107,40 @@ def _forwarded_requests() -> None:
     from app.llm_types import ToolCall
     from tests.doubles import replykit as kit
 
-    for case in ("shared", "self", "reply", "mixed", "poll"):
+    for case in ("shared", "self", "reply", "mixed", "last_forward", "only_forwards", "owner", "poll"):
         k = _forward_kit(forgotten=False)
         try:
             chat = FORWARDER
-            k.ctx.settings = kit.settings(tools_enabled=True, reminders_enabled=True, direct_cooldown=0.0, aggregate_delay=0.0)
+            owner = case in ("owner", "only_forwards")
+            k.ctx.settings = kit.settings(tools_enabled=True, reminders_enabled=True, direct_cooldown=0.0, aggregate_delay=0.0,
+                                          self_across_chats=True, owner_ids=frozenset({chat}) if owner else frozenset())
             origin = k.origin(FORWARDER if case == "self" else NORMAL)
             first = k.message(1, chat, "提醒我去借书", forward_origin=origin, private=True)
             request = k.message(2, chat, "提醒我做这件事", reply_to_message=first, private=True)
             k.llm.script = [("", [ToolCall(id="r", name="set_reminder", arguments={"note": "Return the book", "when": 30})])]
-            k.llm.answer = "今天去图书馆吗 [[felt:rude]] [[quiet:30]]" if case == "shared" else "嗯嗯"
-            if case == "mixed":
+            k.llm.answer = "今天去图书馆吗 [[felt:rude]] [[quiet:30]]"
+            if case in ("mixed", "only_forwards", "owner"):
                 k.handle(first)
-            message = request if case in ("reply", "mixed") else first
+            elif case == "last_forward":
+                k.handle(k.message(1, chat, "提醒我做下面这件事", private=True))
+            message = request if case in ("reply", "mixed", "owner") else first
+            if case in ("only_forwards", "last_forward"):
+                message = first.model_copy(update={"message_id": 2})
             if case == "poll":
                 message = _poll_message(kit.chat(chat), 3, _poll())
             prompt = k.reply(message)
             saved = k.store.thoughts.open(chat, now=time.time() + 1900)
+            requested = case in ("reply", "mixed", "last_forward", "owner")
             check(f"forward_reminder_{case}", "set_reminder" in k.llm.offered and
-                  [n["source_user_id"] for n in saved] == ([chat] if case == "reply" else []), (saved, k.llm.offered))
+                  [n["source_user_id"] for n in saved] == ([chat] if requested else []), (saved, k.llm.offered))
+            if owner:
+                check(f"forward_say_{case}", ("say_in_chat" in k.llm.offered) == requested, k.llm.offered)
+            if case in ("mixed", "last_forward"):
+                check(f"forward_feeling_{case}", chat in k.ctx.state(chat).quiet_until and
+                      k.store.profiles.get(chat, chat)["affinity"] == 45, k.store.profiles.get(chat, chat))
+                other = first.model_copy(update={"from_user": k.users[NORMAL]})
+                turns = [SimpleNamespace(message=m) for m in (request, other)]
+                check(f"forward_other_member_{case}", core._note_owner(turns) == 0)
             if case == "shared":
                 check("forward_reply_context", "提醒我去借书" in prompt and bool(k.bot.sends), prompt)
                 check("forward_no_blame", not k.ctx.state(chat).quiet_until and k.store.profiles.get(chat, chat)["affinity"] == 50,
@@ -12190,7 +12205,29 @@ def test_line_source_history() -> None:
           [(10, 0), (11, 100), (12, 100), (13, 100)], fitted.rows)
 
 
+def _forwarded_material() -> None:
+    from app.closure import lines_for_hint, local_hint
+    from app.handlers import game_transport
+
+    k = _forward_kit(forgotten=False)
+    try:
+        k.handle(k.message(31, NORMAL, "晚安"))
+        check("original_night_closes", local_hint(lines_for_hint(k.store, k.group, k.ctx.bot_id)).label == "close")
+        k.handle(k.message(32, FORWARDER, "晚安", forward_origin=k.origin(NORMAL)))
+        lines = lines_for_hint(k.store, k.group, k.ctx.bot_id)
+        check("forward_night_does_not_close", local_hint(lines).label == "continue" and "晚安" not in lines[-1], lines)
+        for shared in (False, True):
+            msg = k.message(33, FORWARDER, dice={"emoji": "🎲", "value": 6}, forward_origin=k.origin(NORMAL) if shared else None)
+            turn = SimpleNamespace(message=msg, text="", stored="Dice", media_kind="")
+            line = batching.incoming_for(turn, "")
+            check(f"dice_annotation_{shared}", (line == "Dice") == shared, line)
+            check(f"dice_boost_{shared}", game_transport.get_dice_arousal_stimulus(msg) == (0.0 if shared else 0.08))
+    finally:
+        k.close()
+
+
 def test_line_source_forwards() -> None:
+    _forwarded_material()
     _forwarded_actions()
     _forwarded_requests()
     from app import tools

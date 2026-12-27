@@ -138,12 +138,19 @@ class FollowUpWorker(OwnMessages):
         except (sqlite3.Error, OSError) as exc:
             self._log.info("Follow-up read unavailable chat=%s: %s", chat_id, type(exc).__name__)
             return 0, 0
-        # A forward ends an earlier exchange but does not invite a follow-up of its own.
-        last = max((r for r in reversed(rows) if int(r.get("user_id") or 0) != bot_id),
-                   key=lambda r: int(r.get("ts") or 0), default=None)
-        human = int(last.get("ts") or 0) if last and statement_kind(last.get("kind")) else 0
-        her = max((int(r.get("ts") or 0) for r in rows if int(r.get("user_id") or 0) == bot_id), default=0)
-        return human, her
+        # The newest group of member lines is one turn. Several bubbles of her answer can follow it.
+        human = her = 0
+        statement = False
+        for row in reversed(rows):
+            at = int(row.get("ts") or 0)
+            if int(row.get("user_id") or 0) == bot_id:
+                if human:
+                    break
+                her = max(her, at)
+            else:
+                human = max(human, at)
+                statement = statement or statement_kind(row.get("kind"))
+        return (human if statement else 0), her
 
     def _follow_up_facts(self, chat_id: int, now: float, times: tuple[int, int] | None = None) -> dict[str, Any]:
         state = self.ctx.state(chat_id)

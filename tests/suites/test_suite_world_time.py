@@ -1566,7 +1566,27 @@ def test_w24_truth_check_from_the_engine() -> None:
     _false_verb_visit()
 
 
+def _earlier_planting() -> None:
+    """A true claim from an earlier visit cannot describe a refused action of this visit."""
+    with tempfile.TemporaryDirectory() as folder:
+        s = settings(folder)
+        store = Store(":memory:")
+        try:
+            plant = ("", [call("plant", {"item": "sapling", "dir": "east"})])
+            llm = ScriptLLM([plant], note("I looked around.", "", "I planted a sapling."))
+            first = asyncio.run(worker(store, llm, s, [AFTERNOON]).visit(AFTERNOON))
+            later = AFTERNOON + 60
+            llm = ScriptLLM([plant], note("I looked around.", "", "I planted a sapling."))
+            second = asyncio.run(worker(store, llm, s, [later]).visit(later))
+            check("w24_earlier_planting_is_not_today", first.note.tell == "I planted a sapling." and
+                  second.steps[0].result.startswith(engine.NOT_DONE) and not second.note.tell and second.note.tell_reason == "not_done",
+                  (first.note, second.steps, second.note))
+        finally:
+            store.close()
+
+
 def _false_verb_visit() -> None:
+    _earlier_planting()
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder)
         store = Store(":memory:")

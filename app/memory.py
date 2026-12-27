@@ -902,7 +902,8 @@ class MemoryWorker:
                 sender = humans.pop() if len(humans) == 1 else self._store.memories.named_member(
                     chat_id, text, bot_id=self.bot_id, shown=shown,
                 )
-            if not sender or (sender != self.bot_id and not is_member_id(sender, self.bot_id)):
+            # An explicit citation can identify a channel. Only inference needs a human member.
+            if not sender:
                 ambiguous += 1
                 continue
             inferred = not source

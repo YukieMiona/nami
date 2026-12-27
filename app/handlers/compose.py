@@ -1774,7 +1774,8 @@ def _parse_answer(
     if parse_changes:
         values["changes"] = ",".join(parse_changes)
     note_decision(Decision("parse", "change" if parse_changes else "go", rule, "parsed", values), chat_id=chat_id)
-    batched = not is_statement(message) or (bool(line_count) and not one_member)
+    # The last line can be a forward that belongs with the same member's request.
+    batched = not one_member if line_count else not is_statement(message)
     feel_reply(ctx.store, message, raw, direct=direct, batched=batched, state=ctx.state(chat_id))
     # Her [[quiet:N]] choice: `_flush` starts it when the answer was delivered.
     quiet = quiet_choice(message, raw, direct=direct, batched=batched,

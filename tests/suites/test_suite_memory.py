@@ -3552,7 +3552,37 @@ def test_sources_in_the_shown_batch() -> None:
         store.close()
 
 
+def _fact_sources_and_dates() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.names import ANONYMOUS_BOT_ID
+
+    with contextlib.closing(Store(":memory:")) as store:
+        llm = SimpleNamespace(complete=AsyncMock())
+        worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+        worker.bot_id = 900
+        sources = [(ANONYMOUS_BOT_ID, "The library opens at noon"), (136817688, "Meeting moved to the park"),
+                   (-100567, "Summer break starts in July")]
+        rows = [dict(id=i, user_id=uid, name="Hall", text=text * 3) for i, (uid, text) in enumerate(sources, 1)]
+        llm.complete.return_value = json.dumps([{"text": text, "msg_id": i} for i, (_, text) in enumerate(sources, 1)]
+                                               + ["An uncited announcement"])
+        asyncio.run(worker._extract_rows(-100712, "Hall", rows))
+        saved = dict(store._conn.execute("SELECT content, source_user_id FROM memories"))
+        for uid, text in sources:
+            check(f"source_explicit_{uid}", saved.get(text) == uid, saved)
+        check("source_no_inferred_channel", "An uncited announcement" not in saved, saved)
+
+        fact = "The sailing club won a blue ribbon"
+        rows = [dict(id=11, user_id=101, name="Ash", text="A walk on the river bank. " * 4, ts=1700000000),
+                dict(id=12, user_id=101, name="Ash", text=fact, ts=1700086400)]
+        llm.complete.return_value = json.dumps([fact])
+        asyncio.run(worker._extract_rows(-100713, "Hall", rows))
+        saved = [tuple(row) for row in store._conn.execute("SELECT source_user_id, valid_from FROM memories WHERE chat_id=-100713")]
+        check("source_uncited_date_by_likeness", saved == [(101, 1700086400)], saved)
+
+
 def test_missing_fact_author() -> None:
+    _fact_sources_and_dates()
     from unittest.mock import AsyncMock
 
     chat = -100883

@@ -518,14 +518,12 @@ def _say_elsewhere(ctx: AppContext, bot: Bot, sources: PageSources | None = None
 def _note_owner(turns: list[PendingTurn]) -> int:
     """The one member of this batch, as the owner of a note she keeps (set_reminder).
 
-    Return 0 for a forward, a poll or several members. A shared ID also gives 0 because /forgetme needs one member.
+    A single sender can add a forward or poll to a request. A shared ID cannot identify a member for /forgetme.
     """
-    ids: set[int] = set()
-    for turn in turns:
-        if is_anonymous_sender(turn.message) or not is_statement(turn.message):
-            return 0
-        ids.add(int(getattr(getattr(turn.message, "from_user", None), "id", 0) or 0))
-    return ids.pop() if len(ids) == 1 else 0
+    if any(is_anonymous_sender(turn.message) for turn in turns):
+        return 0
+    ids = {actor_id(turn.message) for turn in turns}
+    return ids.pop() if len(ids) == 1 and any(is_statement(turn.message) for turn in turns) else 0
 
 
 # A private chat: a short line with no end punctuation ("Hey", "那个") is often followed by
