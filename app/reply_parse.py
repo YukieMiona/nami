@@ -467,7 +467,7 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
 _MD_RE = re.compile(
     r"(?P<product>(?<=[0-9)])\*(?=[(0-9])|(?<=[0-9)] )\*(?= [(0-9])"
     r"|(?:(?<=[0-9)])|(?<![A-Za-z0-9*][A-Za-z])(?<=[A-Za-z]))\*(?=(?:[A-Za-z]|\d{1,9})(?![A-Za-z0-9*])|\()"
-    r"|(?<=[0-9)])\*\*(?=\d{1,9}(?![0-9*])|\()(?![^\s*]*\*\*)"
+    r"|(?<=[0-9)])\*\*(?=\d{1,9}(?![0-9*])|\()(?![^\s*]*\*\*(?![0-9(]))"
     r"|(?<![A-Za-z0-9][A-Za-z])(?<=[A-Za-z])#(?![A-Za-z0-9#]))"
     r"|[*#]+|_{2,}"
 )
@@ -495,15 +495,23 @@ _HTML_TAG_RE = re.compile(
 )
 
 
+# A closing tag, a tag with nothing but its name, one with a value and one with a slash at its end.
+_SURE_TAG_RE = re.compile(
+    r"</.*|<(?:b|i|u|s|a|p|code|pre|br|div|span|strong|strike|small|sub|sup|ins|img|ul|tg-spoiler|blockquote)\s*>|<[^>]*(?:=\s*[\"']|/\s*>).*",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def _strip_tags(text: str) -> str:
     """`text` with no HTML tag. A `<` right after a Latin letter or a digit is a comparison or a type (`a<b and c>d`,
-    `Vec<str>`) when no tag closes it: the first went out as `ad`."""
+    `Vec<str>`) when it is not surely a tag and nothing closes it: the first went out as `ad`."""
 
     def one(found: re.Match) -> str:
-        name = re.match(r"[\w-]+", found.group().lstrip("</")).group().lower()
-        hers = (found.group()[1] != "/" and name != "br" and re.match(r"[A-Za-z0-9]", text[max(0, found.start() - 1):found.start()])
-                and f"</{name}" not in text[found.end():].lower())
-        return found.group() if hers else ""
+        tag = found.group()
+        if _SURE_TAG_RE.fullmatch(tag) or not re.match(r"[A-Za-z0-9]", text[max(0, found.start() - 1):found.start()]):
+            return ""
+        name = re.match(r"<([\w-]+)", tag)[1].lower()
+        return "" if f"</{name}" in text[found.end():].lower() else tag
 
     return _HTML_TAG_RE.sub(one, text)
 
