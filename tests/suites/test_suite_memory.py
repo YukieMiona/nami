@@ -3653,6 +3653,14 @@ def _fact_sources_and_dates() -> None:
         owner = store._conn.execute("SELECT source_user_id FROM memories WHERE content='Plays the harp'").fetchall()
         check("source_channel_takes_no_hidden_fact", [r[0] for r in owner] == [106] and "Plays the harp" not in store.memories.texts(-100712), owner)
 
+        lasting = "The club likes black coffee with breakfast every morning in the garden"
+        store.memories.add(-100712, lasting, observed=int(time.time()) - 86400, source_user_id=101)
+        store.memories.add(-100712, lasting.replace("likes", "dislikes"), observed=int(time.time()) - 3600, source_user_id=102, expires_in=30)
+        llm.complete.return_value = json.dumps([{"text": lasting, "msg_id": 1}])
+        asyncio.run(worker._extract_rows(-100712, "Hall", [dict(r, ts=int(time.time())) for r in rows]))
+        live = [text for text in store.memories.texts(-100712) if "black coffee" in text]
+        check("source_admin_restates_a_lasting_fact", live == [lasting], live)
+
         fact = "The sailing club won a blue ribbon"
         rows = [dict(id=11, user_id=101, name="Ash", text="A walk on the river bank. " * 4, ts=1700000000),
                 dict(id=12, user_id=101, name="Ash", text=fact, ts=1700086400)]

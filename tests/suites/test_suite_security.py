@@ -2413,6 +2413,27 @@ def test_private_numbers() -> None:
         asyncio.run(run(store))
 
 
+def test_status_member_list() -> None:
+    from types import SimpleNamespace as S
+
+    from app import i18n
+    from app.db import Store
+    from app.handlers import panel
+    from tests.doubles import replykit as kit
+
+    group = -100764
+    with contextlib.closing(Store(":memory:")) as store:
+        ctx = S(store=store, settings=kit.settings(), llm=None, bot_name="Tide", bot_id=998)
+        store.profiles.touch(group, 222, "Mio", "mio")
+        store.profiles.set_note(group, 222, "Paints boats", hidden_note="Afraid of storms")
+        for lang in ("en", "zh", "zh-tw", "ja"):
+            i18n.set_context_locale(lang)
+            shared, private = (panel.build_panel_content(ctx, group, page="status", show_roster=True, counts=counts)[0] for counts in (False, True))
+            check(f"status_group_has_no_notes_{lang}", "Mio" in shared and "Paints boats" not in shared and "panel_roster" not in shared, shared, raise_on_fail=False)
+            check(f"status_private_has_notes_{lang}", "Mio" in private and "Paints boats" in private and "storms" not in shared + private, private, raise_on_fail=False)
+        i18n.set_context_locale("en")
+
+
 def test_private_impression() -> None:
     import asyncio
     from types import SimpleNamespace as S
@@ -2543,6 +2564,7 @@ def main() -> int:
     test_focused_leaderboard_callback_authorization()
     test_focused_settings_fallback()
     test_private_numbers()
+    test_status_member_list()
     test_private_impression()
     test_s1_access_control_and_permissions()
     test_s2_bracket_and_directive_leak_defense()

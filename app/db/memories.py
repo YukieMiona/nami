@@ -385,14 +385,16 @@ class Memories(TableGroup):
         with self._lock:
             # Prefer a live copy; otherwise the newest expired/superseded one.
             dup = self._conn.execute(
-                "SELECT id, privacy, invalid_at, superseded, source_user_id FROM memories"
+                f"SELECT id, privacy, invalid_at, superseded, source_user_id, source_user_id IN {OPTED_OUT_IDS} AS hidden FROM memories"
                 " WHERE chat_id = ? AND (hash = ? OR content = ?)"
                 " ORDER BY (superseded = 0 AND (invalid_at = 0 OR invalid_at > ?)) DESC, id DESC"
                 " LIMIT 1",
                 (chat_id, digest, content, now),
             ).fetchone()
             # Only an explicit source can take over a repeat, especially during the /forgetme undo window.
-            if inferred and dup is not None:
+            # A shared ID (a channel, an anonymous admin) cannot consent, so it does not take over a hidden fact.
+            shared = source_user_id not in (0, bot_id) and not is_member_id(source_user_id, bot_id)
+            if dup is not None and (inferred or (shared and dup["hidden"])):
                 source_user_id = 0
             dup_live = bool(
                 dup
