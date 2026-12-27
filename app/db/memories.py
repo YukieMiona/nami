@@ -35,7 +35,7 @@ from ..names import is_member_id, names_in_text, whole_name
 from ..trace import trace
 from .forgetme import Forgetme
 from .profiles import Profiles
-from .schema import GRAM_BATCH, GRAM_INSERT, RRF_POOL_FACTOR, RRF_POOL_FLOOR, SUPERSEDED_KEEP_DAYS
+from .schema import GRAM_BATCH, GRAM_INSERT, RRF_POOL_FACTOR, RRF_POOL_FLOOR
 from .search import (
     as_query_text,
     avoid_clause,
@@ -46,7 +46,6 @@ from .search import (
     gram_keys,
     mem_hash,
     near_duplicate,
-    near_grams,
     widen_short_query,
 )
 from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
@@ -212,11 +211,6 @@ def _live(alias: str = "") -> str:
     return f"{alias}superseded = 0 AND ({alias}invalid_at = 0 OR {alias}invalid_at > ?){not_opted_out(alias)}"
 
 
-def _seen(alias: str = "") -> str:
-    """The SQL value of the time of a fact: when it was observed, else when the row was written."""
-    return f"COALESCE(NULLIF({alias}valid_from, 0), {alias}ts)"
-
-
 def insert_grams(conn: Any, chat_id: int, content: str, memory_id: int) -> None:
     """Index one memory under the caller's lock and transaction. An empty key marks a row with no bigrams."""
     grams = gram_keys(content) or [""]
@@ -324,86 +318,13 @@ class Memories(TableGroup):
     def delete_of_members(self, member_match: str, params: tuple[Any, ...]) -> int:
         """Delete memories (and their grams) whose source_user_id matches `member_match` (the end of a /forgetme).
 
-        A fact of another member that one of these rows had replaced comes back (`_buried_by`).
         The caller holds `Store.transaction()`, which commits. Returns how many memories were deleted.
         """
         gone = f"SELECT id FROM memories WHERE source_user_id {member_match}"
         with self._lock:
-            back = self._buried_by(member_match, params)
             self._conn.execute(f"DELETE FROM memory_grams WHERE memory_id IN ({gone})", params)
             cur = self._conn.execute(f"DELETE FROM memories WHERE id IN ({gone})", params)
-            for row, privacy in back:
-                self._conn.execute(
-                    "UPDATE memories SET superseded = 0, superseded_by = 0, privacy = ? WHERE id = ?", (privacy, row["id"])
-                )
-                self._index(row["chat_id"], row["content"], row["id"])
         return int(cur.rowcount or 0)
-
-    def _buried_by(self, member_match: str, params: tuple[Any, ...]) -> list[tuple[Any, str]]:
-        """The facts of other members that rows of these members had replaced, each with its privacy when it comes back.
-
-        `can_retire` lets no member do this now. An older row can still have it, until `prune_ledgers` deletes it.
-        A row stays retired when its source is not a known member (the words can be those of the member who leaves)
-        or used /forgetme, when it has ended, when it is older than the retired rows that the store keeps, when its
-        own member said it in other words later, and when a near copy has ended: an owner can have deleted that copy
-        (`invalidate`). The row is 'avoid' when a near copy is. The caller holds the lock.
-        """
-        now = self._clock.now()
-        rows = self._conn.execute(
-            f"SELECT r.id, r.chat_id, r.content, r.source_user_id, r.invalid_at, r.privacy, d.privacy AS taker, {_seen('r.')} AS seen"
-            " FROM memories r JOIN memories d ON d.id = r.superseded_by"
-            f" WHERE r.superseded = 1 AND d.source_user_id {member_match} AND r.source_user_id != d.source_user_id"
-            " AND r.ts >= ? AND (r.invalid_at = 0 OR r.invalid_at > ?)"
-            " AND EXISTS (SELECT 1 FROM profiles p WHERE p.user_id = r.source_user_id)"
-            f"{not_opted_out('r.')}",
-            (*params, now - SUPERSEDED_KEEP_DAYS * 86400, now),
-        ).fetchall()
-        back = []
-        chats: dict[int, list[tuple[Any, set[str]]]] = {}
-        for row in rows:
-            # The store lock is held: the bigrams of a chat are made once, for all its buried rows.
-            if (chat := row["chat_id"]) not in chats:
-                chats[chat] = [(other, char_bigrams(other["content"])) for other in self._conn.execute(
-                    f"SELECT id, content, source_user_id, invalid_at, privacy, {_seen()} AS seen FROM memories WHERE chat_id = ?", (chat,)
-                )]
-            own = char_bigrams(row["content"])
-            near = [other for other, grams in chats[chat] if other["id"] != row["id"] and near_grams(grams, own)]
-            if any(
-                0 < other["invalid_at"] <= now
-                or (other["source_user_id"] == row["source_user_id"] and (other["seen"], other["id"]) > (row["seen"], row["id"]))
-                for other in near
-            ):
-                continue
-            private = "avoid" in (row["privacy"], row["taker"], *(other["privacy"] for other in near))
-            back.append((row, "avoid" if private else row["privacy"]))
-        return back
-
-    def _index(self, chat_id: int, content: str, memory_id: int) -> None:
-        """Index a row that is live again. A row from before the bigram index has no grams. The caller holds the lock."""
-        if not self._conn.execute("SELECT 1 FROM memory_grams WHERE memory_id = ? LIMIT 1", (memory_id,)).fetchone():
-            insert_grams(self._conn, chat_id, content, memory_id)
-
-    def _retire(self, ids: Sequence[int], survivor: int) -> None:
-        """`survivor` takes the place of `ids`. The caller asked `can_retire` and holds the lock.
-
-        `superseded_by` names the survivor only when both have one author. A row that its author replaced with
-        the words of another member must not come back when that member leaves (`_buried_by`).
-        """
-        self._conn.execute(
-            "UPDATE memories SET superseded = 1, superseded_by ="
-            " CASE WHEN source_user_id = (SELECT s.source_user_id FROM memories s WHERE s.id = ?) THEN ? ELSE 0 END"
-            f" WHERE id IN ({', '.join('?' for _ in ids)})",
-            (survivor, survivor, *ids),
-        )
-
-    def _new_owner(self, chat_id: int, memory_id: int, old_author: int) -> None:
-        """The row now has the words of another member. The rows that `old_author` replaced with it stay retired
-        when the new owner leaves (`_buried_by`). The caller holds the lock."""
-        self._conn.execute(
-            "UPDATE memories SET superseded_by = 0 WHERE chat_id = ? AND superseded = 1 AND superseded_by = ? AND source_user_id = ?"
-            " AND source_user_id != (SELECT s.source_user_id FROM memories s WHERE s.id = ?)",
-            (chat_id, memory_id, old_author, memory_id),
-        )
 
     def _near_rows(self, chat_id: int, content: str) -> list[Any]:
         """The rows of a chat that are near copies of `content` and that no newer wording replaced. The caller holds the lock."""
@@ -413,7 +334,7 @@ class Memories(TableGroup):
         # Enables near-duplicate detection for texts with diverse prefixes under 0.8 similarity threshold.
         # Preserves precision while expanding candidate recall window.
         head_grams = char_bigrams(re.sub(r"\s+", "", content)[:8])
-        columns = f"SELECT id, content, privacy, source_user_id, invalid_at, {_seen()} AS seen FROM memories"
+        columns = "SELECT id, content, privacy, source_user_id, invalid_at, COALESCE(NULLIF(valid_from, 0), ts) AS seen FROM memories"
         if len(head_grams) >= 2:
             hits = " + ".join("(content LIKE ?)" for _ in head_grams)
             rows = self._conn.execute(
@@ -563,7 +484,6 @@ class Memories(TableGroup):
                         dup_id,
                     ),
                 )
-                self._new_owner(chat_id, dup_id, int(dup["source_user_id"]))
                 # A member can also restate a lasting fact after a temporary change.
                 transferred = bot_id and dup["source_user_id"] == bot_id and source_user_id != bot_id and self._conn.execute(
                     "SELECT 1 FROM memories WHERE id=? AND source_user_id!=?", (dup_id, bot_id)
@@ -638,8 +558,11 @@ class Memories(TableGroup):
                         new_id,
                     ),
                 )
-                self._new_owner(chat_id, new_id, int(dup["source_user_id"]))
-                self._index(chat_id, content, new_id)
+                has_grams = self._conn.execute(
+                    "SELECT 1 FROM memory_grams WHERE memory_id = ? LIMIT 1", (new_id,)
+                ).fetchone()
+                if not has_grams:
+                    insert_grams(self._conn, chat_id, content, new_id)
             else:
                 cursor = self._conn.execute(
                     "INSERT INTO memories"
@@ -665,11 +588,15 @@ class Memories(TableGroup):
                     # Persist memory row and bigram inverted index atomically within the same transaction.
                     insert_grams(self._conn, chat_id, content, new_id)
             if stale and new_id:
+                marks = ", ".join("?" for _ in stale)
                 if dup_live:
-                    marks = ", ".join("?" for _ in stale)
                     self._conn.execute(f"UPDATE memories SET weight=weight+(SELECT SUM(weight) FROM memories WHERE id IN ({marks}))"
                                        " WHERE id=?", (*stale, new_id))
-                self._retire(stale, new_id)
+                self._conn.execute(
+                    f"UPDATE memories SET superseded = 1, superseded_by = ?"
+                    f" WHERE id IN ({marks})",
+                    (new_id, *stale),
+                )
             self._commit()
 
     @staticmethod
@@ -775,7 +702,9 @@ class Memories(TableGroup):
                     self._conn.execute("UPDATE memories SET weight = weight + ? WHERE id = ?", (old["weight"], survivor))
                     if old["privacy"] == "avoid":
                         self._hide_rows([new])
-                    self._retire([spoke], survivor)
+                    self._conn.execute(
+                        "UPDATE memories SET superseded = 1, superseded_by = ? WHERE id = ?", (survivor, spoke)
+                    )
                     merged += 1
         return {
             "scanned": len(rows),

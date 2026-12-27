@@ -4119,112 +4119,6 @@ def test_a_fact_belongs_to_its_member() -> None:
     check("fact_belongs_to_its_member", not failed, list({f[0]: f for f in reversed(failed)}.values()), raise_on_fail=False)
 
 
-def test_a_buried_fact_comes_back() -> None:
-    """The fact of a member stayed hidden after the /forgetme of the member whose words had replaced it."""
-    from unittest.mock import patch
-
-    chat, start, day = -100790, 1_800_000_000, 86400
-    fact = "小林从来不吃香菜，点菜的时候总会提醒大家一句"
-    other = fact.replace("不吃", "都吃")
-    third = fact + "哦"
-    failed = []
-    m = add = store = None
-
-    def buried(user=101, label="public", **fields):
-        add(fact, user, by=2, **fields)
-        add(other, 102, privacy=label)
-
-    def then(*steps):
-        """The common start, then the steps."""
-        return lambda: [buried(), *(step() for step in steps)]
-
-    def at(seconds):
-        return lambda: store.clock.set(start + seconds)
-
-    def moved():
-        # 101 corrects a fact. In the undo time of 101 the member 102 says the new words, and the row is then of 102.
-        m.add(chat, fact, source_user_id=101)
-        m.add(chat, third, source_user_id=101)
-        store.forgetme.set(101, True)
-        m.add(chat, third, source_user_id=102)
-        store.forgetme.set(101, False)
-
-    def moved_after_its_end():
-        m.add(chat, fact, source_user_id=101, expires_in=9)
-        m.add(chat, third, source_user_id=101, expires_in=1)
-        at(2 * day)()
-        m.add(chat, third, source_user_id=102)
-
-    def own_plan():
-        # 103 ends an own plan with the exact words of 102.
-        m.add(chat, fact, source_user_id=102)
-        m.add(chat, other, source_user_id=103, expires_in=30)
-        m.add(chat, fact, source_user_id=103)
-
-    # The rows, what comes between the /forgetme of 102 and its end, and the live rows after it.
-    cases = {
-        "back": (then(lambda: store._conn.execute("DELETE FROM memory_grams WHERE memory_id=1")), None, {fact: "public"}),
-        "late_undo": (buried, None, {fact: "public"}),
-        "author_leaves": (buried, lambda: store.forgetme.set(101, True), {}),
-        "ended": (lambda: [buried(expires_in=1), at(2 * day)()], None, {}),
-        "old": (then(at(30 * day)), None, {}),
-        "unknown": (lambda: buried(user=0), None, {}),
-        "hers": (lambda: buried(user=900), None, {}),
-        "secret": (lambda: buried(label="avoid"), None, {fact: "avoid"}),
-        # A chain of near copies: the last one is no near copy of the first.
-        "far_secret": (lambda: [add(fact, 101, by=2), add("小林在看牙医，每周三下午都要请假", 102, privacy="avoid")], None, {fact: "avoid"}),
-        "near_secret": (then(lambda: add(third, 103, privacy="avoid")), None, {fact: "avoid", third: "avoid"}),
-        "corrected": (then(at(5), lambda: add(third, 101)), None, {third: "public"}),
-        "correction_buried": (lambda: [add(fact, 101, by=2), add(third, 101, by=3), add(other, 102)], None, {third: "public"}),
-        "both_buried": (lambda: [add(fact, 101, by=3), at(5)(), add(third, 101, by=3), add(other, 102)], None, {third: "public"}),
-        "own_words": (lambda: [add(fact, 102, by=2), add(other, 102)], None, {}),
-        "moved": (moved, None, {}),
-        "moved_after_its_end": (moved_after_its_end, None, {}),
-        "own_plan": (own_plan, None, {}),
-        # The row that an owner deletes brings nothing back: a near copy is what the owner wanted to delete.
-        "owner_delete": (buried, lambda: [store.forgetme.set(102, False), m.invalidate(chat, 2)], {}),
-        "owner_delete_before_the_end": (buried, lambda: m.invalidate(chat, 2), {}),
-        "owner_deletes_a_near_copy": (then(lambda: add(third, 103)), lambda: m.invalidate(chat, 3), {}),
-        "undo": (buried, lambda: store.forgetme.set(102, False), {other: "public"}),
-    }
-    for case, (build, during, want) in cases.items():
-        with contextlib.closing(Store(":memory:")) as store:
-            m = store.memories
-            store.clock.set(start)
-            for user in (101, 102, 103):
-                store.profiles.touch(chat, user, f"Member {user}", "")
-
-            def add(text: str, user: int, by: int = 0, **fields) -> None:
-                """A row as the old rule left it: `by` is the ID of the row that had replaced it."""
-                with patch("app.db.memories.near_duplicate", return_value=False):
-                    m.add(chat, text, source_user_id=user, bot_id=900, embedding=[0.5, 0.25], embedding_model="v", **fields)
-                if by:
-                    store._conn.execute("UPDATE memories SET superseded=1, superseded_by=? WHERE content=?", (by, text))
-
-            build()
-            store.forgetme.set(102, True)
-            if during:
-                store.clock.set(store.clock.now() + 300)
-                during()
-            store.clock.set(store.clock.now() + 601 - 300 * bool(during))
-            store.forgetme.set(102, False) if case == "late_undo" else store.forgetme.purge_stash()
-            now = store.clock.now()
-            got = {r[0]: r[1] for r in store._conn.execute(
-                "SELECT content, privacy FROM memories WHERE superseded=0 AND (invalid_at=0 OR invalid_at>?)", (now,))}
-            if got != want:
-                failed.append((case, got))
-            if case == "ended" and m.list_admin(chat):
-                failed.append((case, "list", m.list_admin(chat)))
-            if case == "back":
-                vectors = m.vectors(chat, 8, model="v").rows
-                if m.recall(chat, "香菜", 5) != [fact] or [r[1] for r in vectors] != [fact] or m.unembedded(chat, "v"):
-                    failed.append((case, "recall", m.recall(chat, "香菜", 5), vectors))
-                grams = [r[0] for r in store._conn.execute("SELECT gram FROM memory_grams")]
-                if not grams or len(grams) != len(set(grams)):
-                    failed.append((case, "grams", len(grams)))
-    check("buried_fact_comes_back", not failed, failed, raise_on_fail=False)
-
-
 def test_restate_lasting_fact() -> None:
     start, day = 1_800_000_000, 86400
     fact = "The club likes black coffee with breakfast every morning in the garden"
@@ -5377,7 +5271,6 @@ def main() -> None:
     test_temporary_statement_keeps_a_lasting_fact()
     test_restate_lasting_fact()
     test_a_fact_belongs_to_its_member()
-    test_a_buried_fact_comes_back()
     test_member_memory_has_a_near_successor()
     test_missing_fact_author()
     test_shown_source_forms_and_repeats()
