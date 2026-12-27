@@ -1570,6 +1570,14 @@ def test_s18_watch_frames_and_sound() -> None:
         check("s18_sheet_is_png", sheet.startswith("data:image/png;base64,") and len(sheet) > 1000)
         pieces = _soundtrack(clip, 8.0)
         check("s18_soundtrack_is_ogg", len(pieces) == 1 and pieces[0][:4] == b"OggS", f"{len(pieces)} pieces")
+        notes, tagged = os.path.join(work, "notes.txt"), os.path.join(work, "tagged.mp4")
+        with open(notes, "w", encoding="utf-8") as handle:
+            handle.write(";FFMETADATA1\ntitle=synthetic title\nlocation=+12.3400+056.7800/\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=900\ntitle=synthetic chapter\n")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", clip, "-i", notes, "-map_metadata", "1", "-map_chapters", "1", "-c", "copy", tagged],
+                       check=True, capture_output=True, timeout=60)
+        sent = b"".join(_soundtrack(tagged, 8.0))
+        found = [w for w in (b"synthetic title", b"+12.34", b"synthetic chapter") if w in sent]
+        check("s18_soundtrack_has_no_tag_of_the_file", sent[:4] == b"OggS" and not found, found)
         long_clip = os.path.join(work, "long.mp4")
         subprocess.run(
             [ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=70",

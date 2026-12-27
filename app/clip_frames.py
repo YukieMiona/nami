@@ -80,8 +80,9 @@ def clip_seconds(path: str) -> float:
     return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
 
-# The sound for a speech service: Ogg Opus. The services work with 16 kHz mono.
-SPEECH_OGG = ("-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k")
+# The sound for a speech service: Ogg Opus. The services work with 16 kHz mono. No tag and no chapter of the file goes with it: the
+# video of a phone can name the place where it was made.
+SPEECH_OGG = ("-map_metadata", "-1", "-map_chapters", "-1", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k")
 _PCM = ("-f", "s16le", "-ac", "1", "-ar", "16000")
 _PCM_SECOND = 32_000
 # The containers of a voice or audio message. Any other text or file stays closed: a playlist can name a different file of this
