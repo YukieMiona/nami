@@ -557,7 +557,7 @@ def test_w7_line_to_tell() -> None:
         on = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         store = Store(":memory:")
         plant = ("", [call("plant", {"item": "sapling", "dir": "east"})])
-        tell = "我在家旁边种了一棵树苗，等它长大想给你看。"
+        tell = "家旁边有一棵树苗，等它长大想给你看。"
         try:
             none = ScriptLLM([plant], note("我种了一棵树苗。"))
             visit = asyncio.run(worker(store, none, on, [AFTERNOON]).visit(AFTERNOON))
@@ -571,21 +571,21 @@ def test_w7_line_to_tell() -> None:
                   and thoughts[0]["source_user_id"] == 0 and thoughts[0]["motivation"] == wt.TELL_MOTIVATION, repr(thoughts))
             check("w7_told_time_in_the_file", engine.load(on).told == AFTERNOON + 3600)
             check("w7_not_in_a_group", store.thoughts.open(GROUP, now=AFTERNOON + 3600) == [])
-            second = ScriptLLM([plant], note("我第三次去看树苗。", "", "我还想告诉你：我种了第三棵树苗。"))
+            second = ScriptLLM([plant], note("我第三次去看树苗。", "", "我又去看那棵树苗了。"))
             visit = asyncio.run(worker(store, second, on, [AFTERNOON + 7200]).visit(AFTERNOON + 7200))
             check("w7_second_same_day_not_kept", visit.wish == "day_cap" and len(store.thoughts.open(OWNER, now=AFTERNOON + 7200)) == 1)
             check("w7_second_same_day_prompt_has_no_line", '- "tell": "".' in second.note_calls[0][0]["content"])
             check("w7_second_note_still_kept", any(r["observed"] == "我第三次去看树苗。" for r in world_rows(store)))
             nextday = datetime(2026, 11, 11, 10, 0, tzinfo=TZ).timestamp()
-            third = ScriptLLM([plant], note("我去看了看树苗。", "", "今天我又种了一棵树苗。"))
+            third = ScriptLLM([plant], note("我去看了看树苗。", "", "今天我又去看了那棵树苗。"))
             visit = asyncio.run(worker(store, third, on, [nextday]).visit(nextday))
-            check("w7_next_day_kept", visit.wish == "kept" and any(t["text"] == "今天我又种了一棵树苗。" for t in store.thoughts.open(OWNER, now=nextday)))
+            check("w7_next_day_kept", visit.wish == "kept" and any(t["text"] == "今天我又去看了那棵树苗。" for t in store.thoughts.open(OWNER, now=nextday)))
             later = nextday + 86400
             for name, s, word in (("dm_off", settings(folder, owner_ids=frozenset({OWNER})), "off"),
                                   ("no_owner", settings(folder, proactive_owner_dm=True), "no_owner")):
-                llm = ScriptLLM([plant], note("我去看了看树苗。", "", "树苗种好了，想给你看。"))
+                llm = ScriptLLM([plant], note("我去看了看树苗。", "", "想给你看家旁边的树苗。"))
                 visit = asyncio.run(worker(store, llm, s, [later]).visit(later))
-                check(f"w7_{name}_no_thought", visit.wish == word and not any(t["text"] == "树苗种好了，想给你看。"
+                check(f"w7_{name}_no_thought", visit.wish == word and not any(t["text"] == "想给你看家旁边的树苗。"
                       for t in store.thoughts.open(OWNER, now=later)), visit.wish)
                 check(f"w7_{name}_prompt_has_no_line", '- "tell": "".' in llm.note_calls[0][0]["content"])
                 later += 86400
@@ -812,13 +812,13 @@ def test_w12_eval_program() -> None:
     with tempfile.TemporaryDirectory() as folder:
         s = settings(folder, proactive_owner_dm=True, owner_ids=frozenset({OWNER}))
         llm = ScriptLLM([("", [call("plant", {"item": "sapling", "dir": "east"})]), ("bye", []),
-                         ("", [call("look", {})]), ("bye", [])], note("我在树苗旁边站了一会儿。", "开心。", "我种了一棵树苗，想给你看。"))
+                         ("", [call("look", {})]), ("bye", [])], note("我在树苗旁边站了一会儿。", "开心。", "家旁边的树苗真可爱，想给你看。"))
         out = os.path.join(folder, "out")
         visits = asyncio.run(module.run_visits(llm, s, visits=2, gap_minutes=400, out=out, start=AFTERNOON, show=shown.append))
         text = "\n".join(shown)
         check("w12_two_visits", len(visits) == 2 and text.count("=== Visit ") == 2, text[:200])
         check("w12_prints_actions_goal_note_wish", "1. plant {'item': 'sapling', 'dir': 'east'}" in text and "goal: (none)" in text
-              and "note: 我在树苗旁边站了一会儿。 / felt: 开心。" in text and "wish to tell: 我种了一棵树苗，想给你看。 [kept]" in text
+              and "note: 我在树苗旁边站了一会儿。 / felt: 开心。" in text and "wish to tell: 家旁边的树苗真可爱，想给你看。 [kept]" in text
               and "[day_cap]" in text, text)
         check("w12_full_results_printed", "Bag:" in text and "next time: (none) [none]" in text, text[-300:])
         check("w12_plant_grew_on_the_clock", "grew into a tree" in llm.tool_rounds[2][0]["content"])

@@ -12368,7 +12368,8 @@ def test_own_words_after_sharing() -> None:
             asyncio.run(batching.build_batch_lines(k.ctx, None, chat, k.ctx.state(chat), [turn], direct=True, watch_links_on=False, link_watch={}, link_partial={}))
         check("words_writeback", k.row(24)["text"] == caption + " ｜ " + fact and caption in card() and fact not in card(), card())
         add(25, "I typed [photo shows: nothing] in items[shows:] of code")
-        k.llm.complete_answer = json.dumps({"memories": [fact], "slangs": [{"term": "joined", "meaning": "a greeting"}]})
+        k.llm.complete_answer = json.dumps({"memories": [{"text": fact, "msg_id": rid}],
+                                            "slangs": [{"term": "joined", "meaning": "a greeting"}]})
         asyncio.run(worker._extract_rows(chat, "Hall", store.messages.after(chat, 0, 50)))
         text = k.llm.completes[-1][1]
         check("words_event", "Dan joined" in text and "joined" not in store.plans.list_slangs(chat), text)
