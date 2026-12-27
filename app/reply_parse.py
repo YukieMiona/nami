@@ -1073,6 +1073,8 @@ def _clean_segment(
     text = _LINE_TAG_RE.sub("", text)
     text = _QUOTE_MARK_RE.sub("", text)
     text = text.replace("\r", "")
+    # Up to here, what goes is the form of a history line and no word of hers.
+    letters = _letters(text)
     asides: list[str] = []
 
     def _keep_aside(match: re.Match) -> str:
@@ -1108,8 +1110,8 @@ def _clean_segment(
     text = _MD_ITALIC_RE.sub(r"\1", text)
     text = _strip_tags(text)
     changes = [] if changes is None else changes
-    # The marks and the copied forms that no rule above names: the number of letters and digits that went with them.
-    if len(changes) == before and (lost := _letters(raw) - _letters(text)) > 0:
+    # A loss that no rule above names: the number of letters and digits that went with the marks.
+    if len(changes) == before and (lost := letters - _letters(text)) > 0:
         changes.append(f"removed:{lost}")
     text, tells = _AI_TELL_RE.subn("", text)
     if tells:
@@ -1773,7 +1775,7 @@ def parse_reply(
     bubble that is not the last is left out). A sentence in the voice of an assistant is removed, a
     greeting gets the time of `hour`, and `max_sentences` cuts a bubble. With a `changes` list, each
     such change is added to it (`cut:<chars>`, `repeat`, `merged:<count>`, `left_out:<count>`, `ai_tell`,
-    `greeting`, `sentence_cap:<words>`, `note:<letters>`, `removed:<letters>` for marks and copied forms, `dropped:<reason>` for a bubble), so the caller can write a log line (AGENTS.md, "Logs"). The
+    `greeting`, `sentence_cap:<words>`, `note:<letters>`, `removed:<letters>` for marks, `dropped:<reason>` for a bubble), so the caller can write a log line (AGENTS.md, "Logs"). The
     spaces that the parse adds between Chinese and Latin text do not count in the 200 characters.
 
     `names`: her names and the names of the members in the prompt. A bubble that starts with one

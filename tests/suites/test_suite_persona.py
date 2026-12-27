@@ -1307,7 +1307,7 @@ def test_one_parse_gives_text_ids_and_prefixes() -> None:
          (["嗯嗯没问题", "这个我也想知道"], [40, 41], none2, None, [])),
         ("prefix", "(回复 Mio: 周末去哪) 西山不错|||还有一句", {},
          (["西山不错", "还有一句"], [0, 0], [("Mio", "周末去哪"), ("", "")], None, [])),
-        ("lone_python", "python\n[[回复:5]] 甲甲\n乙乙", {}, (["甲甲", "乙乙"], [5, 0], none2, None, [])),
+        ("lone_python", "python\n[[回复:5]] 甲甲\n乙乙", {}, (["甲甲", "乙乙"], [5, 0], none2, None, ["dropped:language"])),
         ("think_and_sticker", "<think>先想一下</think>[[表情:开心]] 好呀|||好呀|||再见", {},
          (["好呀", "再见"], [0, 0], none2, "happy", ["repeat"])),
         ("merge", "[[回复:1]] 甲\n[[回复:2]] 乙\n丙丙丙", {"max_segments": 2},
@@ -2175,7 +2175,7 @@ def test_p16_her_words_stay() -> None:
         ("tag_strong", "<STRONG>好</STRONG>", "好", ["removed:12"]), ("tag_made_up", "<answer>好的</answer>", "好的", ["removed:12"]),
         ("tag_odd", '<a  HREF = "x">好</a>', "好", ["removed:7"]), ("tag_break_after_a_word", "ok<br / >好", "ok 好", ["removed:2"]),
         ("bold_number", "我打了3**8折**", "我打了 38 折", []), ("numbered", "-1. 买菜", "1. 买菜", []), ("link", '<a href="https://example.org">这里</a>', "这里", ["removed:21"]),
-        ("break", "看<br/>这里", "看这里", ["removed:2"]), ("line_id", "#12) 好看", "好看", ["removed:2"]),
+        ("break", "看<br/>这里", "看这里", ["removed:2"]), ("line_id", "#12) 好看", "好看", []),
         ("fence", "```go\n好的\n```", "好的", []), ("fence_left", "好的\n```\ngo\n```", "好的", ["dropped:language"]),
         ("language", "python\n好的", "好的", ["dropped:language"]), ("note", "【注意: 明天八点停水】\n记得接水", "记得接水", ["note:8"]),
     ):
