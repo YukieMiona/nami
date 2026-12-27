@@ -2032,6 +2032,8 @@ async def _muted_cards(ctx, seen, title):
 async def _owner_cards(ctx):
     from types import SimpleNamespace as S
     from unittest.mock import AsyncMock, patch
+    from aiogram.exceptions import TelegramForbiddenError
+    from app import i18n
     from app.handlers import hub, memory, panel, stats, world
     from app.handlers.commands import Command
     from tests.doubles import replykit as kit
@@ -2041,7 +2043,7 @@ async def _owner_cards(ctx):
     bot = S(send_media_group=AsyncMock(), send_chat_action=AsyncMock(), get_chat=AsyncMock(return_value=shared.chat))
     for module, handler, command, args, chat in (
         (world, world.on_world, "/world", (bot,), 222), (world, world.on_world, "/world", (bot,), _GROUP),
-        (memory, memory.on_memories, "/memories", (), _GROUP), (stats, stats.on_stats, "/stats all", (bot,), _GROUP),
+        (memory, memory.on_memories, "/memories", (bot,), _GROUP), (stats, stats.on_stats, "/stats all", (bot,), _GROUP),
         (panel, panel.on_panel, "/panel", (), _GROUP),
     ):
         member = kit.fake_message(command, kit.chat(chat, _MARK), 222, reply=AsyncMock(), reply_to_message=shared)
@@ -2057,15 +2059,36 @@ async def _owner_cards(ctx):
         await world.on_world(own, bot, ctx)
         bot.send_media_group.assert_awaited_once()
         shared.reply = AsyncMock(return_value=None)
-        await memory.on_memories(shared, ctx)
-        check("owner_memories", _MARK in shared.reply.await_args.args[0])
+        # The memories go to the private chat of the owner; the group gets one line without them.
+        bot.send_message = AsyncMock()
+        await memory.on_memories(shared, bot, ctx)
+        sent = bot.send_message.await_args.args
+        check("owner_memories", sent[0] == _OWNER and "bluebird memory" in sent[1] and "#" in sent[1], sent, raise_on_fail=False)
+        said = shared.reply.await_args.args[0]
+        check("group_reads_no_memory", shared.reply.await_count == 1 and _MARK not in said and "#" not in said, said, raise_on_fail=False)
+        bot.send_message = AsyncMock(side_effect=TelegramForbiddenError(method=None, message="bot can't initiate conversation"))
+        await memory.on_memories(shared, bot, ctx)
+        closed = shared.reply.await_args.args[0]
+        bot.send_message = AsyncMock(side_effect=TimeoutError())
+        await memory.on_memories(shared, bot, ctx)
+        failed = shared.reply.await_args.args[0]
+        check("group_reads_no_memory_after_a_failure", not any(_MARK in x or "#" in x for x in (closed, failed))
+              and (closed, failed) == (i18n.t("memories_private_closed"), i18n.t("memories_private_failed")), (closed, failed), raise_on_fail=False)
+        ctx.store.plans.put("chat_locale", str(_GROUP), payload="ja")
+        ctx.store.plans.put("chat_locale", str(_OWNER), payload="zh")
+        bot.send_message = AsyncMock()
+        await memory.on_memories(shared, bot, ctx)
+        page = bot.send_message.await_args.args[1]
+        check("owner_memories_in_the_language_of_the_owner", "第 1 页" in page, page, raise_on_fail=False)
+        for chat in (_GROUP, _OWNER):
+            ctx.store.plans.put("chat_locale", str(chat), payload="default")
         shared.text = "/stats all"
         await stats.on_stats(shared, bot, ctx)
         check("owner_cost", _MARK in shared.reply.await_args.args[0])
         shared.text = "/panel"
         await panel.on_panel(shared, ctx)
         check("owner_panel", bool(shared.reply.await_args.kwargs.get("reply_markup")))
-        for data in ("hub:panel", "hub:stats", "pnl:page:{}:settings", "pnl:page:{}:feelings", "pnl:mems:{}:1", "pnl:stats:{}:1"):
+        for data in ("hub:panel", "hub:stats", "pnl:page:{}:settings", "pnl:page:{}:feelings", "pnl:page:{}:ops", "pnl:mems:{}:1", "pnl:stats:{}:1"):
             is_hub = data.startswith("hub:")
             handler = hub.on_hub_callback if is_hub else panel.on_panel_callback
             query = S(data=f"{data}:{_GROUP}" if is_hub else data.format(_GROUP), message=shared,
@@ -2075,8 +2098,36 @@ async def _owner_cards(ctx):
             shared.edit_text.assert_not_awaited()
             check("member_denied_" + data, query.answer.await_args.kwargs.get("show_alert") is True)
             query.from_user = shared.from_user
+            query.answer.reset_mock()
             await handler(query, ctx)
-            shared.edit_text.assert_awaited_once()
+            if data in ("hub:panel", "pnl:page:{}:settings", "pnl:page:{}:feelings"):
+                shared.edit_text.assert_awaited_once()
+                continue
+            # The page of the memories and the spend does not open in a group, also for an owner and an old button.
+            check("ops_not_in_a_group_" + data, shared.edit_text.await_count == 0
+                  and query.answer.await_args.kwargs.get("show_alert") is True, query.answer.await_args, raise_on_fail=False)
+            own = kit.fake_message("panel", kit.chat(_OWNER), _OWNER, edit_text=AsyncMock())
+            private = S(data=query.data.replace(str(_GROUP), str(_OWNER)), message=own, from_user=own.from_user, answer=AsyncMock())
+            await handler(private, ctx)
+            check("ops_in_the_private_chat_" + data, own.edit_text.await_count == 1, private.answer.await_args, raise_on_fail=False)
+        weekly = S(data=f"pnl:weekly:{_GROUP}", message=shared, from_user=shared.from_user, answer=AsyncMock())
+        shared.edit_text.reset_mock()
+        await panel.on_panel_callback(weekly, ctx)
+        report = shared.edit_text.await_args.args[0]
+        check("group_weekly_report_has_no_memory", "bluebird memory" not in report and i18n.t("panel_ops_24h_overview") not in report
+              and i18n.t("panel_op_feedback", info="").strip() in report, report, raise_on_fail=False)
+        own.edit_text.reset_mock()
+        weekly = S(data=f"pnl:weekly:{_OWNER}", message=own, from_user=own.from_user, answer=AsyncMock())
+        await panel.on_panel_callback(weekly, ctx)
+        check("private_weekly_report_is_on_the_page_ops", i18n.t("panel_ops_24h_overview") in own.edit_text.await_args.args[0], raise_on_fail=False)
+        for chat, want in ((_GROUP, 1), (_OWNER, 0)):
+            rows = panel.build_panel_content(ctx, chat, page="status")[1].inline_keyboard
+            check(f"status_weekly_button_{want}", sum(b.callback_data == f"pnl:weekly:{chat}" for row in rows for b in row) == want, raise_on_fail=False)
+        for chat in (_GROUP, _OWNER):
+            found = [b.callback_data for _, kb in [hub._build_hub_content(ctx, chat, chat > 0, True),
+                     *(panel.build_panel_content(ctx, chat, page=page) for page in ("settings", "status", "config"))]
+                     for row in kb.inline_keyboard for b in row if b.callback_data and (":ops" in b.callback_data or "hub:stats" in b.callback_data)]
+            check(f"ops_buttons_{'private' if chat > 0 else 'group'}", len(found) == (4 if chat > 0 else 0), found, raise_on_fail=False)
 
 
 async def _muted_review(ctx, now):

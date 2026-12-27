@@ -23,6 +23,7 @@ from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import chat_settings, settings_table
+from ..access import is_private_chat
 from ..canned import pick as canned_pick
 from ..config import (
     LLM_MAX_TOKENS_MAX,
@@ -325,7 +326,7 @@ def _build_status_page(
             )
         )
     if probe_info:
-        text_lines.append(i18n_t("panel_probe_result", info=probe_info))
+        text_lines.append(i18n_t("panel_op_feedback", info=probe_info))
 
     if show_roster:
         roster = store.profiles.ranked(chat_id, 5)
@@ -387,13 +388,26 @@ def _build_status_page(
         InlineKeyboardButton(
             text=i18n_t("btn_tab_status_active", locale=loc), callback_data=f"pnl:page:{chat_id}:status"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops"
-        ),
+        *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3])
+    rows = (row1, row2, _weekly_row(chat_id, loc), row3)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[row for row in rows if row])
     return text, keyboard
+
+
+def _ops_tab(chat_id: int, loc: str) -> list[InlineKeyboardButton]:
+    """The button of the page `ops`. Not in a group: each member can read a panel that is open there."""
+    if not is_private_chat(chat_id):
+        return []
+    return [InlineKeyboardButton(text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops")]
+
+
+def _weekly_row(chat_id: int, loc: str) -> list[InlineKeyboardButton]:
+    """The weekly report on the page `status` of a group: counts and names only. In a private chat it is on the page `ops`."""
+    if is_private_chat(chat_id):
+        return []
+    return [InlineKeyboardButton(text=i18n_t("btn_weekly_report", locale=loc), callback_data=f"pnl:weekly:{chat_id}")]
 
 
 def _build_ops_page(
@@ -642,9 +656,7 @@ def _build_config_page(
         InlineKeyboardButton(
             text=i18n_t("btn_tab_status", locale=loc), callback_data=f"pnl:page:{chat_id}:status"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops"
-        ),
+        *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
 
@@ -731,9 +743,7 @@ def _build_settings_page(
         InlineKeyboardButton(
             text=i18n_t("btn_tab_status_next", locale=loc), callback_data=f"pnl:page:{chat_id}:status"
         ),
-        InlineKeyboardButton(
-            text=i18n_t("btn_tab_ops_next", locale=loc), callback_data=f"pnl:page:{chat_id}:ops"
-        ),
+        *_ops_tab(chat_id, loc),
         InlineKeyboardButton(text=i18n_t("btn_close", locale=loc), callback_data=f"pnl:close:{chat_id}"),
     ]
 
@@ -766,7 +776,8 @@ def build_panel_content(
     Pages:
     - page="settings" (persona & pacing): tone switching, interjection pacing, reset;
     - page="status" (status & schedule): biological rhythm, mood, daily schedule, active roster;
-    - page="ops" (ops & data): endpoint latency probes, defragmentation, data overview, memories;
+    - page="ops" (ops & data): endpoint latency probes, defragmentation, data overview, memories. Only for a panel in a private chat:
+      the callers check it;
     - page="config" (config & parameters): configuration inspection and dynamic tuning.
 
     `counts`: the page "status" tells how many times she spoke first today, and how many notes she has open. Only for an
@@ -1019,7 +1030,15 @@ _VIEW_TAPS = {
 }
 
 
-def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) -> _Redraw | None:
+def _opens_ops(action: str, parts: list[str]) -> bool:
+    """Whether a tap shows the page `ops` (memories, spend, counts of the database). The weekly report has a page of its own
+    choice (`_redraw_tap`)."""
+    if action == "page":
+        return len(parts) >= 4 and parts[3] == "ops"
+    return action in _VIEW_TAPS and _VIEW_TAPS[action][1] == "ops"
+
+
+def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str], *, private: bool = False) -> _Redraw | None:
     """The taps of the panel that show one page: do the change of the tap, and tell which page to draw.
 
     None: the action is not one of these (`on_panel_callback` then shows the main page). The
@@ -1070,7 +1089,10 @@ def _redraw_tap(ctx: AppContext, chat_id: int, action: str, parts: list[str]) ->
         probe_info = i18n_t(
             "panel_week_summary", msgs=rep.get("messages_7d", 0), mems=rep.get("new_memories_7d", 0), talkers=t_str,
         )
-        return _Redraw("ops", i18n_t("toast_weekly_generated"), probe_info, {"show_stats": True})
+        toast = i18n_t("toast_weekly_generated")
+        if not private:
+            return _Redraw("status", toast, probe_info)
+        return _Redraw("ops", toast, probe_info, {"show_stats": True})
     return None
 
 
@@ -1136,6 +1158,12 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         await panel_table.handle(query, ctx, parts, chat_id, user_id)
         return
 
+    if _opens_ops(action, parts) and not _in_private(target_msg):
+        # A panel from before this rule can still have the button.
+        with contextlib.suppress(Exception):
+            await query.answer(i18n_t("toast_private_only"), show_alert=True)
+        return
+
     probe_info = ""
     toast_msg = i18n_t("toast_updated")
 
@@ -1143,7 +1171,7 @@ async def on_panel_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | No
         toast_msg, probe_info = await _apply_setting_action(
             ctx, chat_id, action, parts, toast_msg, probe_info,
         )
-        tap = _redraw_tap(ctx, chat_id, action, parts)
+        tap = _redraw_tap(ctx, chat_id, action, parts, private=_in_private(target_msg))
         if tap is not None:
             if tap.page is None:
                 return

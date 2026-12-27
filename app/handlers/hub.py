@@ -188,8 +188,10 @@ def _build_hub_content(
             InlineKeyboardButton(
                 text=i18n_t("btn_admin_console", locale=loc), callback_data=f"hub:panel:{chat_id}"
             ),
-            InlineKeyboardButton(text=i18n_t("btn_ops_data", locale=loc), callback_data=f"hub:stats:{chat_id}"),
         ]
+        if is_private:
+            # The page has memories and the spend: not for the members of a group.
+            row3.append(InlineKeyboardButton(text=i18n_t("btn_ops_data", locale=loc), callback_data=f"hub:stats:{chat_id}"))
         keyboard_rows.append(row3)
         lines.append(i18n_t("hub_admin_notice", locale=loc))
 
@@ -421,6 +423,9 @@ async def on_hub_callback(query: CallbackQuery, ctx: AppContext, bot: Bot | None
         is_owner = caller_id in ctx.settings.owner_ids
         if not is_owner:
             await query.answer(i18n_t("toast_stats_admin_only"), show_alert=True)
+            return
+        if not is_private_msg:
+            await query.answer(i18n_t("toast_private_only"), show_alert=True)
             return
         text, kb = build_panel_content(ctx, chat_id, chat_title, show_stats=True, page="ops")
         if target_msg and hasattr(target_msg, "edit_text"):

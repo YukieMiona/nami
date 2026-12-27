@@ -460,21 +460,21 @@ def build_llm(settings: Settings) -> LLMClient:
 # Advanced administration and operations are consolidated in the /panel console.
 _LOCALIZED_COMMANDS: dict[str, list[BotCommand]] = {
     "zh": [
-        BotCommand(command="panel", description="🎛️ 控制中心（性格/节奏/运维）"),
+        BotCommand(command="panel", description="🎛️ 控制中心（性格/节奏/状态）"),
         BotCommand(command="whoami", description="👤 个人画像与群聊印象"),
         BotCommand(command="help", description="📖 功能指南与玩法说明"),
         BotCommand(command="forgetme", description="🙈 退出个人画像记录（保持隐私）"),
         BotCommand(command="rememberme", description="👀 恢复个人画像记录"),
     ],
     "en": [
-        BotCommand(command="panel", description="🎛️ Control Center (persona/pacing/ops)"),
+        BotCommand(command="panel", description="🎛️ Control Center (persona/pacing/status)"),
         BotCommand(command="whoami", description="👤 Persona Profile & Group Impressions"),
         BotCommand(command="help", description="📖 Feature Guide & Instructions"),
         BotCommand(command="forgetme", description="🙈 Opt out of persona memory tracking"),
         BotCommand(command="rememberme", description="👀 Resume persona memory tracking"),
     ],
     "ja": [
-        BotCommand(command="panel", description="🎛️ コントロールセンター（性格/テンポ/運用）"),
+        BotCommand(command="panel", description="🎛️ コントロールセンター（性格/テンポ/状態）"),
         BotCommand(command="whoami", description="👤 プロフィールとグループの印象"),
         BotCommand(command="help", description="📖 ガイドと使い方"),
         BotCommand(command="forgetme", description="🙈 プロフィール記録をオプトアウト"),
