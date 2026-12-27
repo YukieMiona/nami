@@ -4251,6 +4251,7 @@ class Full:
 
 real = supervisor.listen
 supervisor.listen = lambda path: Full(real(path))
+sys.excepthook = lambda *_: None  # on a slow machine, the signal came while Python printed the error, and not in the wait
 sys.exit(supervisor.main(sys.argv[1:]))
 """
     with _host() as host:
