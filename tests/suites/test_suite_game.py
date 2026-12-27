@@ -638,6 +638,8 @@ def test_p31_game_deadlines_and_cleanup() -> None:
             assert numbers.get_session(-100123) is (second if active else None)
             assert words.get_session(-100789) is fresh
             assert words.get_session(-100456) is (waiting if active else None)
+            # An expired game is out of the table after the look, not only hidden.
+            assert words.stop_game(-100456) is active
             assert first.accept_move("今天真热") == (False, "")
             ok, reply = first.accept_move("怡然自得")
             assert ok is active and bool(reply) is active
