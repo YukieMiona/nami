@@ -243,6 +243,7 @@ def test_s0_pacing_change_is_owner_only() -> None:
 # ---------------------------------------------------------------------------
 
 def test_s1_command_dispatch() -> None:
+    _s1_the_probe_report_escapes_a_model_name()
     print("\n--- Section 1: Command dispatch & routing ---")
 
     # Section 1.1: Behavioral assistant-collision avoidance
@@ -327,6 +328,25 @@ def test_s1_command_dispatch() -> None:
 # ---------------------------------------------------------------------------
 # Section 2: Inline panel, keyboard layout, callbacks, and pagination
 # ---------------------------------------------------------------------------
+
+def _s1_the_probe_report_escapes_a_model_name() -> None:
+    """The report is HTML. Telegram refuses it when a model name has a `<`, and the owner got no report."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.handlers.diag import on_probe
+
+    print("\n--- Section 1: the probe report ---")
+    llm = SimpleNamespace(
+        provider_status=lambda: {"probe_model": "a<b", "probe_fallback_model": "c<d", "active_model": "e<f", "fallback_configured": True},
+        ping_provider=AsyncMock(return_value=(True, 12.0, "")),
+    )
+    message = SimpleNamespace(from_user=SimpleNamespace(id=111, is_bot=False), sender_chat=None, chat=SimpleNamespace(id=111, type="private"),
+                              reply=AsyncMock(return_value=SimpleNamespace(delete=AsyncMock())))
+    asyncio.run(on_probe(message, SimpleNamespace(settings=SimpleNamespace(owner_ids={111}), llm=llm)))
+    report = message.reply.await_args.args[0]
+    check("s1_probe_report_escapes_model_names", all(name in report for name in ("a&lt;b", "c&lt;d", "e&lt;f")), report, raise_on_fail=False)
+
 
 def test_s2_inline_panel_and_callbacks() -> None:
     print("\n--- Section 2: Inline panel and callbacks ---")

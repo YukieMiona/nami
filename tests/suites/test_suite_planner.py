@@ -65,16 +65,40 @@ except (ImportError, ValueError):
     from tests.suites._fixtures import check
 
 
+def test_s1_her_own_day_has_the_holidays_of_her_language() -> None:
+    """Her day plan and the prompts of her own time have no chat. They had the holidays of mainland China for each bot."""
+    from unittest.mock import patch
+
+    from app import i18n, own_view
+    from app.planner import default_day_blocks
+
+    print("--- Section 1: the holidays of her own day ---")
+    national, culture = date(2026, 10, 1), date(2026, 11, 3)
+    for locale, at_national, at_culture in (("zh", True, False), ("zh-tw", False, False), ("ja", False, True), ("en", False, False)):
+        with patch.dict(os.environ, {"BOT_LOCALE": locale}):
+            off = tuple(is_holiday(day)[0] for day in (national, culture))
+            blocks = tuple(default_day_blocks(day)["base"] == 0.2 for day in (national, culture))
+            clock = tuple("public holiday:" in own_view._clock_line(datetime(day.year, day.month, day.day, 12)).replace("Tomorrow is a public holiday:", "")
+                          for day in (national, culture))
+        check(f"s1_own_day_{locale}", off == blocks == clock == (at_national, at_culture), (off, blocks, clock), raise_on_fail=False)
+    with patch.dict(os.environ, {"BOT_LOCALE": "zh"}):
+        i18n.set_context_locale("ja")
+        try:
+            in_chat = tuple(is_holiday(day)[0] for day in (national, culture))
+        finally:
+            i18n.set_context_locale(None)
+    check("s1_own_day_ignores_the_language_of_a_chat", in_chat == (True, False), in_chat, raise_on_fail=False)
+
+
 def test_s1_holiday_and_workday_detection() -> None:
     print("--- Section 1: Holiday and workday shift detection ---")
-    # 1. Existing checks pass unchanged (default to Mainland China)
-    is_h, label_h = is_holiday(date(2026, 10, 1))
+    is_h, label_h = is_holiday(date(2026, 10, 1), region="zh")
     check("s1_national_day_is_holiday", is_h and "国庆" in label_h)
 
-    is_w, label_w = is_holiday(date(2026, 10, 10))
+    is_w, label_w = is_holiday(date(2026, 10, 10), region="zh")
     check("s1_workday_shift_detected", (not is_w) and ("调休" in label_w))
 
-    is_reg, _ = is_holiday(date(2026, 10, 14))
+    is_reg, _ = is_holiday(date(2026, 10, 14), region="zh")
     check("s1_regular_workday_not_holiday", not is_reg)
 
     # 2. One known date per region
@@ -2447,6 +2471,7 @@ def main() -> int:
     test_p7_mood_values_from_the_model_are_validated()
     test_s20_only_real_activity_reaches_prompt()
     print("=== Domain Test Suite: Circadian Planner (test_suite_planner.py) ===")
+    test_s1_her_own_day_has_the_holidays_of_her_language()
     test_s1_holiday_and_workday_detection()
     test_s2_ascii_timeline_and_render_status()
     test_s3_arousal_and_vibe_engine()
