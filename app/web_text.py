@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -27,6 +27,10 @@ PAGE_TIMEOUT = 6.0
 PAGE_MAX_BYTES = 256 * 1024
 SEARCH_RESULTS = 5
 PAGE_CHARS = 2500
+# The box beside the results: the summary of Wikipedia or Wikidata when the query is the name of an article. A shorter
+# one says less than the title of a result ("Meteorological body").
+BOX_CHARS = 400
+BOX_MIN_CHARS = 40
 # The backup search: the API of Keenable, a company. It needs no account and no key, only the name of the app. It logs
 # the search words with no fixed end date, and its terms let it use them, also for AI models. So it is off by default.
 _BACKUP_SEARCH = "https://api.keenable.ai/v1/search/public"
@@ -67,6 +71,29 @@ def _items(data: Any, text_key: str) -> list[dict[str, str]] | None:
     ]
 
 
+def _box(data: Any) -> dict[str, str] | None:
+    """The first box of a SearXNG answer that has a text and an address, as a result."""
+    for box in get_list(whole_text(data), "infoboxes") or ():
+        if isinstance(box, dict) and _has_host(box.get("id")):
+            text = one_line(box.get("content"), BOX_CHARS)
+            if len(text) >= BOX_MIN_CHARS:
+                return {"title": one_line(box.get("infobox"), 100), "url": one_line(box["id"], 400), "content": text}
+    return None
+
+
+def _with_box(items: list[dict[str, str]], box: dict[str, str]) -> list[dict[str, str]]:
+    """The box first, then the results with another address, at most SEARCH_RESULTS in all."""
+    address = unquote(box["url"])
+    return [box, *(item for item in items if unquote(item["url"]) != address)][:SEARCH_RESULTS]
+
+
+def _language(query: str) -> str:
+    """The language that SearXNG needs to find the article of a name: with none it reads the English Wikipedia."""
+    if re.search(r"[\u3040-\u30ff]", query):
+        return "ja"
+    return "zh" if re.search(r"[\u4e00-\u9fff]", query) else ""
+
+
 async def _backup_items(query: str, *, news: bool, seconds: float) -> list[dict[str, str]] | None:
     """The results of the backup search, or None when it gives no list of results in `seconds`."""
     body: dict[str, Any] = {"query": query, "max_results": SEARCH_RESULTS, "moderation": "moderate"}
@@ -88,35 +115,44 @@ async def _backup_items(query: str, *, news: bool, seconds: float) -> list[dict[
     return items
 
 
-async def search_items(base_url: str, query: str, *, news: bool = False, backup: bool = False) -> list[dict[str, str]] | None:
+async def search_items(
+    base_url: str, query: str, *, news: bool = False, backup: bool = False, box: bool = False,
+) -> list[dict[str, str]] | None:
     """The top SEARCH_RESULTS results (title, url, content), or None when the search is unavailable.
 
     SearXNG is asked first. Only when it gives no result, and only with `backup` (SEARCH_BACKUP_ENABLED), the query goes
     to the backup search.
+    `box`: the summary of an encyclopedia comes first, when SearXNG has one. A box with no result beside it does not count.
     `news`: only the news engines and the last month, so a result is an article and not the front page of a site.
     The values are untrusted web text, cut to one line each. A result with no host in its address is left out.
     """
     started = time.monotonic()
-    items = await _searxng_items(base_url, query, news=news)
-    if items or not backup:
-        return items
-    left = BOTH_TIMEOUT - (time.monotonic() - started)
-    found = await _backup_items(query, news=news, seconds=min(BACKUP_TIMEOUT, left))
-    return items if found is None else found
+    items, summary = await _searxng_items(base_url, query, news=news, box=box)
+    if not items and backup:
+        left = BOTH_TIMEOUT - (time.monotonic() - started)
+        found = await _backup_items(query, news=news, seconds=min(BACKUP_TIMEOUT, left))
+        items = items if found is None else found
+    return _with_box(items, summary) if items and summary else items
 
 
-async def _searxng_items(base_url: str, query: str, *, news: bool) -> list[dict[str, str]] | None:
+async def _searxng_items(
+    base_url: str, query: str, *, news: bool, box: bool,
+) -> tuple[list[dict[str, str]] | None, dict[str, str] | None]:
+    """The results (None when the search is unavailable), and the box when `box` asks for it and there is one."""
     params: dict[str, Any] = {"q": query, "format": "json", "safesearch": 1}
+    if box and (language := _language(query)):
+        params["language"] = language
     if news:
         params |= {"categories": "news", "time_range": "month"}
     try:
         async with asyncio.timeout(SEARCH_TIMEOUT), httpx.AsyncClient(timeout=SEARCH_TIMEOUT, trust_env=False) as client:
             resp = await client.get(f"{base_url}/search", params=params)
             resp.raise_for_status()
-            return _items(resp.json(), "content") or []
+            answer = resp.json()
+            return _items(answer, "content") or [], _box(answer) if box else None
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, RecursionError) as exc:
         log.info("Web search unavailable: %s", type(exc).__name__)
-        return None
+        return None, None
 
 
 _BLOCK_OPEN_RE = re.compile(r"<(script|style|noscript|svg|head)\b", re.I)

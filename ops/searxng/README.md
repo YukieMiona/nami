@@ -1,6 +1,6 @@
 # nami-search (SearXNG)
 
-A self-hosted SearXNG for Nami's `web_search` tool. Nami sends only the search keywords. SearXNG sends them to public search engines (Brave, DuckDuckGo, Google and others). No chat line leaves the host.
+A self-hosted SearXNG for Nami's `web_search` tool. Nami sends only the search keywords. SearXNG sends them to public search engines (Brave, DuckDuckGo, Google and others) and to Wikipedia. No chat line leaves the host.
 
 ## Build
 
@@ -24,8 +24,9 @@ docker build -t nami-search:<tag> ops/searxng
    ```
 
 2. Set `SEARXNG_SECRET` to a random value of 24 characters or more.
-3. Keep `mem_limit` at 300m. The service used 157 MB in a test on a 2-core host with 4 GB.
-4. In the `nami` environment, set `SEARXNG_BASE_URL=http://nami-search:8080` and `TOOLS_ENABLED=true`.
+3. Wikipedia, Wikidata and OpenStreetMap ask for a contact address with each request. `settings.yml` gives the address of this project. To give your own, set `SEARXNG_CONTACT_URL`.
+4. Keep `mem_limit` at 300m. The service used 157 MB in a test on a 2-core host with 4 GB.
+5. In the `nami` environment, set `SEARXNG_BASE_URL=http://nami-search:8080` and `TOOLS_ENABLED=true`.
 
 ## Check
 

@@ -224,7 +224,7 @@ async def web_search(base_url: str, query: str, muted_names: Any = (), *, backup
     query = public_query(query, muted_names)
     if not query:
         return "No query given."
-    items = await search_items(base_url, query, backup=backup)
+    items = await search_items(base_url, query, backup=backup, box=True)
     if items is None:
         return "Search is unavailable right now."
     lines = [f"{index}. {item['title']} | {item['url']} | {item['content']}" for index, item in enumerate(items, 1)]
