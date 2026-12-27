@@ -3655,7 +3655,7 @@ def _fact_sources_and_dates() -> None:
 
         lasting = "The club likes black coffee with breakfast every morning in the garden"
         store.memories.add(-100712, lasting, observed=int(time.time()) - 86400, source_user_id=101)
-        store.memories.add(-100712, lasting.replace("likes", "dislikes"), observed=int(time.time()) - 3600, source_user_id=102, expires_in=30)
+        store.memories.add(-100712, lasting.replace("likes", "dislikes"), observed=int(time.time()) - 3600, source_user_id=ANONYMOUS_BOT_ID, expires_in=30)
         llm.complete.return_value = json.dumps([{"text": lasting, "msg_id": 1}])
         asyncio.run(worker._extract_rows(-100712, "Hall", [dict(r, ts=int(time.time())) for r in rows]))
         live = [text for text in store.memories.texts(-100712) if "black coffee" in text]
@@ -4053,11 +4053,12 @@ def test_a_fact_belongs_to_its_member() -> None:
                             failed.append(("rule", stored, old, new, days, new_days, label, rows(chat)))
 
         # An exact repeat with the label `avoid` hides the near row of the other member too.
-        m.add(-1, fact, source_user_id=101)
-        m.add(-1, change, source_user_id=102)
-        m.add(-1, change, source_user_id=102, privacy="avoid")
-        if m.newest(-1, 5):
-            failed.append(("avoid_repeat", m.newest(-1, 5)))
+        for chat, user in ((-1, 102), (-14, 0)):
+            m.add(chat, fact, source_user_id=101)
+            m.add(chat, change, source_user_id=102)
+            m.add(chat, change, source_user_id=user, privacy="avoid")
+            if m.newest(chat, 5):
+                failed.append(("avoid_repeat", user, m.newest(chat, 5)))
 
         # A repeat of a lasting fact ends the temporary change of the speaker only.
         for chat, user in ((-2, 101), (-3, 102)):
@@ -4085,6 +4086,14 @@ def test_a_fact_belongs_to_its_member() -> None:
         m.dedupe(chat_id=-11, apply=True, bot_id=900)
         if m.recall(-11, "piano concert", 5) != [change]:
             failed.append(("ended", m.recall(-11, "piano concert", 5)))
+
+        # Nor does it bring back the first wording of a fact that an owner deleted.
+        m.add(-13, fact, source_user_id=101)
+        m.add(-13, change, source_user_id=101)
+        m.invalidate(-13, m.list_admin(-13)[0]["id"])
+        m.add(-13, fact)
+        if m.page(-13)[0]:
+            failed.append(("deleted", m.page(-13)))
 
         # Her repeat of a retired wording does not show the fact of a member in the undo time of a /forgetme.
         m.add(-12, fact, source_user_id=103)
@@ -4162,6 +4171,8 @@ def test_a_buried_fact_comes_back() -> None:
         "unknown": (lambda: buried(user=0), None, {}),
         "hers": (lambda: buried(user=900), None, {}),
         "secret": (lambda: buried(label="avoid"), None, {fact: "avoid"}),
+        # A chain of near copies: the last one is no near copy of the first.
+        "far_secret": (lambda: [add(fact, 101, by=2), add("小林在看牙医，每周三下午都要请假", 102, privacy="avoid")], None, {fact: "avoid"}),
         "near_secret": (then(lambda: add(third, 103, privacy="avoid")), None, {fact: "avoid", third: "avoid"}),
         "corrected": (then(at(5), lambda: add(third, 101)), None, {third: "public"}),
         "correction_buried": (lambda: [add(fact, 101, by=2), add(third, 101, by=3), add(other, 102)], None, {third: "public"}),
@@ -4202,6 +4213,8 @@ def test_a_buried_fact_comes_back() -> None:
                 "SELECT content, privacy FROM memories WHERE superseded=0 AND (invalid_at=0 OR invalid_at>?)", (now,))}
             if got != want:
                 failed.append((case, got))
+            if case == "ended" and m.list_admin(chat):
+                failed.append((case, "list", m.list_admin(chat)))
             if case == "back":
                 vectors = m.vectors(chat, 8, model="v").rows
                 if m.recall(chat, "香菜", 5) != [fact] or [r[1] for r in vectors] != [fact] or m.unembedded(chat, "v"):
@@ -5240,19 +5253,21 @@ def test_p28_replay_and_public_search() -> None:
 
     @prop_settings(PROPS, max_examples=48)
     @given(old=st.sampled_from(["public", "avoid"]), new=st.sampled_from(["public", "avoid"]),
-           replay=st.booleans(), age=st.sampled_from([0, 86399, 86400, 86401]), rewrite=st.booleans())
-    def prop_fact(old: str, new: str, replay: bool, age: int, rewrite: bool) -> None:
+           replay=st.booleans(), age=st.sampled_from([0, 86399, 86400, 86401]), rewrite=st.booleans(),
+           user=st.sampled_from([101, 102]))
+    def prop_fact(old: str, new: str, replay: bool, age: int, rewrite: bool, user: int) -> None:
         start = 1_800_000_000
         chat, fact = -100123, "春夏秋冬东南西北山川"
         with contextlib.closing(Store(":memory:", clock=Clock(start))) as store:
             store.memories.add(chat, fact, privacy=old, source_user_id=101, expires_in=1)
             store.clock.set(start + age)
             current = fact + "啊" if rewrite else fact
-            store.memories.add(chat, current, privacy=new, source_user_id=102, expires_in=2, reweight=not replay)
+            store.memories.add(chat, current, privacy=new, source_user_id=user, expires_in=2, reweight=not replay)
             rows = store.memories.search_global("春夏秋冬", public_only=True)
             revived = age < 86400 or rewrite or not replay
-            expected = [current] if revived and old == new == "public" else []
-            assert [r["content"] for r in rows] == expected, (old, new, age, rewrite, replay, rows)
+            both = [fact] if rewrite and user != 101 and age < 86400 else []
+            expected = [current, *both] if revived and old == new == "public" else []
+            assert [r["content"] for r in rows] == expected, (old, new, age, rewrite, replay, user, rows)
             if not rewrite:
                 records = store.memories.search_global(fact, chat_id=chat)
                 assert len(records) == 1 and records[0]["weight"] == int(not replay)
