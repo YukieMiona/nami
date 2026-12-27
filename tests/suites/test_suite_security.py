@@ -2366,6 +2366,7 @@ def test_private_numbers() -> None:
             store.llm.record_call(kind="chat", model="m", input_tokens=50 - cid % 50, output_tokens=1, duration_ms=1, chat_id=cid)
         wide = S(**{**vars(ctx), "settings": kit.settings(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset(many))})
         long_bot = S(get_chat=AsyncMock(side_effect=lambda cid: S(title="\U0001f33b" * 64)))
+        i18n.set_context_locale("en")
         rows = re.findall(r"^· .+?: (\d+) msgs .*?24h (\d+) calls ([\d.]+) CNY", await stats._stats_all(wide, long_bot, 0, 0), re.M)
         check("stats_rest_under_other", len(rows) == 14 and sum(int(r[1]) for r in rows) == 50, rows, raise_on_fail=False)
         check("stats_cost_short", all(len(r[2].partition(".")[2]) == 4 for r in rows), rows, raise_on_fail=False)
