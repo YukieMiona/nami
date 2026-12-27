@@ -31,7 +31,7 @@ except ImportError:
 from typing import Any, NamedTuple
 
 from ..config import MEMORY_RECENT_FILL_MAX, recent_fill_from_env
-from ..names import is_member_id, names_in_text, whole_name
+from ..names import is_member_id, names_in_text, one_quote, whole_name
 from ..trace import trace
 from .forgetme import Forgetme
 from .profiles import Profiles
@@ -1380,9 +1380,9 @@ class Memories(TableGroup):
 
     def named_member(self, chat_id: int, text: str, *, bot_id: int, shown: tuple[tuple[int, str], ...] = ()) -> int:
         """Only one full display name can resolve an uncertain source. Shared names stay ambiguous after an opt-out."""
-        folded = " ".join(text.split()).casefold()
+        folded = one_quote(" ".join(text.split()).casefold())
         matched = {uid for uid, name in (*self._member_names(chat_id, bot_id), *shown)
-                   if name.lstrip("@") in folded and names_in_text(text, (whole_name(name),))}
+                   if one_quote(name.lstrip("@")) in folded and names_in_text(text, (whole_name(name),))}
         if len(matched) != 1:
             return 0
         uid = matched.pop()

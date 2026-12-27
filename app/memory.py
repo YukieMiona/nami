@@ -8,7 +8,7 @@ import math
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -27,7 +27,7 @@ from .llm import LLMClient, error_text
 from .llm_types import LLMError
 from .local_time import Zone, zone_of
 from .model_json import Refused, get_object, memory_text, parse_extraction, parse_object
-from .names import is_member_id, quoted
+from .names import is_member_id, quoted, unquoted
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -894,12 +894,14 @@ class MemoryWorker:
                 shard_mark=shard_mark,
                 initial_mark=initial_mark,
             )
+        names = {str(r["name"]) for r in lines}
         candidates: list[tuple[str, dict]] = []
         shown = tuple((uid, " ".join(str(r["name"]).split()).casefold()) for r in lines
                       if is_member_id(uid := sender_of[int(r["id"])], self.bot_id))
         ambiguous = 0
         for item in items:
             text, ids, expires_in = _memory_source(item, sender_of)
+            text = unquoted(text, names)
             if not 4 <= len(text) <= 120 or is_injection_memory(text):
                 continue
             source = _one_source(ids, sender_of)
@@ -1013,7 +1015,7 @@ class MemoryWorker:
             mark = shard_mark or initial_mark
             fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
             try:
-                await self._save_thoughts(chat_id, parsed.thoughts, fresh, by_id)
+                await self._save_thoughts(chat_id, parsed.thoughts, fresh, by_id, names)
             except _STORE_ERRORS as exc:
                 log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
 
@@ -1021,7 +1023,9 @@ class MemoryWorker:
             log.info("Memories added chat=%s added=%d refused=%d", chat_id, added, len(items) - added)
         return added
 
-    async def _save_thoughts(self, chat_id: int, items: Any, sender_of: dict[int, int], sent_at: dict[int, int]) -> None:
+    async def _save_thoughts(
+        self, chat_id: int, items: Any, sender_of: dict[int, int], sent_at: dict[int, int], names: Iterable[str] = (),
+    ) -> None:
         """Keep what she may want to bring up. The model read member text, so check each field."""
         if not isinstance(items, list):
             return
@@ -1039,6 +1043,7 @@ class MemoryWorker:
             if not isinstance(item, dict):
                 continue
             text, ids, _ = _memory_source(item, sender_of)
+            text = unquoted(text, names)
             # Without a known message, /forgetme could not find this thought later.
             source = _one_source(ids, sender_of)
             sender = sender_of.get(source, 0)

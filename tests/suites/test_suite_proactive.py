@@ -1177,8 +1177,13 @@ def test_s15_her_own_message_keeps_a_label() -> None:
         store.messages._add(chat, 222, "Yuki Mio", "a synthetic line", message_id=1, ts=now - 1200)
         store.messages._add(chat, bot_id, her, "a synthetic answer", message_id=2, ts=now - 1100)
         store.messages._add(chat, 223, "Dr：Who", "a synthetic line", message_id=3, ts=now - 1000)
+        store.messages._add(chat, 227, 'Bo  "Cat" Li', "a synthetic line", message_id=4, ts=now - 990)
+        long_name = "Willow " * 8 + "Marsh"
+        store.messages._add(chat, 228, long_name, "a synthetic line", message_id=5, ts=now - 980)
         prompt = str(worker._idle_prompt(chat, now, locale="zh", thoughts=[{"id": 1, "text": "a synthetic note"}]))
-        check("s15_own_label_the_prompt_has_the_lines", "Yuki Mio：a synthetic line" in prompt and f"{her} (you)：" in prompt and "Ola" not in prompt, prompt[-600:])
+        check("s15_own_label_the_prompt_has_the_lines", all(
+            line in prompt for line in ('"Yuki Mio"：a synthetic line', f'"{her}" (you)：', '"Dr：Who"：a', '"Bo \'Cat\' Li"：a', f'"{long_name}"：a')
+        ) and "Ola" not in prompt, prompt[-900:])
         for n in range(12):
             store.messages._add(chat, 224, "Later", f"line {n}", message_id=10 + n, ts=now - 900 + n)
         for raw, want in (
@@ -1191,6 +1196,17 @@ def test_s15_her_own_message_keeps_a_label() -> None:
             ("Dr：Who：明天降温", ["明天降温"]),
             ("Ola：明天降温", ["明天降温"]),
             ("Zed：明天降温", ["明天降温"]),
+            # The names of the prompt are in quotes, and the model can copy the marks too.
+            (f'"{her}" (you)：明天降温', ["明天降温"]),
+            (f'"{her}"：明天降温', ["明天降温"]),
+            ('"Yuki Mio"：明天降温', ["明天降温"]),
+            ('"Yuki Mio": 明天降温|||"Yuki Mio"："早点睡"', ["明天降温", "早点睡"]),
+            ('“Yuki Mio”：“明天”要降温', ["“明天”要降温"]),
+            ('"Dr：Who"：明天降温', ["明天降温"]),
+            ('"Bo \'Cat\' Li"：明天降温', ["明天降温"]),
+            ("Bo 'Cat' Li：明天降温", ["明天降温"]),
+            (f'"{long_name}"：明天降温', ["明天降温"]),
+            ('"提醒"：明天降温', ['"提醒"：明天降温']),
         ):
             # The parse runs on the event loop, so it must not read the store.
             with patch.object(store.messages, "visible", side_effect=AssertionError("the parse read the store")):
@@ -1603,17 +1619,17 @@ def test_s16_her_own_lines_are_marked() -> None:
         worker = ProactiveWorker(store=store, llm=MagicMock(), settings=settings, ctx=ctx, bot=MagicMock())
         worker._log = logging.getLogger("test-proactive")
         lines = worker._recent_lines(chat)
-        check("s16_own_line_marked", "N (you)：你们考完了吗？" in lines, repr(lines))
-        check("s16_member_line_plain", any(x.startswith("Alice：周末去哪") for x in lines), repr(lines))
+        check("s16_own_line_marked", '"N" (you)：你们考完了吗？' in lines, repr(lines))
+        check("s16_member_line_plain", any(x.startswith('"Alice"：周末去哪') for x in lines), repr(lines))
         check("s16_opted_out_member_left_out", not any("我的私事" in x for x in lines), repr(lines))
         check("s16_before_reset_left_out", not any("重置前" in x for x in lines), repr(lines))
         check("s16_muted_name_masked", not any("小明" in x for x in lines), repr(lines))
         worker._recent_bot_topics = lambda c: []
         worker._last_human_ts = lambda c: 1001
         prompt = worker._idle_prompt(chat, 2000.0, locale="zh")
-        check("s16_prompt_marks_own_line", "N (you)：你们考完了吗？" in prompt, prompt[:200])
+        check("s16_prompt_marks_own_line", '"N" (you)：你们考完了吗？' in prompt, prompt[:200])
         # The prompt is model-only, so a speaker with no stored name is English (AGENTS.md rule 6).
-        check("s16_no_name_in_english", "someone：没有名字的人说的话" in prompt and "某人" not in prompt, repr(lines))
+        check("s16_no_name_in_english", '"someone"：没有名字的人说的话' in prompt and "某人" not in prompt, repr(lines))
         ctx.bot_id = 0
         check("s16_no_bot_id_no_mark", not any("(you)" in x for x in worker._recent_lines(chat)))
     finally:
@@ -3871,12 +3887,12 @@ def test_s74_her_own_message_and_the_lines_about_a_forgotten_member() -> None:
         check("s74_her_last_lines_hide_a_name", told not in prompt, prompt[:900])
         check("s74_her_last_lines_hide_an_answer", answered not in prompt, prompt[:900])
         check("s74_the_prompt_keeps_the_other_lines",
-              all(text in prompt for text in ("Bo：a free line", "Bo：an open line", "N (you)：a line of hers")),
+              all(text in prompt for text in ('"Bo"：a free line', '"Bo"：an open line', '"N" (you)：a line of hers')),
               prompt[:900])
         for n in range(20):
             store.messages._add(group, bo, "Bo", f"Zorblat said {n}", ts=int(now - 3600 + n))
         later = worker._idle_prompt(group, now, "en")
-        check("s74_a_hidden_line_uses_no_place_of_the_prompt", "Bo：a free line" in later, later[:900])
+        check("s74_a_hidden_line_uses_no_place_of_the_prompt", '"Bo"：a free line' in later, later[:900])
 
         # The two checks before a send. Her line in the group is 30 hours old: only the check of her last lines has it.
         store.messages._add(owner, her, "N", told, message_id=90, ts=int(now - 60))

@@ -16,7 +16,7 @@ from .db.messages import forward_kind, member_parts, shared_text
 from .i18n import normalize_locale, t, template_variants
 from .llm import LLMClient, error_text
 from .llm_types import LLMError
-from .names import mask_muted, mentions_muted, quoted
+from .names import mask_muted, mentions_muted, quoted, unquoted
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ async def maybe_summarize(
     except LLMError as exc:
         log.warning("Summary generation failed chat=%s error=%s", chat_id, error_text(exc))
         return mark
-    text = " ".join(str(raw or "").split())
+    text = unquoted(" ".join(str(raw or "").split()), (row.get("name") for row in lines))
     if not text:
         return mark
 

@@ -35,7 +35,7 @@ from typing import Any, NamedTuple
 from .access import her_chats, is_group_chat, is_private_chat
 from .config import local_zone
 from .local_time import wall_times
-from .names import mask_muted
+from .names import mask_muted, one_quote
 
 log = logging.getLogger(__name__)
 
@@ -239,8 +239,8 @@ def split_entries(text: str) -> list[str]:
 def _names_in(text: str, names: Iterable[str]) -> bool:
     """True when `text` has one of `names` anywhere, without case: a diary entry is only hidden, so
     a name of an active member or a short name hides it too."""
-    body = " ".join(text.split()).casefold()
-    return any(name.casefold() in body for name in names if name)
+    body = one_quote(" ".join(text.split()).casefold())
+    return any(one_quote(name.casefold()) in body for name in names if name)
 
 
 def render_days(

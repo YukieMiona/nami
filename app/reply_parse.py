@@ -18,6 +18,7 @@ from typing import Any
 
 from .i18n import template_variants
 from .llm_types import without_thoughts
+from .names import one_quote
 
 _EMOTION_EMOJI: dict[str, list[str]] = {
     "happy": ["😂", "😄", "😁", "😊", "🤣", "😆", "🥳", "😹"],
@@ -445,7 +446,8 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
     The model can copy the form of a history line, `#41) [10:30] Name：text`. `_ROLE_PREFIX_RE` finds
     only a short name with no space; this function finds each name that the caller gives (her names
     and the names in the prompt of the reply), with any characters and any case, also after a line
-    number, a clock or bold marks. A name of digits only is not looked for (`10:30`). The
+    number, a clock or bold marks, and with the marks of `names.quoted` (`"Yuki Mio" (you)：hello`).
+    A name of digits only is not looked for (`10:30`). The
     text is the same when no name is at its start, or when nothing follows the colon.
     """
     start = text[_NAME_LEAD_RE.match(text).end():]
@@ -453,7 +455,9 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
         if len(name) > _NAME_PREFIX_CHARS or name.isdigit():
             continue
         # A line that answers another one has `（回复 other：text）` between the name and the colon (`persona`).
-        found = re.match(re.escape(name) + rf"\**\s*(?:[（(]\s*回复 (?:[^（()）:：\n]|[（(][^（()）\n]*[)）]){{1,40}}[:：](?:[^（()）\n]|[（(][^（()）\n]*[)）])*[)）]\s*)?(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
+        shown = re.escape(one_quote(" ".join(name.split())))
+        label = rf'(?:{re.escape(name)}|{shown}|["“]{shown}["”])(?: \(you\))?'
+        found = re.match(label + rf"\**\s*(?:[（(]\s*回复 (?:[^（()）:：\n]|[（(][^（()）\n]*[)）]){{1,40}}[:：](?:[^（()）\n]|[（(][^（()）\n]*[)）])*[)）]\s*)?(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
         if found:
             return start[found.end():]
     return text
@@ -1061,10 +1065,15 @@ def _clean_segment(
         inner = text[1:-1].strip()
         if _REPLY_PREFIX_RE.match(inner) or _BARE_REPLY_PREFIX_RE.match(inner) or (names and _name_prefix(inner, names) != inner):
             text = inner
-    text = strip_quote_edges(text)
-    text = _REPLY_PREFIX_RE.sub("", text)
-    text = _BARE_REPLY_PREFIX_RE.sub("", text)
-    bare = _name_prefix(text, names) if names else text
+    # The marks of a copied `"Yuki Mio"：` belong to the name: the edge rule took them for the marks of the bubble.
+    bare = _name_prefix(text, names) if names and text[:1] in ('"', "“") else text
+    if bare == text:
+        text = strip_quote_edges(text)
+        text = _REPLY_PREFIX_RE.sub("", text)
+        text = _BARE_REPLY_PREFIX_RE.sub("", text)
+        bare = _name_prefix(text, names) if names else text
+    else:
+        bare = strip_quote_edges(bare)
     if bare != text:
         if changes is not None and not _ROLE_PREFIX_RE.match(text):
             # The short-label pattern removed such a name before this change, with no line.
