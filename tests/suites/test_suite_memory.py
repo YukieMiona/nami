@@ -4019,6 +4019,7 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
 
 def test_a_fact_belongs_to_its_member() -> None:
     """A near copy of another member replaced a fact: recall gave only the opposite statement."""
+    from unittest import TestCase
     from unittest.mock import AsyncMock, patch
 
     fact = "Finch likes the piano concert every Sunday morning in the park"
@@ -4105,18 +4106,59 @@ def test_a_fact_belongs_to_its_member() -> None:
 
         # The model cites no line, and two members talk: the name in a fact is no proof that its member said it.
         lines = [dict(id=i, user_id=u, name=n, text="a long evening line " * 4) for i, u, n in ((1, 101, "Finch"), (2, 102, "Wren"))]
-        for chat, before in ((-9, fact), (-10, "")):
-            llm = SimpleNamespace(complete=AsyncMock(return_value=json.dumps({"memories": [{"text": change, "msg_id": None}]})))
+        far, secret = "Not true: " + fact, {"privacy": "avoid"}
+        for chat, before, said, label, want, count in (
+            (-9, fact, change, {}, {fact: (101, "public")}, 1), (-10, "", change, {}, {change: (101, "public")}, 0),
+            # The start of the text differs, so only a look at each row of the member finds the near copy.
+            (-15, fact, far, {}, {fact: (101, "public")}, 1), (-16, fact, far, secret, {fact: (101, "avoid")}, 1),
+        ):
+            llm = SimpleNamespace(complete=AsyncMock(return_value=json.dumps({"memories": [{"text": said, "msg_id": None, **label}]})))
             worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
             worker.bot_id = 900
             if before:
                 m.add(chat, before, source_user_id=101)
-            asyncio.run(worker._extract_rows(chat, "Hall", lines))
+            with TestCase().assertLogs("app.memory", level="INFO") as logs:
+                added = asyncio.run(worker._extract_rows(chat, "Hall", lines))
             asyncio.run(worker._dedupe_after_extract(chat, 1))
-            if list(rows(chat)) != [before or change]:
-                failed.append(("uncited", chat, rows(chat)))
+            if rows(chat) != want:
+                failed.append((f"uncited_{'far' if said == far else 'near'}_{len(label)}", chat, rows(chat)))
+            line = [r.getMessage() for r in logs.records if "Memories skipped" in r.getMessage()]
+            if added != 1 - count or line != [f"Memories skipped chat={chat} reason=no_known_speaker count=1"] * count:
+                failed.append(("uncited_log", chat, added, line))
     # One failure of each kind.
     check("fact_belongs_to_its_member", not failed, list({f[0]: f for f in reversed(failed)}.values()), raise_on_fail=False)
+
+
+def test_near_copies_leave_room_for_other_facts() -> None:
+    """Near copies of one fact, each of another member, took each place of a recall."""
+    chat = -100720
+    copies = [f"小林每周三晚上都去河边的旧书店看漫画和小说{mark}" for mark in "一二三四五六七八"]
+    others = ["旧书店周一不开门", "河边的旧书店有一只橘猫", "旧书店老板会弹吉他", "旧书店二楼卖黑胶唱片", "旧书店门口有一棵桂花树", "旧书店年底要搬家"]
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        m.add(chat, "阿青怕打雷", source_user_id=109)
+        for i, text in enumerate(others):
+            m.add(chat, text, source_user_id=110 + i)
+        for i, text in enumerate(copies):
+            m.add(chat, text, source_user_id=101 + i)
+
+        def split(got: list[str]) -> tuple[int, int, int]:
+            last_other = max((i for i, text in enumerate(got) if text not in copies), default=-1)
+            return sum(text in copies for text in got), len(got), sum(text in copies for text in got[:last_other + 1])
+
+        for limit, want in ((8, (2, 8, 2)), (12, (6, 12, 2))):
+            got = m.recall(chat, "小林去旧书店", limit)
+            check(f"copies_leave_room_in_recall_{limit}", split(got) == want, (split(got), got), raise_on_fail=False)
+        rows = [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat, 20) if r["content"] in copies]
+        rows += [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat, 20) if r["content"] in others]
+        got = [r["content"] for r in m.recall_dated(chat, "", 8, vector_rows=rows)]
+        check("copies_leave_room_in_the_vector_leg", split(got) == (2, 8, 2), (split(got), got), raise_on_fail=False)
+        got = m.newest(chat, 8)
+        check("copies_leave_room_in_newest", split(got)[:2] == (2, 8), (split(got), got), raise_on_fail=False)
+        m.set_recent_fill(4)
+        got = m.recall(chat, "阿青", 8)
+        check("copies_leave_room_in_the_recent_fill", split(got)[:2] == (2, 5), (split(got), got), raise_on_fail=False)
+        check("copies_stay_in_the_list_of_the_owner", m.page(chat)[0] == 15 and len(m.list_admin(chat, 20)) == 15, m.page(chat))
 
 
 def test_restate_lasting_fact() -> None:
@@ -5271,6 +5313,7 @@ def main() -> None:
     test_temporary_statement_keeps_a_lasting_fact()
     test_restate_lasting_fact()
     test_a_fact_belongs_to_its_member()
+    test_near_copies_leave_room_for_other_facts()
     test_member_memory_has_a_near_successor()
     test_missing_fact_author()
     test_shown_source_forms_and_repeats()

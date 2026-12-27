@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable
+from typing import Any
 
 from .schema import RECALL_SYNONYMS, STOP, STOP_CHARS, SYNONYM_BLOCKERS
 
@@ -153,8 +154,35 @@ def near_duplicate(left: str, right: str, threshold: float = 0.8) -> bool:
     a, b = char_bigrams(left), char_bigrams(right)
     if not a or not b:
         return left.strip() == right.strip()
-    union = len(a | b)
-    return union > 0 and len(a & b) / union >= threshold
+    return near_grams(a, b, threshold)
+
+
+def near_grams(a: set[str], b: set[str], threshold: float = 0.8) -> bool:
+    """The rule of `near_duplicate` for the bigrams of two texts (`char_bigrams`), for a caller that compares many."""
+    both = len(a & b)
+    return both > 0 and both / (len(a) + len(b) - both) >= threshold
+
+
+def copies_last(rows: Iterable[Any], limit: int, shown: Iterable[Any] = (), most: int = 2) -> tuple[list[Any], list[Any]]:
+    """(first, copies): the first `limit` rows with at most `most` of one group of near copies, and the copies passed over.
+
+    Each member can have a near copy of one fact (`memories.can_retire`), so one fact could take each place of a list
+    with a limit. Two of them stay in front: they can say the opposite. A caller puts `copies` after the other rows.
+    The rows of `shown` are in the list already, so they count for each group.
+    """
+    first: list[Any] = []
+    copies: list[Any] = []
+    seen = [char_bigrams(str(row["content"])) for row in shown]
+    for row in rows:
+        if len(first) >= limit:
+            break
+        own = char_bigrams(str(row["content"]))
+        if sum(near_grams(own, other) for other in seen) >= most:
+            copies.append(row)
+        else:
+            first.append(row)
+            seen.append(own)
+    return first, copies
 
 
 def avoid_clause(exclude: Iterable[str], prefix: str = "") -> tuple[str, list[str]]:

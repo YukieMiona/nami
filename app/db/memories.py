@@ -40,12 +40,14 @@ from .search import (
     as_query_text,
     avoid_clause,
     char_bigrams,
+    copies_last,
     expand_query_synonyms,
     extract_keywords,
     fts_terms,
     gram_keys,
     mem_hash,
     near_duplicate,
+    near_grams,
     widen_short_query,
 )
 from .tables import OPTED_OUT_IDS, Shared, TableGroup, not_opted_out
@@ -367,7 +369,7 @@ class Memories(TableGroup):
         bot_id: int = 0,
         inferred: bool = False,
         named: bool = False,
-    ) -> None:
+    ) -> bool:
         """Store one memory, collapsing exact and near repeats.
 
         A repeat of something already known bumps that row's weight instead of
@@ -402,10 +404,13 @@ class Memories(TableGroup):
         source is then only the member whose name is in the text, and nobody knows
         who said it. Words with no known speaker do not replace the words of a
         member, and do not bring back a wording that its member replaced.
+
+        Returns False when the words were dropped: there is no text, or they have
+        no known speaker and the member has other words on the fact.
         """
         content = " ".join(content.split())
         if not content:
-            return
+            return False
         content = content[:500]
         digest = mem_hash(content)
         now = self._clock.now()
@@ -496,7 +501,7 @@ class Memories(TableGroup):
                     if privacy == "avoid":
                         self._hide_rows(self._near_rows(chat_id, content))
                     self._commit()
-                    return
+                    return True
                 if restated:
                     self._conn.execute("UPDATE memories SET valid_from=MAX(COALESCE(NULLIF(valid_from,0),ts),?) WHERE id=?", (seen, dup_id))
 
@@ -506,16 +511,19 @@ class Memories(TableGroup):
             if dup is not None and (not reweight or not new_live):
                 # Replays re-send observations that were already applied; the
                 # row's retirement or replacement since then stands.
-                return
+                return True
 
             near = [row for row in self._near_rows(chat_id, content) if dup is None or row["id"] != dup["id"]] if new_live else []
-            if self._unproven(speaker, dup, near, source_user_id, bot_id, now):
-                if privacy == "avoid":
-                    self._hide_rows(near)
-                    self._commit()
-                return
             # An anonymous repeat keeps the stored author when it revives a row.
             author = source_user_id or (dup["source_user_id"] if dup is not None else 0)
+            if author not in (0, bot_id, speaker):
+                # The author is not known to have said it. Only that member can change the own words on the fact.
+                own = self._own_words(chat_id, author, content, now)
+                if own or (dup is not None and dup["superseded"]):
+                    if privacy == "avoid":
+                        self._hide_rows([*near, *own])
+                        self._commit()
+                    return False
             # Use the stored lifetime on an exact repeat. A temporary wording cannot retire a permanent fact.
             ends = new_inv if dup_live else invalid_at
             stale = [
@@ -598,20 +606,18 @@ class Memories(TableGroup):
                     (new_id, *stale),
                 )
             self._commit()
+            return True
 
-    @staticmethod
-    def _unproven(speaker: int, dup: Any, near: Sequence[Any], source: int, bot_id: int, now: int) -> bool:
-        """True when the row would go to a member who is not known to have said it, and who has other words on the fact.
+    def _own_words(self, chat_id: int, author: int, content: str, now: int) -> list[Any]:
+        """The live rows of a member that are near copies of `content`: the next `dedupe` would retire them for a new row.
 
-        The member replaced this wording, or has a live near copy, which the next `dedupe` would retire for the new
-        row. Only that member can change the fact. The owner of the row is `source`, else the author of the repeat.
+        `_near_rows` finds only a text with a similar start, so this reads each row of the member. The caller holds the lock.
         """
-        owner = source or (dup["source_user_id"] if dup is not None else 0)
-        if owner in (0, bot_id, speaker):
-            return False
-        return bool(dup is not None and dup["superseded"]) or any(
-            row["source_user_id"] == owner and (not row["invalid_at"] or row["invalid_at"] > now) for row in near
-        )
+        grams = char_bigrams(content)
+        return [row for row in self._conn.execute(
+            "SELECT id, content FROM memories WHERE chat_id = ? AND source_user_id = ? AND superseded = 0"
+            " AND (invalid_at = 0 OR invalid_at > ?)", (chat_id, author, now),
+        ) if near_grams(char_bigrams(row["content"]), grams)]
 
     def invalidate(self, chat_id: int, memory_id: int, at: int = 0, *, live: bool = False) -> bool:
         """Retire one memory: it stops being true from `at` onward.
@@ -904,11 +910,11 @@ class Memories(TableGroup):
         `_gram_search` ranks the short keys that index cannot see. Both paths
         fetch up to pool_limit candidate rows (max(limit * 3, 24)) so that items
         ranked modestly in both branches can still outscore single-branch leaders
-        in reciprocal-rank fusion. The two rankings are fused with RRF, and the
-        fused result is truncated to limit. When the fusion still comes up short,
-        `_like_search` backfills the rest: rows whose content already came back
-        from the fusion are dropped and the backfill stops at limit, so the
-        result carries no duplicates and never grows past limit. Either
+        in reciprocal-rank fusion. The two rankings are fused with RRF. When the
+        fusion comes up shorter than limit,
+        `_like_search` adds more: rows whose content already came back
+        from the fusion are dropped, so the result carries no duplicates. The
+        caller cuts the result, because near copies go last (`copies_last`). Either
         retrieval path failing degrades to LIKE instead of breaking the recall.
         The caller holds the lock.
         """
@@ -952,14 +958,12 @@ class Memories(TableGroup):
             kept = [r for r in vector_rows if int(r["id"]) in live]
             if kept:
                 rankings.append(kept)
-        rows = self._rrf(rankings, top=limit)
+        rows = self._rrf(rankings)
         if len(rows) < limit and keys:
             # Fallback only supplements missing items, avoiding duplicated ranking overrides.
             # Direct concatenation avoided to prevent duplicates and limit overflows.
             seen = {str(row["content"]) for row in rows}
-            for row in self._like_search(chat_id, keys, limit, avoid, avoid_params):
-                if len(rows) >= limit:
-                    break
+            for row in self._like_search(chat_id, keys, pool_limit, avoid, avoid_params):
                 content = str(row["content"])
                 if content in seen:
                     continue
@@ -1133,8 +1137,10 @@ class Memories(TableGroup):
         `vector_rows` are the rows of the vector leg, best first, that the recall ranking scored
         (`app.recall.recall_dated`) before this call takes the lock. None: no vector leg.
         Each row is checked again under the lock (`_still_live_ids`).
+
+        Near copies of one fact go after the other hits, but for two of them (`copies_last`).
         """
-        picked: list[dict] = []
+        hits: list[dict] = []
         seen: set[str] = set()
         # Type fallback accommodating Quote objects passed as query text.
         query = as_query_text(query)
@@ -1145,10 +1151,9 @@ class Memories(TableGroup):
         forgotten = self._forgetme.names()
         left_out: set[str] = set()
 
-        def take(rows, cap: int) -> None:
+        def new(rows: Iterable[Any]) -> list[dict]:
+            out = []
             for row in rows:
-                if len(picked) >= cap:
-                    return
                 content = str(row["content"])
                 if content in seen:
                     continue
@@ -1157,20 +1162,19 @@ class Memories(TableGroup):
                     left_out.add(content)
                     continue
                 # The ID is for the debug line of the reply context; the prompt reads `content` and `ts`.
-                picked.append({"id": int(row["id"] or 0), "content": content, "ts": int(row["ts"] or 0)})
+                out.append({"id": int(row["id"] or 0), "content": content, "ts": int(row["ts"] or 0)})
+            return out
 
+        picked: list[dict] = []
+        copies: list[dict] = []
         keys = extract_keywords(query)
         with self._lock:
             if keys or vector_rows is not None:
-                take(
-                    self._search(chat_id, query, keys, limit, exclude, vector_rows=vector_rows),
-                    limit,
-                )
+                hits += new(self._search(chat_id, query, keys, limit, exclude, vector_rows=vector_rows))
+                picked, copies = copies_last(hits, limit)
             if len(picked) < limit and len(keys) > 2:
-                take(
-                    self._search(chat_id, query, keys[:2], limit, exclude),
-                    limit,
-                )
+                hits += new(self._search(chat_id, query, keys[:2], limit, exclude))
+                picked, copies = copies_last(hits, limit)
             if len(picked) < limit:
                 syn_terms = expand_query_synonyms(query)
                 for syn in syn_terms:
@@ -1178,21 +1182,19 @@ class Memories(TableGroup):
                         break
                     syn_keys = extract_keywords(syn)
                     if syn_keys:
-                        take(
-                            self._search(chat_id, syn, syn_keys, limit, exclude),
-                            limit,
-                        )
+                        hits += new(self._search(chat_id, syn, syn_keys, limit, exclude))
+                        picked, copies = copies_last(hits, limit)
             # Second-pass quoted query expansion deliberately avoided to prevent off-topic inflation.
             # Short queries are expanded via widen_short_query while long queries remain focused.
             # Long queries maintain exact term constraints without extraneous expansion.
             # Return empty list on zero hits to allow callers to utilize sliding window context.
             # Avoid injecting unverified memories into prompt context.
+            picked = [*picked, *copies][:limit]
             room = min(limit, len(picked) + self._recent_fill) if picked else 0
             if len(picked) < room:
-                take(
-                    self._newest_live(chat_id, self._recent_fill, exclude, public_only=not allow_avoid),
-                    room,
-                )
+                pool = max(self._recent_fill * RRF_POOL_FACTOR, RRF_POOL_FLOOR)
+                newest = self._newest_live(chat_id, pool, exclude, public_only=not allow_avoid)
+                picked = [*picked, *new(copies_last(newest, self._recent_fill, shown=picked)[0])][:room]
         if left_out:
             trace("prompt", "Texts left out for a /forgetme name", read="recall_dated", chat=chat_id, count=len(left_out))
         out = picked[:limit]
@@ -1253,7 +1255,7 @@ class Memories(TableGroup):
 
         The rows pass the same rule as the recent fill of :meth:`recall_dated`: live, not
         from a /forgetme member, privacy 'public', and no name from `exclude`. The newest
-        observed fact comes first. A row that names a /forgetme member is left out.
+        observed fact comes first, and near copies of it go last (`copies_last`). A row that names a /forgetme member is left out.
         The text has its user placeholders resolved, so a caller
         must check muted names again (persona.mentions_muted), as the reply path does.
         Her first message in a chat uses this read (app/proactive.py).
@@ -1266,7 +1268,11 @@ class Memories(TableGroup):
             with self._lock:
                 return self._newest_live(chat_id, n, exclude, public_only=True, by_observed=True)
 
-        rows = self._forgetme.first_without(fetch, int(limit), "content", read="newest_memories", chat_id=chat_id)
+        pool = max(int(limit) * RRF_POOL_FACTOR, RRF_POOL_FLOOR)
+        first, copies = copies_last(
+            self._forgetme.first_without(fetch, pool, "content", read="newest_memories", chat_id=chat_id), int(limit)
+        )
+        rows = [*first, *copies][:int(limit)]
         return [self._profiles.resolve_uid_mentions(chat_id, str(row["content"])) for row in rows]
 
     def recall(

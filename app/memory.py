@@ -977,14 +977,16 @@ class MemoryWorker:
             log.info("Memories skipped chat=%s reason=ambiguous_author count=%d", chat_id, ambiguous)
         added = 0
         for (text, fields), vec in zip(candidates, vectors, strict=True):
-            self._store.memories.add(
+            added += self._store.memories.add(
                 chat_id,
                 text,
                 embedding=vec, bot_id=self.bot_id,
                 embedding_model=self._embedding_model if vec is not None else "",
                 **fields,
             )
-            added += 1
+        if added < len(candidates):
+            # The words have no known speaker, and the member has other words on the fact.
+            log.info("Memories skipped chat=%s reason=no_known_speaker count=%d", chat_id, len(candidates) - added)
 
         if slangs:
             # Only the body of one visible member line can attest a term. Names and bot replies cannot.
