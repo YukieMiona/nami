@@ -77,10 +77,9 @@ export class FakeBot extends EventEmitter {
       const slot = start === -1 ? slots.findIndex((s, i) => i > 8 && i < 45 && !s) : start
       if (slot === -1) continue
       const had = slots[slot]?.count ?? 0; const part = item ? Math.min(item.count, item.stackSize - had) : 0
-      this._client.emit('collect', { collectedEntityId: id, collectorEntityId: 1, pickupItemCount: item?.count ?? 1 })
-      // The rest of a stack stays, and the server does not tell its new count.
+      // The rest of a stack stays, and the server tells nothing about it (Paper 26.4.1).
       if (item && part < item.count) this.entities[id].ready = Infinity
-      else delete this.entities[id]
+      else { this._client.emit('collect', { collectedEntityId: id, collectorEntityId: 1, pickupItemCount: item?.count ?? 1 }); delete this.entities[id] }
       if (!item || this.server.noBag) continue
       item.count = had + part; this.coming.set(slot, item)
       setTimeout(() => { this.coming.delete(slot); this.put(slot, item.name, item.count) }, 200)

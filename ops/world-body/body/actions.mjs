@@ -420,19 +420,20 @@ async function fetchDrop (bot, { id, at, cell: [x, y, z] }, most, signal) {
 async function collect (bot, _, signal, left) {
   const from = point(bot.entity.position); const had = carried(bot)
   const { inventoryStart, inventoryEnd } = bot.inventory
-  const seen = new Map(); const tried = new Set(); const taken = new Set(); let why = ''; let owed = false; let moved = false
+  const seen = new Set(); const tried = new Set(); const taken = []; let why = ''; let owed = false; let moved = false
   const room = item => bot.inventory.slots.slice(inventoryStart, inventoryEnd)
     .some(slot => !slot || (slot.type === item.type && slot.count < slot.stackSize))
   // The server tells that she took a thing, and sends her bag after that. An orb of experience does not go in the bag.
   const took = ({ collectorEntityId: who, collectedEntityId: what }) => {
-    if (who === bot.entity.id && bot.entities[what]?.name === 'item') { owed = true; taken.add(what) }
+    const drop = bot.entities[what]
+    if (who === bot.entity.id && drop?.name === 'item') { owed = true; taken.push(drop.getDroppedItem()) }
   }
   const paid = () => { owed = false }
   bot._client.on('collect', took); bot.inventory.on('updateSlot', paid)
   try {
     while (true) {
       const lying = drops(bot, from)
-      for (const { id, item } of lying) if (!seen.has(id)) seen.set(id, item)
+      for (const { id } of lying) seen.add(id)
       const next = lying.find(({ id }) => !tried.has(id))
       if (!next) break
       const most = Math.floor((left() - SPARE_MS) / SLOW_MS)
@@ -454,14 +455,10 @@ async function collect (bot, _, signal, left) {
   } finally { bot._client.removeListener('collect', took); bot.inventory.removeListener('updateSlot', paid) }
   const data = state(bot)
   const more = Object.entries(data.bag).map(([name, n]) => [name, n - (had[name] ?? 0)]).filter(([, n]) => n > 0)
-  const rest = [...seen.keys()].filter(id => bot.entities[id]?.getDroppedItem()); const still = counts(rest.map(id => bot.entities[id].getDroppedItem()))
+  const rest = [...seen].map(id => bot.entities[id]?.getDroppedItem()).filter(Boolean); const still = counts(rest); const whole = counts(taken.filter(Boolean))
   data.gained = Object.fromEntries(more)
-  // When she takes a part of a stack, the server does not send the new count of the rest.
-  const lay = counts(seen.values())
-  for (const id of rest) {
-    const { name } = seen.get(id)
-    if (taken.has(id)) still[name] = Math.max(1, Math.min(still[name], lay[name] - (data.gained[name] ?? 0)))
-  }
+  // The server tells nothing when she takes only a part of a stack. Then the bag has more than the whole stacks that she took.
+  for (const [name, n] of more) if (still[name]) still[name] = Math.max(1, still[name] - Math.max(0, n - (whole[name] ?? 0)))
   const kinds = Object.entries(still)
   data.left = Object.fromEntries(kinds.slice(0, VIEW.kinds)); data.more = Math.max(0, kinds.length - VIEW.kinds)
   if (more.length && !rest.length) return ['ok', '', data]
