@@ -1,12 +1,13 @@
 name: World body
 
-# The tests of ops/world-body/body (Node): the body with a fake bot, and the real program with no game server.
+# The tests of ops/world-body/body (Node): the body with a fake bot, the real program with no game server (job `body`),
+# and the supervisor with the body on a real server that lives for one run (job `server`, `try.mjs`).
 on:
   push:
-    paths: [ ops/world-body/body/**, .github/workflows/world-body.yml ]
+    paths: [ ops/world-body/**, .github/workflows/world-body.yml ]
   pull_request:
     branches: [ main ]
-    paths: [ ops/world-body/body/**, .github/workflows/world-body.yml ]
+    paths: [ ops/world-body/**, .github/workflows/world-body.yml ]
   workflow_dispatch:
 
 permissions:
@@ -37,3 +38,47 @@ jobs:
 
       - name: Tests
         run: npm test
+
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PAPER: https://fill-data.papermc.io/v1/objects/ba670a4a7c901911a4c54a5ac234c20428db3ea5c50bacb11ca2c5d614f12d5f/paper-26.4.1-93.jar
+      PAPER_SHA256: ba670a4a7c901911a4c54a5ac234c20428db3ea5c50bacb11ca2c5d614f12d5f
+      VIA: https://cdn.modrinth.com/data/P1OZGk5p/versions/kKCCUxhD/ViaVersion-5.13.2.jar
+      VIA_SHA512: 0d296ca31012ebe50d35c34a218be10291d1f670c7ae2b63a5adcb817fdb2607b0a6e3a880c6c7da3ce59e6ebfae5e8fc0649a0e5a8953046ecba3a4e1da0db2
+      BACK: https://cdn.modrinth.com/data/NpvuJQoq/versions/dEwi3U1a/ViaBackwards-5.13.2.jar
+      BACK_SHA512: 6ac2e023ece0e9b2d4a5400fe2ca48a899a5049b5a446e2bdcc0b4e3b9d5f7167b47e546f5ca755e54dbb3ae1265ecf85f75350c5da915bd7ff38fde3749c33b
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Packages of the lock file, with no script of a package
+        working-directory: ops/world-body/body
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # A throwaway server on loopback. `eula=true` accepts https://aka.ms/MinecraftEULA for this run.
+      - name: Server
+        run: |
+          mkdir -p "$RUNNER_TEMP/server/plugins" && cd "$RUNNER_TEMP/server"
+          get() { curl -fsSL --retry 3 -o "$1" "$2"; }
+          get paper.jar "$PAPER"; get plugins/viaversion.jar "$VIA"; get plugins/viabackwards.jar "$BACK"
+          echo "$PAPER_SHA256  paper.jar" | sha256sum -c
+          printf '%s  %s\n' "$VIA_SHA512" plugins/viaversion.jar "$BACK_SHA512" plugins/viabackwards.jar | sha512sum -c
+          echo eula=true > eula.txt
+          printf '%s\n' server-ip=127.0.0.1 server-port=25599 online-mode=false gamemode=survival difficulty=peaceful \
+            'level-type=minecraft\:flat' max-players=2 view-distance=6 simulation-distance=4 spawn-protection=0 \
+            enforce-secure-profile=false > server.properties
+
+      - name: The supervisor and the body on the server
+        run: node ops/world-body/try.mjs "$RUNNER_TEMP/server" "$(command -v java)" "$RUNNER_TEMP/server/paper.jar"
