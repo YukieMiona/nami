@@ -4950,9 +4950,9 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
         (_row("open"), "Done. You are at 0 64 0 at midday. In your hand: nothing. In your bag: 5 dirt."),
         (_row("look"), "Done. You are at 0 64 0 at midday. In your hand: nothing. In your bag: 5 dirt. You see, the nearest first: "
                        "stone at 0 63 0 (413 of them); dirt at 2 64 0; looks like snow_block at 0 64 3."),
-        (_row("dig"), "Done. You dug dirt at 2 64 0. That place shows air now. What fell out can be in your bag already; `collect` picks up the rest."),
+        (_row("dig"), "Done. You dug dirt at 2 64 0. That place shows air now. If something fell out, it can be in your bag already; `collect` picks up the rest."),
         (_answered("dig", {**x, "block": "dirt"}, "ok", "", **dirt),
-         "Done. You dug dirt at 2 64 0. That place shows water now. What fell out can be in your bag already; `collect` picks up the rest."),
+         "Done. You dug dirt at 2 64 0. That place shows water now. If something fell out, it can be in your bag already; `collect` picks up the rest."),
         (_answered("dig", {**x, "block": "dirt"}, "refused", "ambiguous"), f"Not done: {wbt.WHY['dig']['ambiguous']}"),
         (_answered("dig", {**x, "block": "dirt"}, "refused", "other_block", drop="cell", now="snow_block", was=None),
          f"Not done: {wbt.WHY['dig']['other_block']} That place shows snow_block."),
@@ -4966,11 +4966,11 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
         (_answered("place", _row("place")["action"]["args"], "ok", "", axis="y"), "Done. You placed dirt at 2 64 2. It lies along y."),
         (_row("collect"), "Done. New in your bag: 2 oak_log. You are at -2 64 2 at midday."),
         (_answered("collect", {}, "partial", "gone", gained={}, left=["coal"], more=2, time=13000),
-         f"Not all of it was done: {wbt.WHY['collect']['gone']} New in your bag: nothing. Still on the ground: coal; and 2 more. You are at -2 64 2 at night."),
+         f"Not done: {wbt.WHY['collect']['gone']} New in your bag: nothing. Still on the ground: coal; and 2 more. You are at -2 64 2 at night."),
         (_answered("collect", {}, "refused", "gone", gained={}), f"Not done: {wbt.WHY['collect']['gone']} New in your bag: nothing. You are at -2 64 2 at midday."),
-        (_row("recipe"), "Done. It makes 4, and needs: 1 charcoal; 1 stick. You lack: 1 charcoal; 1 stick. It needs no crafting table."),
+        (_row("recipe"), "Done. One recipe makes 4 from: 1 charcoal; 1 stick. You lack: 1 charcoal; 1 stick. It needs no crafting table."),
         (_answered("recipe", _row("recipe")["action"]["args"], "ok", "", missing={}, table="missing"),
-         "Done. It makes 4, and needs: 1 charcoal; 1 stick. You have all of it. It needs a crafting table, and you see none within 4.5 blocks."),
+         "Done. One recipe makes 4 from: 1 charcoal; 1 stick. You have all of it. It needs a crafting table, and you see none within 4.5 blocks."),
         (_row("craft"), "Done. New in your bag: 4 oak_planks. Used: 1 oak_log."),
         (_answered("craft", cake, "ok", "", gained={"cake": 1, "bucket": 3}, used={"egg": 1}), "Done. New in your bag: 1 cake; 3 bucket. Used: 1 egg."),
         (_answered("craft", cake, "partial", "other_result", gained={"bucket": 1}, used={"egg": 1}, lost=["cake"], offered="bread"),
@@ -4994,6 +4994,31 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
     check("b10_look_tells_that_more_is_there", len(seen) > 8 and seen[-1] == f"and {26 + 3 - len(seen) + 1} more", texts[-3])
     check("b10_look_no_time", texts[-3].startswith("Done. You are at 0 64 0. In your hand: dirt. In your bag: nothing."), texts[-3])
     _hands_and_bad_calls()
+    asyncio.run(_the_caller())
+
+
+async def _the_caller() -> None:
+    """The one who calls can change its arguments during a call, and can call in the wrong order."""
+    given = wbd.read_data("craft", {"item": "cake", "count": 1}, "ok", {**_row("craft")["answer"]["data"], "gained": {"cake": 1, "bucket": 3}})
+    for change in ({}, {"item": "bucket", "count": 1}):
+        args = {"item": "cake", "count": 1}
+
+        class Changes(_Says):
+            async def act(self, name: object, asked: object, seconds: float, mine: dict = args, new: dict = change) -> wbd.Outcome:
+                mine.clear()
+                mine.update(new)
+                return self.outcome
+
+        visit = wbt.BodyVisit(Changes(wbd.Outcome("ok", "", given)))
+        got = await _got(visit.act({"action": "craft", "args": args}))
+        check("b10_the_caller_changes_its_arguments", visit.effects.crafted == {"cake": 1} and visit.effects.gained == {"bucket": 3}, (got, visit.effects))
+    with _scripted(_row("open"), _row("look"), _row("close")) as host:
+        body = wb.Body(host.path, "g1", "v1")
+        visit = wbt.BodyVisit(body)
+        texts = [await visit.act({"action": "look"}), await visit.enter(), await visit.enter(), await visit.act({"action": "look"})]
+        check("b10_wrong_order", texts[0] == "Not done: you are not in your world yet." and texts[2].endswith("you are in your world already.")
+              and [texts[1][:5], texts[3][:5]] == ["Done."] * 2 and not visit.over, texts)
+        await body.close()
 
 
 def _fits(row: dict) -> dict:
@@ -5019,7 +5044,7 @@ def _hands_and_bad_calls() -> None:
         check("b10_a_stream_that_ended", texts[-2:] == [f"Not done: the time of this visit is over. {_BACK}", f"Not done: this visit is over. {_BACK}"]
               and host.ran() == ["look", "look", "dig"] and visit.effects == wbt.Effects(), (texts[-2:], host.ran()))
     texts, visit = asyncio.run(_hands("/no/such/socket", [{"action": "look"}]))
-    check("b10_no_world", texts[0] == f"Not done: you did not come into your world: it does not answer now. Try it in a later visit. {_BACK}" and visit.over, texts)
+    check("b10_no_world", texts[0] == f"Not done: you did not come into your world: it does not answer now. Try it in a later visit." and visit.over, texts)
     with _scripted(_row("open"), generation="g2") as host:
         texts, visit = asyncio.run(_hands(host.path, []))
         check("b10_a_world_that_is_closed_for_her", "it does not let you in" in texts[0] and visit.over and host.rows() == [], texts)
@@ -5088,7 +5113,9 @@ async def _b12() -> None:
         (text, visit), (other, second) = runs
         same = re.sub(r"\bn(\d+x+)\b", r"m\1", text)
         did, also = (json.dumps(dataclasses.asdict(each.effects)) for each in (visit, second))
-        if same != other or not text.startswith(starts[status]):
+        came = [getattr(visit.data, key, None) for key in ("gained", "used", "lost")]
+        start = starts["refused" if status == "partial" and name in ("collect", "craft") and not any(came) else status]
+        if same != other or not text.startswith(start):
             bad["text"].append((text, other))
         if re.sub(r"\bn(\d+x+)\b", r"m\1", did) != also or (status in ("refused", "unknown") and visit.effects != wbt.Effects()):
             bad["effects"].append((did, also))
@@ -5159,6 +5186,12 @@ def test_b13_the_tool_and_the_command() -> None:
         check("b13_command_stops_after_unknown", got["not_run"] == ["look"] and len(got["steps"]) == 2 and got["over"] and got["effects"]["dug"] == {"dirt": 1}, got)
     code, text = run("--body", "/nothing", "--json", "look")
     check("b13_command_needs_the_name_of_the_world", code == 2 and "--generation" in json.loads(text)["error"], text)
+    for wrong in (["--generation", "g1"], ["--body", "", "--generation", "g1"], ["--body", "/nothing", "--generation", "g1", "--note", "{}"],
+                  ["--body", "/nothing", "--generation", "g1", "--set", "world_steps_per_visit=4"]):
+        code, text = run(*wrong, "--json", "look")
+        check("b13_command_wrong_options", code == 2 and "no visit" not in text, (wrong, code, text))
+    code, text = run("--body", "/nothing", "--generation", "g1", "--json", "look")
+    check("b13_command_did_not_come_in", code == 2 and "refused no_host" in json.loads(text)["error"], (code, text))
 
 
 def _error_then_signal() -> None:

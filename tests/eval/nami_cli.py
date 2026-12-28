@@ -1390,8 +1390,8 @@ def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, A
     from app.world_body import Body
     from app.world_body_tool import BodyVisit, body_tool
 
-    if not generation:
-        raise CliError("--body needs --generation", "give the `generation` of the config of the supervisor")
+    if not path or not generation:
+        raise CliError("--body and --generation go together", "give the socket and the `generation` of the config of the supervisor")
     steps = [_action(spec) for spec in actions]
     texts: list[str] = []
 
@@ -1400,6 +1400,9 @@ def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, A
         trip = BodyVisit(body)
         try:
             entered = await trip.enter()
+            if trip.over:
+                raise CliError(f"no visit: {trip.last.status} {trip.last.reason}. She reads: {entered}",
+                               "make sure that the supervisor runs, and compare the socket, the `generation` and `peer_uid` of its config")
             for name, args in steps:
                 if trip.over:
                     break
@@ -1733,9 +1736,9 @@ def _parser() -> argparse.ArgumentParser:
     trip.add_argument("--note", default="", help='the JSON answer for her note (default: an empty note)')
     trip.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", dest="sets",
                       help="a field of Settings, for example world_steps_per_visit=4")
-    trip.add_argument("--body", default="", metavar="SOCKET",
+    trip.add_argument("--body", default=None, metavar="SOCKET",
                       help="visit a real world: the socket of a running ops/world-body/supervisor.py (only with --generation)")
-    trip.add_argument("--generation", default="", help="with --body: the `generation` of the config of the supervisor")
+    trip.add_argument("--generation", default=None, help="with --body: the `generation` of the config of the supervisor")
     trip.add_argument("--json", action="store_true", help="print one JSON object")
     hand = commands.add_parser(
         "phone", help="one turn on her phone with a fake phone and a fake model that asks for the given actions",
@@ -1791,8 +1794,10 @@ def main(argv: list[str] | None = None) -> int:
                 lang=args.lang, silent=args.silent, no_stt=args.no_stt, stt_fails=args.stt_fails, sets=args.sets, real=args.real,
             )
             show = _print_video
-        elif args.command == "visit" and args.body:
-            result = body_visit(args.actions, path=args.body, generation=args.generation)
+        elif args.command == "visit" and (args.body is not None or args.generation is not None):
+            if other := [name for name, value in (("--world", args.world), ("--at", args.at), ("--note", args.note), ("--set", args.sets)) if value]:
+                raise CliError(f"{', '.join(other)}: not for a real world", "leave it out with --body")
+            result = body_visit(args.actions, path=args.body or "", generation=args.generation or "")
             show = _print_body_visit
         elif args.command == "visit":
             result = visit(args.actions, world=args.world, at=args.at, note=args.note, sets=args.sets)
