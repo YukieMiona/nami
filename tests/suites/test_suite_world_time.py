@@ -5473,8 +5473,10 @@ def test_b17_her_own_visit_goes_to_the_real_world() -> None:
         said = {"did": "我挖了一块泥土。", "felt": "开心", "tell": "我今天挖到泥土了。", "next": "go back there", "done_wishes": [1]}
         llm = ScriptLLM([first], json.dumps(said, ensure_ascii=False))
         GRAB.lines.clear()
-        check("b17_visited", tick(worker(store, llm, s, [AFTERNOON])) == "visited", lines())
+        with patch.object(wt, "Body", wraps=wb.Body) as made:
+            check("b17_visited", tick(worker(store, llm, s, [AFTERNOON])) == "visited", lines())
         charged, running, ran = seen[0]
+        check("b17_the_body_has_the_id_of_the_charge", made.call_args.args == (host.path, "g1", charged["active"]), made.call_args)
         check("b17_she_looks_then_the_charge_then_the_model", ran == ["look"] and running == AFTERNOON and charged["visits"] == [AFTERNOON]
               and len(charged["active"]) == 16, seen)
         kept = _visits_file(s)
@@ -5620,6 +5622,15 @@ def test_b19_a_visit_that_does_not_end_well() -> None:
             check("b19_end_not_saved", tick(worker(store, llm, s, [AFTERNOON])) == "not_saved" and not world_rows(store))
         kept = _visits_file(s)
         check("b19_end_not_saved_keeps_the_goal_of_before", kept["map_history"]["goal"] == "a red wall" and kept["active"] != "", kept)
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:
+        s = _own_real(folder, host.path)
+
+        async def lost():
+            (Path(s.world_dir) / "visits.json").unlink()
+            return "bye", []
+
+        check("b19_a_lost_record_is_not_made_again", tick(worker(store, ScriptLLM([lost]), s, [AFTERNOON])) == "not_saved"
+              and not (Path(s.world_dir) / "visits.json").exists())
     with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look")) as host:
         s = _own_real(folder, host.path)
         check("b19_killed", _killed_visit(s, AFTERNOON) == 73 and _visits_file(s)["active"] != "")
