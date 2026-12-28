@@ -67,6 +67,7 @@ class Visit {
   act (name, args = {}, more = {}) { return this.ask('act', { action: { name, args }, ...more }) }
   walk (x, y, z, more) { return this.act('walk', { x, y, z }, more) }
   place (x, y, z, block) { return this.act('place', { x, y, z, block }) }
+  craft (item, count) { return this.act('craft', { item, count }) }
   dig (x, y, z, block, more) { return this.act('dig', { x, y, z, block }, more) }
 }
 
@@ -112,6 +113,38 @@ async function place_and_collect (visit, at) {
   const lying = async () => (await ask('execute as @e[type=item,limit=1] run data get entity @s Item.count', /entity data: (\d+)/))?.[1]
   await expect('collect_a_part', visit.act('collect'), 'partial full_bag', async data => data.gained.dirt === 1 && data.left.includes('dirt') && await lying() === '4')
   order(`clear ${NAME}`); order('kill @e[type=!player]'); await sleep(500)
+}
+
+/** No item lies on the ground. */
+const clean = async () => !!await ask('execute if entity @e[type=item]', /Test failed/, 2000)
+
+async function craft (visit, at) {
+  const bag = async (...things) => { order(`clear ${NAME}`); for (const thing of things) order(`give ${NAME} ${thing}`); await sleep(500) }
+  const all = async (...pairs) => { for (const [name, count] of pairs) if (!await has(name, count)) return false; return await clean() }
+  await at(0.5, 101, 5.5); await bag('oak_log 3')
+  await expect('recipe', visit.act('recipe', { item: 'crafting_table', count: 1 }), 'ok', data => data.table === 'none' && Object.values(data.missing).join() === '4')
+  await expect('craft_in_the_bag', visit.craft('oak_planks', 4), 'ok', data => data.gained.oak_planks === 4 && data.used.oak_log === 1 && all(['oak_log', 2], ['oak_planks', 4]))
+  await expect('craft_a_table', visit.craft('crafting_table', 1), 'ok', () => all(['crafting_table', 1], ['oak_planks', 0], ['oak_log', 2]))
+  await expect('craft_with_no_table', visit.craft('furnace', 1), 'refused missing', data => data.table === 'missing')
+  await expect('place_a_table', visit.place(1, 101, 7, 'crafting_table'), 'ok', () => isBlock([1, 101, 7], 'crafting_table'))
+  await expect('place_a_log_up', visit.place(2, 101, 7, 'oak_log'), 'ok', async data => data.axis === 'y' && await isBlock([2, 101, 7], 'oak_log[axis=y]') && has('oak_log', 1))
+  order('setblock 3 103 7 stone'); await sleep(500)
+  await expect('place_a_log_on_a_side', visit.place(2, 103, 7, 'oak_log'), 'ok', data => data.axis === 'x' && isBlock([2, 103, 7], 'oak_log[axis=x]'))
+  await bag('cobblestone 20', 'dirt 1')
+  await expect('craft_at_a_table', visit.craft('furnace', 2), 'ok', data => data.gained.furnace === 2 && data.used.cobblestone === 16 && all(['furnace', 2], ['cobblestone', 4], ['dirt', 1]))
+  await bag('milk_bucket', 'milk_bucket', 'milk_bucket', 'sugar 2', 'egg', 'wheat 3')
+  await expect('craft_that_leaves_buckets', visit.craft('cake', 1), 'ok', data => data.gained.bucket === 3 && all(['cake', 1], ['bucket', 3], ['milk_bucket', 0]))
+  await bag('oak_planks 32')
+  await expect('craft_64', visit.craft('stick', 64), 'ok', () => all(['stick', 64], ['oak_planks', 0]))
+  await bag('coal 2', 'stick 2'); order('gamerule limited_crafting true'); order(`recipe take ${NAME} *`); await sleep(500)
+  await expect('craft_that_the_server_does_not_know', visit.craft('torch', 4), 'partial no_result', data => !data.lost.length && !data.gained.torch && all(['coal', 2], ['stick', 2], ['torch', 0]))
+  order('gamerule limited_crafting false'); order(`clear ${NAME}`)
+  for (let n = 0; n < 36; n++) order(`item replace entity ${NAME} container.${n} with ${n === 20 ? 'oak_log 2' : 'stone 64'}`)
+  await sleep(500)
+  await expect('craft_with_a_full_bag', visit.craft('oak_planks', 4), 'partial full_bag', data => !data.lost.length && all(['oak_log', 2], ['oak_planks', 0]))
+  await bag(); order('kill @e[type=item]'); await at(0.5, 101, -5.5); await bag('cobblestone 8')
+  await expect('craft_far_from_the_table', visit.craft('furnace', 1), 'refused no_table', () => all(['cobblestone', 8]))
+  await bag()
 }
 
 async function main () {
@@ -165,6 +198,7 @@ async function main () {
   order(`gamemode adventure ${NAME}`); order('setblock 0 101 4 dirt'); await sleep(1000)
   await expect('dig_that_the_server_refuses', visit.dig(0, 101, 4, 'dirt'), 'refused not_broken', () => isBlock([0, 101, 4], 'dirt'))
   await place_and_collect(visit, at)
+  await craft(visit, at)
   mark('second_stream', (await new Visit().ask('open'))[0] === 'refused busy')
   const memory = readFileSync(`/proc/${body}/status`, 'utf8').match(/VmHWM:\s+(\d+)/); say('  most memory of the body:', Math.round(memory[1] / 1024), 'MB (the default limit of the supervisor is 256)')
   await expect('close', visit.ask('close'), 'ok', async () => !await online())
@@ -182,6 +216,11 @@ async function main () {
   await cut('end_of_the_stream_in_a_walk', () => visit.walk(0, 101, -10), () => visit.socket.destroy(), null)
   await cut('kick_in_a_dig', () => visit.dig(0, 101, 2, 'stone'), () => order(`kick ${NAME} ${SECRET}`), 'unknown kicked')
   await cut('deadline_in_a_walk', () => visit.walk(0, 101, -10, { deadline_ms: 1400 }), () => {}, 'unknown deadline')
+
+  // Items are in the crafting field when the visit ends. She closes the window, so nothing falls.
+  const sticks = async () => { order(`clear ${NAME}`); order(`give ${NAME} oak_planks 64`); await sleep(400); return await visit.craft('stick', 64) }
+  await cut('end_of_the_stream_in_a_craft', sticks, () => visit.socket.destroy(), null)
+  mark('nothing_falls_at_the_end', await clean())
 
   order('whitelist on'); await sleep(THROTTLE)
   await expect('not_on_the_list', new Visit().ask('open'), 'refused not_allowed')
