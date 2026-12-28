@@ -348,14 +348,14 @@ class WorldWorker:
 
     async def _real(self, now: float, started: float) -> Visit:
         """One visit to a real game. The charge comes when she is in and looked; without it, the body leaves and nothing is kept."""
-        from .world_body_visit import Before, RealVisit, effect_kinds, visit_body  # it imports this module
+        from . import world_body_visit as real  # it imports this module
 
         settings = self.settings
-        visit, visit_id = RealVisit(started=now), secrets.token_hex(8)
+        visit, visit_id = real.RealVisit(started=now), secrets.token_hex(8)
         world: engine.World | None = None
         why_not = goal_before = ""
 
-        async def admit() -> Before | None:
+        async def admit() -> real.Before | None:
             nonlocal world, why_not, goal_before
             world = await self._admit(now, visit_id)
             if world is None:
@@ -363,7 +363,7 @@ class WorldWorker:
             visit.id, goal_before, why_not = visit_id, world.goal, can_tell(settings, world.told, now)
             came_in()
             muted = getattr(settings, "muted_names", ()) or ()
-            return Before(
+            return real.Before(
                 name=self._name(), goal=world.goal, wishes=tuple(world.wishes), wished=tuple(engine.wish_times(world)),
                 notes=tuple(await self._notes(now)), own=await self._own(now), now=now, locale=normalize_locale(), muted=muted,
                 can_tell=not why_not, set_goal=lambda goal: engine.put_goal(world, goal, words_check(muted)),
@@ -371,13 +371,13 @@ class WorldWorker:
 
         body = Body(settings.world_body_socket, settings.world_body_generation, visit_id)
         try:
-            await visit_body(self.llm, body, admit, steps=int(settings.world_steps_per_visit), monotonic=self.monotonic, visit=visit)
+            await real.visit_body(self.llm, body, admit, steps=int(settings.world_steps_per_visit), monotonic=self.monotonic, visit=visit)
             if world is not None:
                 visit.goal, visit.goal_changed = world.goal, world.goal != goal_before
                 self._settle(world, visit, visit.wishes, why_not, now)
         finally:
             if world is not None:
-                record_kept = await self._save(world, visit, effect_kinds(visit.effects), engine.save_record)
+                record_kept = await self._save(world, visit, real.effect_kinds(visit.effects), engine.save_record)
         shut = visit.error if visit.end == "closed" else ""
         if shut and shut != self._shut:
             log.warning("World body did not let her in reason=%s; no visit is counted, and a try comes each %d s", shut, RETRY_SECONDS)

@@ -44,7 +44,16 @@ from .trace import text as trace_text
 from .trace import trace
 from .world.describe import distance, place_name_here
 from .world.life import clock, weather
-from .world_facts import GOAL_CHARS, MAX_WISHES, NAME_CHARS, WISH_CHARS, ago, is_time, one_line, real_world
+from .world_facts import (
+    GOAL_CHARS,
+    MAX_WISHES,
+    NAME_CHARS,
+    WISH_CHARS,
+    ago,
+    is_time,
+    one_line,
+    real_world,
+)
 from .world_room import door, room_for_reply
 
 log = logging.getLogger(__name__)
