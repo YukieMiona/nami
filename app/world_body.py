@@ -107,15 +107,16 @@ class Body:
                 self._sock.setblocking(False)
                 await loop.sock_connect(self._sock, self._path)
             request = self._request(op, action, end - loop.time() - SPARE_SECONDS)
-            self._nothing_came()
+            if self._came():
+                return await self._early(op, loop)
             self._sent = True  # from here on, a part of it can be there
             await loop.sock_sendall(self._sock, request)
             return self._read(op, action, await self._answer(loop))
 
     def _request(self, op: str, action: Action | None, seconds: float) -> bytes:
-        frame = {**self._who, "op": op, "seq": self._seq, "deadline_ms": int(min(DEADLINE_MAX_MS, seconds * 1000))}
-        if frame["deadline_ms"] < 1:
+        if not seconds * 1000 >= 1:  # NaN is no time
             raise _End("deadline")
+        frame = {**self._who, "op": op, "seq": self._seq, "deadline_ms": int(min(DEADLINE_MAX_MS, seconds * 1000))}
         if action:
             frame["action"] = {"name": action.name, "args": action.args}
         line = json.dumps(frame).encode() + b"\n"
@@ -123,13 +124,22 @@ class Body:
             raise _End("too_long")
         return line
 
-    def _nothing_came(self) -> None:
-        """The visit can end between two requests, and a line that nobody asked for is no answer to the next one."""
+    def _came(self) -> bool:
+        """Is something there before the request? The visit can end between two requests."""
         try:
-            early = self._sock.recv(1)
+            early = self._sock.recv(1, socket.MSG_PEEK)
         except BlockingIOError:
-            return
-        raise _End("bad_answer" if early else "gone")
+            return False
+        if not early:
+            raise _End("gone")
+        return True
+
+    async def _early(self, op: str, loop: asyncio.AbstractEventLoop) -> Outcome:
+        """The host can refuse a stream before it reads (`busy`). Another line that nobody asked for is no answer."""
+        outcome = self._read(op, None, await self._answer(loop)) if op == "open" else None
+        if outcome is None or outcome.status != "refused":
+            raise BadAnswer
+        return outcome
 
     async def _answer(self, loop: asyncio.AbstractEventLoop) -> bytes:
         """The one line that came."""

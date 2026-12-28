@@ -4673,9 +4673,9 @@ def _data_that_does_not_agree() -> None:
     """Each field has a correct form, but the answer is not the one to this request, or it contradicts its status."""
     block = {"name": "stone", "at": [0, 63, 0], "count": 1, "sure": True}
     for name, status, change in (
-            ("walk", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"was": "stone"}),
+            ("walk", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"was": "stone"}), ("dig", "ok", {"now": "dirt"}),
             ("place", "ok", {"cell": [2, 64, 1]}), ("place", "ok", {"now": "stone"}), ("place", "ok", {"axis": "w"}),
-            ("collect", "ok", {"gained": {}}), ("collect", "ok", {"left": ["dirt"]}), ("collect", "refused", {}),
+            ("collect", "ok", {"gained": {}}), ("collect", "ok", {"left": ["dirt"]}), ("collect", "ok", {"more": 1}), ("collect", "refused", {}),
             ("craft", "ok", {"gained": {"oak_planks": 3}}), ("craft", "ok", {"lost": ["dirt"]}),
             ("craft", "refused", {"gained": {}, "used": {}, "lost": ["dirt"]}), ("craft", "refused", {"gained": {}}),
             ("recipe", "ok", {"makes": 3}), ("recipe", "ok", {"table": "far"}), ("look", "partial", {}), ("open", "partial", {}),
@@ -4738,9 +4738,14 @@ def test_b8_a_failure_has_one_outcome() -> None:
     with _scripted(_row("open"), row, row) as host:
         got = asyncio.run(one(host))
         check("b8_a_field_is_missing", got[1:3] == (("unknown", "bad_answer"), "closed") and host.ran() == ["dig"], (got, host.rows()))
+    for name, seconds in (("no_time_for_the_body", 2.0), ("a_time_that_is_no_number", float("nan"))):
+        with _scripted(_row("open"), _row("dig")) as host:
+            got = asyncio.run(one(host, seconds))
+            check(f"b8_{name}", got[1] == ("refused", "deadline") and host.ran() == [], (got, host.rows()))
     with _scripted(_row("open"), _row("dig")) as host:
-        got = asyncio.run(one(host, seconds=2.0))
-        check("b8_no_time_for_the_body", got[1] == ("refused", "deadline") and host.ran() == [], (got, host.rows()))
+        got = asyncio.run(_changed_arguments(host.path))
+        check("b8_the_caller_changes_its_arguments", got.status == "ok" and host.ran() == ["dig"], (got, host.rows()))
+    asyncio.run(_refused_early())
     with _scripted(_row("open"), _row("dig"), life_seconds=1) as host:
         got = asyncio.run(one(host, pause=1.6))
         check("b8_ended_between_two_steps", got[1:3] == (("refused", "gone"), "closed") and host.ran() == [], (got, host.rows()))
@@ -4759,6 +4764,45 @@ async def _two_streams(path: str) -> wbd.Outcome:
         return await wb.Body(path, "g1", "v2").open()
     finally:
         await first.close()
+
+
+async def _changed_arguments(path: str) -> wbd.Outcome:
+    body, args = wb.Body(path, "g1", "v1"), dict(_row("dig")["action"]["args"])
+    await body.open()
+    task = asyncio.create_task(body.act("dig", args))
+    await asyncio.sleep(0)  # the task starts, and waits for the answer
+    args.clear()
+    return await _got(task)
+
+
+class _Slow(wb.Body):
+    """The line of the host is there before the client looks."""
+
+    def _request(self, *args) -> bytes:
+        time.sleep(0.2)
+        return super()._request(*args)
+
+
+async def _refused_early() -> None:
+    """The host refuses a stream before it reads. A line that is no refusal does not open a visit."""
+    busy = {"v": 1, "generation": "", "session": "", "visit": "", "seq": 0, "status": "refused", "reason": "busy", "data": {}}
+    for name, answer, want in (("refused", busy, "busy"), ("opened", {**_row("open")["answer"], "session": "0" * 32, "seq": 0}, "bad_answer")):
+        got_bytes = []
+
+        def host(line=json.dumps(answer).encode() + b"\n", kept=got_bytes) -> None:
+            stream, _ = door.accept()
+            with stream:
+                stream.sendall(line)
+                kept.append(stream.recv(4096))
+
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as door:
+            door.bind(f"{folder}/s")
+            door.listen()
+            thread = threading.Thread(target=host, daemon=True)
+            thread.start()
+            got = await _got(_Slow(f"{folder}/s", "g1", "v1").open())
+            thread.join(5)
+        check(f"b8_{name}_before_the_request", got == wbd.Outcome("refused", want) and got_bytes == [b""], (got, got_bytes))
 
 
 async def _cancelled() -> None:

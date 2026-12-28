@@ -128,7 +128,7 @@ def read_action(name: object, args: object) -> Action | Outcome:
     for key, value in args.items():
         if not (_in_range(value, *RANGES[key]) if key in RANGES else _is_name(value)):
             return Outcome("refused", f"bad_{key}")
-    return Action(name, args)
+    return Action(name, dict(args))  # the caller can change its own
 
 
 def _in_range(value: object, low: int, high: int) -> bool:
@@ -232,11 +232,13 @@ def _agrees(name: str, args: dict, status: str, data: Data) -> bool:
     if status == "partial" or name in ("open", "look"):
         return True
     if name == "collect":
-        return bool(data.gained) and not data.left
+        return bool(data.gained) and not data.left and not data.more
     if name == "craft":
         return data.gained.get(args["item"], 0) >= args["count"] and not data.lost
     if name == "recipe":
         return data.makes >= args["count"]
     if data.cell != (args["x"], args["y"], args["z"]):
         return False
-    return name == "walk" or args["block"] == (data.was if name == "dig" else data.now)
+    if name == "dig":
+        return data.was == args["block"] != data.now
+    return name == "walk" or data.now == args["block"]
