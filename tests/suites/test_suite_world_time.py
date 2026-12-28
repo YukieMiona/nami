@@ -5375,7 +5375,7 @@ def _words_of_the_real_game() -> None:
             ("看到一只鸭子。", land, "animal"), ("I saw wolves.", land, "animal"), ("没想到有钻石。", land, "diamond"), ("There was no wind, only diamonds.", land, "diamond"),
             ("我挖到了钻石ヾ(≧▽≦)ノ", land, "diamond"), ("挖到钻石了の！", land, "diamond"), ("看到砖了、すごい。", land, "brick"), ("我挖到了一个钻石块。", land, "diamond"), ("我看到了鑽石塊。", land, "diamond"),
             ("我戴上了钻石头盔。", land, "diamond"), ("脚下有砾石块。", land, "gravel"), ("我差点没看到钻石。", land, "diamond"), ("差一点就没发现钻石。", land, "diamond"),
-            ("羊がないていた。", land, "animal"), ("我看到了羊。", {"cooked_chicken"}, "animal"), ("I saw a chicken.", land, "chicken")):
+            ("羊がないていた。", land, "animal"), ("我看到了羊。", {"cooked_chicken"}, "animal"), ("I saw a chicken.", land, "chicken"), ("工作台灯亮着。", land, "lamp")):
         check("b15_a_false_note", want in wn.unconfirmed_things(text, names), (text, wn.unconfirmed_things(text, names)))
     for name, word in (("deepslate_coal_ore", "煤矿"), ("raw_gold", "金子"), ("gold_ingot", "金锭"), ("white_carpet", "地毯"), ("stone_bricks", "石砖"), ("oak_fence", "栅栏"), ("carrots", "作物"), ("wheat_seeds", "小麦种子"), ("pumpkin_seeds", "南瓜種子"), ("pumpkin_seeds", "pumpkin seeds")):
         check("b15_a_name_of_the_game", wn.unconfirmed_things(f"我看到了{word}。", {name}) == [], (name, word))
