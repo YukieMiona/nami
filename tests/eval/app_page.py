@@ -203,6 +203,8 @@ async def serve(port: int, public_port: int, lang: str, seconds: float, changes:
                 store.profiles.bump_affinity(GROUPS_FIRST, uid, change)
         for uid, felt, delta, affinity in ((903, "tease", 1, 51), (902, "warm", 3, 58), (901, "rude", -5, 28)):
             store.profiles.record_felt(GROUPS_FIRST, uid, felt, delta, affinity)
+        for uid, note in ((901, "Talks fast and likes to win an argument, but brings snacks for all."), (902, "Quiet in the morning. Helps when a computer breaks.")):
+            store.profiles.set_note(GROUPS_FIRST, uid, note, hidden_note="Synthetic private note")
         # More memories than the first answer of the memory page has.
         for n in range(1, 61):
             store.memories.add(GROUPS_FIRST, SYNTHETIC_MEMORIES[n] if n < len(SYNTHETIC_MEMORIES) else f"Synthetic fact {n:02d}: number {n * n}",

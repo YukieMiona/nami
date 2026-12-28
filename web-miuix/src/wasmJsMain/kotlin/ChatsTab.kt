@@ -26,11 +26,15 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 
 /** The page of the tab Chats: the ID of the open chat as text (a page name of the frame), the ID with MEMORIES
- * for its memories, or null. */
+ * for its memories or with IMPRESSIONS for her impressions, or null. */
 @Composable
 fun ChatsTab(frame: Frame, page: String?) {
     if (page != null && page.endsWith(MEMORIES)) {
         MemoryPage(frame, page.removeSuffix(MEMORIES))
+        return
+    }
+    if (page != null && page.endsWith(IMPRESSIONS)) {
+        ImpressionPage(frame, page.removeSuffix(IMPRESSIONS))
         return
     }
     var chats by remember { mutableStateOf<JsonElement?>(null) }
@@ -197,6 +201,9 @@ private fun ChatFacts(frame: Frame, id: Long, now: JsonElement, send: (String) -
     PageCard {
         val counts = now.obj("counts")
         ArrowRow(title = texts["chat_memories"], actions = { Value(counts.long("memories_live").toString()) }, onClick = { frame.open("$id$MEMORIES") })
+        if (counts.long("impressions") > 0) {
+            ArrowRow(title = texts["chat_impressions"], actions = { Value(counts.long("impressions").toString()) }, onClick = { frame.open("$id$IMPRESSIONS") })
+        }
         // A count of 0 has no row. The row of the memories stays: it opens their page.
         for ((label, key) in listOf("chat_messages" to "messages", "chat_stickers" to "stickers_sent",
             "chat_stickers_answered" to "stickers_reacted", "chat_reactions_today" to "reactions")) {

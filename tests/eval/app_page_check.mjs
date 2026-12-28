@@ -424,6 +424,13 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     }
     console.log(`step miuix memories: search=${Boolean(search)} sent=${JSON.stringify(deleted)}`);
   }
+  // Her impressions of the members, opened by their link: the page asks for them.
+  const impressionMark = gets.length;
+  if (await open("miuix impressions", "?chat=-100123/impressions")) {
+    const asked = gets.slice(impressionMark).includes("/api/chats/-100123/impressions");
+    if (!asked) { problems.push("miuix impressions: the page asks for no impressions"); }
+    console.log(`step miuix impressions: asked=${asked}`);
+  }
   // 26. Her room, opened by its link: it asks for the room, and the page with the picture moves under a finger.
   const roomMark = gets.length;
   if (await open("miuix room", "?page=room")) {

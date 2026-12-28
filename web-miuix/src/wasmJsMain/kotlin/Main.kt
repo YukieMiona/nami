@@ -175,7 +175,7 @@ fun App() {
             },
         )
     }
-    // The page inside a tab (the ID of a chat, its memories, or the name of a group), or null for the home of the tab.
+    // The page inside a tab (the ID of a chat, its memories, her impressions, or the name of a group), or null for the home of the tab.
     var page by remember {
         mutableStateOf(
             namiQuery("chat").ifEmpty { namiQuery("group") }.ifEmpty {

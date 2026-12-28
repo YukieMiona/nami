@@ -262,6 +262,18 @@ class Profiles(TableGroup):
         """The members who write most, for a list that people read. A /forgetme member is not in it."""
         return self._most_active(chat_id, limit, rule=not_opted_out(column="user_id"))
 
+    def impressions(self, chat_id: int, limit: int) -> list[dict]:
+        """Her public impression of each member of this chat, for the owner: the members who write most first. A
+        /forgetme member is not in it, and an impression that names one is left out. The hidden note stays out."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT user_id, name, username, note FROM profiles"
+                f" WHERE chat_id = ? AND TRIM(note) != ''{not_opted_out(column='user_id')} ORDER BY msg_count DESC, user_id LIMIT ?",
+                (chat_id, limit),
+            ).fetchall()
+        forgotten = self._forgetme.names()
+        return [dict(row) for row in rows if not (forgotten and names_in_text(str(row["note"]), forgotten))]
+
     def _most_active(self, chat_id: int, limit: int, *, rule: str = "") -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
