@@ -254,32 +254,31 @@ def load_planner_prompt(name: str, locale: str | None = None) -> str:
 def _minutes(value: str) -> int:
     hour, minute, *_ = value.strip().split(":")
     h, m = int(hour), int(minute)
-    if h < 0 or not 0 <= m < 60:
+    if h < 0 or m < 0:
         raise ValueError("invalid clock time")
     return h * 60 + m
 
 
 def _mood_event(event: Any) -> tuple[float, float] | None:
-    """Read the current clock format and the older slot and hour formats. A weight out of the range of the prompt is cut."""
+    """The hour and the weight of an event, from `time`, or else from the older `slot` or `t`. A weight out of the
+    range of the prompt is cut."""
     if not isinstance(event, dict):
         return None
     weight = event.get("weight", event.get("w", 0.0))
-    when = event.get("time", event.get("slot", event.get("t")))
-    if isinstance(when, bool) or isinstance(weight, bool):
-        return None
     try:
-        if "time" in event:
-            if not isinstance(when, str):
-                return None
-            hour = _minutes(when) / 60
-        else:
-            hour = int(when) * 0.5 if "slot" in event else float(when)
         weight = float(weight)
     except (TypeError, ValueError, OverflowError):
         return None
-    # 24:30 is after midnight of the same evening.
-    if 0 <= hour < 30 and math.isfinite(weight):
-        return hour, max(-0.5, min(0.5, weight))
+    if not math.isfinite(weight):
+        return None
+    for key, read in (("time", lambda value: _minutes(value) / 60), ("slot", lambda value: int(value) * 0.5), ("t", float)):
+        try:
+            hour = read(event[key])
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+            continue
+        # 24:30 is after midnight of the same evening.
+        if 0 <= hour < 30:
+            return hour, max(-0.5, min(0.5, weight))
     return None
 
 
@@ -940,9 +939,9 @@ def _expand_blocks(blocks: Any) -> tuple[list[list[str]], list[dict[str, Any]]]:
             start, end = _minutes(block[0]), _minutes(block[1])
         except ValueError:
             continue
-        if start <= end:
-            kept.append([s for s in block if isinstance(s, str)])
-            parsed.append((start, end, block[2]))
+        # A block past midnight fills no slot of this day. It stays in the week: the prompt of the day reads it.
+        kept.append([s for s in block if isinstance(s, str)])
+        parsed.append((start, end, block[2]))
     if len(kept) != len(blocks):
         _logger.warning("Planner dropped field=blocks count=%d", len(blocks) - len(kept))
     slots: list[dict[str, Any]] = []

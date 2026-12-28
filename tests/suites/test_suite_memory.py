@@ -1825,16 +1825,19 @@ def _answers_beside_prose() -> None:
 
     fact = {"text": "Lin likes tea", "msg_id": 1}
     whole = json.dumps({"memories": [fact], "slangs": [], "thoughts": []})
+    short = json.dumps({"memories": [fact]})
     for n, raw in enumerate((
         f"[note] {whole}", f"Note [1]: here it is\n{whole}", f"[json]\n```json\n{whole}\n```", f"(see [1]) {whole}", f"[1,2]\n{whole}", f':["x"] {whole}',
         f":[ {whole}", f"I write [ for tags. {whole}", f"[[sticker]] {whole}", f"Here: {json.dumps([fact])} done",
+        short[:-1] + ",}", short[:-1] + ', "slangs": None}', short[:-1] + " // the end\n}", f'{whole}\nFormat used: ["text", msg_id].', f'{short} (keys {{"text", "msg_id"}})',
+        f'Each fact is ["text", id].\n{whole}', f'{whole} The key {{"text is short.',
     )):
         got = parse_extraction(raw)
         check(f"answer_beside_prose_{n}", not isinstance(got, Refused) and got.memories == [fact], (raw, got), raise_on_fail=False)
     check("answer_object_beside_prose", parse_object('[plan] {"a": [1]}') == {"a": [1]}, parse_object('[plan] {"a": [1]}'))
     for n, raw in enumerate((
         '{^_^} {"memories":["Lin likes tea"],"thoughts":[{"te', '{y} {"memories":[],"thoughts":[{"te', '[note] {"memories":["Lin likes tea"],"thoughts":[{"te',
-        '{"memories":["Lin likes tea"],"thoughts":', '[1] {"memories":["Lin', '- [ ] {"memories":["Lin', '[{"memories": []},', '["Lin likes tea", {"text": "Lin"},',
+        '{"memories":["Lin likes tea"],"thoughts":', '[1] {"memories":["Lin', '{"memories":["Lin likes tea"],"slangs":[],"thoughts":["a \\" b', '- [ ] {"memories":["Lin', '[{"memories": []},', '["Lin likes tea", {"text": "Lin"},',
     )):
         check(f"answer_cut_beside_prose_{n}", isinstance(parse_extraction(raw), Refused), (raw, parse_extraction(raw)), raise_on_fail=False)
     for n, (raw, drops) in enumerate((
@@ -1926,12 +1929,17 @@ def _stored_answer_repairs(result, valid, key) -> None:
     for end in ("24:00", "24:30", "31:00"):
         late = [slot["s"] for slot in expand_blocks_to_slots([["23:00", end, "Asleep"]]) if slot["t"] == "Asleep"]
         check(f"answer_block_to_{end[:2]}{end[3:]}", late == [46, 47], late, raise_on_fail=False)
+    late = [*blocks, ["23:00", "07:00", "Asleep"]]
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("week", json.dumps({"days": {**days, key: {**days[key], "blocks": late}}}), store)
+        check("answer_week_keeps_a_block_past_midnight", len(calls) == 1 and json.loads(saved[1])["days"][key]["blocks"] == late, saved[0], raise_on_fail=False)
     longer = {"days": {**days, key: {**days[key], "blocks": [[*block, None] for block in blocks]}}}
     with contextlib.closing(Store(":memory:")) as store:
         calls, saved = result("week", json.dumps(longer), store)
         check("answer_week_longer_blocks", len(calls) == 1 and json.loads(saved[1]) == valid["week"], saved[0])
 
     mood = valid["mood"]
+    from app.model_json import Refused, parse_extraction
     from app.planner import build_mood_curve
 
     day = date.fromisoformat(key)
@@ -1942,6 +1950,11 @@ def _stored_answer_repairs(result, valid, key) -> None:
         with contextlib.closing(Store(":memory:")) as store:
             calls, saved = result("mood", json.dumps({**mood, "events": [event]}), store)
             check(f"answer_mood_keeps_{name}", len(calls) == 1 and json.loads(saved[2]) == [event], saved[2])
+    for name, event in (("slot", {"time": "noon", "slot": 28}), ("hour", {"time": None, "t": 14.0}), ("minute_60", {"time": "13:60"})):
+        got = build_mood_curve(0.0, [{**event, "weight": 0.5}], day)
+        check(f"answer_mood_reads_{name}", got == most, got[28], raise_on_fail=False)
+    deep = '{"memories":[' + '{"a":' * 600 + '"x"' + "}" * 600 + "]}"
+    check("answer_deep_item_is_refused", isinstance(parse_extraction(deep), Refused), "")
     for desc in (None, 5):
         with contextlib.closing(Store(":memory:")) as store:
             calls, saved = result("mood", json.dumps({**mood, "events": [{"time": "24:30", "weight": 0.1, "desc": desc}]}), store)

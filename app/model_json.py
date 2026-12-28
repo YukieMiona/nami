@@ -72,13 +72,25 @@ def _read(text: str, allow_non_finite: bool) -> Any | Refused:
 _JSON_START = re.compile(r'\{\s*"|(?<!:)\[\s*[{"]')
 
 
-def _is_cut(text: str) -> bool:
-    """True when a JSON value in the text has no end. A span that can be read is then a part of a cut answer, or prose."""
+_JSON_MARK = re.compile(r'"(?:[^"\\]|\\.)*"|["{}\[\]]', re.DOTALL)
+
+
+def _is_cut(text: str, end: int) -> bool:
+    """True when the text stops inside a JSON value that starts before `end`: a text or a bracket is still open.
+
+    A value that is not valid but has its end (a comma too many, a `None`, a note on the format) is not a cut.
+    """
     at = 0
-    while found := _JSON_START.search(text, at):
-        try:
-            at = json.JSONDecoder().raw_decode(text, found.start())[1]
-        except (ValueError, RecursionError):
+    while (start := _JSON_START.search(text, at)) and start.start() < end:
+        depth = 0
+        for mark in _JSON_MARK.finditer(text, start.start()):
+            if mark[0] == '"':
+                return True
+            depth += {"{": 1, "[": 1, "}": -1, "]": -1}.get(mark[0], 0)
+            if not depth:
+                at = mark.end()
+                break
+        else:
             return True
     return False
 
@@ -93,8 +105,8 @@ def _decode(raw: Any, *, allow_non_finite: bool) -> Any | Refused:
         for start, closer in sorted((text.find(a), b) for a, b in ("{}", "[]") if a in text):
             found = _read(text[start : text.rfind(closer) + 1], allow_non_finite)
             if found != Refused("not_json"):
-                # A list inside a cut object is not a bare answer.
-                return value if _is_cut(text) else found
+                # A list inside a cut object is not a bare answer. An object is the answer, also with prose after it.
+                return value if _is_cut(text, start if isinstance(found, dict) else len(text)) else found
     return value
 
 
@@ -219,11 +231,13 @@ def _fact_field(value: Any) -> Any:
 _TEXT_KEYS = ("text", "fact", "memory", "content", "term", "meaning")
 
 
-def _has_content(item: Any) -> bool:
+def _has_content(item: Any, level: int = 0) -> bool:
     """False for a placeholder: a blank text, or an object with only blank texts, numbers and a label."""
+    if level > MAX_LEVELS:
+        return True
     if isinstance(item, dict):
         # A number is content only as the text: in `msg_id` it says nothing.
-        return any(key in _TEXT_KEYS if isinstance(value, (bool, int, float)) else _has_content(value) for key, value in item.items() if key != "privacy")
+        return any(key in _TEXT_KEYS if isinstance(value, (bool, int, float)) else _has_content(value, level + 1) for key, value in item.items() if key != "privacy")
     return bool(item.strip()) if isinstance(item, str) else bool(item)
 
 
