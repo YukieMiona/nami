@@ -6,7 +6,7 @@
 // asks the server about each result. It ends the server in each case. First run `npm ci --ignore-scripts` in `body/`.
 // It prints one line for each check, and `RESULT PASS` with exit code 0 when all are correct.
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -55,11 +55,13 @@ class Visit {
 
   async ask (op, more = {}) {
     const begin = performance.now()
+    const request = { ...this.who, op, seq: this.seq++, deadline_ms: 30000, ...more }
     const answer = await new Promise(resolve => {
       this.waiting = resolve; if (this.closed) resolve({ status: 'closed', data: {} })
-      this.socket.write(JSON.stringify({ ...this.who, op, seq: this.seq++, deadline_ms: 30000, ...more }) + '\n')
+      this.socket.write(JSON.stringify(request) + '\n')
     })
     this.waiting = null
+    if (answer.status !== 'closed') appendFileSync(join(temp, 'answers.jsonl'), JSON.stringify([request, answer]) + '\n')
     if (op === 'open') this.who.session = answer.session
     return [`${answer.status} ${answer.reason ?? ''}`.trim(), answer.data, ((performance.now() - begin) / 1000).toFixed(1)]
   }
@@ -155,6 +157,17 @@ async function craft (visit, at) {
   await bag()
 }
 
+/** One visit with the client of the bot: she crafts from the planks of the last check. The bot can also read each answer of this run. */
+async function client () {
+  let text = ''
+  const bot = spawn('python3', [join(here, 'try_client.py'), join(temp, 'body.sock'), join(temp, 'answers.jsonl')], { stdio: ['ignore', 'pipe', 'inherit'] })
+  bot.stdout.on('data', data => { text += data })
+  const code = await new Promise(resolve => bot.once('close', resolve))
+  const { steps, answers, bad } = code === 0 ? JSON.parse(text) : {}
+  mark('the_client_of_the_bot', steps?.join() === ['ok  Place', 'ok  Look', 'ok  Place', 'ok  Crafted', 'refused bad_count NoneType', 'ok  NoneType'].join(), steps)
+  mark('the_bot_reads_each_answer', answers > 50 && bad.length === 0, `${answers} answers ${JSON.stringify(bad ?? []).slice(0, 1500)}`)
+}
+
 async function main () {
   await expect('no_server', new Visit().ask('open'), 'refused no_server')
   server = spawn(java, ['-Xms1G', '-Xmx2G', '-jar', jar, 'nogui'], { cwd: folder, stdio: ['pipe', 'pipe', 'ignore'] })
@@ -232,7 +245,8 @@ async function main () {
 
   order('whitelist on'); await sleep(THROTTLE)
   await expect('not_on_the_list', new Visit().ask('open'), 'refused not_allowed')
-  order('whitelist off')
+  order('whitelist off'); await sleep(THROTTLE)
+  await client()
   mark('no_words_of_players', all.length > 0 && !all.includes(SECRET))
 }
 

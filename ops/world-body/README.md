@@ -1,6 +1,6 @@
 # The body of her world: the host side
 
-`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs, picks up items, places blocks, crafts and leaves. **No part of the bot uses them now.** The tests of the supervisor use `tests/doubles/fake_world_body.py`.
+`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs, picks up items, places blocks, crafts and leaves. The client in the bot is `app/world_body.py`. **Nothing calls it now.** The tests of the supervisor and of the client use `tests/doubles/fake_world_body.py`.
 
 The supervisor needs Linux and Python 3.11, and no package. Start it as a user of its own: `python3 supervisor.py config.json`.
 
@@ -72,4 +72,4 @@ It speaks the version 26.1. A newer server needs the plugins ViaVersion and ViaB
 - A deadline, a kick, a death, the end of stdin or SIGTERM ends the visit: she stops, leaves the server, and the process ends. A deadline comes 1 second before the one of the frame (a quarter of the time, if that is less).
 - An answer has only names of the game: no chat, no sign, no name of a player, no text of the server.
 
-Tests: `npm test` in `body/`. With a changed answer, `WRITE_TRANSCRIPT=1 npm test` writes `test/transcript.jsonl` again, which the Python suite sends through the supervisor. `try.mjs` runs both programs on a throwaway server and asks the server about each result.
+Tests: `npm test` in `body/`. With a changed answer, `WRITE_TRANSCRIPT=1 npm test` writes `test/transcript.jsonl` again, which the Python suite sends through the supervisor. `try.mjs` runs both programs on a throwaway server and asks the server about each result. Its last part, `try_client.py`, makes a visit with the client of the bot, and reads each answer of the run as the bot reads it.
