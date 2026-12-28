@@ -5444,7 +5444,7 @@ def test_b16_the_prompt_and_the_whole_visit_command() -> None:
 
 def _own_real(folder: str, path: str, **over) -> SimpleNamespace:
     """Her own visits go to the body behind `path`. The land of the world file has a place, a bag, a goal and two wishes."""
-    s = settings(folder, world_body_socket=path, world_body_generation="g1", owner_ids=frozenset({OWNER}), proactive_owner_dm=True, **over)
+    s = settings(folder, world_body_socket=path, world_body_generation="g1", owner_ids=frozenset({OWNER}), **{"proactive_owner_dm": True, **over})
     if engine.load(s) is None:
         land = engine.new_world(1234, AFTERNOON - 86400)
         land.goal, land.places = "a red wall", [{"name": "Old Oak", "x": 3, "y": 3, "z": 5, "note": "", "t": AFTERNOON - 86400}]
@@ -5487,7 +5487,7 @@ def test_b17_her_own_visit_goes_to_the_real_world() -> None:
         check("b17_the_land_is_not_written", _terrain(s) == terrain)
         check("b17_note", [(row["observed"], row["felt"]) for row in world_rows(store)] == [("我挖了一块泥土。", "开心")], world_rows(store))
         told = store.thoughts.open(OWNER, now=AFTERNOON + 60)
-        check("b17_line_to_tell", kept["told"] == AFTERNOON and "我今天挖到泥土了。" in str(told), told)
+        check("b17_line_to_tell", kept["told"] == AFTERNOON and "我今天挖到泥土了。" in str(told) and "really want to tell" in llm.note_calls[0][0]["content"], told)
         prompt = llm.tool_rounds[0][0]["content"]
         check("b17_prompt", all(words in prompt for words in ("Your goal: a red wall", "1. dig some dirt (2 hours ago)", "craft, set_goal.", "stone at 0 63 0"))
               and not any(word in llm.sent() for word in ("Old Oak", "sapling", "meadow", "bread")), prompt)
@@ -5529,10 +5529,13 @@ def _b17_goal_rules() -> None:
     """A goal has the rules of her other world. A refusal is a step, and the body gets none of these calls."""
     bad = [{"goal": 5}, {"goal": "a house for Zed"}, [1], {}, {"goal": "x" * 400}]
     with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:
-        s = _own_real(folder, host.path, muted_names=("Zed",))
-        llm = ScriptLLM([*(("", [call("set_goal", args)]) for args in bad), ("", [call("build", {})])])
+        s = _own_real(folder, host.path, muted_names=("Zed",), proactive_owner_dm=False)
+        llm = ScriptLLM([*(("", [call("set_goal", args)]) for args in bad), ("", [call("build", {})])], note("我看了看四周。", tell="今天很安静。"))
         GRAB.lines.clear()
-        tick(worker(store, llm, s, [AFTERNOON]))
+        with contextlib.suppress(AttributeError):  # of `[1]`: then the checks below fail
+            tick(worker(store, llm, s, [AFTERNOON]))
+        check("b17_no_line_to_tell_when_it_is_off", store.thoughts.open(OWNER, now=AFTERNOON + 60) == [] and "wish=off" in str(lines("INFO"))
+              and "really want to tell" not in llm.sent(), lines("INFO"))
         texts = [x["content"] for x in llm.tool_rounds[-1] if x["role"] == "tool"]
         check("b17_goal_refused", [x[:9] for x in texts] == ["Not done:"] * 4 + ["Done. You", "Not done:"] and "a name in these words" in texts[1], texts)
         check("b17_goal_is_cut", _visits_file(s)["map_history"]["goal"] == "x" * world_facts.GOAL_CHARS)
