@@ -1,6 +1,6 @@
 # The body of her world: the host side
 
-`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks and leaves. **No part of the bot uses them now.** The tests of the supervisor use `tests/doubles/fake_world_body.py`.
+`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs and leaves. **No part of the bot uses them now.** The tests of the supervisor use `tests/doubles/fake_world_body.py`.
 
 The supervisor needs Linux and Python 3.11, and no package. Start it as a user of its own: `python3 supervisor.py config.json`.
 
@@ -47,9 +47,10 @@ It speaks the version 26.1. A newer server needs the plugins ViaVersion and ViaB
 | `open` | `at`, `cell` (of her feet), `health`, `food`, `time` (0 to 23999), `hand` and `bag`. `no_server`, `no_answer`, `no_chunks`, `full`, `not_allowed`, `version`, `twice`, `too_soon`, `kicked`, `connection`. |
 | `look` `{}` | The same, and `blocks`: at most 40 kinds in sight, each with its nearest cell, a count and `sure`. `more` is the number of other kinds. |
 | `walk` `{"x","y","z"}` | The same as `open`. The cell is the one of her feet, in sight and at most 32 blocks away. She breaks and places nothing, goes up 1 block and down 3 at most. `too_far`, `not_loaded`, `not_in_sight`, `no_floor`, `no_way`. |
+| `dig` `{"x","y","z","block"}` | `cell`, `was`, `now`. `block` is the name that the cell must have. `not_loaded`, `other_block`, `ambiguous`, `cannot_dig`, `too_far`, `not_in_sight`, `under_her`, `too_slow`, `not_broken`. |
 
-- The server confirms each result. A `walk` that stops on its way is `partial` (`blocked`, `way_changed`, `fell`, `not_there`) with the place where she is; with no step done, it is `refused`. With no word from the server, the answer is `unknown` with `no_confirmation`.
-- ViaBackwards shows a newer block as an older one. A name that can stand for two blocks has `sure: false`. The list is `body/substitutes.mjs`. It fits a server of 26.4. Make it again for a newer one. `bag` can have such names too.
+- The server confirms each result. A `walk` that stops on its way is `partial` (`blocked`, `way_changed`, `fell`, `not_there`) with the place where she is; with no step done, it is `refused`. A `dig` is `ok` when the server changed the cell. That does not tell who changed it. With no word from the server, the answer is `unknown` with `no_confirmation`.
+- ViaBackwards shows a newer block as an older one. A name that can stand for two blocks has `sure: false`, and `dig` gives `ambiguous`. The list is `body/substitutes.mjs`. It fits a server of 26.4. Make it again for a newer one. `now` and `bag` can have such names too.
 - A deadline, a kick, a death, the end of stdin or SIGTERM ends the visit: she stops, leaves the server, and the process ends. A deadline comes 1 second before the one of the frame (a quarter of the time, if that is less).
 - An answer has only names of the game: no chat, no sign, no name of a player, no text of the server.
 

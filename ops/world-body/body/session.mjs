@@ -62,11 +62,12 @@ export class Session {
     this.busy = true; this.seq++
     // It ends before the deadline of the supervisor, so that the bot gets this answer.
     const end = performance.now() + frame.deadline_ms - Math.min(1000, frame.deadline_ms / 4)
-    const { signal } = this.over; const timer = setTimeout(() => this.over.abort('deadline'), end - performance.now())
+    const left = () => end - performance.now(); const { signal } = this.over
+    const timer = setTimeout(() => this.over.abort('deadline'), left())
     let answer
     try {
       if (frame.op === 'open') answer = await this.open(signal)
-      else if (frame.op === 'act') answer = await act(this.bot, frame.action, signal)
+      else if (frame.op === 'act') answer = await act(this.bot, frame.action, signal, left)
       else { await this.disconnect(); answer = ['ok', '', {}] }
     } catch (error) {
       const reason = signal.aborted ? signal.reason : 'body_error'
@@ -98,6 +99,7 @@ export class Session {
   /** Stop what she does now. Before the login, the bot has none of these functions. */
   halt () {
     try { this.bot?.clearControlStates?.() } catch {} // a closed connection can refuse the packet
+    try { this.bot?.stopDigging?.() } catch {}
   }
 
   async disconnect () {

@@ -48,8 +48,8 @@ async function once (cells, server, name, args, more) {
 
 test('the transcript is what the body says', async () => {
   const visit = new Visit({ '2,64,0': 'dirt', '0,64,3': 'snow_block' })
-  const steps = [['open'], ['act', 'look', {}],
-    ['act', 'walk', { x: 1, y: 64, z: 0 }], ['act', 'fly', {}], ['close']]
+  const steps = [['open'], ['act', 'look', {}], ['act', 'dig', { x: 2, y: 64, z: 0, block: 'dirt' }],
+    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'snow_block' }], ['act', 'walk', { x: 2, y: 64, z: 0 }], ['act', 'fly', {}], ['close']]
   const rows = []
   for (const [op, name, args] of steps) {
     const answer = name ? await visit.act(name, args) : await visit.ask(op)
@@ -97,7 +97,7 @@ test('walk goes there: around a wall, up a block, over a slab, down 3', async ()
     [{ '1,64,0': 'oak_slab' }, [1, 64, 0]], [hole(3), [11, 61, 0]]]) {
     const got = await once(cells, {}, 'walk', { x: to[0], y: to[1], z: to[2] })
     assert.deepEqual(got.said, ['ok', ''], JSON.stringify(to)); assert.deepEqual(got.answer.data.cell, to)
-    assert.ok(got.did.includes('client_command request_stats'))
+    assert.ok(got.did.includes('client_command request_stats') && !got.did.includes('dig'))
   }
 })
 
@@ -127,9 +127,29 @@ test('a way that changes stops her', async () => {
   visit.input.end(); assert.ok(await visit.over())
 })
 
+test('a dig is ok only when the server changed the cell', async () => {
+  const args = { x: 2, y: 64, z: 0, block: 'dirt' }; const cells = { '2,64,0': 'dirt' }
+  for (const [dig, want] of [['break', ['ok', '']], ['many', ['ok', '']], ['refuse', ['refused', 'not_broken']],
+    ['ack', ['refused', 'not_broken']], ['silent', ['unknown', 'no_confirmation']]]) {
+    const got = await once(cells, { dig }, 'dig', args)
+    assert.deepEqual(got.said, want, dig)
+    if (want[0] === 'refused') assert.equal(got.bot.name(2, 64, 0), 'dirt') // the guess of the library is gone
+  }
+})
+
+test('dig refuses before the first hit', async () => {
+  const cells = { '2,64,0': 'snow_block', '3,64,3': 'bedrock', '2,63,0': 'dirt', '-2,64,0': 'dirt', '9,64,0': 'dirt', '0,64,-2': 'water' }
+  for (const [x, y, z, block, reason, server] of [[2, 64, 0, 'snow_block', 'ambiguous'], [-2, 64, 0, 'stone', 'other_block'], [3, 64, 3, 'bedrock', 'cannot_dig'],
+    [0, 64, -2, 'water', 'cannot_dig'], [2, 63, 0, 'dirt', 'not_in_sight'], [9, 64, 0, 'dirt', 'too_far'], [0, 63, 0, 'stone', 'under_her'],
+    [99, 64, 0, 'dirt', 'not_loaded'], [-2, 64, 0, 'dirt', 'too_slow', { digTime: 17000 }], [-2, 64, 0, 'dirt', 'cannot_dig', { digTime: Infinity }]]) {
+    const got = await once(cells, server, 'dig', { x, y, z, block })
+    assert.deepEqual(got.said, ['refused', reason]); assert.ok(!got.did.includes('dig'), reason)
+  }
+})
+
 test('arguments that do not fit do nothing', async () => {
   for (const [name, args] of [['walk', { x: 1, y: 64 }], ['walk', { x: 1.5, y: 64, z: 0 }], ['walk', { x: '1', y: 64, z: 0 }], ['look', { far: true }],
-    ['walk', { x: 1, y: 64, z: 0, dig: true }]]) {
+    ['dig', { x: 1, y: 64, z: 0, block: 7 }], ['walk', { x: 1, y: 64, z: 0, dig: true }]]) {
     assert.deepEqual((await once({}, {}, name, args)).said, ['refused', 'bad_args'])
   }
   assert.deepEqual((await once({}, {}, 'constructor', {})).said, ['refused', 'unknown_action'])
@@ -138,17 +158,20 @@ test('arguments that do not fit do nothing', async () => {
 test('each end stops the action, leaves the server and gives no late answer', async () => {
   const ends = { eof: v => v.input.end(), signal: v => v.session.leave(), second: v => v.send('close'), garbage: v => v.input.write('{}\n') }
   const kicks = { kicked: v => v.bot.emit('kicked', PRIVATE), connection: v => v.bot.end(), dead: v => v.bot.emit('death') }
-  for (const [name, args] of [['walk', { x: 9, y: 64, z: 0 }]]) {
+  for (const [name, args] of [['walk', { x: 9, y: 64, z: 0 }], ['dig', { x: 2, y: 64, z: 0, block: 'dirt' }]]) {
     for (const [what, end] of Object.entries({ ...ends, ...kicks, deadline: null })) {
-      const visit = new Visit({}); await visit.ask('open')
-      const more = end ? {} : { deadline_ms: 300 }
+      const visit = new Visit(name === 'dig' ? { '2,64,0': 'dirt' } : {}, { digTime: 600 }); await visit.ask('open')
+      // A dig that does not fit in its time is refused, so the clock of the test moves the end of a dig.
+      const more = end ? {} : { deadline_ms: name === 'walk' ? 300 : 4900 }
+      if (!end && name === 'dig') visit.bot.server.dig = 'silent'
       const answer = visit.act(name, args, more)
       await sleep(100)
+      if (!end && name === 'dig') visit.session.over.abort('deadline')
       end?.(visit)
       assert.deepEqual(said(await answer), what in ends ? null : ['unknown', what], `${name} ${what}`)
       assert.ok(await visit.over(), `${name} ${what}`)
-      const { did } = visit.bot; const last = did.lastIndexOf('forward')
-      assert.ok(last >= 0 && did.lastIndexOf('clear') > last, `${name} ${what}`)
+      const { did } = visit.bot; const last = Math.max(did.lastIndexOf('forward'), did.lastIndexOf('dig'))
+      assert.ok(last >= 0 && did.lastIndexOf('clear') > last && did.lastIndexOf('stop_dig') > last, `${name} ${what}`)
       const count = did.length; await sleep(60); assert.equal(did.length, count, `${name} ${what} goes on`)
     }
   }

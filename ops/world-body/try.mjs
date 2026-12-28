@@ -38,6 +38,7 @@ async function ask (text, pattern, ms = 4000) {
   for (let i = 0; i < ms; i += 50) { const found = out.slice(from).match(pattern); if (found) return found; await sleep(50) }
   return null
 }
+const isBlock = async (at, name) => !!await ask(`execute if block ${at.join(' ')} ${name}`, /Test passed/, 2000)
 const place = async () => (await ask(`data get entity ${NAME} Pos`, /entity data: \[([-\d.]+)d, ([-\d.]+)d, ([-\d.]+)d\]/))?.slice(1).map(Number)
 const online = async () => !!await ask('list', new RegExp(`players online:.*${NAME}`), 700)
 
@@ -63,6 +64,7 @@ class Visit {
 
   act (name, args = {}, more = {}) { return this.ask('act', { action: { name, args }, ...more }) }
   walk (x, y, z, more) { return this.act('walk', { x, y, z }, more) }
+  dig (x, y, z, block, more) { return this.act('dig', { x, y, z, block }, more) }
 }
 
 async function expect (name, asked, want, also = () => true) {
@@ -102,6 +104,9 @@ async function main () {
     const seen = Object.fromEntries(data.blocks.map(b => [b.name, b]))
     return seen.dirt?.sure === true && seen.snow_block?.sure === false && seen.oak_sign && !seen.snow_bricks
   })
+  await expect('dig', visit.dig(0, 101, -2, 'dirt'), 'ok', () => isBlock([0, 101, -2], 'air'))
+  await expect('dig_a_substitute', visit.dig(1, 101, -2, 'snow_block'), 'refused ambiguous', () => isBlock([1, 101, -2], 'snow_bricks'))
+  await expect('dig_another_block', visit.dig(2, 101, 0, 'dirt'), 'refused other_block')
   await expect('walk_around_a_fence', visit.walk(4, 101, 0), 'ok', stands([4, 101, 0]))
   await expect('walk_up_1', visit.walk(-4, 102, 2), 'ok', stands([-4, 102, 2]))
   await expect('walk_to_the_edge', visit.walk(5, 101, 0), 'ok', stands([5, 101, 0]))
@@ -109,6 +114,9 @@ async function main () {
   await expect('walk_up_3', visit.walk(8, 98, 0), 'ok', stands([8, 98, 0]))
   order(`tp ${NAME} 0.5 101 5.5 0 0`); await sleep(1500)
   await expect('walk_down_4', visit.walk(0, 97, 10), 'refused no_way', async () => (await place())[1] === 101)
+  order(`gamemode adventure ${NAME}`); order('setblock 0 101 4 dirt'); await sleep(1000)
+  await expect('dig_that_the_server_refuses', visit.dig(0, 101, 4, 'dirt'), 'refused not_broken', () => isBlock([0, 101, 4], 'dirt'))
+  order(`gamemode survival ${NAME}`)
   mark('second_stream', (await new Visit().ask('open'))[0] === 'refused busy')
   const memory = readFileSync(`/proc/${body}/status`, 'utf8').match(/VmHWM:\s+(\d+)/); say('  most memory of the body:', Math.round(memory[1] / 1024), 'MB (the default limit of the supervisor is 256)')
   await expect('close', visit.ask('close'), 'ok', async () => !await online())
@@ -116,15 +124,15 @@ async function main () {
   /** A new visit with an action that takes long, and an end in its middle: she leaves, and nothing goes on. */
   const cut = async (name, begin, end, want) => {
     await sleep(THROTTLE); visit = new Visit(); await expect(`${name}_open`, visit.ask('open'), 'ok')
-    order(`tp ${NAME} 0.5 101 0.5 0 0`); order('setblock 0 101 -2 obsidian'); await sleep(1500)
+    order(`tp ${NAME} 0.5 101 0.5 0 0`); order('setblock 0 101 -2 obsidian'); order('setblock 0 101 2 stone'); await sleep(1500)
     const from = out.length; const asked = begin(); await sleep(1000); await end()
     const at = performance.now(); let left = false
     while (!left && performance.now() - at < 3500) { left = out.slice(from).includes(`${NAME} left the game`); await sleep(20) }
     const seconds = (performance.now() - at) / 1000; const [got] = await asked
-    mark(name, left && seconds < 3 && (want === null || got === want), `${got}, left after ${seconds.toFixed(1)} s`)
+    mark(name, left && seconds < 3 && (want === null || got === want) && await isBlock([0, 101, 2], 'stone'), `${got}, left after ${seconds.toFixed(1)} s`)
   }
   await cut('end_of_the_stream_in_a_walk', () => visit.walk(0, 101, -10), () => visit.socket.destroy(), null)
-  await cut('kick_in_a_walk', () => visit.walk(0, 101, -10), () => order(`kick ${NAME} ${SECRET}`), 'unknown kicked')
+  await cut('kick_in_a_dig', () => visit.dig(0, 101, 2, 'stone'), () => order(`kick ${NAME} ${SECRET}`), 'unknown kicked')
   await cut('deadline_in_a_walk', () => visit.walk(0, 101, -10, { deadline_ms: 1400 }), () => {}, 'unknown deadline')
 
   order('whitelist on'); await sleep(THROTTLE)

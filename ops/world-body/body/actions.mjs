@@ -1,8 +1,10 @@
-// What the body can do in the world: look and walk. An action gives [status, reason, data] (../README.md).
-// The server decides what happened: a walk ends with a question that the server answers after all moves.
+// What the body can do in the world: look, walk and dig. An action gives [status, reason, data] (../README.md).
+// The server decides what happened: a walk ends with a question that the server answers after all moves, and a dig is
+// `ok` only when the server sent another block for the cell.
 import { setTimeout as sleep } from 'node:timers/promises'
 import { SUBSTITUTES } from './substitutes.mjs'
 
+const REACH = 4.5
 const FAR = 32 // the longest walk, in blocks
 const DROP = 3
 const NODES = 6000 // the path search stops after this many cells
@@ -214,11 +216,48 @@ async function walk (bot, { x, y, z }, signal) {
   return [far(begin, point(bot.entity.position)) > 0.3 ? 'partial' : 'refused', stop || 'not_there', data]
 }
 
-const CELL = { x: 'int', y: 'int', z: 'int' }
-const ACTIONS = { look: [look, {}], walk: [walk, CELL] }
+async function dig (bot, { x, y, z, block: name }, signal, left) {
+  const cell = [x, y, z]; const view = new View(bot); const block = view.block(...cell); const [fx, fy, fz] = feet(bot)
+  if (!block) return ['refused', 'not_loaded', {}]
+  if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
+  if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
+  if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
+  if (far(view.eye, view.eye.map((n, i) => Math.min(Math.max(n, cell[i]), cell[i] + 1))) > REACH) return ['refused', 'too_far', {}]
+  if (!view.sees(cell)) return ['refused', 'not_in_sight', {}]
+  if (x === fx && z === fz && block.shapes.length && (y === fy || y === fy - 1)) return ['refused', 'under_her', {}]
+  const time = bot.digTime(block); const wait = Math.max(CONFIRM_MS, time / 2)
+  if (!Number.isFinite(time)) return ['refused', 'cannot_dig', {}]
+  if (time + wait > left()) return ['refused', 'too_slow', {}]
 
-/** One action. */
-export async function act (bot, { name, args }, signal) {
+  // The library sets the cell to air by itself when its time is over. Only these packets are from the server.
+  let sent = null; let handled = false
+  const read = () => { sent = bot.blockAt(block.position, false)?.name ?? null }
+  const one = ({ location: at }) => { if (same(point(at), cell)) read() }
+  const many = ({ chunkCoordinates: at, records }) => {
+    const low = (x & 15) << 8 | (z & 15) << 4 | (y & 15)
+    if (same(point(at), cell.map(n => n >> 4)) && records.some(record => (record & 0xfff) === low)) read()
+  }
+  const ack = () => { handled = true }
+  const client = bot._client
+  client.on('block_change', one); client.on('multi_block_change', many); client.on('acknowledge_player_digging', ack)
+  try {
+    const ended = () => { handled = false; if (sent === name) sent = null } // what the server sent before belongs to the start
+    await settled(bot.dig(block, true).then(ended, ended), signal)
+    if (await until(() => sent !== null && sent !== name, wait, signal)) return ['ok', '', { cell, was: name, now: sent }]
+  } finally {
+    client.removeListener('block_change', one); client.removeListener('multi_block_change', many)
+    client.removeListener('acknowledge_player_digging', ack)
+  }
+  if (!handled && sent !== name) return ['unknown', 'no_confirmation', {}]
+  bot._updateBlockState(block.position, block.stateId)
+  return ['refused', 'not_broken', { now: name }]
+}
+
+const CELL = { x: 'int', y: 'int', z: 'int' }
+const ACTIONS = { look: [look, {}], walk: [walk, CELL], dig: [dig, { ...CELL, block: 'string' }] }
+
+/** One action. `left` gives the milliseconds to the deadline. */
+export async function act (bot, { name, args }, signal, left) {
   if (!Object.hasOwn(ACTIONS, name)) return ['refused', 'unknown_action', {}]
   const [run, wants] = ACTIONS[name]
   const kind = value => Number.isSafeInteger(value) ? 'int' : typeof value
@@ -226,5 +265,5 @@ export async function act (bot, { name, args }, signal) {
   if (keys.length !== Object.keys(wants).length || keys.some(key => !Object.hasOwn(wants, key) || kind(args[key]) !== wants[key])) {
     return ['refused', 'bad_args', {}]
   }
-  return await run(bot, args, signal)
+  return await run(bot, args, signal, left)
 }

@@ -1,5 +1,5 @@
 // A bot of the library with no server behind it: blocks in a Map, a player that walks, and a `server` that tells how
-// the other side acts.
+// the other side acts. The library sets a dug cell to air by itself, and so does this bot.
 import { EventEmitter } from 'node:events'
 
 export class Vec {
@@ -45,8 +45,10 @@ export class FakeBot extends EventEmitter {
   blockAt ({ x, y, z }) {
     if (Math.abs(x) > 40 || Math.abs(z) > 40) return null
     const name = this.name(x, y, z)
-    return { name, shapes: SHAPES[name] ?? FULL, position: new Vec(x, y, z), signText: PRIVATE }
+    return { name, shapes: SHAPES[name] ?? FULL, position: new Vec(x, y, z), diggable: !['air', 'bedrock'].includes(name), stateId: name, signText: PRIVATE }
   }
+
+  _updateBlockState (p, name) { this.cells.set(`${p.x},${p.y},${p.z}`, name) }
 
   look (yaw) { this.yaw = yaw; return Promise.resolve() }
   setControlState (name, on) { if (on) this.did.push(name); this.controls[name] = on }
@@ -68,6 +70,26 @@ export class FakeBot extends EventEmitter {
     p.x += v.x; p.z += v.z; p.y = Math.max(top, p.y - 0.4); this.entity.onGround = p.y === top
   }
 
+  digTime () { return this.server.digTime ?? 30 }
+  stopDigging () { this.did.push('stop_dig'); this.cancel?.(new Error(PRIVATE)) }
+
+  async dig (block) {
+    this.did.push('dig')
+    const at = block.position; const before = block.name; const { dig = 'break' } = this.server
+    const tell = name => { this._updateBlockState(at, name); this._client.emit('block_change', { location: at, type: name }) }
+    setTimeout(() => tell(before), 5) // some servers send the block again at the start
+    await new Promise((resolve, reject) => { this.cancel = reject; setTimeout(resolve, this.digTime()) })
+    this._updateBlockState(at, 'air')
+    setTimeout(() => {
+      if (dig === 'break') tell('air')
+      if (dig === 'many') {
+        const low = (at.x & 15) << 8 | (at.z & 15) << 4 | (at.y & 15)
+        this._client.emit('multi_block_change', { chunkCoordinates: new Vec(at.x >> 4, at.y >> 4, at.z >> 4), records: [7 << 12 | low] })
+      }
+      if (dig === 'refuse') tell(before)
+      if (dig !== 'silent') this._client.emit('acknowledge_player_digging', { sequenceId: 2 })
+    }, 10)
+  }
 }
 
 export { PRIVATE }

@@ -1,6 +1,6 @@
 # 她的世界的身体：主机一侧
 
-`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，查看、行走，然后离开。**bot 目前没有任何部分使用它们**。supervisor 的测试使用 `tests/doubles/fake_world_body.py`。
+`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，查看、行走、挖掘，然后离开。**bot 目前没有任何部分使用它们**。supervisor 的测试使用 `tests/doubles/fake_world_body.py`。
 
 supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个专用的用户启动它：`python3 supervisor.py config.json`。
 
@@ -35,12 +35,12 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 
 它使用 26.1 版协议。更新的服务器需要 ViaVersion 和 ViaBackwards 插件。
 
-英文版 `README.md` 的表格列出了 `open`、`look` 和 `walk` 的参数、数据和拒绝原因。
+英文版 `README.md` 的表格列出了 `open`、`look`、`walk` 和 `dig` 的参数、数据和拒绝原因。
 
 - `walk` 的目标是双脚所在的格子。目标必须在视线内，距离最多 32 格。她不破坏方块，也不放置方块。她每步最多上 1 格，最多下 3 格。
 - 服务器确认每个结果。如果 `walk` 中途停下，状态是 `partial`，数据中有她的位置。如果一步也没有走，状态是 `refused`。
-- 如果服务器没有回应，状态是 `unknown`，原因是 `no_confirmation`。
-- ViaBackwards 把新方块显示为旧方块。如果一个名称可能代表两种方块，`look` 给出 `sure: false`。列表在 `body/substitutes.mjs`，适用于 26.4 的服务器。服务器更新后，重新生成列表。`bag` 也可能含有这样的名称。
+- 服务器改变了格子，`dig` 才是 `ok`。这不说明是谁改变了格子。如果服务器没有回应，状态是 `unknown`，原因是 `no_confirmation`。
+- ViaBackwards 把新方块显示为旧方块。如果一个名称可能代表两种方块，`look` 给出 `sure: false`，`dig` 给出 `ambiguous`。列表在 `body/substitutes.mjs`，适用于 26.4 的服务器。服务器更新后，重新生成列表。`now` 和 `bag` 也可能含有这样的名称。
 - 期限、踢出、死亡、stdin 结束或 SIGTERM 会结束访问。她停止动作并离开服务器，然后进程结束。身体的期限比帧的期限早 1 秒。如果总时间的四分之一小于 1 秒，提前量是四分之一。
 - 回答只含游戏内的名称，不含聊天、告示牌、玩家名称或服务器的文字。
 
