@@ -7,8 +7,8 @@ are those of a visit to her other world (`WorldWorker.rounds`, `app/world_time.p
 - One action has ACTION_SECONDS at most, 30 of them for the body, and never more than her actions have left. No action
   starts with less than `_least`: the body ends the visit when an action is too late.
 - She leaves before the note, and after an error or a cancel. Then no process of the body stays.
-- The evidence of the note is what the body confirmed: `BodyVisit.seen` for the things, `Effects` for what she did. Her
-  arguments, and the advice in a refusal, are no evidence.
+- The evidence of the note is what the body confirmed: `BodyVisit.confirmed` for the things, `Effects` for what she did.
+  The texts that she read are no evidence: a recipe names what she lacks, and she chooses the recipe.
 
 No job of the bot calls this module, and it writes nothing: no visit is charged, and the note goes only to the caller.
 `tests/eval/nami_cli.py visit --body` with `--model` or `--real` does.
@@ -95,6 +95,9 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
     async def one(call: Any) -> tuple[str, bool]:
         if len(visit.steps) >= steps:
             return NO_MORE, True
+        if left() < SHORT_SECONDS:  # no action can start any more
+            visit.end = "time"
+            return NO_TIME, False
         given = call.arguments if isinstance(call.arguments, dict) else {}
         action, args = given.get("action"), given.get("args")
         name = action if isinstance(action, str) and action in WANTS else "unknown"
@@ -131,12 +134,12 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
         await body.close()
         visit.effects, visit.seconds = trip.effects, monotonic() - started
     if visit.end != "error" and (visit.steps or visit.end != "time"):
-        await _note(llm, visit, before, "\n\n".join(record), " ".join(trip.seen), left=lambda: left() + wt.NOTE_SECONDS)
+        await _note(llm, visit, before, "\n\n".join(record), trip.confirmed, left=lambda: left() + wt.NOTE_SECONDS)
         visit.seconds = monotonic() - started
     return visit
 
 
-async def _note(llm: Any, visit: RealVisit, before: Before, record: str, seen: str, *, left: Callable[[], float]) -> None:
+async def _note(llm: Any, visit: RealVisit, before: Before, record: str, confirmed: set[str], *, left: Callable[[], float]) -> None:
     if not visit.steps:
         record += "\n\nYou did no action."
     system = note_prompt(name=before.name, can_tell=False, locale=before.locale, wishes=visit.wishes, own=before.own)
@@ -152,6 +155,6 @@ async def _note(llm: Any, visit: RealVisit, before: Before, record: str, seen: s
         late = left() <= wt.CLIENT_SLACK
         visit.note, visit.error = Note(reason="time" if late else "error"), "" if late else type(exc).__name__
         return
-    visit.note = clean_note(parse_object(raw, null_non_finite=True), seen, before.muted, (), len(visit.wishes),
-                            done=_done_kinds(visit.effects), real=True)
+    visit.note = clean_note(parse_object(raw, null_non_finite=True), "", before.muted, (), len(visit.wishes),
+                            done=_done_kinds(visit.effects), confirmed=confirmed)
     trace("world", "real note", did=trace_text(visit.note.did), reason=visit.note.reason)

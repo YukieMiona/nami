@@ -99,14 +99,14 @@ ROOM_THINGS: dict[str, Names] = {
     "book": Names(("book",), ("书本",), ("書本",), ()),
 }
 # More things of the real game, for the note of a visit to it (app/world_body_visit.py). A term that is in a table above
-# takes its place. The body tells of no animal or person, so a note that names one is not kept. The game has more things: a
-# thing that is in no table is not checked.
+# takes its place. The body tells of no animal, so a note that names one of these is not kept. The game has more things, and
+# they have more words: what is in no table is not checked, such as a person.
 GAME_THINGS: dict[str, Names] = {
     "shelf": Names(("shelf", "shelves", "bookshelf", "bookshelves"), ("书架", "架子"), ("書架", "架子"), ("本棚",)),
     "rug": Names(("rug", "carpet"), ("地毯",), ("地毯",), ("絨毯", "カーペット")),
     "crop": Names(("crop", "wheat", "carrot", "potato", "beetroot"), ("庄稼", "作物"), ("莊稼", "作物"), ("作物",)),
     "fish": Names(("fish", "cod", "salmon"), ("鱼",), ("魚",), ("魚",)),
-    "crafting_table": Names(("crafting table",), ("工作台", "合成台"), ("工作台", "合成台"), ("作業台",)),
+    "crafting_table": Names(("crafting table",), ("工作台", "合成台"), ("工作台", "工作臺", "工作檯", "合成台", "合成臺"), ("作業台", "クラフト台")),
     "furnace": Names(("furnace",), ("熔炉",), ("熔爐",), ("かまど",)),
     "barrel": Names(("barrel",), ("木桶",), ("木桶",), ("樽",)),
     "cobblestone": Names(("cobblestone", "cobbled"), ("圆石", "鹅卵石"), ("圓石", "鵝卵石"), ("丸石",)),
@@ -116,17 +116,17 @@ GAME_THINGS: dict[str, Names] = {
     "cactus": Names(("cactus", "cacti"), ("仙人掌",), ("仙人掌",), ("サボテン",)),
     "pumpkin": Names(("pumpkin",), ("南瓜",), ("南瓜",), ("カボチャ", "かぼちゃ")),
     "wool": Names(("wool",), ("羊毛",), ("羊毛",), ("羊毛",)),
-    "diamond": Names(("diamond",), ("钻石",), ("鑽石",), ("ダイヤ",)),
-    "gold": Names(("gold",), ("金矿", "金锭", "金块"), ("金礦", "金錠", "金塊"), ("金鉱石", "金インゴット")),
+    "diamond": Names(("diamond",), ("钻石", "颗钻"), ("鑽石", "顆鑽"), ("ダイヤ",)),
+    "gold": Names(("gold",), ("金矿", "金锭", "金块", "金子", "黄金"), ("金礦", "金錠", "金塊", "黃金"), ("金鉱石", "金インゴット", "金塊", "黄金")),
     "copper": Names(("copper",), ("铜",), ("銅",), ("銅",)),
     "emerald": Names(("emerald",), ("绿宝石",), ("綠寶石",), ("エメラルド",)),
     "pickaxe": Names(("pickaxe",), ("镐",), ("鎬",), ("ツルハシ",)),
     "axe": Names(("axe",), ("斧",), ("斧",), ("斧",)),
     "sword": Names(("sword",), ("剑",), ("劍",), ("剣",)),
     "shovel": Names(("shovel",), ("铲子", "铁锹"), ("鏟子", "鐵鍬"), ("シャベル",)),
-    "animal": Names(("sheep", "cow", "pig", "chicken", "horse", "dog", "wolf", "wolves"),
-                    ("羊", "奶牛", "小牛", "牛群", "猪", "小鸡", "母鸡", "小马", "狗", "狼"),
-                    ("羊", "乳牛", "小牛", "牛群", "豬", "小雞", "母雞", "小馬", "狗", "狼"), ("羊", "牛", "豚", "ニワトリ", "犬", "オオカミ")),
+    "animal": Names(("sheep", "cow", "pig", "chicken", "horse", "duck", "dog", "wolf", "wolves"),
+                    ("羊", "奶牛", "小牛", "头牛", "牛群", "猪", "小鸡", "母鸡", "公鸡", "只鸡", "鸭", "匹马", "马儿", "狗", "狼"),
+                    ("羊", "乳牛", "小牛", "頭牛", "牛群", "豬", "小雞", "母雞", "公雞", "隻雞", "鴨", "匹馬", "馬兒", "狗", "狼"), ("羊", "牛", "豚", "ニワトリ", "にわとり", "鶏", "馬", "アヒル", "犬", "オオカミ")),
     "monster": Names(("monster", "zombie", "skeleton", "creeper", "spider"), ("怪物", "僵尸", "骷髅", "苦力怕", "蜘蛛"),
                      ("怪物", "殭屍", "骷髏", "苦力怕", "蜘蛛"), ("モンスター", "ゾンビ", "スケルトン", "クリーパー")),
     "villager": Names(("villager",), ("村民",), ("村民",), ("村人",)),

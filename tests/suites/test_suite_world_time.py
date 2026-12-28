@@ -5282,7 +5282,7 @@ async def _b14() -> None:
     llm = ScriptLLM([at(75, call("dig", _DIRT)), at(150, look, call("craft", {"item": "stick", "count": 1})), at(170, look), at(181)])
     visit, ran, given, gone = await _whole([_row("dig"), _row("look")], llm, mono=mono)
     check("b14_time_of_an_action", ran == ["open", "look", "dig", "look", "close"] and given == [32.0, 32.0, 30.0]
-          and [step.result for step in visit.steps[2:]] == [wbv.NO_TIME] * 2, (given, visit.steps))
+          and [step.result for step in visit.steps[2:]] == [wbv.NO_TIME] and visit.end == "time" and len(llm.tool_rounds) == 3, (given, visit))
     for name, clock, answer, want in (("time", 181, note("我挖了一块泥土。"), ("我挖了一块泥土。", "")), ("time_of_the_note", 241, note("我挖了一块泥土。"), ("", "time")),
                                       ("late_error_of_the_note", 237, LLMError("late"), ("", "time"))):
         mono[0] = 0.0
@@ -5338,10 +5338,44 @@ def test_b15_a_note_tells_only_what_the_body_confirmed() -> None:
     for name, rows, script, did, reason in cases:
         visit, _, _, _ = asyncio.run(_whole(rows, ScriptLLM(script, note(did))))
         check(f"b15_{name}", (visit.note.did, visit.note.reason) == ("" if reason else did, reason), visit.note)
+    asked = {"item": "diamond_pickaxe", "count": 1}
+    recipe = _refused("recipe", asked, "", "ok", needs={"diamond": 3, "stick": 2}, missing={"diamond": 3}, makes=1, table="missing")
+    for name, did, reason in (("lacks", "我看到了钻石。", "not_seen"), ("no_table_near", "我站在工作台旁边。", "not_seen"), ("has", "我包里有木棍。", "")):
+        visit, _, _, _ = asyncio.run(_whole([recipe], ScriptLLM([("", [call("recipe", asked)])], note(did))))
+        check(f"b15_recipe_{name}", (visit.note.did, visit.note.reason) == ("" if reason else did, reason), visit.note)
+    _words_of_the_real_game()
     mine = dataclasses.replace(_HERE, wishes=("dig", "rest"), muted=("泥土",))
     visit, _, _, _ = asyncio.run(_whole([_row("dig")], ScriptLLM([("", [call("dig", _DIRT)])], '{"did": "我挖了泥土。", "done_wishes": [1, 3]}'), before=mine))
     check("b15_muted_name_and_wishes", (visit.note.did, visit.note.reason, visit.note.done) == ("", "muted_name", (1,)), visit.note)
-    check("b15_her_other_world_is_as_before", wn.unseen_things("钻石和地毯", "white carpet") == ["rug"] and wn.unseen_things("煤矿", "coal_ore") == ["coal_ore"])
+    check("b15_her_other_world_is_as_before", wn.unseen_things("钻石和地毯", "white carpet") == ["rug"] and wn.unseen_things("煤矿", "coal_ore") == ["coal_ore"]
+          and wn.clean_note({"did": "我看到了灯笼。"}, "a lantern").did == "我看到了灯笼。")
+
+
+def _words_of_the_real_game() -> None:
+    """What the answers confirm, and the words of a note in each language against it."""
+    here = {"at": (0.5, 64.0, 0.5), "cell": (0, 64, 0), "health": 20.0, "food": 20, "time": 6000, "hand": "torch", "bag": {"stick": 1}}
+    for name, data, want in (
+            ("look", wbd.Look(**here, blocks=(wbd.Kind("coal_ore", (1, 64, 1), 1, True), wbd.Kind("copper_block", (2, 64, 1), 1, False)), more=0), {"torch", "stick", "coal_ore"}),
+            ("collect", wbd.Collected(**here, gained={"stick": 1}, left=("coal",), more=0), {"torch", "stick", "coal"}),
+            ("craft", wbd.Crafted(**here, gained={}, used={"egg": 1}, lost=("cake",), offered="iron_sword"), {"torch", "stick", "egg", "cake"}),
+            ("recipe", wbd.Recipe({"coal": 1, "stick": 2}, {"coal": 1}, 4, "near"), {"stick", "crafting_table"}),
+            ("recipe_with_no_table", wbd.Recipe({"coal": 1}, {"coal": 1}, 4, "missing"), set()),
+            ("dig", wbd.Changed((0, 0, 0), "dirt", "air"), {"dirt", "air"}), ("refused", wbd.Found("water"), {"water"}), ("nothing", None, set())):
+        check(f"b15_confirmed_{name}", wbt._confirmed(data) == want, wbt._confirmed(data))
+    land = {"coal_ore", "crafting_table", "oak_planks", "stick", "stone"}
+    for text in ("手气好牛，看到了煤矿。", "砍得一片狼藉。", "我有点小马虎。", "草像狗尾巴一样。", "我猫着腰看煤矿。", "牛乳みたいに白い雲。", "草原でねころんだ。", "ダイヤルを回す。",
+                 "There was no sign of anything else.", "附近没有钻石。", "没看到熔炉，倒是有煤矿。", "ダイヤは見つからなかった。", "工作臺和合成臺旁邊。", "I saw a crafting_table and coal ore.",
+                 "作業台のそばで板材を見た。", "我马上就回来了。"):
+        check("b15_a_true_note", wn.unconfirmed_things(text, land) == [], (text, wn.unconfirmed_things(text, land)))
+    for text, names, want in (
+            ("我看到一张书桌。", land, "desk"), ("我手里有煤了。", land, "coal"), ("我收了一些小麦。", {"wheat_seeds"}, "wheat"), ("我看到了南瓜。", {"pumpkin_seeds"}, "pumpkin"),
+            ("我拿到了铁锭。", {"iron_ore"}, "iron"), ("我看到了玻璃。", {"glass_pane"}, "glass"), ("我有钻石。", {"diamond_pickaxe"}, "diamond"), ("还挖到了金子。", land, "gold"),
+            ("我捡到了黄金。", land, "gold"), ("金塊を見つけた。", land, "gold"), ("看到一匹馬和一隻雞。", land, "animal"), ("有匹马在看我。", land, "animal"), ("馬とにわとりを見た。", land, "animal"),
+            ("看到一只鸭子。", land, "animal"), ("I saw wolves.", land, "animal"), ("没想到有钻石。", land, "diamond"), ("There was no wind, only diamonds.", land, "diamond")):
+        check("b15_a_false_note", want in wn.unconfirmed_things(text, names), (text, wn.unconfirmed_things(text, names)))
+    for name, word in (("deepslate_coal_ore", "煤矿"), ("raw_gold", "金子"), ("gold_ingot", "金锭"), ("white_carpet", "地毯"), ("stone_bricks", "石砖"), ("oak_fence", "栅栏"), ("carrots", "作物")):
+        check("b15_a_name_of_the_game", wn.unconfirmed_things(f"我看到了{word}。", {name}) == [], (name, word))
+    check("b15_beside_a_table_is_no_craft", wn.clean_note({"did": "我在合成臺旁邊看了看。"}, "", done=set(), confirmed=land).reason == "")
 
 
 def test_b16_the_prompt_and_the_whole_visit_command() -> None:
