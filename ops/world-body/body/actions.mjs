@@ -347,12 +347,13 @@ function watch (client, cell, read) {
 
 async function dig (bot, { x, y, z, block: name }, signal, left) {
   const cell = [x, y, z]; const view = new View(bot); const block = view.block(...cell)
-  if (!block) return ['refused', 'not_loaded', {}]
-  if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
   if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
-  if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
+  if (!block) return ['refused', 'not_loaded', {}]
+  // The name of a block is only for one that she sees, so this comes first.
   if (near(view.eye, cell) > REACH) return ['refused', 'too_far', {}]
   if (!view.sees(cell)) return ['refused', 'not_in_sight', {}]
+  if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
+  if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
   const danger = () => {
     const now = new View(bot); const under = y - feet(bot)[1]
     const covers = columns(bot.entity.position).some(([cx, cz]) => cx === x && cz === z)
@@ -490,10 +491,10 @@ function spot (bot, cell) {
   const no = (why, data = {}) => ({ refusal: ['refused', why, data] })
   if (bot.currentWindow) return no('window_open') // the numbers of its slots are not the ones of her bag
   if (!block) return no('not_loaded')
-  // Air only: a plant or a layer of snow would go away, and she did not name it.
-  if (!AIR.has(block.name)) return no('not_free', { now: block.name })
   if (near(eye, cell) > REACH) return no('too_far')
   if (!view.sees(cell)) return no('not_in_sight')
+  // Air only: a plant or a layer of snow would go away, and she did not name it.
+  if (!AIR.has(block.name)) return no('not_free', { now: block.name })
   if ([bot.entity, ...Object.values(bot.entities)].some(entity => covers(entity, cell))) return no('covered')
   const beside = AROUND.map(side => [side, view.block(...cell.map((n, i) => n + side[i]))])
   if (beside.some(([, other]) => other?.name === 'cactus')) return no('not_safe') // it breaks beside a block

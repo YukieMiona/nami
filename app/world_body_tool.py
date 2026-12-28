@@ -265,8 +265,8 @@ class BodyVisit:
 
 def _confirmed(data: Data | None) -> set[str]:
     """The names of what she saw, had or changed. Not a block that only looks like its name, what a recipe needs and she
-    lacks, what the world offered in place of the thing that she wanted, or what a refusal tells of a place (`Found`): the
-    body tells it before it knows that she can see the place."""
+    lacks, what the world offered in place of the thing that she wanted, or what a refusal tells of a place (`Found`): it does
+    not tell if the block only looks like its name."""
     names: set[str | None] = set()
     if isinstance(data, Changed):
         names |= {data.was, data.now}

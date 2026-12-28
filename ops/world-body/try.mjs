@@ -243,6 +243,7 @@ async function main () {
   await expect('dig', visit.dig(0, 101, -2, 'dirt'), 'ok', () => isBlock([0, 101, -2], 'air'))
   await expect('dig_a_substitute', visit.dig(1, 101, -2, 'snow_block'), 'refused ambiguous', () => isBlock([1, 101, -2], 'snow_bricks'))
   await expect('dig_another_block', visit.dig(2, 101, 0, 'dirt'), 'refused other_block')
+  await expect('dig_what_she_cannot_see', visit.dig(2, 99, 0, 'dirt'), 'refused not_in_sight', data => !data.now)
   await expect('walk_around_a_fence', visit.walk(4, 101, 0), 'ok', stands([4, 101, 0]))
   await expect('walk_up_1', visit.walk(-4, 102, 2), 'ok', stands([-4, 102, 2]))
   await expect('walk_to_the_edge', visit.walk(5, 101, 0), 'ok', stands([5, 101, 0]))
