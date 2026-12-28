@@ -14,7 +14,7 @@ import contextlib
 import json
 import math
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from itertools import islice, takewhile
 from typing import Any, NamedTuple
 
@@ -191,6 +191,35 @@ class Messages(TableGroup):
         # Rows written since the last prune of each chat. Asking SQLite for
         # COUNT(*) on every stored message put a scan on the hot path.
         self._since_prune: dict[int, int] = {}
+        self._listening: set[tuple[int, int]] = set()
+
+    @contextlib.contextmanager
+    def listening(self, chat_id: int, message_id: int) -> Iterator[None]:
+        """The line of this message gets its words later (`finish_voice`): no other turn reads it before that. Only in
+        memory, because no handler lives after a restart. A second delivery of the same message changes nothing."""
+        key = (chat_id, message_id)
+        with self._lock:
+            mine = bool(message_id) and key not in self._listening and not self.has(chat_id, message_id)
+            if mine:
+                self._listening.add(key)
+        try:
+            yield
+        finally:
+            if mine:
+                with self._lock:
+                    self._listening.discard(key)
+
+    def _waiting(self, chat_id: int, row: sqlite3.Row) -> bool:
+        return (chat_id, row["message_id"]) in self._listening
+
+    def _ready_prefix(self, chat_id: int, rows: list[sqlite3.Row]) -> list[dict]:
+        """A memory or summary mark cannot pass a line whose words can still arrive."""
+        ready = []
+        for row in rows:
+            if self._waiting(chat_id, row):
+                break
+            ready.append(dict(row))
+        return ready
 
     def record(
         self,
@@ -306,12 +335,16 @@ class Messages(TableGroup):
         return rowid
 
     def recent(self, chat_id: int, limit: int) -> list[dict]:
+        """Leave a voice out of other turns until its handler finishes. Later lines do not wait for it."""
         with self._lock:
-            rows = self._conn.execute(
-                f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? ORDER BY m.id DESC LIMIT ?",
-                (chat_id, limit),
-            ).fetchall()
-        return [dict(r) for r in reversed(rows)]
+            cursor = self._conn.execute(
+                f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? ORDER BY m.id DESC",
+                (chat_id,),
+            )
+            ready = (dict(r) for r in cursor if not self._waiting(chat_id, r))
+            rows = list(islice(ready, limit if limit >= 0 else None))
+        rows.reverse()
+        return rows
 
     SPEAKER_ROWS = 300
 
@@ -369,12 +402,14 @@ class Messages(TableGroup):
     ) -> list[dict]:
         """Query the last N non-empty text messages sent by a member in the group (ascending by timestamp)."""
         with self._lock:
-            rows = self._conn.execute(
+            cursor = self._conn.execute(
                 f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? AND m.user_id = ? AND trim(m.text) != ''"
-                " ORDER BY m.id DESC LIMIT ?",
-                (int(chat_id), int(user_id), max(1, int(limit))),
-            ).fetchall()
-        return [dict(r) for r in reversed(rows)]
+                " ORDER BY m.id DESC",
+                (int(chat_id), int(user_id)),
+            )
+            rows = list(islice((dict(r) for r in cursor if not self._waiting(chat_id, r)), max(1, int(limit))))
+        rows.reverse()
+        return rows
 
     def group_ids_seen(self, since_ts: float) -> list[int]:
         """IDs of the groups with a stored message since `since_ts`, newest first.
@@ -427,7 +462,8 @@ class Messages(TableGroup):
                 rows = self._conn.execute(
                     f"SELECT {_LINE_COLUMNS} WHERE m.id IN ({marks}) ORDER BY m.id DESC", ids
                 ).fetchall()
-                kept += self._forgetme.drop_lines([dict(r) for r in rows], read="search_chat", chat_id=chat_id)
+                ready = [dict(r) for r in rows if not self._waiting(chat_id, r)]
+                kept += self._forgetme.drop_lines(ready, read="search_chat", chat_id=chat_id)
         return kept[:most]
 
     def groups_posted_in(self, user_id: int, chat_ids: Iterable[int], since_ts: float) -> list[int]:
@@ -560,7 +596,7 @@ class Messages(TableGroup):
             while (
                 len(kept) < most or (bot_id and int(rows[0]["user_id"] or 0) == int(bot_id))
             ) and (older := cursor.fetchmany(len(rows) or most)):
-                rows = [dict(r) for r in reversed(older)] + rows
+                rows = [dict(r) for r in reversed(older) if not self._waiting(chat_id, r)] + rows
                 kept = self._forgetme.drop_lines(
                     self._without_her_answers(rows, bot_id) if bot_id else rows, read=read, chat_id=chat_id
                 )
@@ -632,7 +668,7 @@ class Messages(TableGroup):
                 " ORDER BY m.id ASC LIMIT ?",
                 (chat_id, after_id, upto_id, limit),
             ).fetchall()
-        return [dict(r) for r in rows]
+            return self._ready_prefix(chat_id, rows)
 
     def bot_message_times(self, chat_id: int, user_id: int, since: int) -> list[int]:
         """Timestamps of every message sent by the bot in a group since the given timestamp.
@@ -709,6 +745,21 @@ class Messages(TableGroup):
             )
             self._commit()
 
+    def finish_voice(
+        self, chat_id: int, message_id: int, row_id: int, text: str, kind: str, *,
+        reply_to_id: int = 0, reply_to_name: str = "", reply_to_text: str = "",
+    ) -> bool:
+        """Fill the line that waited for its words, and show it to each read. False: the line is gone."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE messages SET text = ?, kind = ?, reply_to_id = ?, reply_to_name = ?, reply_to_text = ?"
+                " WHERE id = ? AND chat_id = ?",
+                (text[:2000], kind, reply_to_id, reply_to_name[:64], reply_to_text[:200], row_id, chat_id),
+            )
+            self._commit()
+            self._listening.discard((chat_id, message_id))
+            return cur.rowcount == 1
+
     def mark_spoken(self, chat_id: int, message_id: int) -> None:
         """She said the words of her text `message_id` aloud too: the voice message came after the text. The row then has the
         kind of a voice message, and her prompt tells it. A second row would have the same words two times."""
@@ -759,7 +810,7 @@ class Messages(TableGroup):
                 f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
                 (int(chat_id), int(after_id), int(limit)),
             ).fetchall()
-        return [dict(r) for r in rows]
+            return self._ready_prefix(chat_id, rows)
 
     def ts_of(self, message_id: int) -> float:
         """The time of the message with row id `message_id`, as a unix time; 0.0 when there is no such row.

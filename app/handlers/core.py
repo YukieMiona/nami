@@ -1964,12 +1964,26 @@ async def _check_instant_interceptors(
     return False
 
 
+def _voice_permission(store: Store, message: Message, user_id: int) -> Callable[[], bool]:
+    """False after a /forgetme of the sender or of the writer of a forward in the wait. A member who used it before the
+    message still gets answers in this chat."""
+    was_out = store.forgetme.opted_out(user_id)
+
+    def allowed() -> bool:
+        if not was_out and store.forgetme.opted_out(user_id):
+            return False
+        return without_forgotten_forward(message, store.forgetme) is message
+
+    return allowed
+
+
 async def _transcribe_voice_attachment(
     ctx: AppContext,
     bot: Bot,
     voice_obj: Any,
     chat_id: int,
     is_group: bool,
+    still_allowed: Callable[[], bool] | None = None,
 ) -> str | None:
     """Download and transcribe a voice/audio message with budget and bounds gating. At most 2 at a time, for all chats
     together: each download is in memory, and polling starts a task for each message. The others wait here.
@@ -1980,7 +1994,9 @@ async def _transcribe_voice_attachment(
     # Keep the state, not its lock alone: a state that nothing holds can leave the cache, and the next one has a free lock.
     state = ctx.state(chat_id)
     async with state.sound, _STT_SLOTS:
-        words = await _transcribe_in_slot(ctx, bot, voice_obj, chat_id, is_group)
+        if still_allowed and not still_allowed():
+            return None
+        words = await _transcribe_in_slot(ctx, bot, voice_obj, chat_id, is_group, still_allowed)
     if words and len(words) > _TRANSCRIPT_MAX_CHARS:
         log.info("Transcript cut chat=%s chars=%d limit=%d", chat_id, len(words), _TRANSCRIPT_MAX_CHARS)
         words = clip(words, _TRANSCRIPT_MAX_CHARS)
@@ -1999,6 +2015,7 @@ async def _transcribe_in_slot(
     voice_obj: Any,
     chat_id: int,
     is_group: bool,
+    still_allowed: Callable[[], bool] | None = None,
 ) -> str | None:
     """The budget check, the download, the check of the real size and length, and the transcript of one sound."""
     # Cost and admission gating for voice transcription
@@ -2056,6 +2073,7 @@ async def _transcribe_in_slot(
         t0 = time.monotonic()
         voice_transcription = await transcribe_voice(
             sound,
+            still_allowed=still_allowed,
             base_url=effective_primary_url,
             api_key=effective_primary_key,
             model=getattr(ctx.settings, "stt_model", "whisper-large-v3"),
@@ -2356,6 +2374,8 @@ async def _read_line(
     is_old: bool,
     sent_at: float,
     message_id: int,
+    still_allowed: Callable[[], bool] | None,
+    label: str,
 ) -> LineRead | None:
     """The `record` step of `_handle`, part 1: read a photo, a GIF, a sticker, a video, a voice note,
     a text, a poll or another attachment as one line. None: nothing to record. An old line (`Backlog.OLD`) starts no
@@ -2415,9 +2435,13 @@ async def _read_line(
         # her memory. An old one from before the start can be a second delivery.
         if not is_old or not is_before(message, ctx.started_at):
             voice_transcription = await _transcribe_voice_attachment(
-                ctx, bot, voice_obj, chat_id, is_group
+                ctx, bot, voice_obj, chat_id, is_group, still_allowed
             )
         caption = (getattr(message, "caption", None) or "").strip()
+        # An edit in the wait corrected the stored line already.
+        now = store.messages.anchor_labels(chat_id, message_id)[1]
+        if now and now != label:
+            caption = now
         if voice_transcription:
             spoken = None if is_group else locale_from_text(voice_transcription, getattr(user, "language_code", None))
             if spoken:
@@ -2602,6 +2626,16 @@ def _log_repeat(message: Message, sent_at: float) -> None:
 
 
 async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
+    sound = getattr(message, "voice", None) or getattr(message, "audio", None)
+    # The line of a forward from a member who used /forgetme has no words to wait for.
+    if sound and without_forgotten_forward(message, ctx.store.forgetme) is message:
+        with ctx.store.messages.listening(message.chat.id, int(getattr(message, "message_id", 0) or 0)):
+            await _receive(ctx, bot, message, sound=True)
+    else:
+        await _receive(ctx, bot, message, sound=bool(sound))
+
+
+async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) -> None:
     store = ctx.store
     chat = message.chat
     user = message.from_user
@@ -2665,14 +2699,34 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         # Before the read, because the transcript of a voice message can cost money.
         _log_repeat(message, sent_at)
         return
+    msg_kwargs: dict = {"message_id": message_id, "username": username, "profile": not is_anon, "once": sound}
+    if backlog is not Backlog.NONE:
+        # Do not give a row a future time when the host clock is behind Telegram.
+        msg_kwargs.update(ts=int(min(sent_at, time.time())), once=True)
     shown = without_forgotten_forward(message, store.forgetme)
+    voice_row = 0
     if shown is message:
+        still_allowed, label = None, ""
+        if sound:
+            # The row comes before the wait, so a restart does not lose the line. The caption, the title and the quote stay
+            # out until the check after the wait.
+            label = i18n_t("quote_audio" if getattr(message, "audio", None) else "quote_voice")
+            still_allowed = _voice_permission(store, message, user_id)
+            voice_row = await store.run(
+                store.messages.record, chat_id, user_id, display, label, kind=stored_kind(message, "media", ctx.bot_id), **msg_kwargs,
+            )
+            if not voice_row:
+                _log_repeat(message, sent_at)
+                return
         read = await _read_line(
             ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_old=backlog is Backlog.OLD,
-            sent_at=sent_at, message_id=message_id,
+            sent_at=sent_at, message_id=message_id, still_allowed=still_allowed, label=label,
         )
         # The transcript of a voice message is a wait: the writer of the forward can use /forgetme in it.
         shown = without_forgotten_forward(message, store.forgetme)
+        if still_allowed and shown is message and not still_allowed():
+            read = LineRead("", label, "media", "", None)
+            log.info("Voice kept without words chat=%s message=%s reason=forgetme", chat_id, message_id)
     if shown is not message:
         message, read = shown, LineRead("", i18n_t("tag_forward_hidden"), "media", "", None)
         log_event(log, "Forward stored without its content chat=%s message=%s reason=writer_used_forgetme", chat_id, message_id)
@@ -2698,34 +2752,24 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
             "reply_to_text": quote.text,
         }
 
-    msg_kwargs: dict = {**reply_kwargs, "message_id": message_id}
     text, stored, kind = read.text, read.stored, read.kind
     voice_transcription = read.voice_transcription
-
-    if backlog is not Backlog.NONE:
-        # With a host clock that is behind, the time of Telegram is in the future: such a row would be the newest for a day.
-        msg_kwargs["ts"] = int(min(sent_at, time.time()))
-        # After a crash Telegram can deliver the same update again. One worker
-        # call, so an edit in the same backlog cannot run before the insert.
-        msg_kwargs["once"] = True
-
-    # The one write every message makes runs off the event loop, so
-    # a slow fsync or a maintenance pass holding the store lock stalls this
-    # chat only, not every chat the bot serves.
-    row_id = await store.run(
-        store.messages.record,
-        chat_id,
-        user_id,
-        display,
-        stored,
-        username=username,
-        kind=stored_kind(message, kind, ctx.bot_id),
-        profile=not is_anon,
-        **msg_kwargs,
-    )
-    if backlog is not Backlog.NONE and not row_id:
-        _log_repeat(message, sent_at)
-        return
+    saved_kind = stored_kind(message, kind, ctx.bot_id)
+    if voice_row:
+        row_id = voice_row
+        if not await store.run(
+            store.messages.finish_voice, chat_id, message_id, voice_row, stored, saved_kind, **reply_kwargs,
+        ):
+            log.info("Transcript discarded chat=%s message=%s reason=line_removed", chat_id, message_id)
+            return
+    else:
+        # Off the event loop: a slow fsync, or a maintenance pass with the store lock, stalls this chat only.
+        row_id = await store.run(
+            store.messages.record, chat_id, user_id, display, stored, kind=saved_kind, **reply_kwargs, **msg_kwargs,
+        )
+        if msg_kwargs["once"] and not row_id:
+            _log_repeat(message, sent_at)
+            return
 
     # Record newcomer identity into roster upon arrival.
     for member in getattr(message, "new_chat_members", None) or ():

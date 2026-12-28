@@ -1085,7 +1085,7 @@ def test_say_refuses_muted_names_before_speech() -> None:
 
 
 @contextlib.contextmanager
-def _voice_chat(*, answer: bool = False):
+def _voice_chat(*, answer: bool = False, path: str = ":memory:", retention: int = 400):
     """(ctx, a function that sends one voice message through the real `_handle`). The reply step is off without `answer`."""
     import time
     from types import SimpleNamespace
@@ -1096,7 +1096,7 @@ def _voice_chat(*, answer: bool = False):
     from app.handlers import core
 
     ctx = core.AppContext(
-        store=Store(":memory:"), llm=kit.FakeLLM(), memory=AsyncMock(), bot_id=kit.BOT_ID, bot_username="NamiBot",
+        store=Store(path, retention=retention), llm=kit.FakeLLM(), memory=AsyncMock(), bot_id=kit.BOT_ID, bot_username="NamiBot",
         settings=kit.settings(owner_ids=frozenset({111}), stt_base_url="http://127.0.0.1:8000", stt_api_key="",
                               allowed_chat_ids=frozenset({-100321, -100322, -100323})),
         started_at=time.time() - 100.0,
@@ -1116,6 +1116,266 @@ def _voice_chat(*, answer: bool = False):
             yield ctx, send
         finally:
             ctx.store.close()
+
+
+def test_voice_survives_a_restart() -> None:
+    """Stop one handler during download and a second in the queue. Reopen the database."""
+    from tests.doubles import replykit as kit
+
+    from app.db import Store
+    from app.memory import _samples
+
+    async def stop(path: str) -> None:
+        started, wait = asyncio.Event(), asyncio.Event()
+
+        async def download(_voice, destination):
+            started.set()
+            await wait.wait()
+
+        bot = kit.FakeBot()
+        bot.download = download
+        with _voice_chat(path=path, answer=True) as (ctx, send):
+            first = asyncio.create_task(send(bot, 111, 501))
+            await asyncio.wait_for(started.wait(), 5)
+            second = asyncio.create_task(send(bot, 111, 502))
+            # A worker job after both inserts. The second download cannot start.
+            await asyncio.sleep(0)
+            await ctx.store.run(ctx.store.messages.count, 111)
+            for task in (first, second):
+                task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+            assert first.cancelled() and second.cancelled()
+            check("voice_wait_no_answer", not bot.sends and not ctx.llm.prompts)
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = str(Path(folder) / "restart.db")
+        asyncio.run(stop(path))
+        with contextlib.closing(Store(path)) as store:
+            rows = store.messages.recent(111, 10)
+            check("voice_restart_keeps_both", [r["message_id"] for r in rows] == [501, 502], rows)
+            check("voice_restart_has_labels", len(rows) == 2 and all(r["text"] and not r["reply_to_text"] for r in rows), rows)
+            check("voice_restart_no_fact", not _samples(rows, events=True), rows)
+
+
+def test_voice_live_turns() -> None:
+    """A pending sound starts no turn. A finished one gets the same acknowledgement even without words."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from tests.doubles import replykit as kit
+
+    from app import closure
+    from app.handlers import core
+    from app.i18n import t
+
+    async def run(case):
+        with _voice_chat(answer=True) as (ctx, send):
+            chat = -100321 if case == "reply" else 111
+            bot = kit.FakeBot()
+            ctx.settings = replace(ctx.settings, ack_reactions=("👍",), direct_cooldown=0, aggregate_delay=0)
+            msg = kit.fake_message(None, kit.chat(chat), message_id=601, voice=SimpleNamespace(duration=5, file_id="v"),
+                                   quote=None, external_reply=None, video=None, video_note=None, forward_origin=None, media_group_id=None)
+            if case == "reply":
+                msg.reply_to_message = kit.fake_message("pick one", msg.chat, kit.BOT_ID, "Bot", message_id=500)
+            if case == "caption":
+                msg.caption = "choose a plate"
+
+            async def heard(*_args):
+                if case == "waiting":
+                    label = t("quote_voice")
+                    await send(bot, chat, 602, text="choose a spoon")
+                    first = str(ctx.llm.prompts[0])
+                    check("voice_wait_other_prompt", "choose a spoon" in first and label not in first)
+                    check("voice_wait_closure", label not in str(closure.lines_for_hint(ctx.store, chat, kit.BOT_ID)))
+                    return "spoken spoon"
+                return None
+
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard):
+                await core._handle(ctx, bot, msg)
+            expected = 2 if case == "waiting" else 1
+            check(f"voice_{case}_reply_and_ack", len(bot.sends) == len(bot.reactions) == len(ctx.llm.prompts) == expected)
+            if case == "waiting":
+                check("voice_wait_one_spoken_turn", str(ctx.llm.prompts).count("spoken spoon") == 1)
+            elif case == "caption":
+                check("voice_unheard_caption", "choose a plate" in str(ctx.llm.prompts))
+
+    for case in ("private", "reply", "caption", "waiting"):
+        asyncio.run(run(case))
+
+
+def test_voice_memory_and_summary() -> None:
+    """Both walks must see the words once, even when twelve lines arrive during transcription."""
+    from tests.doubles import replykit as kit
+
+    from app import summaries
+    from app.handlers import core
+    from app.memory import MEMORY_MARK_ID, MemoryWorker
+
+    async def run() -> None:
+        chat = -100321
+        with _voice_chat() as (ctx, send):
+            store = ctx.store
+            marker = "aquamarine"
+            seen = {"memory": [], "summary": []}
+
+            async def complete(_system, prompt, *, kind, **_):
+                seen[kind].append(prompt.count(marker))
+                return "[]" if kind == "memory" else "Synthetic summary"
+
+            llm = kit.FakeLLM()
+            llm.complete = complete
+            worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=20, quiet_seconds=0)
+
+            async def walk(start):
+                for i in range(start, start + 12):
+                    store.messages.record(chat, 222, "Aki", f"We ate lunch together {i}", message_id=i)
+                await worker.maybe_extract_memories(chat, "Garden")
+                mark = store.counters.get(chat, summaries.SUMMARY_MARK)
+                rows = store.messages.upto(chat, mark, store.messages.max_id(chat), 50)
+                await summaries.maybe_summarize(store, llm, ctx.settings, chat, rows)
+                return store.counters.get(chat, MEMORY_MARK_ID), store.counters.get(chat, summaries.SUMMARY_MARK)
+
+            async def heard(*_args):
+                early = await walk(602)
+                check("voice_marks_wait", early == (0, 0), early)
+                check("voice_search_before", store.messages.search(chat, marker, since_ts=0) == [])
+                return f"I painted my boat {marker}"
+
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard), patch.object(core, "spawn_memory"):
+                await send(kit.FakeBot(), chat, 601)
+            found = store.messages.search(chat, marker, since_ts=0)
+            check("voice_search_after", [r["message_id"] for r in found] == [601], found)
+            after = await walk(614)
+            check("voice_marks_resume", after == (25, 25), after)
+            for kind, counts in seen.items():
+                check(f"voice_{kind}_reads_words_once", sum(counts) == 1, counts)
+
+    asyncio.run(run())
+
+
+def test_voice_opt_out_before_upload() -> None:
+    """The download or the wait for a slot can last until after /forgetme."""
+    from tests.doubles import replykit as kit
+
+    from app.handlers import core
+
+    async def run(stage: str) -> None:
+        with _voice_chat() as (ctx, send):
+            async def download(_voice, destination):
+                if stage == "download":
+                    ctx.store.forgetme.set(111, True)
+                destination.write(b"synthetic")
+
+            async def empty():
+                ctx.store.forgetme.set(111, True)
+                return {"text": ""}
+
+            bot = kit.FakeBot()
+            bot.download = AsyncMock(side_effect=download)
+            ctx.settings = kit.settings(stt_base_url="http://primary", stt_fallback_base_url="http://fallback")
+            with patch.object(core, "own_sound", return_value=(b"audio", 1)), patch("aiohttp.ClientSession") as session:
+                post = session.return_value.__aenter__.return_value.post = MagicMock()
+                resp = post.return_value.__aenter__.return_value
+                resp.status, resp.json = 200, empty
+                async with ctx.state(111).sound:
+                    job = asyncio.create_task(send(bot, 111, 551))
+                    await asyncio.sleep(0)
+                    if stage == "queue":
+                        ctx.store.forgetme.set(111, True)
+                await job
+                check(f"voice_opt_out_download_{stage}", bot.download.await_count == int(stage != "queue"))
+                check(f"voice_opt_out_upload_{stage}", post.call_count == int(stage == "primary"), post.call_count)
+
+    for stage in ("queue", "download", "primary"):
+        asyncio.run(run(stage))
+
+
+def test_voice_while_waiting() -> None:
+    """The words fill the row that the message got on arrival. What happens in the wait changes the turn only when it is about
+    this message."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from aiogram.types import Message, MessageOriginUser, User, Voice
+
+    from tests.doubles import replykit as kit
+
+    from app.handlers import core
+    from app.memory import _samples
+
+    writer = 333
+    # The words, the kind of the row, the answers.
+    expected = {
+        "empty": ("[Voice", "media", 1), "slow": ("synthetic lunch", "text", 1), "edit": ("synthetic lunch", "text", 1),
+        "remove": ("synthetic lunch", "text", 1), "other_forget": ("synthetic lunch", "text", 1), "forget": ("[Voice]", "media", 1),
+        "forward_hidden": ("[Forwarded", "member_forward:media", 1),
+        "forward_empty": ("[Voice", "member_forward:media", 1), "forward_forget": ("[Forwarded", "member_forward:media", 1),
+    }
+
+    async def run(case: str) -> None:
+        bot = kit.FakeBot()
+        with _voice_chat(answer=True, retention=1 if case == "delete" else 400) as (ctx, send):
+            store = ctx.store
+            message = kit.fake_message(None, kit.chat(111), message_id=521, voice=SimpleNamespace(duration=2, file_id="v"),
+                                       video=None, video_note=None, quote=None, external_reply=None, forward_origin=None,
+                                       caption="original" if case in ("edit", "remove") else None)
+            if case.startswith("forward"):
+                now = datetime.now(UTC)
+                message = Message(
+                    message_id=521, date=now, chat={"id": 111, "type": "private"}, from_user=User(id=111, is_bot=False, first_name="Mio"),
+                    voice=Voice(file_id="v", file_unique_id="u", duration=2),
+                    forward_origin=MessageOriginUser(date=now, sender_user=User(id=writer, is_bot=False, first_name="Aki")))
+            if case == "forward_hidden":
+                store.forgetme.set(writer, True)
+            before = []
+            decide = core._decide_reply
+
+            async def turn(*args, **kwargs):
+                check(f"voice_{case}_line_in_its_turn", 521 in [r["message_id"] for r in store.messages.after(111, 0, 10)])
+                return await decide(*args, **kwargs)
+
+            async def heard(*_args):
+                before.append(store.messages.max_id(111))
+                shown = store.messages.recent(111, 10) + store.messages.recent_of_user(111, 111, 10)
+                check(f"voice_{case}_hidden_while_waiting", 521 not in [r["message_id"] for r in shown], shown)
+                if case in ("edit", "remove"):
+                    caption = "corrected" if case == "edit" else None
+                    await core.on_edited(kit.fake_message(None, message.chat, message_id=521, caption=caption, voice=message.voice), ctx)
+                elif case.endswith("forget"):
+                    store.forgetme.set({"forget": 111, "other_forget": 999, "forward_forget": writer}[case], True)
+                elif case in ("slow", "delete"):
+                    with patch.object(core, "_decide_reply", AsyncMock()):
+                        await send(bot, 111, 522, text="later")
+                    if case == "delete":
+                        store.messages.prune(111)
+                return None if case.endswith("empty") else "synthetic lunch"
+
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard) as stt, patch.object(core, "_decide_reply", turn):
+                await core._handle(ctx, bot, message)
+                if case == "slow":
+                    await core._handle(ctx, bot, message)
+            rows = store.messages.recent(111, 10)
+            waits = int(case != "forward_hidden")
+            check(f"voice_{case}_recorded_first", before == [1] * waits, before)
+            if case == "delete":
+                check("voice_deleted_stays_out", [r["message_id"] for r in rows] == [522] and not bot.sends, rows)
+                return
+            words, kind, answers = expected[case]
+            row = next(r for r in rows if r["message_id"] == 521)
+            check(f"voice_{case}_row", row["id"] == 1 and row["text"].lstrip().find(words) >= 0 and row["kind"] == kind, row)
+            check(f"voice_{case}_one_answer", stt.await_count == waits and len(ctx.llm.prompts) == answers and bool(bot.sends) == bool(answers),
+                  (len(ctx.llm.prompts), bot.sends))
+            if case == "slow":
+                check("voice_slow_order", [r["message_id"] for r in rows] == [521, 522, 9001], rows)
+            elif case in ("edit", "remove"):
+                caption = "corrected" if case == "edit" else "original"
+                check(f"voice_{case}_caption", row["text"].startswith(caption), row)
+            elif words != "synthetic lunch":
+                check(f"voice_{case}_no_words", "synthetic lunch" not in str(rows) + str(ctx.llm.prompts), rows)
+                check(f"voice_{case}_no_fact", not _samples([row], events=True), row)
+
+    for case in (*expected, "delete"):
+        asyncio.run(run(case))
 
 
 def test_many_voice_messages_wait_for_a_slot() -> None:
@@ -1382,6 +1642,11 @@ def main() -> int:
     test_stt_telemetry_failure_keeps_transcript()
     test_speech_exception_narrowing_and_boundary_resilience()
     test_say_refuses_muted_names_before_speech()
+    test_voice_survives_a_restart()
+    test_voice_live_turns()
+    test_voice_memory_and_summary()
+    test_voice_opt_out_before_upload()
+    test_voice_while_waiting()
     test_many_voice_messages_wait_for_a_slot()
     test_voice_length_is_measured()
     test_the_speech_service_gets_a_sound_of_the_bot()
