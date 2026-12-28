@@ -214,7 +214,7 @@ Put a new file only in a folder that this section gives. If a new file has no fo
 |---|---|
 | `app/` | The bot. `app/db/` has the store and the schema. `app/handlers/` has the Telegram handlers. `app/data/` has the data files that the bot reads (the holiday calendars). `app/web/miuix/` gets the bundle of the control app at an image build (not committed). |
 | `locales/` | The text that users read: one catalog for each locale. |
-| `docs/` | `HOWTO.md` and `PRIVACY.md` for the owner of a bot, each with a `_CN.md`. `README_CN.md`: the first page in Chinese. `CHANGELOG.md`: the changes of each version. `FEATURES.md`: the feature map, one entry for each area of the code. |
+| `docs/` | `HOWTO.md` and `PRIVACY.md` for the owner of a bot, each with a `_CN.md`. `README_CN.md`: the first page in Chinese. `images/`: the pictures of the two first pages (synthetic data). `CHANGELOG.md`: the changes of each version. `FEATURES.md`: the feature map, one entry for each area of the code. |
 | `web-miuix/` | The control app with the miuix library (Kotlin, Compose Multiplatform, `wasmJs`). The `miuix` stage of the `Dockerfile` builds it with `build.sh` into `app/web/miuix/`; the output is not committed. |
 | `prompts/` | The persona files and the prompt files. |
 | `ops/` | The watchdog, backup and restore programs, `changelog.py`, and the other programs for operation and maintenance. One folder for each optional service: `faster_whisper`, `qwen-embed`, `searxng`, `sensevoice`, `world-body` (no part of the bot uses it now). |
