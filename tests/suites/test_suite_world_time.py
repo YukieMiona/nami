@@ -5047,8 +5047,8 @@ def test_b11_each_reason_has_a_sentence() -> None:
     got = asyncio.run(_one_answer("look", wbd.Outcome("refused", "one_at_a_time")))
     check("b11_one_at_a_time", "another action still runs" in got[0] and not got[1].over, got[0])
     ends = ("gone", "died", "memory", "life", "deadline", "stop", "body_frame", "bad_answer", "connection", "kicked", "dead", "body_error", "no_confirmation")
-    lost = wbt.tell("dig", wbd.Outcome("unknown", "zz_word"))
-    check("b11_an_unknown_end", "you lost the connection" in lost and "zz_word" not in lost, lost)
+    lost, visit = asyncio.run(_one_answer("dig", wbd.Outcome("unknown", "zz_word")))
+    check("b11_an_unknown_end", "you lost the connection" in lost and "zz_word" not in lost and visit.over, lost)
     for reason in ends:
         got = [asyncio.run(_one_answer("dig", wbd.Outcome(status, reason)))[1].over for status in ("refused", "unknown")]
         check(f"b11_{reason}_ends_the_visit", got == [True, True] and reason in wbt.ENDS, got)
