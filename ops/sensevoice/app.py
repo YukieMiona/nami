@@ -34,6 +34,9 @@ IDLE_EXIT = int(os.environ.get("SENSEVOICE_IDLE_EXIT") or 600)
 THREADS = int(os.environ.get("SENSEVOICE_THREADS") or 1)
 WINDOW_SECONDS = int(os.environ.get("SENSEVOICE_WINDOW_SECONDS") or 30)
 SAMPLE_RATE = 16000
+# The containers of a voice or audio message (`SOUND_FILE` of the bot). With no list, a playlist or a list of files makes ffmpeg
+# open other files.
+SOUND_FORMATS = "ogg,mp3,mov,matroska,wav,flac,aac,amr,aiff,asf,caf"
 _READ_CHUNK = 1024 * 1024
 
 log = logging.getLogger("sensevoice")
@@ -140,12 +143,14 @@ async def verify_auth(authorization: Annotated[str | None, Header()] = None) -> 
 def decode_audio(path: str) -> np.ndarray:
     """Any audio that ffmpeg reads (OGG/Opus voice notes, MP4 audio) as 16 kHz mono float32."""
     cmd = [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", path, "-t", str(MAX_SECONDS),
+        "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file", "-format_whitelist", SOUND_FORMATS,
+        "-i", path, "-t", str(MAX_SECONDS),
         "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
     ]
-    done = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
+    # A damaged file decides how much error text there is, so none is kept.
+    done = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=False)
     if done.returncode != 0:
-        raise ValueError((done.stderr or b"")[-200:].decode("utf-8", "replace") or "ffmpeg failed")
+        raise ValueError(f"ffmpeg failed code={done.returncode}")
     return np.frombuffer(done.stdout, dtype=np.int16).astype(np.float32) / 32768.0
 
 

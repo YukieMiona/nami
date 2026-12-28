@@ -1610,6 +1610,7 @@ def test_s18_watch_frames_and_sound() -> None:
     from unittest.mock import patch as _patch
 
     import app.watch as watch_mod
+    from app import clip_frames
 
     with tempfile.TemporaryDirectory() as work:
         src = os.path.join(work, "src.mp4")
@@ -1620,7 +1621,8 @@ def test_s18_watch_frames_and_sound() -> None:
         )
         out = os.path.join(work, "cut.mp4")
         with _patch.object(watch_mod, "WATCH_SECONDS", 5):
-            watch_mod._fetch({"url": src}, out)
+            with _patch.object(watch_mod, "LINK_STREAM", clip_frames.CLIP_FILE):  # the stream of this test is a file
+                watch_mod._fetch({"url": src}, out)
         from app.clip_frames import clip_seconds
 
         check("s18_fetch_cuts_start", 4.0 <= clip_seconds(out) <= 5.5, str(clip_seconds(out)))
@@ -1631,7 +1633,7 @@ def test_s18_watch_frames_and_sound() -> None:
             check=True, capture_output=True, timeout=120,
         )
         capped = os.path.join(work, "capped.mp4")
-        with _patch.object(watch_mod, "MAX_DOWNLOAD_BYTES", 300_000):
+        with _patch.object(watch_mod, "MAX_DOWNLOAD_BYTES", 300_000), _patch.object(watch_mod, "LINK_STREAM", clip_frames.CLIP_FILE):
             watch_mod._fetch({"url": big}, capped)
         # A fragmented MP4 can only end at a keyframe, so -fs overshoots by at most
         # one keyframe interval (10 s here, a few seconds on real streams). The cap
@@ -1662,7 +1664,8 @@ def test_s18_watch_frames_and_sound() -> None:
              "-pix_fmt", "yuv420p", silent],
             check=True, capture_output=True, timeout=60,
         )
-        with _patch.object(watch_mod, "resolve_streams", lambda _u: {"url": silent, "duration": 6, "title": "无声片段"}):
+        with _patch.object(watch_mod, "resolve_streams", lambda _u: {"url": silent, "duration": 6, "title": "无声片段"}), \
+                _patch.object(watch_mod, "LINK_STREAM", clip_frames.CLIP_FILE):
             seen = _asyncio.run(watch_mod._watch_run(
                 "https://b23.tv/silent", llm=_Vision(), settings=_NS(stt_base_url="http://stt.invalid"), locale="zh"
             ))[0]
@@ -2882,7 +2885,7 @@ def test_s25_a_file_does_not_decide_the_memory() -> None:
             handle.write("#!/bin/sh\ncat /proc/self/oom_score_adj; ulimit -d; echo $*\n")
         os.chmod(stand_in, 0o755)
         with patch.object(clip_frames, "FFMPEG", stand_in):
-            score, limit, words = subprocess.run(clip_frames.media_command(("a",), ("b",), then=("c",)), capture_output=True, text=True, timeout=60).stdout.splitlines()
+            score, limit, words = subprocess.run(clip_frames.media_command((clip_frames.CLIP_FILE, "a"), (clip_frames.CLIP_FILE, "b"), then=("c",)), capture_output=True, text=True, timeout=60).stdout.splitlines()
         check("s25_ffmpeg_stops_before_the_bot", score == "1000", score)
         check("s25_the_limit_is_256_mb", limit == str(256 * 1024), limit)
         check("s25_one_thread_for_each_step", words.count("threads 1") == 4 and "-filter_threads 1" in words, words)
@@ -2890,20 +2893,123 @@ def test_s25_a_file_does_not_decide_the_memory() -> None:
         with open(path, "wb") as handle:
             handle.write(mp3(1))
         with patch.object(clip_frames, "_LIMITED", False):
-            alone = clip_frames.media_command((path,), then=("-show_entries", "format=nb_streams"), probe=True)
+            alone = clip_frames.media_command((clip_frames.SOUND_FILE, path), then=("-show_entries", "format=nb_streams"), probe=True)
         done = subprocess.run(alone, capture_output=True, timeout=60)
         check("s25_a_command_with_no_limit", alone[0] == clip_frames.FFPROBE and b"nb_streams=1" in done.stdout, (alone[0], done.stdout))
 
         # A new reader in `app/` cannot forget the limits: the guard of the tests refuses its command.
-        whole = clip_frames.media_command((path,), then=("-show_format",), probe=True)
-        for name, cmd, refused in (("no_memory_limit", alone, True), ("one_of_two_frames", [*whole, "-i", path], True), ("whole", whole, False), ("error_text", whole, True)):
-            reader = compile(f"run(cmd, stdout=-3, stderr={-1 if name == 'error_text' else -3}).communicate()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
+        whole = clip_frames.media_command((clip_frames.SOUND_FILE, path), then=("-show_format",), probe=True)
+        def without(option: str) -> list[str]:
+            at = whole.index(option)
+            return whole[:at] + whole[at + 2:]
+
+        quiet, pipe, merged = ", stderr=-3", ", stderr=-1", ", stderr=-2"
+        for name, cmd, stderr, refused in (
+            ("no_memory_limit", alone, quiet, True), ("one_of_two_frames", [*whole, "-i", path], quiet, True), ("whole", whole, quiet, False),
+            ("no_format_list", without("-format_whitelist"), quiet, True), ("no_protocol_list", without("-protocol_whitelist"), quiet, True),
+            ("error_text", whole, pipe, True), ("no_stderr", whole, "", True), ("stderr_to_stdout", whole, merged, True),
+        ):
+            reader = compile(f"run(cmd, stdout=-3{stderr}).communicate()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
             try:
                 exec(reader, {"run": offline_guard.GuardedPopen, "cmd": cmd})
                 got = False
             except PermissionError:
                 got = True
             check(f"s25_guard_{name}", got == refused, got)
+
+
+def test_s27_ffmpeg_opens_only_listed_formats() -> None:
+    """A file under the name of a video, and the answer of a video server, do not choose what ffmpeg reads them with. A list of
+    files and a playlist make ffmpeg open other files and addresses: here a file and a segment that the test made next to them.
+    Each reader gives for them what it gives for a broken file."""
+    print("\n--- Section 27: the formats that ffmpeg opens ---")
+    import dataclasses
+    import subprocess
+    import sys
+    from unittest.mock import patch
+
+    from app import clip_frames, media, speech, watch
+
+    with tempfile.TemporaryDirectory() as work:
+        def at(name: str) -> str:
+            return os.path.join(work, name)
+
+        def make(*args: str) -> None:
+            subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True, stderr=subprocess.DEVNULL, timeout=60, cwd=work)
+
+        def write(name: str, text: str) -> str:
+            with open(at(name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+            return at(name)
+
+        def data(name: str) -> bytes:
+            with open(at(name), "rb") as handle:
+                return handle.read()
+
+        def tried(read) -> object:
+            try:
+                return read()
+            except (subprocess.CalledProcessError, ValueError):
+                return "refused"
+
+        make("-f", "lavfi", "-i", "testsrc=s=64x64:r=5:d=2", "-f", "lavfi", "-i", "sine=duration=2", "-shortest", "other.mp4")
+        make("-i", "other.mp4", "-c", "copy", "-f", "mpegts", "seg.ts")
+        make("-f", "lavfi", "-i", "sine=duration=1", "-f", "avi", "other.avi")
+        lists = {
+            "concat": write("concat.mp4", "ffconcat version 1.0\nfile other.mp4\n"),
+            "playlist": write("playlist.m3u8", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n#EXT-X-ENDLIST\n"),
+        }
+        for name, path in lists.items():
+            for reader, read, want in (
+                ("length", lambda: clip_frames.clip_seconds(path), 0.0),
+                ("has_audio", lambda: media.clip_has_audio(path), None),
+                ("link_sheet", lambda: watch._contact_sheet(path, 2.0), "refused"),
+                ("link_sound", lambda: watch._soundtrack(path, 2.0), "refused"),
+                ("voice", lambda: clip_frames.own_sound(data(os.path.basename(path)), 100), (b"", 0.0)),
+            ):
+                got = tried(read)
+                check(f"s27_{reader}_of_a_{name}", got == want, str(got)[:80], raise_on_fail=False)
+        # An AVI file starts as a WAV file does.
+        got = speech._wav_to_ogg(data("other.avi"))
+        check("s27_the_speech_reply_is_a_wav", got is None, len(got or b""), raise_on_fail=False)
+        # The server of the video site gives the address: it cannot name a file of this computer.
+        got = tried(lambda: watch._fetch({"url": at("other.mp4")}, at("copy.mp4")))
+        check("s27_the_server_names_no_file", got == "refused", got, raise_on_fail=False)
+
+        # Each format that a member or the video site gives still opens.
+        make("-i", "other.mp4", "-c", "copy", "other.mov")
+        make("-i", "other.mp4", "-c:v", "libvpx", "-c:a", "libopus", "other.webm")
+        make("-i", "other.mp4", "-c", "copy", "other.mkv")
+        make("-i", "other.mp4", "-an", "other.gif")
+        make("-i", "other.mp4", "-c:v", "flv", "-c:a", "aac", "other.flv")
+        make("-f", "lavfi", "-i", "sine=duration=1", "other.wav")
+        for name, suffix in (("other.mp4", ".mp4"), ("other.mov", ".mp4"), ("other.webm", ".webm"), ("other.mkv", ".webm"), ("other.gif", ".gif")):
+            sheet = media._webm_montage(data(name), suffix)
+            check(f"s27_sheet_of_{name}", sheet is not None, sheet, raise_on_fail=False)
+            if name != "other.gif":
+                sound = tried(lambda: watch._soundtrack(at(name), 2.0))
+                check(f"s27_sound_of_{name}", sound != "refused" and sound[0][:4] == b"OggS", str(sound)[:40], raise_on_fail=False)
+        check("s27_wav", (speech._wav_to_ogg(data("other.wav")) or b"")[:4] == b"OggS", "no sound", raise_on_fail=False)
+
+        # The formats of the video site, with the protocol of a file in the place of the network.
+        stream = getattr(clip_frames, "LINK_STREAM", None)
+        check("s27_a_source_for_the_video_site", stream is not None, stream)
+        local = dataclasses.replace(stream, protocols="file")
+        with patch.object(watch, "LINK_STREAM", local):
+            for name, want in (("other.mp4", True), ("other.flv", True), ("concat.mp4", False), ("playlist.m3u8", False)):
+                got = tried(lambda: watch._fetch({"url": at(name)}, at(f"copy-{name}.mp4")))
+                check(f"s27_link_copy_of_{name}", (got is None) == want, got)
+
+        # The caller that reads the error text keeps its end only.
+        loud = write("ffmpeg", f"#!{sys.executable}\nimport sys\nsys.stderr.write('x' * 5_000_000 + 'the last words')\nsys.exit(1)\n")
+        os.chmod(loud, 0o755)
+        with patch.object(clip_frames, "FFMPEG", loud):
+            try:
+                watch._fetch({"url": "https://video.example.org/v.m4s"}, at("loud.mp4"))
+                kept = b""
+            except subprocess.CalledProcessError as exc:
+                kept = exc.stderr or b""
+        check("s27_the_error_text_has_one_limit", len(kept) == clip_frames.ERROR_BYTES == 4096 and kept.endswith(b"the last words"), len(kept))
 
 
 def test_s26_the_tags_stop_at_the_background_budget() -> None:
@@ -2983,6 +3089,7 @@ def test_s26_the_tags_stop_at_the_background_budget() -> None:
 
 
 def main() -> int:
+    test_s27_ffmpeg_opens_only_listed_formats()
     test_p11_sticker_pick_is_in_range()
     test_s0_behavioral_invariants()
     test_s1_sticker_auto_fallback_and_emotion()
