@@ -168,6 +168,34 @@ async function client () {
   mark('the_bot_reads_each_answer', answers > 50 && bad.length === 0, `${answers} answers ${JSON.stringify(bad ?? []).slice(0, 1500)}`)
 }
 
+/** One visit from the command line, with calls as a model makes them. The server then tells if each effect is true. */
+async function hands () {
+  await sleep(THROTTLE); let visit = new Visit(); await expect('hands_scene', visit.ask('open'), 'ok')
+  order(`gamemode survival ${NAME}`); order(`clear ${NAME}`); order(`give ${NAME} oak_log 3`); order('kill @e[type=item]')
+  order('fill -3 101 3 5 102 6 air'); order('setblock 3 101 5 dirt'); order(`tp ${NAME} 0.5 101 5.5 0 0`); await sleep(1500)
+  await expect('hands_scene_is_there', visit.act('look'), 'ok', data => data.cell.join() === '0,101,5' && data.bag.oak_log === 3 && isBlock([3, 101, 5], 'dirt'))
+  await visit.ask('close'); await sleep(THROTTLE)
+
+  const calls = ['look', 'dig:{"x":3,"y":101,"z":5,"block":"dirt"}', 'collect', 'walk:{"x":0,"y":101,"z":5}', 'place:{"x":2,"y":101,"z":5,"block":"dirt"}',
+    'craft:{"item":"oak_planks","count":4}', 'dig:{"x":2,"y":101,"z":5,"block":"stone"}', 'recipe:{"item":"furnace","count":1}', 'walk:{"x":"2","y":101,"z":3}']
+  let text = ''
+  const bot = spawn('python3', [join(here, '../../tests/eval/nami_cli.py'), 'visit', '--json', '--body', join(temp, 'body.sock'), '--generation', 'trial', ...calls],
+    { stdio: ['ignore', 'pipe', 'inherit'] })
+  bot.stdout.on('data', data => { text += data })
+  const code = await new Promise(resolve => bot.once('close', resolve)); const told = code === 0 ? JSON.parse(text) : { steps: [] }
+  say('  ', told.entered); for (const { action, result } of told.steps) say('  ', `${action}: ${result}`)
+  const starts = told.steps.map(({ result }) => result.split(/[.:]/)[0]); say('  ', JSON.stringify(told.effects))
+  mark('hands_texts', starts.join() === [...Array(6).fill('Done'), 'Not done', 'Done', 'Not done'].join() && !told.over && !text.includes(SECRET), starts.join())
+  mark('hands_effects', JSON.stringify(told.effects) === JSON.stringify({
+    dug: { dirt: 1 }, placed: { dirt: 1 }, gained: { dirt: 1 }, used: { oak_log: 1 }, crafted: { oak_planks: 4 }, walked: [[0, 101, 5]]
+  }))
+
+  await sleep(THROTTLE); visit = new Visit()
+  await expect('hands_effects_are_true', visit.ask('open'), 'ok', async data => await stands([0, 101, 5])(data) && await isBlock([3, 101, 5], 'air') &&
+    await isBlock([2, 101, 5], 'dirt') && await has('dirt', 0) && await has('oak_log', 2) && has('oak_planks', 4))
+  await visit.ask('close')
+}
+
 async function main () {
   await expect('no_server', new Visit().ask('open'), 'refused no_server')
   server = spawn(java, ['-Xms1G', '-Xmx2G', '-jar', jar, 'nogui'], { cwd: folder, stdio: ['pipe', 'pipe', 'ignore'] })
@@ -246,7 +274,7 @@ async function main () {
   order('whitelist on'); await sleep(THROTTLE)
   await expect('not_on_the_list', new Visit().ask('open'), 'refused not_allowed')
   order('whitelist off'); await sleep(THROTTLE)
-  await client()
+  await client(); await hands()
   mark('no_words_of_players', all.length > 0 && !all.includes(SECRET))
 }
 
