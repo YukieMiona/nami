@@ -14,7 +14,7 @@ The limits of the lists keep each text below TEXT_MAX characters.
 `confirmed` has the names of the things that she saw or had. They are the evidence for a note: a sentence can also name a
 thing that is not there, such as the ingredient that she lacks.
 
-No job of the bot calls this module yet. `app/world_body_visit.py` and `tests/eval/nami_cli.py visit --body` do.
+`set_goal` is an action of a visit of her own only (`app/world_time.py`): it changes her record, and the body never gets it.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from .world_body_data import (
 )
 
 TOOL_NAME = "world"
+GOAL = "set_goal"
 TEXT_MAX = 1000
 SIGHT_CHARS = 480  # of the blocks that she sees
 LIST_CHARS = 160  # of each other list
@@ -70,10 +71,13 @@ def _form(action: str) -> str:
     return "{" + ", ".join(f'"{key}": {_FORM[key]}' for key in WANTS[action]) + "}"
 
 
-def body_tool() -> dict[str, Any]:
-    """The one tool of a visit to the real world."""
+def body_tool(goal: bool = False) -> dict[str, Any]:
+    """The one tool of a visit to the real world. With `goal`, it has `set_goal` too."""
     lines = "\n".join(f"- {name}: args {_form(name)}: {ABOUT[name]}" for name in WANTS)
     kinds = {key: {"type": "integer" if key in RANGES else "string"} for key in _FORM}
+    if goal:
+        lines += f'\n- {GOAL}: args {{"goal": one line of words}}: change your goal. An empty line clears it.'
+        kinds["goal"] = {"type": "string"}
     return {
         "type": "function",
         "function": {
@@ -87,7 +91,7 @@ def body_tool() -> dict[str, Any]:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": list(WANTS)},
+                    "action": {"type": "string", "enum": [*WANTS, *([GOAL] if goal else [])]},
                     "args": {"type": "object", "properties": kinds, "description": "The args of the action, as in the list; {} for none."},
                 },
                 "required": ["action"],

@@ -49,6 +49,12 @@ def ago(seconds: float) -> str:
     return f"{hours // 24} days ago"
 
 
+def real_world(settings: Any) -> bool:
+    """Her visits go to a real game (WORLD_BODY_SOCKET, with WORLD_ENABLED). Then the land of the world file is not where
+    she goes: each reader of that file asks here, and shows only her own words of it."""
+    return bool(getattr(settings, "world_enabled", False) and getattr(settings, "world_body_socket", ""))
+
+
 def place_words(name: str | None) -> str:
     """The words of a place name from `world.describe.place_name_here`: `at home`, `at "Old oak"`, or "" for None."""
     if name is None:

@@ -13,6 +13,8 @@
 - Her room is the inside of her home (app/world_room.py). When she stopped inside, the text has her
   room as `room_look` gives it (visit words and the words visible in this chat); else one line
   tells how many things her room has.
+- With her visits in a real game (`world_facts.real_world`), the land of the world file is not where she goes. Then the text has
+  only when she was there, her goal, her wishes and her notes, and the summary has no place.
 - The summary: the world job makes a small `Summary` of the world file
   (`keep_summary`): when her last visit began, where she stopped, her goal and her wishes. It keeps the
   summary in the record of her state (`her_record.remember`); `her_state.build` reads it there for
@@ -42,7 +44,16 @@ from .trace import text as trace_text
 from .trace import trace
 from .world.describe import distance, place_name_here
 from .world.life import clock, weather
-from .world_facts import GOAL_CHARS, MAX_WISHES, NAME_CHARS, WISH_CHARS, ago, is_time, one_line
+from .world_facts import (
+    GOAL_CHARS,
+    MAX_WISHES,
+    NAME_CHARS,
+    WISH_CHARS,
+    ago,
+    is_time,
+    one_line,
+    real_world,
+)
 from .world_room import door, room_for_reply
 
 log = logging.getLogger(__name__)
@@ -74,6 +85,16 @@ WORLD_LOOK = {
         "parameters": {"type": "object", "properties": {}},
     },
 }
+
+
+
+def look_spec(settings: Any) -> dict[str, Any]:
+    """The spec of world_look. With her visits in a real game, it promises no place and no land."""
+    if not real_world(settings):
+        return WORLD_LOOK
+    about = "Look at what you know of your own world of blocks: your last visit, your goal, your last notes."
+    return {**WORLD_LOOK, "function": {**WORLD_LOOK["function"], "description": about}}
+
 
 # Model-only, so English (rule 6). In the style of ROOM_NOTE (app/room.py).
 WORLD_NOTE = (
@@ -152,7 +173,12 @@ def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[in
         return FIRST_VISIT if running else NOT_YET
     tz = local_zone(settings)
     muted = getattr(settings, "muted_names", ()) or ()
-    if running:
+    if real_world(settings):
+        lines = ["Your own world of blocks. " + ("You are there right now." if running else "You go there in your own time; you are not there now."),
+                 f"This visit began {ago(now - running)}. What you do in it is not known here yet." if running
+                 else f"Your last visit began {ago(now - engine.last_visit(world))}.",
+                 "What is there cannot be seen from here."]
+    elif running:
         # The file has the world from before this visit: what she does now is saved at its end.
         lines = [
             "Your own world of blocks. You are there right now; this is how it was when you came.",
@@ -164,7 +190,10 @@ def look_text(settings: Any, notes: list[dict], now: float, hidden: Callable[[in
             "Your own world of blocks. You go there in your own time; you are not there now.",
             f"Your last visit began {ago(now - engine.last_visit(world))}. Where you stopped, and what is there now:",
         ]
-    around, room_part = _around(settings, world, now, tz, hidden or (lambda _user: True), bool(running), chat_id)
+    if real_world(settings):
+        around, room_part = [f"Your goal: {world.goal}"] if world.goal else [], []
+    else:
+        around, room_part = _around(settings, world, now, tz, hidden or (lambda _user: True), bool(running), chat_id)
     wishes = list(world.wishes)
     notes_shown = list(reversed([line for line in (_note_line(row, now) for row in notes[:NOTES_SHOWN]) if line]))
     # Lines with a muted name are left out before the wishes get their numbers. The room part is whole: its
@@ -319,13 +348,15 @@ def summarize(world: engine.World | None, settings: Any) -> Summary:
         wish = one_line(value, WISH_CHARS)
         if wish:
             wishes.append((wish, _when(at)))
-    place = place_name_here(world)
+    known = not real_world(settings)
+    place = place_name_here(world) if known else None
     return Summary(
         last_visit=max((_when(t) for t in world.visits), default=0.0),
         place=None if place is None else one_line(place, NAME_CHARS),
-        inside=world.inside is True,
+        inside=world.inside is True and known,
         goal=one_line(world.goal, GOAL_CHARS),
         wishes=tuple(wishes),
+        known=known,
     )
 
 

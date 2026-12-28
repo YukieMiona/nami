@@ -1,6 +1,6 @@
 # The body of her world: the host side
 
-`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs, picks up items, places blocks, crafts and leaves. The client in the bot is `app/world_body.py`. `app/world_body_tool.py` has the tool of a model for it, and the text of each result, and `app/world_body_visit.py` makes one whole visit of a model with it. **No job of the bot calls them now.** The tests of the supervisor and of the client use `tests/doubles/fake_world_body.py`.
+`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs, picks up items, places blocks, crafts and leaves. The client in the bot is `app/world_body.py`. `app/world_body_tool.py` has the tool of a model for it, and the text of each result, and `app/world_body_visit.py` makes one whole visit of a model with it. Her own visits use it when `WORLD_BODY_SOCKET` and `WORLD_BODY_GENERATION` of the bot are set (`.env.example`). **They are empty by default.** The tests of the supervisor and of the client use `tests/doubles/fake_world_body.py`.
 
 The supervisor needs Linux and Python 3.11, and no package. Start it as a user of its own: `python3 supervisor.py config.json`.
 

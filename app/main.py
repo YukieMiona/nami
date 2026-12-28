@@ -70,6 +70,7 @@ from .persona_text import DEFAULT_TONE, TONES
 from .planner import PlannerWorker
 from .proactive import ProactiveWorker
 from .providers import apply as apply_models
+from .world_body_visit import worker_for
 from .world_time import WorldWorker
 
 log = logging.getLogger("tgbot")
@@ -1085,7 +1086,7 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         elif settings.hobby_enabled:
             _spawn(_hobby_loop(HobbyWorker(store, llm, settings, ctx=ctx), stop), name="hobby")
         if settings.world_enabled:
-            _spawn(_world_loop(WorldWorker(store, llm, settings, ctx=ctx), stop), name="world")
+            _spawn(_world_loop(worker_for(settings)(store, llm, settings, ctx=ctx), stop), name="world")
 
         # One read of the sticker sets she uses, after the start; it must not delay polling.
         if settings.sticker_enabled and settings.sticker_sets:

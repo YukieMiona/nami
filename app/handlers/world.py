@@ -2,7 +2,8 @@
 
 In an owner's private chat, with WORLD_ENABLED=true: the map from above and the view around her,
 as one album, with a caption from the locale catalog. Any other member, or an owner in a group, gets
-the answer of the other owner commands (`/status`). The command reads the world file and never
+the answer of the other owner commands (`/status`). With her visits in a real game (WORLD_BODY_SOCKET), it is a text with no
+picture and no word of the land. The command reads the world file and never
 writes it.
 """
 
@@ -31,6 +32,7 @@ from ..local_time import Zone, zone_of
 from ..messages import actor_id
 from ..planner import her_day
 from ..world_chat import Facts, facts
+from ..world_facts import real_world
 from .commands import Command
 
 if TYPE_CHECKING:
@@ -60,16 +62,21 @@ def caption(found: Facts, note: dict | None, tz_offset: Zone) -> str:
         # Before the wishes: a cut of a long caption removes the end first (cut_utf16).
         named = " · ".join(f"{n} {name}" for n, name in enumerate(found.places[:PLACES_SHOWN], 1))
         lines.append(i18n_t("world_caption_places", places=named))
-    lines.append(i18n_t("world_caption_goal", goal=found.goal) if found.goal else i18n_t("world_caption_no_goal"))
-    if found.wishes:
+    return "\n".join([*lines, *her_words(found.goal, found.wishes, found.visits_today, note, tz_offset)])
+
+
+def her_words(goal: str, wishes: tuple[str, ...], visits_today: int, note: dict | None, tz_offset: Zone) -> list[str]:
+    """The lines of the caption that tell nothing of the land."""
+    lines = [i18n_t("world_caption_goal", goal=goal) if goal else i18n_t("world_caption_no_goal")]
+    if wishes:
         lines.append(i18n_t("world_caption_wishes"))
-        lines += [f"{n}. {wish}" for n, wish in enumerate(found.wishes[:WISHES_SHOWN], 1)]
+        lines += [f"{n}. {wish}" for n, wish in enumerate(wishes[:WISHES_SHOWN], 1)]
     did = " ".join(str((note or {}).get("observed") or "").split())
     if did:
         stamp = datetime.fromtimestamp(float(note.get("started_at") or 0), zone_of(tz_offset))
         lines.append(i18n_t("world_caption_note", when=f"{stamp:%m-%d %H:%M}", note=did))
-    lines.append(i18n_t("world_caption_visits", count=found.visits_today))
-    return "\n".join(lines)
+    lines.append(i18n_t("world_caption_visits", count=visits_today))
+    return lines
 
 
 def utf16_units(text: str) -> int:
@@ -131,6 +138,11 @@ async def on_world(message: Message, bot: Bot, ctx: AppContext) -> None:
         return
     if world is None or not world.visits:
         await message.reply(i18n_t("world_none"))
+        return
+    if real_world(settings):
+        today = sum(1 for start in world.visits if start >= her_day(now, settings)[1])
+        await message.reply("\n".join(her_words(world.goal, tuple(world.wishes), today, await _last_note(ctx.store, now), tz)))
+        log_event(log, "World words sent chat=%s", message.chat.id)
         return
     # The owner sees that something happens while the pictures are made (about 400 ms, more on a slow host).
     try:

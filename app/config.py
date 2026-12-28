@@ -901,6 +901,10 @@ class Settings:
     world_enabled: bool = False
     # Folder for the visit record and terrain; empty: <DATA_DIR>/world.
     world_dir: str = ""
+    # Not empty: her visits go to a real game, through the socket of `ops/world-body/supervisor.py`, to the world with this name
+    # (the `generation` of its config). Only the environment sets them.
+    world_body_socket: str = ""
+    world_body_generation: str = ""
     world_gap_minutes: int = 30
     world_visits_per_day: int = 24
     world_steps_per_visit: int = 12
@@ -1317,6 +1321,8 @@ class Settings:
             room_dir=_str("ROOM_DIR"),
             world_enabled=_bool("WORLD_ENABLED", False),
             world_dir=_str("WORLD_DIR"),
+            world_body_socket=_str("WORLD_BODY_SOCKET").strip(),
+            world_body_generation=_str("WORLD_BODY_GENERATION").strip(),
             world_gap_minutes=_int("WORLD_GAP_MINUTES", 30, min_val=10, max_val=720),
             world_visits_per_day=_int("WORLD_VISITS_PER_DAY", 24, min_val=1, max_val=48),
             world_steps_per_visit=_int("WORLD_STEPS_PER_VISIT", 12, min_val=1, max_val=20),
@@ -1474,6 +1480,10 @@ class Settings:
             problems.append("REPLY_MODEL_STYLE must be " + " or ".join(REPLY_MODEL_STYLES))
         if self.tts_ja_voice not in JA_STYLES:
             problems.append("TTS_JA_VOICE must be " + " or ".join(JA_STYLES))
+        if self.world_body_socket and not (self.world_body_socket.startswith("/") and len(self.world_body_socket.encode()) <= 107):
+            problems.append("WORLD_BODY_SOCKET must be the absolute path of a socket, with 107 bytes at most")
+        if self.world_body_socket and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", self.world_body_generation):
+            problems.append("WORLD_BODY_SOCKET needs WORLD_BODY_GENERATION: 1 to 64 letters, digits or . _ -")
         if self.world_model_order not in ("first", "second"):
             problems.append("WORLD_MODEL_ORDER must be first or second")
         if self.world_model_provider not in ("", "anthropic"):

@@ -51,6 +51,7 @@ from .input_checks import thought_text_blocked
 from .names import FoldedMutedNames
 from .refusal import Refusal
 from .trace import trace
+from .world_facts import real_world
 
 log = logging.getLogger(__name__)
 
@@ -470,7 +471,7 @@ def change_thing(
                 result, things = _place(settings, things, args, next_id, int(user_id or 0), stamp, extra or {}, view)
                 next_id += 0 if isinstance(result, Refusal) else 1
             else:
-                result, things = _move_or_remove(things, args, action, view, bag)
+                result, things = _move_or_remove(things, args, action, view, bag, stays=real_world(settings))
             if isinstance(result, Refusal):
                 return result, None
             _save(settings, things, next_id, writer)
@@ -533,7 +534,7 @@ def _place(
 
 
 def _move_or_remove(
-    things: list[dict], args: dict, action: str, view: Callable[[list[dict]], list[dict]], bag: bool
+    things: list[dict], args: dict, action: str, view: Callable[[list[dict]], list[dict]], bag: bool, *, stays: bool = False
 ) -> tuple[str | Refusal, list[dict]]:
     number = _target(args.get("id"))
     thing = next((t for t in things if t["id"] == number), None) if isinstance(number, int) else None
@@ -541,6 +542,8 @@ def _move_or_remove(
         return Refusal(f"{NOT_CHANGED}: there is no thing with that number in the room. Look first (room_look)."), things
     rest = [t for t in things if t["id"] != thing["id"]]
     if action == "remove" and thing.get("item") and not bag:
+        if stays:  # no visit goes to her home and her bag of that world now
+            return Refusal(f"{NOT_CHANGED}: #{thing['id']} came from your bag in your world, so it stays in your room now."), things
         return Refusal(f"{NOT_CHANGED}: #{thing['id']} came from your bag in your world. Take it out there yourself, "
                        "in your home: then it goes back into your bag."), things
     if action == "remove":

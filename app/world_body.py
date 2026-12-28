@@ -11,7 +11,7 @@ The stream is closed after each of them, after an `unknown` that the body gave, 
 ends the body. No request goes out two times, and none goes out on a closed stream. An argument that is not correct gives a
 `refused` with no request, and the stream stays open.
 
-`app/world_body_tool.py` makes the calls of a model from it. No job of the bot does that yet.
+`app/world_body_tool.py` makes the calls of a model from it, in a visit of `app/world_body_visit.py`.
 """
 
 from __future__ import annotations

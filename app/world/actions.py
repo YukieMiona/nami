@@ -263,6 +263,16 @@ def _write_sign(world: World, a: dict, ctx: Ctx) -> str:
     return f'The sign ({spot.where}) says "{text}" now.' if text else f"The sign ({spot.where}) is blank now."
 
 
+def put_goal(world: World, value: Any, check: Callable[[str], str] | None) -> str:
+    """Her goal in her own words, and what she reads. A refusal changes nothing."""
+    goal = _line(value, GOAL_CHARS)
+    reason = check(goal) if check and goal else ""
+    if reason or not isinstance(value, str):
+        return refuse(reason or "`goal` is one line of words (an empty line clears it).")
+    world.goal = goal
+    return f"Your goal: {goal}" if goal else "You have no goal now."
+
+
 def _set_goal(world: World, a: dict, ctx: Ctx) -> str:
     said = []
     if "done_wish" in a:
@@ -285,12 +295,10 @@ def _set_goal(world: World, a: dict, ctx: Ctx) -> str:
         world.wishes.append(wish)
         said.append(f'You keep the wish "{wish}" (wish {len(world.wishes)}).')
     if "goal" in a:
-        goal = _line(a.get("goal"), GOAL_CHARS)
-        reason = words_refused(ctx, goal)
-        if reason or not isinstance(a.get("goal"), str):
-            return refuse(reason or "`goal` is one line of words (an empty line clears it).")
-        world.goal = goal
-        said.append(f"Your goal: {goal}" if goal else "You have no goal now.")
+        text = put_goal(world, a.get("goal"), ctx.words_check)
+        if refused(text):
+            return text
+        said.append(text)
     if not said:
         return refuse(ACTIONS["set_goal"] + ".")
     world.revision += 1
@@ -416,4 +424,4 @@ def act(
         return text
 
 
-__all__ = ["ACTIONS", "NOT_DONE", "act"]
+__all__ = ["ACTIONS", "NOT_DONE", "act", "put_goal"]

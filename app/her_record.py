@@ -104,6 +104,17 @@ def visit_running() -> float:
     return since if kind == WORLD_KIND else 0.0
 
 
+# She is at the door of a real game: it did not answer yet, so she is not in her world (`visit_running` gives 0.0).
+WORLD_DOOR = "world door"
+
+
+def came_in() -> None:
+    """The world let her in, and the visit is charged: from now on she is in her world."""
+    kind, since = _now[0]
+    if kind == WORLD_DOOR:
+        _now[0] = (WORLD_KIND, since)
+
+
 # ---------------------------------------------------------------- the summary of her world
 # The limits: "Where you are" 160 characters, "What you want next" 300.
 WHERE_CHARS = 160
@@ -135,6 +146,8 @@ class Summary:
     goal: str = ""
     # (her wish, when she kept it; 0.0: not known), oldest first.
     wishes: tuple[tuple[str, float], ...] = ()
+    # False: her visits go to a real game (`world_facts.real_world`), and nobody knows here where she stopped in it.
+    known: bool = True
 
     def __post_init__(self) -> None:
         if not is_time(self.last_visit):
@@ -192,6 +205,8 @@ def where_line(found: Summary | None, now: float, running: float, muted: Any = (
         return "Where you are now: in bed, in your home. You are asleep."[:WHERE_CHARS]
     if found is None or not found.last_visit:
         return ""
+    if not found.known:
+        return f"Where you are now: not in your world of blocks. Your last visit began {ago(now - found.last_visit)}."
     if found.inside and room:
         stopped = "inside your home, in your room"
     elif found.place == "" or (found.place and not mentions_muted(found.place, muted)):

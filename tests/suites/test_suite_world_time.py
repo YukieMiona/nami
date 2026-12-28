@@ -116,7 +116,7 @@ class _Grab(logging.Handler):
 
 
 GRAB = _Grab()
-for _name in ("app.world_time", "app.world", "app.world_chat", "app.phone_time"):
+for _name in ("app.world_time", "app.world_body_visit", "app.world", "app.world_chat", "app.phone_time"):
     _logger = logging.getLogger(_name)
     _logger.addHandler(GRAB)
     _logger.setLevel(logging.DEBUG)
@@ -203,7 +203,7 @@ def settings(folder: str, **over: object) -> SimpleNamespace:
 
 
 def worker(store, llm, s, clock, *, rng=None, mono=None):
-    return wt.WorldWorker(store, llm, s, rng=rng or Rng(0.0), clock=lambda: clock[0],
+    return wbv.worker_for(s)(store, llm, s, rng=rng or Rng(0.0), clock=lambda: clock[0],
                           monotonic=(lambda: mono[0]) if mono is not None else (lambda: 0.0))
 
 
@@ -758,7 +758,8 @@ def test_w10_settings() -> None:
 
     from app.config import Settings
 
-    keys = ("WORLD_ENABLED", "WORLD_DIR", "WORLD_GAP_MINUTES", "WORLD_VISITS_PER_DAY", "WORLD_STEPS_PER_VISIT")
+    keys = ("WORLD_ENABLED", "WORLD_DIR", "WORLD_GAP_MINUTES", "WORLD_VISITS_PER_DAY", "WORLD_STEPS_PER_VISIT",
+            "WORLD_BODY_SOCKET", "WORLD_BODY_GENERATION")
     clean = {k: v for k, v in os.environ.items() if k not in keys}
     with patch.dict(os.environ, clean, clear=True):
         base = Settings.load()
@@ -778,6 +779,13 @@ def test_w10_settings() -> None:
     with patch.dict(os.environ, {**clean, **bad}, clear=True):
         out = Settings.load()
     check("w10_out_of_range_gives_default", (out.world_gap_minutes, out.world_visits_per_day, out.world_steps_per_visit) == (30, 24, 12))
+    good = {"WORLD_BODY_SOCKET": "/run/body/body.sock", "WORLD_BODY_GENERATION": "g1"}
+    for more, count in (({}, 0), ({"WORLD_BODY_SOCKET": "body.sock"}, 1), ({"WORLD_BODY_SOCKET": "/" + "x" * 107}, 1), ({"WORLD_BODY_GENERATION": ""}, 1),
+                        ({"WORLD_BODY_GENERATION": "g 1"}, 1), ({"WORLD_BODY_SOCKET": "", "WORLD_BODY_GENERATION": ""}, 0)):
+        with patch.dict(os.environ, {**clean, **good, **more}, clear=True):
+            problems = [x for x in Settings.load().validate() if "WORLD_BODY" in x]
+        check("w10_the_body", len(problems) == count, (more, problems))
+    check("w10_the_body_is_off", (base.world_body_socket, base.world_body_generation) == ("", ""))
     from app import trace
 
     check("w10_trace_topic", "world" in trace.TOPICS and trace.parse_topics("world") == frozenset({"world"}))
@@ -2879,14 +2887,14 @@ import asyncio, json, os, random, sys
 from types import SimpleNamespace
 import app.planner
 from app.db import Store
-from app.world_time import WorldWorker
+from app.world_body_visit import worker_for
 app.planner.sleep_state = lambda *a, **k: False
 class Model:
     async def chat_with_tools(self, *a, **k):
         os._exit(73)
 s = SimpleNamespace(**{**json.loads(sys.argv[1]), "owner_ids": frozenset(), "muted_names": ()})
 now = float(sys.argv[2])
-print(asyncio.run(WorldWorker(Store(":memory:"), Model(), s, clock=lambda: now, rng=random.Random(1)).tick()))
+print(asyncio.run(worker_for(s)(Store(":memory:"), Model(), s, clock=lambda: now, rng=random.Random(1)).tick()))
 """
     plain = {k: v for k, v in vars(s).items() if k not in ("owner_ids", "muted_names")}
     done = subprocess.run([sys.executable, "-B", "-", json.dumps(plain), str(now)], input=code, text=True, cwd=ROOT, timeout=60)
@@ -5434,6 +5442,226 @@ def test_b16_the_prompt_and_the_whole_visit_command() -> None:
         check("b16_wrong_options", code == 2 and said in json.loads(text)["error"], (wrong, code, text))
 
 
+def _own_real(folder: str, path: str, **over) -> SimpleNamespace:
+    """Her own visits go to the body behind `path`. The land of the world file has a place, a bag, a goal and two wishes."""
+    s = settings(folder, world_body_socket=path, world_body_generation="g1", owner_ids=frozenset({OWNER}), **{"proactive_owner_dm": True, **over})
+    if engine.load(s) is None:
+        land = engine.new_world(1234, AFTERNOON - 86400)
+        land.goal, land.places = "a red wall", [{"name": "Old Oak", "x": 3, "y": 3, "z": 5, "note": "", "t": AFTERNOON - 86400}]
+        for wish in ("dig some dirt", "rest a bit"):
+            engine.add_wish(land, wish, AFTERNOON - 7200)
+        engine.save(s, land)
+    return s
+
+
+def _terrain(s) -> tuple:
+    path = Path(s.world_dir) / "terrain.json"
+    return path.read_bytes(), path.stat().st_ino
+
+
+def test_b17_her_own_visit_goes_to_the_real_world() -> None:
+    dig, seen = call("dig", _DIRT, n=1), []
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, \
+            _scripted(_row("open"), _row("look"), _row("dig"), _row("close")) as host:
+        s = _own_real(folder, host.path)
+        terrain = _terrain(s)
+
+        async def first():
+            seen.append((_visits_file(s), her_record.visit_running(), host.ran()))
+            return "", [call("set_goal", {"goal": "a deep   cellar"}), dig]
+
+        said = {"did": "我挖了一块泥土。", "felt": "开心", "tell": "我今天挖到泥土了。", "next": "go back there", "done_wishes": [1]}
+        llm = ScriptLLM([first], json.dumps(said, ensure_ascii=False))
+        GRAB.lines.clear()
+        with patch.object(wbv, "Body", wraps=wb.Body) as made:
+            check("b17_visited", tick(worker(store, llm, s, [AFTERNOON])) == "visited", lines())
+        charged, running, ran = seen[0]
+        check("b17_the_body_has_the_id_of_the_charge", made.call_args.args == (host.path, "g1", charged["active"]), made.call_args)
+        check("b17_she_looks_then_the_charge_then_the_model", ran == ["look"] and running == AFTERNOON and charged["visits"] == [AFTERNOON]
+              and len(charged["active"]) == 16, seen)
+        kept = _visits_file(s)
+        check("b17_one_charge", (kept["visit_count"], kept["active"], kept["visits"]) == (1, "", [AFTERNOON]), kept)
+        check("b17_goal_and_wishes", kept["map_history"]["goal"] == "a deep cellar" and kept["wishes"] == ["rest a bit", "go back there"], kept)
+        check("b17_the_goal_is_not_for_the_body", host.ran() == ["look", "dig"] and "Done. Your goal: a deep cellar" in llm.sent(), host.rows())
+        check("b17_acts_are_the_effects", kept["acts"] == [["dig"]], kept["acts"])
+        check("b17_the_land_is_not_written", _terrain(s) == terrain)
+        check("b17_note", [(row["observed"], row["felt"]) for row in world_rows(store)] == [("我挖了一块泥土。", "开心")], world_rows(store))
+        told = store.thoughts.open(OWNER, now=AFTERNOON + 60)
+        check("b17_line_to_tell", kept["told"] == AFTERNOON and "我今天挖到泥土了。" in str(told) and "really want to tell" in llm.note_calls[0][0]["content"], told)
+        prompt = llm.tool_rounds[0][0]["content"]
+        check("b17_prompt", all(words in prompt for words in ("Your goal: a red wall", "1. dig some dirt (2 hours ago)", "craft, set_goal.", "Write your goal and the short line with which you leave in ", "stone at 0 63 0"))
+              and not any(word in llm.sent() for word in ("Old Oak", "sapling", "meadow", "bread")), prompt)
+        check("b17_tool", llm.tools[0]["function"]["parameters"]["properties"]["action"]["enum"] == [*wbd.WANTS, "set_goal"], llm.tools)
+        info = [x for x in lines("INFO") if "World visit" in x]
+        check("b17_one_line", len(info) == 1 and info[0].startswith("INFO World visit steps=2 changed=2 refused=0 end=stopped goal_changed=True"
+              " note=kept wish=kept next=kept done=1 same=1 saved=True took=") and not any("cellar" in x or "泥" in x for x in lines()), lines())
+        check("b17_no_body_stays", not host.alive() and her_record.visit_running() == 0.0)
+        _b17_readers(s, store)
+    _b17_goal_rules()
+    _b17_off()
+
+
+def _b17_readers(s, store) -> None:
+    """Who reads the world file after a real visit, and the same readers with the setting empty (the control)."""
+    from app import room, world_chat, world_room
+
+    off = SimpleNamespace(**{**vars(s), "world_body_socket": ""})
+    later, rows = AFTERNOON + 600, world_chat.world_notes(store, now=AFTERNOON + 600)
+    real, old = (her_record.where_line(world_chat.keep_summary(engine.load(one), one), later, 0.0) for one in (s, off))
+    check("b17_her_state_has_no_place", real == "Where you are now: not in your world of blocks. Your last visit began 10 minutes ago."
+          and old.endswith("you stopped at home."), (real, old))
+    check("b17_her_state_has_her_goal", "- your goal: a deep cellar" in her_record.wants_block(world_chat.summarize(engine.load(s), s), later))
+    real, old = (world_chat.look_text(one, rows, later) for one in (s, off))
+    check("b17_world_look_has_her_words", all(x in real for x in ("began 10 minutes ago", "Your goal: a deep cellar", "1. rest a bit", "我挖了一块泥土。")), real)
+    check("b17_world_look_has_no_land", len(real.splitlines()) == 10 and "Old Oak" not in real and "Old Oak" in old and "bread" in old, (real, old))
+    from app import tools
+
+    said = [next(spec["function"]["description"] for spec in tools.tool_specs(one) if spec["function"]["name"] == "world_look") for one in (s, off)]
+    check("b17_world_look_promises_no_land", said == ["Look at what you know of your own world of blocks: your last visit, your goal, your last notes.",
+          world_chat.WORLD_LOOK["function"]["description"]] and "what is near" in said[1], said)
+    with her_record.take(her_record.WORLD_KIND, AFTERNOON + 540):
+        real = world_chat.look_text(s, rows, later)
+    check("b17_world_look_during_a_visit", "You are there right now.\nThis visit began 1 minute ago." in real and "Old Oak" not in real, real)
+    check("b17_no_window", world_room.window_line(s, later) == "" and world_room.window_line(off, later) != "")
+    for one in (s, off):
+        one.room_dir, one.room_enabled = "", True
+    room.change_thing(s, {"action": "place", "kind": "poster", "on": "north"}, writer=room.WRITER_VISIT, extra={"from": room.FROM_WORLD, "item": "poster"}, bag=True)
+    real, old = (str(getattr(room.change(one, {"action": "remove", "id": 1}), "text", "")) for one in (s, off))
+    check("b17_a_thing_of_the_old_bag_stays", "so it stays in your room now" in real and "Take it out there yourself" in old, (real, old))
+
+
+def _b17_goal_rules() -> None:
+    """A goal has the rules of her other world. A refusal is a step, and the body gets none of these calls."""
+    bad = [{"goal": 5}, {"goal": "a house for Zed"}, [1], {}, {"goal": "x" * 400}]
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:
+        s = _own_real(folder, host.path, muted_names=("Zed",), proactive_owner_dm=False)
+        llm = ScriptLLM([*(("", [call("set_goal", args)]) for args in bad), ("", [call("build", {})])], note("我看了看四周。", tell="今天很安静。"))
+        GRAB.lines.clear()
+        with contextlib.suppress(AttributeError):  # of `[1]`: then the checks below fail
+            tick(worker(store, llm, s, [AFTERNOON]))
+        check("b17_no_line_to_tell_when_it_is_off", store.thoughts.open(OWNER, now=AFTERNOON + 60) == [] and "wish=off" in str(lines("INFO"))
+              and "really want to tell" not in llm.sent(), lines("INFO"))
+        texts = [x["content"] for x in llm.tool_rounds[-1] if x["role"] == "tool"]
+        check("b17_goal_refused", [x[:9] for x in texts] == ["Not done:"] * 4 + ["Done. You", "Not done:"] and "a name in these words" in texts[1], texts)
+        check("b17_goal_is_cut", _visits_file(s)["map_history"]["goal"] == "x" * world_facts.GOAL_CHARS)
+        check("b17_unknown_action", texts[5].endswith("The actions are look, walk, dig, collect, place, recipe, craft, set_goal."), texts[5])
+        check("b17_goal_steps", host.ran() == ["look"] and "steps=6 changed=1 refused=5" in str(lines("INFO")), (host.rows(), lines("INFO")))
+
+
+def _b17_off() -> None:
+    """With the setting empty, or with her world off, no body is made."""
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, patch.object(wbv, "Body", side_effect=AssertionError("body")):
+        s = _own_real(folder, "")
+        llm = ScriptLLM([("", [call("look", {})])])
+        check("b17_empty_is_the_other_world", tick(worker(store, llm, s, [AFTERNOON])) == "visited" and llm.tools[0] == wp.world_tool()
+              and "Old Oak" in llm.sent(), llm.tools)
+        s = _own_real(folder, "/no/such/socket", world_enabled=False)
+        check("b17_world_off", tick(worker(store, llm, s, [AFTERNOON + 7200])) == "off" and wbv.worker_for(s) is wt.WorldWorker)
+    from tests.suites._fixtures import run_main_until_polling
+
+    made = []
+
+    async def loop(one, _stop) -> None:
+        made.append(type(one))
+
+    async def started(*_a) -> None:
+        await asyncio.sleep(0)
+
+    with patch("app.main._world_loop", loop):
+        for path in ("", "/no/such/socket"):
+            run_main_until_polling(env={"WORLD_ENABLED": "true", "WORLD_BODY_SOCKET": path, "WORLD_BODY_GENERATION": "g1"}, during=started)
+    check("b17_the_start_makes_the_right_worker", made == [wt.WorldWorker, wbv.BodyWorker], made)
+
+
+def test_b18_no_world_costs_no_visit() -> None:
+    clock, model, probes, real_open = [AFTERNOON], ScriptLLM(), [], wb.Body.open
+
+    async def watched(self, seconds):
+        probes.append(her_record.visit_running())
+        return await real_open(self, seconds)
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, patch.object(wb.Body, "open", watched):
+        s = _own_real(folder, "/no/such/socket")
+        w = worker(store, model, s, clock)
+        GRAB.lines.clear()
+        said = []
+        for wait in (0, 1799, 1, 1800):
+            clock[0] += wait
+            said.append(tick(w))
+        check("b18_a_probe_each_30_minutes", said == ["not_started", "wait", "not_started", "not_started"] and len(probes) == 3, said)
+        check("b18_no_charge_and_no_model", _visits_file(s)["visit_count"] == 0 and not model.tool_rounds and not model.note_calls, _visits_file(s))
+        check("b18_she_is_not_there", probes == [0.0] * 3 and her_record.visit_running() == 0.0, probes)
+        check("b18_one_warning", [x for x in lines("WARN") if "World body" in x] == ["WARNING World body gave no first look reason=refused no_host; "
+              "no visit is counted, and a try comes each 1800 s"] and not lines("INFO"), lines())
+        with _scripted(_row("open"), _row("look", does=["die", {}])) as host:
+            s.world_body_socket = host.path
+            clock[0] += 1800
+            check("b18_no_first_look", tick(w) == "not_started" and _visits_file(s)["visit_count"] == 0 and host.ran() == ["look"], host.rows())
+        with _scripted(_row("open"), _row("look"), _row("close")) as host:
+            s.world_body_socket = host.path
+            clock[0] += 1800
+            check("b18_then_a_visit", tick(w) == "visited" and _visits_file(s)["visits"] == [clock[0]] and len(model.tool_rounds) == 1, lines())
+        s.world_body_socket = "/no/such/socket"
+        clock[0] += 7200
+        check("b18_a_new_change_is_a_new_line", tick(w) == "not_started" and [x.split("reason=")[1].split(";")[0] for x in lines("WARN") if "World body" in x]
+              == ["refused no_host", "unknown died", "refused no_host"], lines("WARN"))
+    for name, target, fault, charged in _w33_disk_faults():
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:
+            s, model = _own_real(folder, host.path), ScriptLLM()
+            with patch(target, fault):
+                said = tick(worker(store, model, s, [AFTERNOON]))
+            check(f"b18_charge_not_saved_{name}", (said, _visits_file(s)["visit_count"]) == ("not_started", charged) and not model.tool_rounds and not model.note_calls, said)
+            check(f"b18_charge_not_saved_{name}_leaves", [row[1] for row in host.rows()] == ["open", "act", "close"] and not host.alive(), host.rows())
+
+
+def test_b19_a_visit_that_does_not_end_well() -> None:
+    async def broken():
+        raise ZeroDivisionError
+
+    async def never():
+        await asyncio.Event().wait()
+
+    async def stopped(w, llm) -> object:
+        task = asyncio.create_task(w.tick())
+        if never in llm.rounds:
+            await _until(lambda: len(llm.tool_rounds) == 2)
+            task.cancel()
+        return (await asyncio.gather(task, return_exceptions=True))[0]
+
+    goal, dig = call("set_goal", {"goal": "a deep cellar"}), call("dig", _DIRT, n=1)
+    for name, step, want in (("bug", broken, ZeroDivisionError), ("cancel", never, asyncio.CancelledError), ("model", LLMError("down"), str)):
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, \
+                _scripted(_row("open"), _row("look"), _row("dig"), _row("close")) as host, patch("app.planner.sleep_state", lambda *a, **k: False):
+            s, llm = _own_real(folder, host.path), ScriptLLM([("", [goal, dig]), step])
+            got = asyncio.run(stopped(worker(store, llm, s, [AFTERNOON]), llm))
+            kept = _visits_file(s)
+            check(f"b19_{name}_goes_on", isinstance(got, want) and her_record.visit_running() == 0.0 and not world_rows(store), got)
+            check(f"b19_{name}_is_closed", (kept["active"], kept["visit_count"], kept["acts"], kept["map_history"]["goal"]) == ("", 1, [["dig"]], "a deep cellar"), kept)
+            check(f"b19_{name}_leaves_no_body", host.rows()[-1][1] == "close" and not host.alive(), host.rows())
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("dig"), _row("close")) as host:
+        s, llm = _own_real(folder, host.path), ScriptLLM([("", [goal, dig])], note("我挖了一块泥土。"))
+        with patch.object(engine, "save_record", side_effect=OSError("disk")):
+            check("b19_end_not_saved", tick(worker(store, llm, s, [AFTERNOON])) == "not_saved" and not world_rows(store))
+        kept = _visits_file(s)
+        check("b19_end_not_saved_keeps_the_goal_of_before", kept["map_history"]["goal"] == "a red wall" and kept["active"] != "", kept)
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:
+        s = _own_real(folder, host.path)
+
+        async def lost():
+            (Path(s.world_dir) / "visits.json").unlink()
+            return "bye", []
+
+        check("b19_a_lost_record_is_not_made_again", tick(worker(store, ScriptLLM([lost]), s, [AFTERNOON])) == "not_saved"
+              and not (Path(s.world_dir) / "visits.json").exists())
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look")) as host:
+        s = _own_real(folder, host.path)
+        check("b19_killed", _killed_visit(s, AFTERNOON) == 73 and _visits_file(s)["active"] != "")
+        check("b19_killed_leaves_no_body", asyncio.run(_until(lambda: not host.alive())), host.rows())
+        GRAB.lines.clear()
+        check("b19_killed_is_counted_and_closed", tick(worker(store, ScriptLLM(), s, [AFTERNOON + 60])) == "too_soon" and len(_left_open_lines()) == 1
+              and (_visits_file(s)["active"], _visits_file(s)["visit_count"]) == ("", 1), _visits_file(s))
+
+
 def _error_then_signal() -> None:
     """The system gives no second connection (too many open files), and a signal comes while the program ends the body."""
     code = f"""
@@ -5563,6 +5791,9 @@ def main() -> int:
     test_b14_each_end_of_a_visit()
     test_b15_a_note_tells_only_what_the_body_confirmed()
     test_b16_the_prompt_and_the_whole_visit_command()
+    test_b17_her_own_visit_goes_to_the_real_world()
+    test_b18_no_world_costs_no_visit()
+    test_b19_a_visit_that_does_not_end_well()
     test_o1_a_synthetic_day()
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()
