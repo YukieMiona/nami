@@ -4738,13 +4738,15 @@ def test_b8_a_failure_has_one_outcome() -> None:
     with _scripted(_row("open"), row, row) as host:
         got = asyncio.run(one(host))
         check("b8_a_field_is_missing", got[1:3] == (("unknown", "bad_answer"), "closed") and host.ran() == ["dig"], (got, host.rows()))
-    for name, seconds in (("no_time_for_the_body", 2.0), ("a_time_that_is_no_number", float("nan"))):
+    for name, seconds in (("no_time_for_the_body", 2.0), ("less_than_1_ms", 2.0005), ("a_time_that_is_no_number", float("nan"))):
         with _scripted(_row("open"), _row("dig")) as host:
             got = asyncio.run(one(host, seconds))
             check(f"b8_{name}", got[1] == ("refused", "deadline") and host.ran() == [], (got, host.rows()))
     with _scripted(_row("open"), _row("dig")) as host:
         got = asyncio.run(_changed_arguments(host.path))
         check("b8_the_caller_changes_its_arguments", got.status == "ok" and host.ran() == ["dig"], (got, host.rows()))
+    took = asyncio.run(_other_timers())
+    check("b8_no_number_stops_no_other_timer", took < 0.8, took)
     asyncio.run(_refused_early())
     with _scripted(_row("open"), _row("dig"), life_seconds=1) as host:
         got = asyncio.run(one(host, pause=1.6))
@@ -4773,6 +4775,17 @@ async def _changed_arguments(path: str) -> wbd.Outcome:
     await asyncio.sleep(0)  # the task starts, and waits for the answer
     args.clear()
     return await _got(task)
+
+
+async def _other_timers() -> float:
+    """How long a short sleep takes after a call with a limit that is no number."""
+    loop = asyncio.get_running_loop()
+    loop.call_later(1.5, int)
+    await wb.Body("/no/such/socket", "g1", "v1").open(float("nan"))  # not in `_got`: its timer changes the order of them
+    loop.call_later(2, int)
+    begin = time.monotonic()
+    await asyncio.sleep(0.05)
+    return time.monotonic() - begin
 
 
 class _Slow(wb.Body):
@@ -4888,6 +4901,9 @@ async def _b9() -> None:
     check("b9_no_answer", got == [("ok", ""), ("unknown", "deadline"), end] and time.monotonic() - begin < 3.5 and seen == ["open", "act"], (got, seen))
     got = await visit("ok", "ok", late=whole.replace('"seq": 1', '"seq": 2'))
     check("b9_an_answer_that_nobody_asked_for", got == [("ok", ""), ("ok", ""), ("refused", "bad_answer")] and seen == ["open", "act"], (got, seen))
+    refusal = json.dumps({**_row("dig")["answer"], "session": session, "seq": 2, "status": "refused", "reason": "x", "data": {}}) + "\n"
+    got = await visit("ok", "ok", late=refusal)
+    check("b9_a_refusal_that_nobody_asked_for", got == [("ok", ""), ("ok", ""), ("refused", "bad_answer")] and seen == ["open", "act"], (got, seen))
     entered = json.dumps({**_row("open")["answer"], "session": session, "seq": 0})
     busy = {"v": 1, "generation": "", "session": "", "visit": "", "seq": 0, "status": "refused", "reason": "busy", "data": {}}
     for name, old, new, want in (

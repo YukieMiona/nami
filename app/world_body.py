@@ -99,6 +99,8 @@ class Body:
 
     async def _exchange(self, op: str, action: Action | None, seconds: float) -> Outcome:
         """One request and its answer. Each wait counts in `seconds`."""
+        if not seconds > SPARE_SECONDS:  # NaN too: a timer with it stops the other timers of the loop
+            raise _End("deadline")
         loop = asyncio.get_running_loop()
         end = loop.time() + seconds
         async with asyncio.timeout_at(end):
@@ -114,7 +116,7 @@ class Body:
             return self._read(op, action, await self._answer(loop))
 
     def _request(self, op: str, action: Action | None, seconds: float) -> bytes:
-        if not seconds * 1000 >= 1:  # NaN is no time
+        if seconds * 1000 < 1:
             raise _End("deadline")
         frame = {**self._who, "op": op, "seq": self._seq, "deadline_ms": int(min(DEADLINE_MAX_MS, seconds * 1000))}
         if action:
