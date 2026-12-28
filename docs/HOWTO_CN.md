@@ -100,7 +100,7 @@ COST_BUDGET_DAILY=5.0
 COST_GATE=on
 ```
 
-达到上限后，她的回答和语音转文字会停到第二天。她主动发的消息和去方块世界的时间在上限的 70% 就停。剩下的留给回答（`COST_REPLY_RESERVE`）。她的记忆、每日计划、图片描述和她的声音会继续。如果你的模型不是 DeepSeek 的，在 `COST_PRICES` 里写它的价格。她不认识的模型按 DeepSeek Flash 的价格计算。
+达到上限后，她的回答和语音转文字会停到第二天。她主动发的消息、去方块世界的时间和给新贴纸、新 GIF 写关键词在上限的 70% 就停。剩下的留给回答（`COST_REPLY_RESERVE`）。她的记忆、每日计划、图片描述和她的声音会继续。如果你的模型不是 DeepSeek 的，在 `COST_PRICES` 里写它的价格。她不认识的模型按 DeepSeek Flash 的价格计算。
 
 ## 换一个模型
 
@@ -230,7 +230,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 
 使用代理时，Docker 和运行命令的 shell 都要设置：`sudo HTTPS_PROXY=http://<主机>:<端口> bash deploy.sh --build`。只有 Docker 设置了代理时，每次查找基础镜像要等约 125 秒。
 
-不带 ffmpeg 的镜像约小 200 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，也不能看视频。`deploy.sh` 不使用这个选项。
+不带 ffmpeg 的镜像约小 200 MB：`docker compose build --build-arg WITH_FFMPEG=0`。然后运行 `docker compose up -d`。这样她只能看到动态贴纸的缩略图，不能看视频，也听不懂语音消息。`deploy.sh` 不使用这个选项。
 
 ## 不用 Docker 运行
 
@@ -261,7 +261,7 @@ sudo bash /opt/nami/ops/install_watchdog.sh
 3. 在群里发送 `/id`。把 `chat_id` 填入 `ALLOWED_CHAT_IDS`，把你的 `user_id` 填入 `OWNER_IDS`。完成之前，任何把机器人加进去的群都能使用她。
 4. 按 Ctrl+C 停止程序，再启动一次。
 
-环境变量优先于 `.env` 里的同名设置。电脑上没有 ffmpeg 时，她只能看到动态贴纸的缩略图。
+环境变量优先于 `.env` 里的同名设置。电脑上没有 ffmpeg 时，她只能看到动态贴纸的缩略图，也听不懂语音消息。
 
 ## 看懂启动日志
 

@@ -12,13 +12,12 @@ import html
 import io
 import logging
 import re
-import shutil
 import subprocess
 from collections.abc import Callable
 
 import aiohttp
 
-from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT
+from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT, QUIET, media_command
 from .config import JA_STYLES, default_stt_model
 
 log = logging.getLogger(__name__)
@@ -72,8 +71,6 @@ def _clean_transcription(text: str) -> str:
 async def transcribe_voice(
     audio_bytes: bytes,
     *,
-    filename: str = "voice.ogg",
-    content_type: str = "audio/ogg",
     base_url: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
@@ -85,7 +82,8 @@ async def transcribe_voice(
     connect_timeout: float = 3.0,
     timeout: float = 15.0,
 ) -> str | None:
-    """Transcribe voice audio bytes to text using standard /v1/audio/transcriptions endpoint.
+    """Transcribe Ogg Opus bytes to text using standard /v1/audio/transcriptions endpoint. The bot encoded them itself
+    (`clip_frames.own_sound`, `watch.listen`): no file, name or type of a member goes to a speech service.
 
     Attempts primary endpoint first (e.g. local private faster-whisper via Tailscale),
     then transparently falls back to secondary cloud endpoint if configured.
@@ -108,8 +106,6 @@ async def transcribe_voice(
         log.info("Voice transcription skipped reason=no_endpoint")
         return None
 
-    # Both come from the message. aiohttp refuses the whole upload when one has a control character.
-    filename, content_type = (re.sub(r"[\x00-\x1f\x7f]", "", text) for text in (filename, content_type))
     answered = False
     for target_url, key, target_model in endpoints:
         if target_url.endswith("/audio/transcriptions"):
@@ -124,7 +120,7 @@ async def transcribe_voice(
             headers["Authorization"] = f"Bearer {key}"
 
         form = aiohttp.FormData()
-        form.add_field("file", io.BytesIO(audio_bytes), filename=filename, content_type=content_type)
+        form.add_field("file", io.BytesIO(audio_bytes), filename="voice.ogg", content_type="audio/ogg")
         form.add_field("model", target_model)
         if language and language.strip().lower() not in ("auto", "none"):
             # This model of OpenAI takes a list of languages, and no field `language`.
@@ -233,7 +229,16 @@ _JA_HAN = _NAME_HAN | frozenset("琲燵饂蕁逡躙丼鋏贔屓罠箒縋蒟蒻�
 _SHORT_START_RE = re.compile(r"^([^\s。、，,！？!?]{1,2})[。！？!?]+(?=\s*[^\s。！？!?])")
 # The longest answer of the engine that is read: 100 s at 48 kHz. 200 characters take about 40 s.
 _WAV_MAX_BYTES = 10 * 1024 * 1024
-_FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+
+
+# The engine reads square brackets as a direction. A note in round brackets and an emoji have no sound.
+_NOT_SPOKEN_RE = re.compile(r"\[[^\]]*\]|（[^）]*）|\([^)]*\)|[\[\]\U0001f000-\U0001faff\u2600-\u27bf\ufe0f\u200d]")
+
+
+def spoken_text(raw: str) -> str:
+    """What the Japanese voice says of a text of the model or of a member, as one line. A direction for the engine comes only
+    from the settings."""
+    return " ".join(_NOT_SPOKEN_RE.sub(" ", raw).split())[:1000]
 
 
 def is_japanese(text: str) -> bool:
@@ -295,9 +300,9 @@ def _speech_url(base_url: str) -> str:
 
 def _wav_to_ogg(wav: bytes) -> bytes | None:
     """OGG with Opus, the format of a Telegram voice note, from a WAV file."""
-    cmd = [_FFMPEG, "-v", "error", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"]
+    cmd = media_command(("pipe:0",), then=("-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"))
     try:
-        done = subprocess.run(cmd, input=wav, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+        done = subprocess.run(cmd, input=wav, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError) as exc:
         log.warning("Japanese voice not converted error=%s", type(exc).__name__)
         return None

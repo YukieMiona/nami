@@ -63,6 +63,8 @@ from app.media import (
     _webm_montage,
     choose_sticker,
     describe_photo,
+    harvest_animation,
+    harvest_sticker,
     import_sticker_sets,
     image_sha256,
     sticker_image_data_url,
@@ -1531,7 +1533,7 @@ open(args[-1], "w").write("video")
 """)
         os.chmod(stand_in, 0o755)
         out = os.path.join(work, "v.mp4")
-        with patch.object(watch_mod, "_FFMPEG", stand_in):
+        with patch("app.clip_frames.FFMPEG", stand_in):
             try:
                 watch_mod._fetch(stream, out)
                 got = os.path.getsize(out)
@@ -1568,6 +1570,14 @@ def test_s18_watch_frames_and_sound() -> None:
         check("s18_sheet_is_png", sheet.startswith("data:image/png;base64,") and len(sheet) > 1000)
         pieces = _soundtrack(clip, 8.0)
         check("s18_soundtrack_is_ogg", len(pieces) == 1 and pieces[0][:4] == b"OggS", f"{len(pieces)} pieces")
+        notes, tagged = os.path.join(work, "notes.txt"), os.path.join(work, "tagged.mp4")
+        with open(notes, "w", encoding="utf-8") as handle:
+            handle.write(";FFMETADATA1\ntitle=synthetic title\nlocation=+12.3400+056.7800/\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=900\ntitle=synthetic chapter\n")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", clip, "-i", notes, "-map_metadata", "1", "-map_chapters", "1", "-c", "copy", tagged],
+                       check=True, capture_output=True, timeout=60)
+        sent = b"".join(_soundtrack(tagged, 8.0))
+        found = [w for w in (b"synthetic title", b"+12.34", b"synthetic chapter") if w in sent]
+        check("s18_soundtrack_has_no_tag_of_the_file", sent[:4] == b"OggS" and not found, found)
         long_clip = os.path.join(work, "long.mp4")
         subprocess.run(
             [ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=70",
@@ -2536,7 +2546,7 @@ def test_s22_a_blind_image_input_keeps_nothing_false() -> None:
         store.stickers.add("fid_blind", "uid_blind_stk", "😀", "test_set")
         media_item = SimpleNamespace(file_id="fid_blind", file_unique_id="uid_blind_stk", emoji="😀", file_size=10, thumbnail=None)
         with patch("app.media.sticker_image_data_url", AsyncMock(return_value=("data:image/webp;base64,AAAA", "STATIC"))):
-            tags = asyncio.run(tag_sticker(FakeVisionBot(b"x"), blind_client(), store, media_item))
+            tags = asyncio.run(tag_sticker(FakeVisionBot(b"x"), blind_client(), store, media_item, settings=SimpleNamespace(cost_gate="off")))
         row = store.stickers.by_unique("uid_blind_stk")
         check("s22_sticker_blind_gives_no_tags", tags == "" and not (row.get("tags") or ""), (tags, row))
         check("s22_sticker_blind_does_not_use_a_try", int(row["tag_tries"]) == 0 and "describe" not in requests, (row["tag_tries"], requests))
@@ -2782,6 +2792,196 @@ def test_p11_sticker_pick_is_in_range() -> None:
     check("p11_sticker_pick_bare_number_491", *property_result(prop_bare))
 
 
+def _png_size(url: str) -> tuple[int, int]:
+    import base64
+
+    head = base64.b64decode(url.split(",", 1)[1])[16:24]
+    return int.from_bytes(head[:4], "big"), int.from_bytes(head[4:], "big")
+
+
+def test_s25_the_contact_sheet_has_a_size_limit() -> None:
+    """A clip with a very tall frame, or with a very large one, does not decide how much memory its contact sheet takes.
+    The sheets of the usual clips keep their size. Both users of the sheet: a clip of the chat and the video of a link."""
+    print("\n--- Section 25: the contact sheet has a size limit ---")
+    import struct
+    import subprocess
+
+    from app.media import _webm_montage
+    from app.watch import _contact_sheet
+
+    with tempfile.TemporaryDirectory() as work:
+        path = os.path.join(work, "clip.mp4")
+
+        def sheets() -> dict[str, tuple[int, int] | None]:
+            with open(path, "rb") as handle:
+                url = _webm_montage(handle.read(), ".mp4")
+            try:
+                link = _png_size(_contact_sheet(path, 2.0))
+            except subprocess.CalledProcessError:
+                link = None
+            return {"chat": _png_size(url) if url else None, "link": link}
+
+        for size, want in (("320x180", (1120, 252)), ("180x320", (1120, 796)), ("200x200", (1120, 448)), ("16x1024", (35, 896)), ("1024x16", (1120, 8))):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=red:s={size}:r=5:d=2", "-pix_fmt", "yuv420p", path],
+                           check=True, capture_output=True, timeout=60)
+            got = sheets()
+            for user in ("chat", "link"):
+                check(f"s25_{user}_sheet_{size}", got[user] == want, got)
+        # GIF: a canvas of any size with frames of 1 pixel. The decoder takes 4 bytes for each pixel of the canvas.
+        frame = b"\x21\xf9\x04\x04\x14\0\0\0\x2c" + struct.pack("<HHHH", 0, 0, 1, 1) + b"\0\x02\x02\x44\x01\0"
+        # 1440x3200 is the screen of a phone.
+        for wide, high, decoded in ((1440, 3200, True), (2600, 2600, False)):
+            with open(path, "wb") as handle:
+                handle.write(b"GIF89a" + struct.pack("<HH", wide, high) + b"\x80\0\0\0\0\0\xff\xff\xff" + frame * 12 + b";")
+            got = sheets()
+            for user in ("chat", "link"):
+                check(f"s25_{user}_canvas_{wide}x{high}", bool(got[user]) == decoded, got)
+
+
+def test_s25_a_file_does_not_decide_the_memory() -> None:
+    """A file of 1 MB has 5 video streams that appear late: ffmpeg does not apply the frame limit to them. A file of 400 KB has 10
+    covers, and each one is below the frame limit. Both take more than 420 MB in a program with no memory limit. Each reader of the
+    bot stays below it."""
+    print("\n--- Section 25: the memory of a reader ---")
+    import subprocess
+
+    from app import clip_frames, media, speech, watch
+    from tests import offline_guard
+    from tests.doubles.hostile_media import child_peaks, covered_mp3, late_streams, mp3
+
+    covers = covered_mp3()
+    with tempfile.TemporaryDirectory() as work:
+        path = late_streams(work)
+        with open(path, "rb") as handle:
+            late = handle.read()
+        for name, read, want in (
+            # The covers cost the member nothing but the covers: the sound is still there.
+            ("covers_sound", lambda: round(clip_frames.own_sound(covers, 122)[1]), 2),
+            ("sound", lambda: clip_frames.own_sound(late, 122), (b"", 0.0)),
+            ("clip_length", lambda: clip_frames.clip_seconds(path), 0.0),
+            ("clip_has_audio", lambda: media.clip_has_audio(path), None),
+            ("chat_sheet", lambda: media._webm_montage(late, ".mp4"), None),
+            ("link_sheet", lambda: watch._contact_sheet(path, 2.0), "refused"),
+            ("link_copy", lambda: watch._fetch({"url": path}, os.path.join(work, "out.mp4")), "refused"),
+            ("link_sound", lambda: watch._soundtrack(path, 2.0), "refused"),
+            ("her_voice", lambda: speech._wav_to_ogg(late), None),
+        ):
+            with child_peaks() as peaks:
+                try:
+                    got = read()
+                except (subprocess.CalledProcessError, OSError, ValueError):
+                    got = "refused"
+            check(f"s25_memory_{name}", got == want and max(peaks, default=999) < 340, (got, peaks))
+
+        sound, seconds = clip_frames.own_sound(mp3(40), 5)
+        check("s25_the_decoder_stops_after_the_limit", sound == b"" and 5 <= seconds < 6, (len(sound), seconds))
+
+        # ffmpeg is the first process that the kernel stops when the container has no memory left. If not, it is the bot.
+        stand_in = os.path.join(work, "ffmpeg")
+        with open(stand_in, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\ncat /proc/self/oom_score_adj; ulimit -d; echo $*\n")
+        os.chmod(stand_in, 0o755)
+        with patch.object(clip_frames, "FFMPEG", stand_in):
+            score, limit, words = subprocess.run(clip_frames.media_command(("a",), ("b",), then=("c",)), capture_output=True, text=True, timeout=60).stdout.splitlines()
+        check("s25_ffmpeg_stops_before_the_bot", score == "1000", score)
+        check("s25_the_limit_is_256_mb", limit == str(256 * 1024), limit)
+        check("s25_one_thread_for_each_step", words.count("threads 1") == 4 and "-filter_threads 1" in words, words)
+        # On a computer without the two programs, the command is ffprobe alone.
+        with open(path, "wb") as handle:
+            handle.write(mp3(1))
+        with patch.object(clip_frames, "_LIMITED", False):
+            alone = clip_frames.media_command((path,), then=("-show_entries", "format=nb_streams"), probe=True)
+        done = subprocess.run(alone, capture_output=True, timeout=60)
+        check("s25_a_command_with_no_limit", alone[0] == clip_frames.FFPROBE and b"nb_streams=1" in done.stdout, (alone[0], done.stdout))
+
+        # A new reader in `app/` cannot forget the limits: the guard of the tests refuses its command.
+        whole = clip_frames.media_command((path,), then=("-show_format",), probe=True)
+        for name, cmd, refused in (("no_memory_limit", alone, True), ("one_of_two_frames", [*whole, "-i", path], True), ("whole", whole, False), ("error_text", whole, True)):
+            reader = compile(f"run(cmd, stdout=-3, stderr={-1 if name == 'error_text' else -3}).communicate()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
+            try:
+                exec(reader, {"run": offline_guard.GuardedPopen, "cmd": cmd})
+                got = False
+            except PermissionError:
+                got = True
+            check(f"s25_guard_{name}", got == refused, got)
+
+
+def test_s26_the_tags_stop_at_the_background_budget() -> None:
+    """New stickers and GIFs: 2 are looked at at a time, and none when the background work of the day has no budget left. Such a
+    sticker keeps its tries, and gets its tags when it comes again on a day with a budget."""
+    print("\n--- Section 26: the tags stop at the background budget ---")
+    from app.handlers import bg
+
+    live = {"now": 0, "max": 0, "downloads": 0}
+
+    class Bot:
+        async def download(self, _file_id: str):
+            live["downloads"] += 1
+            live["now"] += 1
+            live["max"] = max(live["max"], live["now"])
+            await asyncio.sleep(0.01)
+            live["now"] -= 1
+            return io.BytesIO(_WEBP)
+
+    settings = SimpleNamespace(vision_enabled=True, cost_gate="on", cost_budget_daily=10.0, cost_reply_reserve=0.3, cost_prices=None, tz_offset=8.0)
+    store = Store(":memory:")
+    try:
+        llm = _TagLLM()
+        ctx = SimpleNamespace(settings=settings, store=store, llm=llm)
+        stickers = _fake_stickers("s26", 12)
+        for item in stickers:
+            item.set_name = "test_set_s26"
+        messages = [SimpleNamespace(chat=SimpleNamespace(id=-100226), sticker=item, animation=None) for item in stickers[:6]]
+        messages += [SimpleNamespace(chat=SimpleNamespace(id=-100226), sticker=None, animation=item) for item in stickers[6:]]
+        for message in messages:
+            harvest_sticker(store, message) if message.sticker else harvest_animation(store, message)
+
+        async def post(spent: float) -> tuple[int, int, set[int]]:
+            before = llm.calls, live["downloads"]
+            with patch.object(store.llm, "spend_since", return_value=spent):
+                for message in messages:
+                    bg.spawn_sticker_tag(ctx, Bot(), message)
+                await bg.drain_background(20.0)
+            tries = {int(store.stickers.by_unique(item.file_unique_id)["tag_tries"]) for item in stickers}
+            return llm.calls - before[0], live["downloads"] - before[1], tries
+
+        async def both(start: float) -> tuple[tuple[int, int, set[int]], ...]:
+            return await post(start), await post(6.9), await post(6.9)
+
+        spent, free, again = asyncio.run(both(7.0))
+        check("s26_no_budget_no_call", spent == (0, 0, {0}), spent)
+        check("s26_the_next_time_each_one_is_tagged", free[0] == 12 and all(store.stickers.by_unique(item.file_unique_id)["tags"] for item in stickers), free)
+        check("s26_a_tagged_one_is_not_read_again", again[0] == 0, again)
+        check("s26_two_at_a_time", live["max"] == 2, live)
+
+        # One sticker many times at once is one download and one call, also when the model gives no answer and no try counts.
+        from app.llm import PrimaryUnavailable
+
+        class AwayLLM(_TagLLM):
+            async def describe_image(self, **kw) -> str:
+                await super().describe_image(**kw)
+                raise PrimaryUnavailable("synthetic")
+
+        ctx.llm = llm = AwayLLM()
+        item = _fake_stickers("s26_away", 1)[0]
+        item.set_name = "test_set_s26"
+        messages = [SimpleNamespace(chat=SimpleNamespace(id=-100226), sticker=item, animation=None)] * 100
+        harvest_sticker(store, messages[0])
+        stickers = [item]
+        with patch("app.media._TAG_SLOTS", asyncio.Semaphore(2)):
+            first, later, _ = asyncio.run(both(6.9))
+        check("s26_a_sticker_that_waits_is_not_started_again", first == (1, 1, {0}), first)
+        check("s26_it_is_started_when_it_comes_later", later == (1, 1, {0}), later)
+
+        # The import of the sticker sets of the owner is background work too. It stops, and counts no failure.
+        settings.sticker_sets = ("test_set_a",)
+        with patch.object(store.llm, "spend_since", return_value=7.0):
+            result, _ = _run_import(_SetBot({"test_set_a": _fake_stickers("a", 3)}), llm, store, settings)
+        check("s26_import_stops_without_a_budget", result == {"sets": 1, "tagged": 0, "failed": 0, "left": 3}, result)
+    finally:
+        store.close()
+
+
 def main() -> int:
     test_p11_sticker_pick_is_in_range()
     test_s0_behavioral_invariants()
@@ -2825,6 +3025,9 @@ def main() -> int:
     test_s23_sticker_pick_parse_and_refusal_line()
     test_s24_stickers_stay_in_their_chat()
     test_s24_a_set_sticker_is_for_every_chat()
+    test_s25_the_contact_sheet_has_a_size_limit()
+    test_s25_a_file_does_not_decide_the_memory()
+    test_s26_the_tags_stop_at_the_background_budget()
 
     print("\n==========================================")
     print(f"TEST_SUITE_MEDIA FINISHED: PASS={PASS}, FAIL={FAIL}")

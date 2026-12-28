@@ -100,7 +100,7 @@ COST_BUDGET_DAILY=5.0
 COST_GATE=on
 ```
 
-Then her answers and the speech to text stop at the limit until the next day. Her own messages and her visits to her world stop earlier, at 70% of the limit, so that the rest is for answers (`COST_REPLY_RESERVE`). Her memory, her day plan, the descriptions of pictures and her voice continue. If your model is not from DeepSeek, give its price in `COST_PRICES`. For a model that she does not know, she uses the price of DeepSeek Flash.
+Then her answers and the speech to text stop at the limit until the next day. Her own messages, her visits to her world and the keywords for new stickers and GIFs stop earlier, at 70% of the limit, so that the rest is for answers (`COST_REPLY_RESERVE`). Her memory, her day plan, the descriptions of pictures and her voice continue. If your model is not from DeepSeek, give its price in `COST_PRICES`. For a model that she does not know, she uses the price of DeepSeek Flash.
 
 ## Use a different model
 
@@ -229,7 +229,7 @@ The build downloads from these servers:
 
 Behind a proxy, give the proxy to Docker and also to the shell: `sudo HTTPS_PROXY=http://<host>:<port> bash deploy.sh --build`. If only Docker has the proxy, each lookup of a base image waits about 125 seconds.
 
-An image without ffmpeg is about 200 MB smaller: `docker compose build --build-arg WITH_FFMPEG=0`. Then run `docker compose up -d`. She sees only the thumbnail of an animated sticker, and cannot watch videos. `deploy.sh` does not use this option.
+An image without ffmpeg is about 200 MB smaller: `docker compose build --build-arg WITH_FFMPEG=0`. Then run `docker compose up -d`. She sees only the thumbnail of an animated sticker, cannot watch videos, and does not understand voice messages. `deploy.sh` does not use this option.
 
 ## Run without Docker
 
@@ -260,7 +260,7 @@ You need Python 3.15 and a clone of the repository.
 3. In your group, send `/id`. Put the `chat_id` into `ALLOWED_CHAT_IDS` and your `user_id` into `OWNER_IDS`. Until then, each group that adds the bot can use it.
 4. Stop the program with Ctrl+C, and start it again.
 
-A variable of the environment wins over the same setting in `.env`. Without ffmpeg on the computer, she sees only the thumbnail of an animated sticker.
+A variable of the environment wins over the same setting in `.env`. Without ffmpeg on the computer, she sees only the thumbnail of an animated sticker, and does not understand voice messages.
 
 ## Read the start log
 

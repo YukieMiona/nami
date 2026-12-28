@@ -25,7 +25,7 @@ from .access import her_groups, is_group_chat, is_private_chat
 from .chat_settings import chat_configured, is_paused, panel_state
 from .closure import PROACTIVE_GATE_MIN, proactive_gate_score
 from .config import Settings, local_zone
-from .cost import background_limit, day_start
+from .cost import background_over_budget, day_start
 from .db import Store
 from .db.messages import forward_mark, page_source_text
 from .db.search import near_duplicate
@@ -402,17 +402,8 @@ class OwnMessages:
     def _over_budget(self, now: float) -> bool:
         """True when the spend of today reached the budget less COST_REPLY_RESERVE: her own
         messages are background work, so the reserve stays for replies. Not with ``COST_GATE != on``."""
-        settings = self.settings
-        if settings.cost_gate != "on" or settings.cost_budget_daily <= 0:
-            return False
-        try:
-            spent = self.store.llm.spend_since(
-                day_start(now, local_zone(settings)), overrides=settings.cost_prices
-            )
-        except (sqlite3.Error, OSError) as exc:
-            self._log.info("Proactive cost read unavailable: %s; over budget is assumed", exc)
-            return True
-        return spent >= background_limit(settings.cost_budget_daily, settings.cost_reply_reserve)
+        since = day_start(now, local_zone(self.settings))
+        return background_over_budget(self.store, self.settings, since, job="Proactive", logger=self._log)
 
     async def _compose(
         self,

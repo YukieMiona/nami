@@ -53,7 +53,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # Slices animated or video WebM stickers into contact-sheet frames for vision processing.
-# It also cuts the video of a linked page (WATCH_LINKS_ENABLED). Build with
+# It also cuts the video of a linked page (WATCH_LINKS_ENABLED) and reads voice messages. Build with
 # --build-arg WITH_FFMPEG=0 to leave it out: the image is about 200 MB smaller, and
 # those features log a warning and fall back (the bot starts and runs without ffmpeg).
 COPY --from=ffmpeg /out/ /

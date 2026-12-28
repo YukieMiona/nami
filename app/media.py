@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from typing import Any
 
 import aiohttp
 from aiogram import Bot
@@ -29,15 +30,17 @@ from aiogram.exceptions import AiogramError, TelegramAPIError
 from aiogram.types import Message
 
 from .clip_frames import (
+    FFMPEG,
     FFMPEG_SEM,
     FFMPEG_TIMEOUT,
     FFPROBE,
-    FRAME_PX,
-    TILE_COLS,
-    TILE_ROWS,
+    QUIET,
     clip_seconds,
-    sample_rate,
+    media_command,
+    sheet_filter,
 )
+from .config import local_zone
+from .cost import background_over_budget, day_start
 from .db import STICKER_TAG_MAX_TRIES, Store
 from .i18n import normalize_locale
 from .i18n import t as i18n_t
@@ -301,9 +304,9 @@ def clip_has_audio(path: str) -> bool | None:
     """Whether a clip file has an audio track; None if ffprobe cannot tell."""
     if not os.path.exists(FFPROBE):
         return None
-    cmd = [FFPROBE, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path]
+    cmd = media_command((path,), then=("-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"), probe=True)
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+        done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError):
         return None
     if done.returncode != 0:
@@ -330,9 +333,10 @@ async def clip_speech(raw: bytes, *, settings) -> tuple[str, str]:
         work = await asyncio.to_thread(tempfile.mkdtemp, prefix="clip-")
         path = os.path.join(work, f"in.{kind}")
         await asyncio.to_thread(_write_bytes, path, raw)
-        if await asyncio.to_thread(clip_has_audio, path) is False:
-            return "", SOUND_NO_TRACK
-        seconds = await asyncio.to_thread(clip_seconds, path)
+        async with FFMPEG_SEM:
+            if await asyncio.to_thread(clip_has_audio, path) is False:
+                return "", SOUND_NO_TRACK
+            seconds = await asyncio.to_thread(clip_seconds, path)
         # A clip of unknown length: `listen` cuts at its own limit (60 seconds).
         heard, failed = await listen(path, seconds or 3600.0, settings=settings)
     except _SOUND_ERRORS as exc:
@@ -775,8 +779,6 @@ def _sniff_mime(data: bytes) -> str:
 
 # ------------------------------------------------------------- sticker frames
 
-_FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
-
 
 def _video_kind(data: bytes) -> str:
     """Container format of a sticker or a clip, told apart by magic bytes."""
@@ -807,7 +809,7 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
     Synchronous on purpose; callers hand it to ``asyncio.to_thread`` so the
     polling loop keeps running while ffmpeg works.
     """
-    if not os.path.exists(_FFMPEG):
+    if not os.path.exists(FFMPEG):
         log.warning("ffmpeg not found; animations fall back to the thumbnail")
         return None
     work = None
@@ -818,30 +820,14 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
         dst = os.path.join(work, "out.png")
         with open(src, "wb") as handle:
             handle.write(data)
-        cmd = [
-            _FFMPEG,
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            src,
-            "-vf",
-            f"fps={sample_rate(clip_seconds(src))},scale={FRAME_PX}:-1:flags=lanczos,tile={TILE_COLS}x{TILE_ROWS}",
-            "-frames:v",
-            "1",
-            dst,
-        ]
+        cmd = media_command((src,), then=("-y", "-vf", sheet_filter(clip_seconds(src)), "-frames:v", "1", dst))
         try:
-            done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+            done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
         except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
             log.warning("ffmpeg frame extraction failed error=%s: %s", type(exc).__name__, exc)
             return None
         if done.returncode != 0 or not os.path.exists(dst):
-            log.warning(
-                "ffmpeg frame extraction returned code=%s: %s",
-                done.returncode,
-                (done.stderr or b"")[-200:].decode("utf-8", "replace"),
-            )
+            log.warning("ffmpeg frame extraction returned code=%s", done.returncode)
             return None
         with open(dst, "rb") as handle:
             png = handle.read()
@@ -1004,21 +990,48 @@ def _clean_tags(raw: str, locale: str | None = None) -> str:
     return ",".join(dict.fromkeys(keep))[:200]
 
 
-async def tag_sticker(bot: Bot, llm: LLMClient, store: Store, media, kind: str = "sticker") -> str:
+# The stickers and GIFs that are downloaded and tagged at the same time, for all chats together. The others wait.
+_TAG_SLOTS = asyncio.Semaphore(2)
+# The IDs of the stickers and GIFs that are tagged now or wait for it.
+_tagging: set[str] = set()
+
+
+def _tags_over_budget(store: Store, settings: Any) -> bool:
+    """Tags are background work: they stop at the budget of the day less the reserve for replies."""
+    since = day_start(time.time(), local_zone(settings))
+    return background_over_budget(store, settings, since, job="Sticker tag", logger=log)
+
+
+async def tag_sticker(bot: Bot, llm: LLMClient, store: Store, media, kind: str = "sticker", *, settings: Any) -> str:
     """Run the vision tagger once per sticker or GIF and cache the result.
 
     An empty `tags` column means "not done yet", so a failure has to be counted
     separately, otherwise every repost of an unlabelled sticker pays for another
-    download and another vision call.
+    download and another vision call. With no budget left nothing is counted, so
+    the sticker is tagged when it comes again. One that is tagged now, or waits for
+    it, is not started again: each of its posts would be a download and a call.
     """
     unique_id = (getattr(media, "file_unique_id", "") or "").strip()
-    if not unique_id:
+    if not unique_id or unique_id in _tagging:
         return ""
+    _tagging.add(unique_id)
+    try:
+        # The checks are inside: while this one waits, another one can use the rest of the budget.
+        async with _TAG_SLOTS:
+            return await _tag_in_slot(bot, llm, store, settings, media, unique_id, kind)
+    finally:
+        _tagging.discard(unique_id)
+
+
+async def _tag_in_slot(bot: Bot, llm: LLMClient, store: Store, settings: Any, media, unique_id: str, kind: str) -> str:
     row = store.stickers.by_unique(unique_id)
     if row is None or (row.get("tags") or "").strip():
         return ""
     sticker_id = int(row["id"])
     if int(row.get("tag_tries") or 0) >= STICKER_TAG_MAX_TRIES:
+        return ""
+    if _tags_over_budget(store, settings):
+        trace("sticker", "tag skipped", reason="budget", unique_id=unique_id)
         return ""
     store.stickers.bump_tries(sticker_id)
     if kind == "animation":
@@ -1154,11 +1167,14 @@ async def import_sticker_sets(
     for index, row in enumerate(batch):
         if stop is not None and stop.is_set():
             break
+        if _tags_over_budget(store, settings):
+            log.info("Sticker tags stopped reason=budget done=%d of=%d", index, len(batch))
+            break
         if index:
             await _import_pause(stop)
         tags = ""
         try:
-            tags = await tag_sticker(bot, llm, store, objects[row["unique_id"]])
+            tags = await tag_sticker(bot, llm, store, objects[row["unique_id"]], settings=settings)
         except _TAG_ERRORS as exc:
             log.warning("Sticker tagging failed id=%s error=%s", row["id"], type(exc).__name__)
         result["tagged" if tags else "failed"] += 1
