@@ -143,19 +143,24 @@ def _longest_asleep_run(slots: list[dict[str, Any]]) -> int:
 
 
 def _day_slots(slots: list) -> list[dict]:
-    """Keep valid slots in their own positions. Check sleep on the same 48 slots that are saved."""
+    """Keep valid slots in their own positions. Check sleep on the same 48 slots that are saved.
+
+    A slot with no usable number takes its place in the list, and one with no usable `i` can be interrupted.
+    """
     indexed = {}
     for pos, item in enumerate(slots):
         if not isinstance(item, dict):
             continue
         index, text, flag = item.get("s", pos), item.get("t"), item.get("i", True)
-        if type(index) is not int or not 0 <= index < 48 or not isinstance(text, str) or not text.strip():
+        if isinstance(index, str) and index.strip().isdecimal() and len(index) < 9:
+            index = int(index)
+        if isinstance(index, bool) or not isinstance(index, (int, float)):
+            index = pos
+        if index not in range(48) or not isinstance(text, str) or not text.strip():
             continue
         if isinstance(flag, str):
             flag = flag.strip().lower()
-        if flag not in (True, False, "true", "false", "1", "0", "yes", "no", ""):
-            continue
-        indexed[index] = {"s": index, "t": text, "i": flag in (True, "true", "1", "yes")}
+        indexed[int(index)] = {"s": int(index), "t": text, "i": flag not in (False, "false", "0", "no", "")}
     if len(slots) != len(indexed):
         _logger.warning("Planner dropped field=slots count=%d", len(slots) - len(indexed))
     return [indexed.get(i, {"s": i, "t": "日常", "i": True}) for i in range(48)]
@@ -253,10 +258,10 @@ def _minutes(value: str) -> int:
 
 
 def _mood_event(event: Any) -> tuple[float, float] | None:
-    """Read the current clock format and the older slot and hour formats."""
+    """Read the current clock format and the older slot and hour formats. A weight out of the range of the prompt is cut."""
     if not isinstance(event, dict) or not isinstance(event.get("desc", ""), str):
         return None
-    weight = event.get("weight", event.get("w"))
+    weight = event.get("weight", event.get("w", 0.0))
     when = event.get("time", event.get("slot", event.get("t")))
     if isinstance(when, bool) or isinstance(weight, bool):
         return None
@@ -270,8 +275,8 @@ def _mood_event(event: Any) -> tuple[float, float] | None:
         weight = float(weight)
     except (TypeError, ValueError, OverflowError):
         return None
-    if 0 <= hour < 24 and -0.5 <= weight <= 0.5:
-        return hour, weight
+    if 0 <= hour <= 24 and math.isfinite(weight):
+        return hour, max(-0.5, min(0.5, weight))
     return None
 
 
@@ -926,14 +931,14 @@ def _expand_blocks(blocks: Any) -> tuple[list[list[str]], list[dict[str, Any]]]:
     if not isinstance(blocks, list):
         blocks = []
     for block in blocks:
-        if not isinstance(block, (list, tuple)) or len(block) < 3 or not all(isinstance(s, str) for s in block):
+        if not isinstance(block, (list, tuple)) or len(block) < 3 or not all(isinstance(s, str) for s in block[:3]):
             continue
         try:
             start, end = _minutes(block[0]), _minutes(block[1])
         except ValueError:
             continue
         if start <= end:
-            kept.append(block)
+            kept.append([s for s in block if isinstance(s, str)])
             parsed.append((start, end, block[2]))
     if len(kept) != len(blocks):
         _logger.warning("Planner dropped field=blocks count=%d", len(blocks) - len(kept))

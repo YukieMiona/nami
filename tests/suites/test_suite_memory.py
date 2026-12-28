@@ -1865,14 +1865,34 @@ def _stored_answer_repairs(result, valid, key) -> None:
                       and json.loads(row["payload"]) == valid["day"], row["status"])
 
     slots = valid["day"]["slots"]
-    for field, value in (("t", ["unexpected"]), ("i", {}), ("s", [])):
+    # A slot with a bad text is lost. A bad `i` or `s` has a default, so the text stays.
+    for field, value, kept in (("t", ["unexpected"], {"s": 47, "t": "日常", "i": True}), ("i", {}, {**slots[-1], "i": True}), ("s", [], slots[-1])):
         mixed = {"slots": [*slots[:-1], {**slots[-1], field: value}]}
         with contextlib.closing(Store(":memory:")) as store:
             calls, saved = result("day", json.dumps(mixed), store)
-            want = [*slots[:-1], {"s": 47, "t": "日常", "i": True}]
+            want = [*slots[:-1], kept]
             check(f"answer_day_bad_{field}", len(calls) == 1 and saved[0] == "done" and json.loads(saved[1])["slots"] == want, saved[0])
 
+    for name, number in (("text", str), ("float", float)):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("day", json.dumps({"slots": [{**slot, "s": number(slot["s"])} for slot in slots]}), store)
+            check(f"answer_day_{name}_numbers", len(calls) == 1 and json.loads(saved[1])["slots"] == slots, saved[0])
+    longer = {"days": {**days, key: {**days[key], "blocks": [[*block, None] for block in blocks]}}}
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("week", json.dumps(longer), store)
+        check("answer_week_longer_blocks", len(calls) == 1 and json.loads(saved[1]) == valid["week"], saved[0])
+
     mood = valid["mood"]
+    from app.planner import build_mood_curve
+
+    day = date.fromisoformat(key)
+    flat, most = build_mood_curve(0.0, [], day), build_mood_curve(0.0, [{"time": "14:00", "weight": 0.5}], day)
+    check("answer_mood_large_weight_is_cut", flat != most == build_mood_curve(0.0, [{"time": "14:00", "weight": 0.8}], day), most[28])
+    for name, event in (("large", {"time": "14:00", "weight": 0.8, "desc": "x"}), ("midnight", {"time": "24:00", "weight": 0.1, "desc": "x"}),
+                        ("no_weight", {"time": "14:00", "desc": "x"})):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("mood", json.dumps({**mood, "events": [event]}), store)
+            check(f"answer_mood_keeps_{name}", len(calls) == 1 and json.loads(saved[2]) == [event], saved[2])
     with contextlib.closing(Store(":memory:")) as store:
         calls, saved = result("mood", json.dumps({**mood, "baseline": True}), store)
         check("answer_mood_bool_retries", len(calls) == 2 and saved[1] == mood["baseline"], saved[:2])
