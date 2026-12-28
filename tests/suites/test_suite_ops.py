@@ -10067,10 +10067,18 @@ def test_s55_sensevoice_opens_only_sound_files() -> None:
         with open(listed, "w", encoding="utf-8") as handle:
             handle.write("ffconcat version 1.0\nfile other.ogg\n")
         check("s55_sensevoice_reads_a_voice_message", mod.decode_audio(other) > 0, "no sound")
-        try:
-            got = mod.decode_audio(listed)
-        except ValueError as exc:
-            got = str(exc)
+        real, runs = subprocess.run, []
+
+        def run(*args, **kwargs):
+            runs.append(real(*args, **kwargs))
+            return runs[-1]
+
+        with patch.object(mod.subprocess, "run", run):
+            try:
+                got = mod.decode_audio(listed)
+            except ValueError as exc:
+                got = str(exc)
+        check("s55_sensevoice_keeps_no_error_text", len(runs) == 1 and runs[0].stderr is None, [done.stderr for done in runs])
         check("s55_sensevoice_refuses_a_list_of_files", str(got).startswith("ffmpeg failed code="), got)
 
 

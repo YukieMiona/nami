@@ -2981,7 +2981,7 @@ def test_s27_ffmpeg_opens_only_listed_formats() -> None:
         make("-i", "other.mp4", "-c:v", "libvpx", "-c:a", "libopus", "other.webm")
         make("-i", "other.mp4", "-c", "copy", "other.mkv")
         make("-i", "other.mp4", "-an", "other.gif")
-        make("-i", "other.mp4", "-c:v", "flv", "-c:a", "aac", "other.flv")
+        make("-i", "other.mp4", "-c:v", "libx264", "-c:a", "aac", "other.flv")
         make("-f", "lavfi", "-i", "sine=duration=1", "other.wav")
         for name, suffix in (("other.mp4", ".mp4"), ("other.mov", ".mp4"), ("other.webm", ".webm"), ("other.mkv", ".webm"), ("other.gif", ".gif")):
             sheet = media._webm_montage(data(name), suffix)
