@@ -67,7 +67,7 @@ class Visit {
   act (name, args = {}, more = {}) { return this.ask('act', { action: { name, args }, ...more }) }
   walk (x, y, z, more) { return this.act('walk', { x, y, z }, more) }
   place (x, y, z, block) { return this.act('place', { x, y, z, block }) }
-  craft (item, count) { return this.act('craft', { item, count }) }
+  craft (item, count, more) { return this.act('craft', { item, count }, more) }
   dig (x, y, z, block, more) { return this.act('dig', { x, y, z, block }, more) }
 }
 
@@ -115,8 +115,8 @@ async function place_and_collect (visit, at) {
   order(`clear ${NAME}`); order('kill @e[type=!player]'); await sleep(500)
 }
 
-/** No item lies on the ground. */
-const clean = async () => !!await ask('execute if entity @e[type=item]', /Test failed/, 2000)
+/** No item lies on the platform. A chicken far below it can lay an egg. */
+const clean = async () => !!await ask('execute positioned 0.5 101 0.5 if entity @e[type=item,distance=..20]', /Test failed/, 2000)
 
 async function craft (visit, at) {
   const bag = async (...things) => { order(`clear ${NAME}`); for (const thing of things) order(`give ${NAME} ${thing}`); await sleep(500) }
@@ -136,6 +136,8 @@ async function craft (visit, at) {
   await expect('craft_that_leaves_buckets', visit.craft('cake', 1), 'ok', data => data.gained.bucket === 3 && all(['cake', 1], ['bucket', 3], ['milk_bucket', 0]))
   await bag('oak_planks 32')
   await expect('craft_64', visit.craft('stick', 64), 'ok', () => all(['stick', 64], ['oak_planks', 0]))
+  await bag('cobblestone 512') // 768 clicks: the server does not kick her
+  await expect('craft_64_at_a_table', visit.craft('furnace', 64, { deadline_ms: 60000 }), 'ok', () => all(['furnace', 64], ['cobblestone', 0]))
   await bag('coal 2', 'stick 2'); order('gamerule limited_crafting true'); order(`recipe take ${NAME} *`); await sleep(500)
   await expect('craft_that_the_server_does_not_know', visit.craft('torch', 4), 'partial no_result', data => !data.lost.length && !data.gained.torch && all(['coal', 2], ['stick', 2], ['torch', 0]))
   order('gamerule limited_crafting false'); order(`clear ${NAME}`)

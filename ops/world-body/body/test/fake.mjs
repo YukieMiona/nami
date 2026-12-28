@@ -99,13 +99,14 @@ export class FakeBot extends EventEmitter {
       this.store(window, item.name, item.count)
     }
     this.put(0, ...(this.offer(window) ?? [null, 0]), window)
-    for (let i = 0; i <= (mode === 1); i++) this.emit(`setWindowItems:${windowId}`)
+    const send = () => this.emit(`setWindowItems:${windowId}`)
+    send(); if (mode === 1 && !cell) setTimeout(send, (this.server.slow ?? 5) / 2)
   }
 
   /** The server puts the things of the field and the cursor in the bag. */
   closed () {
-    if (this.server.late) { // the window that she asked for comes when she does not wait any more
-      this.server.late = false; this.currentWindow = createWindow(8, 'minecraft:crafting', 'x'); this.emit('windowOpen', this.currentWindow)
+    if (this.late) { // the window that she asked for comes when she does not wait any more
+      this.late = false; this.currentWindow = createWindow(8, 'minecraft:crafting', 'x'); this.emit('windowOpen', this.currentWindow)
     }
     const { open, inventory } = this; const back = [...this.field(), (open ?? inventory).selectedItem]
     const from = open?.inventoryStart - 9
@@ -122,6 +123,7 @@ export class FakeBot extends EventEmitter {
   async activateBlock (block, face, delta) {
     const { table = 'minecraft:crafting' } = this.server
     this.later(() => {
+      this.late = this.server.late
       if (this.sneaks || !table) return
       const window = createWindow(7, table, 'x'); const from = window.inventoryStart - 9
       for (let i = 9; i < 45; i++) this.put(i + from, this.inventory.slots[i]?.name, this.inventory.slots[i]?.count, window)
@@ -173,12 +175,12 @@ export class FakeBot extends EventEmitter {
   _updateBlockState (p, state) { this.cells.set(`${p.x},${p.y},${p.z}`, typeof state !== 'number' ? state : registry.blocksByStateId[state].name) }
 
   look (yaw) { this.entity.yaw = yaw; return Promise.resolve() }
-  setControlState (name, on) { if (on) this.did.push(name); if (name === 'jump' && on) this.jumpQueued = true; this.controls[name] = on }
+  setControlState (name, on) { if (on) this.did.push(name); if (name === 'jump' && on) this.jumpQueued = true; if (name === 'sneak' && on) this.sneaks = 2; this.controls[name] = on }
   clearControlStates () { this.controls = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false }; this.did.push('clear') }
 
   tick () {
     if (!this.server.stuck) this.physics.simulatePlayer(new PlayerState(this, this.controls), this.world).apply(this)
-    this.sneaks = this.controls.sneak ? 2 : Math.max(0, this.sneaks - 1) // the server knows it later
+    if (!this.controls.sneak && this.sneaks) this.sneaks-- // the server knows it later
     this.emit('physicsTick'); this.pickUp()
     const { x, y, z } = this.entity.position; this.low = Math.min(this.low, y)
     for (const i of [x - 0.299, x + 0.299]) for (const j of [y - 0.01, y + 0.01, y + 1, y + 1.79]) for (const k of [z - 0.299, z + 0.299]) this.touched.add(this.blockAt(new Vec3(i, j, k))?.name)

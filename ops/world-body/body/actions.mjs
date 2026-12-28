@@ -28,7 +28,6 @@ const OFFHAND = 45 // the slot of the other hand
 const ITEM_DATA = 8 // where the data of a drop has the item
 const TABLE = 'crafting_table'
 const MOST = 64 // the most items that one craft is asked for
-const PACE_MS = 50 // for each click: a server can kick a client that sends 500 packets in 7 seconds
 const END_MS = 3 * CONFIRM_MS + 1000 // of a craft: one click, and `tidy`
 const VIEW = { side: 10, down: 4, up: 5, kinds: 40 }
 
@@ -631,7 +630,7 @@ async function openTable (bot, signal) {
 }
 
 /** One click. The server gets a wrong `stateId`, so it sends all slots and the cursor after the click: nothing is a guess
- * of the library. `done` looks at them. */
+ * of the library. `done` looks at them. `until` looks each 20 ms: Paper kicks a client that sends 500 packets in 7 seconds. */
 async function click (bot, { id }, [slot, mouseButton, mode], done, signal) {
   let is = false; const on = () => { is ||= done() }
   bot.on(`setWindowItems:${id}`, on)
@@ -709,7 +708,6 @@ async function craft (bot, { item, count }, signal, left) {
         throw new Stop((bot.currentWindow ?? bot.inventory) === window ? 'not_moved' : 'window_changed')
       }
       asked = false
-      await sleep(PACE_MS, undefined, { signal })
     }
     while ((did.gained[item] ?? 0) < count) await make(window, found, item, step, did)
   } catch (error) { if (!(error instanceof Stop)) throw error; stop = error }

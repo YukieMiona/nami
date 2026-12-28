@@ -190,7 +190,7 @@ test('a way that changes stops her', async () => {
   const held = await go(bridge, [6, 64, 0], later(1000, bot => { bot.entity.velocity.z = 0.9 }))
   assert.equal(held.bot.low, 64)
   // The same push when she leaves, while a slow server closes her window.
-  const left = await once(bridge, { silent: true }, 'look', {}, { during: bot => { bot.entity.velocity.z = 0.9 } })
+  const left = await once(bridge, { silent: true }, 'look', {}, { during: bot => { const { write } = bot._client; bot._client.write = (...a) => { bot.entity.velocity.z = 0.9; write(...a) } } })
   assert.equal(left.bot.low, 64)
 })
 
@@ -341,12 +341,15 @@ test('craft gives what the server put in the bag, and closes the window', async 
   assert.deepEqual([...planks.said, data.gained, data.used, data.lost, data.bag], ['ok', '', { oak_planks: 8 }, { oak_log: 2 }, [], { oak_log: 1, dirt: 1, oak_planks: 8 }])
   assert.ok(closed(planks) && !planks.did.some(what => what.startsWith('use')) && planks.bot.inventory.slots[20].name === 'oak_log')
   // Two stacks for one furnace, and buckets that stay in the field.
-  for (const [item, slots, gained, left] of [['furnace', { 9: ['cobblestone', 5], 40: ['cobblestone', 4] }, { furnace: 1 }, { cobblestone: 1 }],
-    ['cake', { 9: ['milk_bucket', 1], 10: ['milk_bucket', 1], 11: ['milk_bucket', 1], 12: ['sugar', 2], 13: ['egg', 1], 14: ['wheat', 3] }, { bucket: 3, cake: 1 }, {}]]) {
-    const got = await craft(item, 1, { bag: slots }, { cells: TABLE })
+  for (const [item, slots, gained, left, count = 1] of [['furnace', { 9: ['cobblestone', 5], 40: ['cobblestone', 4] }, { furnace: 1 }, { cobblestone: 1 }],
+    ['cake', { ...Object.fromEntries([9, 10, 11, 12, 13, 14].map(slot => [slot, ['milk_bucket', 1]])), 15: ['sugar', 4], 16: ['egg', 2], 17: ['wheat', 6] }, { bucket: 6, cake: 2 }, {}, 2]]) {
+    const got = await craft(item, count, { bag: slots }, { cells: TABLE })
     assert.deepEqual(got.said, ['ok', ''], item); assert.deepEqual([got.answer.data.gained, got.answer.data.bag], [gained, { ...left, ...gained }]); assert.ok(closed(got) && !got.bot.fallen.length)
     assert.ok(got.did.some(what => what.startsWith('use 2,64,0')))
   }
+  // A slow server, which sends the slots two times after the first result, and a field that is not empty at the start.
+  const slow = await craft('torch', 8, { slow: 60, bag: { 1: ['dirt', 1], 9: ['coal', 2], 10: ['stick', 2] } })
+  assert.deepEqual([...slow.said, slow.answer.data.bag], ['ok', '', { torch: 8, dirt: 1 }])
   // Directly after a place she still sneaks on the server.
   const visit = new Visit({ '2,64,0': 'crafting_table' }, { bag: { 9: ['cobblestone', 9], 36: ['dirt', 2] } }); await visit.ask('open')
   assert.deepEqual(said(await visit.act('place', { x: 0, y: 64, z: 2, block: 'dirt' })), ['ok', '']); assert.deepEqual(said(await visit.act('craft', { item: 'furnace', count: 1 })), ['ok', ''])
@@ -354,16 +357,16 @@ test('craft gives what the server put in the bag, and closes the window', async 
 })
 
 test('recipe tells what is missing, and moves nothing', async () => {
-  const wall = fill('stone', [1, 1], [64, 67], [-9, 9])
+  const wall = fill('stone', [1, 1], [64, 67], [-9, 9]); const slabs = Object.fromEntries(['2,65,0', '1,64,0', '3,64,0', '2,64,1', '2,64,-1'].map(cell => [cell, 'oak_slab']))
   for (const [item, count, slots, want, cells] of [['oak_planks', 5, { 9: ['oak_log', 1] }, { needs: { oak_log: 2 }, missing: { oak_log: 1 }, makes: 8, table: 'none' }],
     ['crafting_table', 1, { 9: ['spruce_planks', 3], 10: ['birch_planks', 4] }, { needs: { spruce_planks: 4 }, missing: { spruce_planks: 1 }, makes: 1, table: 'none' }],
     ['torch', 4, { 9: ['coal', 1], 45: ['stick', 9] }, { needs: { coal: 1, stick: 1 }, missing: { stick: 1 }, makes: 4, table: 'none' }], // `craft` takes nothing from the other hand
-    ...[[TABLE, 'near'], [{}, 'missing'], [{ '6,64,0': 'crafting_table' }, 'missing'], [{ ...wall, ...TABLE }, 'missing'], [{ ...TABLE, ...fill('oak_slab', [1, 3], [64, 65], [-1, 1]), '2,64,0': 'crafting_table' }, 'missing']]
+    ...[[TABLE, 'near'], [{}, 'missing'], [{ '6,64,0': 'crafting_table' }, 'missing'], [{ ...wall, ...TABLE }, 'missing'], [{ ...TABLE, ...slabs }, 'missing']]
       .map(([cells, table]) => ['furnace', 1, { 9: ['cobblestone', 8] }, { needs: { cobblestone: 8 }, missing: {}, makes: 1, table }, cells])]) {
     const got = await once(cells ?? {}, { bag: slots }, 'recipe', { item, count })
     assert.deepEqual([...got.said, got.answer.data], ['ok', '', want]); assert.ok(!touched(got) && !got.did.some(what => what.startsWith('use')))
   }
-  for (const [item, count, reason] of [['dirt', 1, 'no_recipe'], ['birch_planks', 1, 'ambiguous'], ['birch_boat', 1, 'ambiguous'], ['constructor', 1, 'bad_args'], ['stick', 0, 'bad_args'], ['stick', 65, 'bad_args']]) {
+  for (const [item, count, reason] of [['dirt', 1, 'no_recipe'], ['snow_block', 1, 'ambiguous'], ['birch_boat', 1, 'ambiguous'], ['constructor', 1, 'bad_args'], ['stick', 0, 'bad_args'], ['stick', 65, 'bad_args']]) {
     for (const name of ['recipe', 'craft']) assert.deepEqual((await once({}, {}, name, { item, count })).said, ['refused', reason], item)
   }
 })
@@ -385,18 +388,19 @@ test('a craft that stops half-way gives the things back and tells it', async () 
     ['full_bag', full({ 20: ['coal', 2], 21: ['stick', 2] })], // the rest of each stack keeps its slot
     // Something else comes into the free slot: the coal has no place, then a part of the torches.
     ['full_bag', { ...full({ 20: ['coal', 1], 21: ['stick', 2] }), ...at(2, bot => bot.put(20, 'dirt', 1)) }, ['coal']],
+    ['full_bag', { ...full({ 20: ['coal', 2], 21: ['stick', 2] }), ...at(2, bot => bot.put(20, 'dirt', 1)) }, ['coal']],
     ['dropped', { ...full({ 20: ['coal', 1], 21: ['stick', 1], 22: ['torch', 62] }), ...at(5, bot => { bot.put(20, 'dirt', 1); bot.put(21, 'dirt', 1) }) }, ['torch']],
     ['too_slow', { ...two, slow: 2500 }, [], {}, { deadline_ms: 17200 }]].map(async ([reason, server, lost = [], also = {}, more = {}]) => {
     const got = await craft('torch', 4, server, more); const { data } = got.answer
-    assert.deepEqual(got.said, ['partial', reason]); assert.deepEqual([data.lost, got.bot.fallen], [lost, lost[0] === 'stick' ? [] : lost], reason); assert.ok(closed(got), reason)
+    assert.deepEqual(got.said, ['partial', reason]); assert.deepEqual([data.lost, [...new Set(got.bot.fallen)]], [lost, lost[0] === 'stick' ? [] : lost], reason); assert.ok(closed(got), reason)
     for (const [key, value] of Object.entries(also)) assert.equal(data[key], value)
     if (!lost.length) assert.deepEqual([data.gained, data.used, data.bag.coal], [{}, {}, server.bag[9][0] === 'coal' ? 1 : 2], reason)
   }))
   // The second time has no result: the first one stays.
   const first = await craft('torch', 8, { bag: { 9: ['coal', 2], 10: ['stick', 2] }, onClick: (bot, i) => { if (i === 8) bot.server.offers = null } })
   assert.deepEqual(first.said, ['partial', 'no_result']); assert.deepEqual([first.answer.data.gained, first.answer.data.used, first.answer.data.bag], [{ torch: 4 }, { coal: 1, stick: 1 }, { coal: 1, stick: 1, torch: 4 }])
-  // The last item of a stack makes room.
-  assert.deepEqual((await craft('oak_planks', 4, full({ 20: ['oak_log', 1] }))).said, ['ok', ''])
+  // The last item of a stack makes room, and so does a stack that is not full.
+  for (const slots of [{ 20: ['oak_log', 1] }, { 20: ['oak_log', 2], 21: ['oak_planks', 60] }]) assert.deepEqual((await craft('oak_planks', 4, full(slots))).said, ['ok', ''])
   for (const server of [{ deaf: true }, { silent: true }, at(2, bot => { bot.server.deaf = true }), at(5, () => false)]) assert.deepEqual((await craft('torch', 4, { ...two, ...server })).said, ['unknown', 'no_confirmation'])
 })
 
