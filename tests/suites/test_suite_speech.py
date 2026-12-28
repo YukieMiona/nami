@@ -1308,6 +1308,7 @@ def test_voice_while_waiting() -> None:
     expected = {
         "empty": ("[Voice", "media", 1), "slow": ("synthetic lunch", "text", 1), "edit": ("synthetic lunch", "text", 1),
         "remove": ("synthetic lunch", "text", 1), "other_forget": ("synthetic lunch", "text", 1), "forget": ("[Voice]", "media", 1),
+        "forward_hidden": ("[Forwarded", "member_forward:media", 1),
         "forward_empty": ("[Voice", "member_forward:media", 1), "forward_forget": ("[Forwarded", "member_forward:media", 1),
     }
 
@@ -1324,11 +1325,19 @@ def test_voice_while_waiting() -> None:
                     message_id=521, date=now, chat={"id": 111, "type": "private"}, from_user=User(id=111, is_bot=False, first_name="Mio"),
                     voice=Voice(file_id="v", file_unique_id="u", duration=2),
                     forward_origin=MessageOriginUser(date=now, sender_user=User(id=writer, is_bot=False, first_name="Aki")))
+            if case == "forward_hidden":
+                store.forgetme.set(writer, True)
             before = []
+            decide = core._decide_reply
+
+            async def turn(*args, **kwargs):
+                check(f"voice_{case}_line_in_its_turn", 521 in [r["message_id"] for r in store.messages.after(111, 0, 10)])
+                return await decide(*args, **kwargs)
 
             async def heard(*_args):
                 before.append(store.messages.max_id(111))
-                check(f"voice_{case}_hidden_while_waiting", 521 not in [r["message_id"] for r in store.messages.recent(111, 10)])
+                shown = store.messages.recent(111, 10) + store.messages.recent_of_user(111, 111, 10)
+                check(f"voice_{case}_hidden_while_waiting", 521 not in [r["message_id"] for r in shown], shown)
                 if case in ("edit", "remove"):
                     caption = "corrected" if case == "edit" else None
                     await core.on_edited(kit.fake_message(None, message.chat, message_id=521, caption=caption, voice=message.voice), ctx)
@@ -1341,19 +1350,20 @@ def test_voice_while_waiting() -> None:
                         store.messages.prune(111)
                 return None if case.endswith("empty") else "synthetic lunch"
 
-            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard) as stt:
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard) as stt, patch.object(core, "_decide_reply", turn):
                 await core._handle(ctx, bot, message)
                 if case == "slow":
                     await core._handle(ctx, bot, message)
             rows = store.messages.recent(111, 10)
-            check(f"voice_{case}_recorded_first", before == [1], before)
+            waits = int(case != "forward_hidden")
+            check(f"voice_{case}_recorded_first", before == [1] * waits, before)
             if case == "delete":
                 check("voice_deleted_stays_out", [r["message_id"] for r in rows] == [522] and not bot.sends, rows)
                 return
             words, kind, answers = expected[case]
             row = next(r for r in rows if r["message_id"] == 521)
             check(f"voice_{case}_row", row["id"] == 1 and row["text"].lstrip().find(words) >= 0 and row["kind"] == kind, row)
-            check(f"voice_{case}_one_answer", stt.await_count == 1 and len(ctx.llm.prompts) == answers and bool(bot.sends) == bool(answers),
+            check(f"voice_{case}_one_answer", stt.await_count == waits and len(ctx.llm.prompts) == answers and bool(bot.sends) == bool(answers),
                   (len(ctx.llm.prompts), bot.sends))
             if case == "slow":
                 check("voice_slow_order", [r["message_id"] for r in rows] == [521, 522, 9001], rows)

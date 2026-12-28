@@ -402,12 +402,14 @@ class Messages(TableGroup):
     ) -> list[dict]:
         """Query the last N non-empty text messages sent by a member in the group (ascending by timestamp)."""
         with self._lock:
-            rows = self._conn.execute(
+            cursor = self._conn.execute(
                 f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? AND m.user_id = ? AND trim(m.text) != ''"
-                " ORDER BY m.id DESC LIMIT ?",
-                (int(chat_id), int(user_id), max(1, int(limit))),
-            ).fetchall()
-        return [dict(r) for r in reversed(rows)]
+                " ORDER BY m.id DESC",
+                (int(chat_id), int(user_id)),
+            )
+            rows = list(islice((dict(r) for r in cursor if not self._waiting(chat_id, r)), max(1, int(limit))))
+        rows.reverse()
+        return rows
 
     def group_ids_seen(self, since_ts: float) -> list[int]:
         """IDs of the groups with a stored message since `since_ts`, newest first.

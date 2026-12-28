@@ -2627,11 +2627,12 @@ def _log_repeat(message: Message, sent_at: float) -> None:
 
 async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     sound = getattr(message, "voice", None) or getattr(message, "audio", None)
-    if sound:
+    # The line of a forward from a member who used /forgetme has no words to wait for.
+    if sound and without_forgotten_forward(message, ctx.store.forgetme) is message:
         with ctx.store.messages.listening(message.chat.id, int(getattr(message, "message_id", 0) or 0)):
             await _receive(ctx, bot, message, sound=True)
     else:
-        await _receive(ctx, bot, message, sound=False)
+        await _receive(ctx, bot, message, sound=bool(sound))
 
 
 async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) -> None:
