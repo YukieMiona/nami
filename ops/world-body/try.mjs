@@ -100,7 +100,7 @@ async function place_and_collect (visit, at) {
   order(`give ${NAME} snow_block 1`); await sleep(500)
   await expect('place_a_substitute', visit.place(1, 101, 7, 'snow_block'), 'refused ambiguous', () => isBlock([1, 101, 7], 'air'))
   const lies = (name, count, ...where) => order(`summon item ${where.join(' ')} {PickupDelay:40s,Item:{id:"minecraft:${name}",count:${count}}}`)
-  lies('coal', 3, 4.5, 101, 8.5); lies('dirt', 2, -2.5, 101, 8.5); lies('emerald', 1, 0.5, 101, -6.5); await sleep(500)
+  order('kill @e[type=armor_stand]'); lies('coal', 3, 4.5, 101, 8.5); lies('dirt', 2, -2.5, 101, 8.5); lies('emerald', 1, 0.5, 101, -6.5); await sleep(500)
   await expect('collect', visit.act('collect'), 'ok', async data => data.gained.coal === 3 && data.gained.dirt === 2 && await has('coal', 3) && has('dirt', 6))
   await expect('collect_nothing', visit.act('collect'), 'refused nothing_near')
   order('setblock 3 100 9 lava'); order('setblock 5 100 11 lava'); lies('coal', 1, 4.5, 101, 10.5); await at(0.5, 101, 5.5)
