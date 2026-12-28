@@ -699,18 +699,22 @@ async function craft (bot, { item, count }, signal, left) {
   const found = plan(bot, { item, count })
   if (found.refusal) return found.refusal
   if (found.lacks) return ['refused', 'missing', told(bot, found)]
-  const had = counts(bot.inventory.items()); const did = { gained: {}, used: {}, lost: [] }; let moved = false; let stop = null
+  const had = counts(bot.inventory.items()); const did = { gained: {}, used: {}, lost: [] }; let moved = false; let asked = false; let stop = null
   try {
     const window = found.table ? await openTable(bot, signal) : bot.inventory
     const step = async (what, done) => {
       if (left() < END_MS) throw new Stop('too_slow') // this click, and the end
-      moved = true
-      if (!await click(bot, window, what, done, signal)) throw new Stop((bot.currentWindow ?? bot.inventory) === window ? 'not_moved' : 'window_changed')
+      moved = true; asked = !what[0]
+      if (!await click(bot, window, what, done, signal)) {
+        throw new Stop((bot.currentWindow ?? bot.inventory) === window ? 'not_moved' : 'window_changed')
+      }
+      asked = false
       await sleep(PACE_MS, undefined, { signal })
     }
     while ((did.gained[item] ?? 0) < count) await make(window, found, item, step, did)
   } catch (error) { if (!(error instanceof Stop)) throw error; stop = error }
-  if (!await tidy(bot, signal)) return ['unknown', 'no_confirmation', {}]
+  // A click on the result with no answer: it can be done or not.
+  if (!await tidy(bot, signal) || asked) return ['unknown', 'no_confirmation', {}]
   const now = counts(bot.inventory.items()); const { gained, used } = did
   // What the field or the cursor had and the bag did not take back.
   const short = Object.keys({ ...had, ...gained }).filter(name => (now[name] ?? 0) < (had[name] ?? 0) + (gained[name] ?? 0) - (used[name] ?? 0))

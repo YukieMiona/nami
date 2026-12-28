@@ -189,6 +189,9 @@ test('a way that changes stops her', async () => {
   // A strong push on it: she sneaks there, so she stays.
   const held = await go(bridge, [6, 64, 0], later(1000, bot => { bot.entity.velocity.z = 0.9 }))
   assert.equal(held.bot.low, 64)
+  // The same push when she leaves, while a slow server closes her window.
+  const left = await once(bridge, { silent: true }, 'look', {}, { during: bot => { bot.entity.velocity.z = 0.9 } })
+  assert.equal(left.bot.low, 64)
 })
 
 test('a dig is ok only when the server changed the cell', async () => {
@@ -394,7 +397,7 @@ test('a craft that stops half-way gives the things back and tells it', async () 
   assert.deepEqual(first.said, ['partial', 'no_result']); assert.deepEqual([first.answer.data.gained, first.answer.data.used, first.answer.data.bag], [{ torch: 4 }, { coal: 1, stick: 1 }, { coal: 1, stick: 1, torch: 4 }])
   // The last item of a stack makes room.
   assert.deepEqual((await craft('oak_planks', 4, full({ 20: ['oak_log', 1] }))).said, ['ok', ''])
-  for (const server of [{ deaf: true }, { silent: true }, at(2, bot => { bot.server.deaf = true })]) assert.deepEqual((await craft('torch', 4, { ...two, ...server })).said, ['unknown', 'no_confirmation'])
+  for (const server of [{ deaf: true }, { silent: true }, at(2, bot => { bot.server.deaf = true }), at(5, () => false)]) assert.deepEqual((await craft('torch', 4, { ...two, ...server })).said, ['unknown', 'no_confirmation'])
 })
 
 test('place refuses before she moves her hand', async () => {
