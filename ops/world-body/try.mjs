@@ -48,7 +48,9 @@ class Visit {
     this.who = { v: 1, generation: 'trial', session: '', visit: 'try' }; this.seq = 0; this.waiting = null
     this.socket = net.connect(join(temp, 'body.sock')); this.socket.on('error', () => {})
     const lines = createInterface({ input: this.socket })
-    lines.on('error', () => {}); lines.on('line', line => { all += line; this.waiting?.(JSON.parse(line)) }); lines.on('close', () => { this.closed = true; this.waiting?.({ status: 'closed', data: {} }) })
+    lines.on('error', () => {}); lines.on('line', line => { all += line; this.waiting?.(JSON.parse(line)) })
+    // `lines` gives no `close` when this side ends the socket.
+    this.socket.on('close', () => { this.closed = true; this.waiting?.({ status: 'closed', data: {} }) })
   }
 
   async ask (op, more = {}) {
@@ -114,6 +116,20 @@ async function main () {
   await expect('walk_up_3', visit.walk(8, 98, 0), 'ok', stands([8, 98, 0]))
   order(`tp ${NAME} 0.5 101 5.5 0 0`); await sleep(1500)
   await expect('walk_down_4', visit.walk(0, 97, 10), 'refused no_way', async () => (await place())[1] === 101)
+  const at = async (...place) => { order(`tp ${NAME} ${place.join(' ')} 0 0`); await sleep(1500) }
+  // Lava in a hole of the floor, blue ice up to the edge of the part that is 3 lower, and a shaft under half of her box.
+  for (const text of ['setblock 3 100 4 lava', 'fill 1 100 -6 6 100 -6 blue_ice', 'fill 0 96 -8 0 100 -8 air']) order(text)
+  await sleep(1000)
+  await expect('walk_beside_lava', visit.walk(3, 101, 3), 'refused not_safe')
+  await expect('walk_on_ice_to_an_edge', visit.walk(6, 101, -6), 'refused no_floor')
+  await at(0.8, 101, -7.5)
+  await expect('dig_the_block_that_holds_her', visit.dig(1, 100, -8, 'stone'), 'refused under_her', () => isBlock([1, 100, -8], 'stone'))
+  await expect('walk_from_the_edge_of_a_block', visit.walk(-2, 101, -8), 'ok', stands([-2, 101, -8]))
+  await at(-2.5, 101, -9.5)
+  const pushed = visit.walk(5, 101, -10); await sleep(700); order(`execute as ${NAME} at @s run tp @s ~ ~ ~-1`)
+  await expect('push_in_a_walk', pushed, 'partial way_changed', data => stands(data.cell)(data))
+  for (const text of ['setblock 3 100 4 stone', 'fill 0 96 -8 0 100 -8 stone']) order(text)
+  await at(0.5, 101, 5.5)
   order(`gamemode adventure ${NAME}`); order('setblock 0 101 4 dirt'); await sleep(1000)
   await expect('dig_that_the_server_refuses', visit.dig(0, 101, 4, 'dirt'), 'refused not_broken', () => isBlock([0, 101, 4], 'dirt'))
   order(`gamemode survival ${NAME}`)

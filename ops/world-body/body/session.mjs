@@ -19,9 +19,9 @@ function kickReason (words) {
 }
 
 export class Session {
-  /** `connect` gives the bot of the library. `exit` ends the process. */
-  constructor ({ input, output, connect, exit }) {
-    Object.assign(this, { input, output, connect, exit })
+  /** `connect` gives the bot of the library. `exit` ends the process. `begin` is the time from which `open` counts. */
+  constructor ({ input, output, connect, exit, begin = performance.now() }) {
+    Object.assign(this, { input, output, connect, exit, begin })
     this.bot = null; this.seq = 0; this.who = null; this.busy = false; this.ready = false; this.ending = null; this.gone = false
     this.over = new AbortController() // the reason tells why the visit is over
     this.over.signal.addEventListener('abort', () => { this.halt(); if (!this.busy) this.leave() })
@@ -33,7 +33,7 @@ export class Session {
       kept = Buffer.concat([kept, chunk])
       for (let end = kept.indexOf(10); end >= 0 && !this.ending; end = kept.indexOf(10)) {
         const line = kept.subarray(0, end); kept = kept.subarray(end + 1)
-        this.take(line.toString())
+        if (line.length >= REQUEST_BYTES) this.leave(); else this.take(line.toString())
       }
       if (kept.length >= REQUEST_BYTES) this.leave()
     })
@@ -61,7 +61,7 @@ export class Session {
     if (!frame) return this.leave()
     this.busy = true; this.seq++
     // It ends before the deadline of the supervisor, so that the bot gets this answer.
-    const end = performance.now() + frame.deadline_ms - Math.min(1000, frame.deadline_ms / 4)
+    const end = (frame.op === 'open' ? this.begin : performance.now()) + frame.deadline_ms - Math.min(1000, frame.deadline_ms / 4)
     const left = () => end - performance.now(); const { signal } = this.over
     const timer = setTimeout(() => this.over.abort('deadline'), left())
     let answer
