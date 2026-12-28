@@ -326,7 +326,7 @@ async function go (bot, to, signal, most = Infinity) {
     stop = await follow(bot, way, { x: begin[0], z: begin[2] }, signal)
     await until(() => bot.entity.onGround && speed(bot) < 0.01, 1500, signal)
     await sleep(100, undefined, { signal }) // the last move goes out with the next tick
-  } finally { bot.clearControlStates() }
+  } finally { if (!signal.aborted) bot.clearControlStates() } // at the end of the visit she sneaks: session.mjs
   if (!await confirmed(bot, signal)) return ['unknown', 'no_confirmation', {}]
   const data = state(bot)
   if (!stop && same(data.cell, to) && !new View(bot).touches(bot.entity.position)) return ['ok', '', data]
@@ -562,10 +562,14 @@ async function place (bot, { x, y, z, block: name }, signal, left) {
     const sure = handled && await confirmed(bot, signal)
     return sure && !paid && sent !== name ? ['refused', 'not_placed', { now: sent ?? was }] : ['unknown', 'no_confirmation', {}]
   } finally {
-    bot.clearControlStates(); unwatch()
+    if (!signal.aborted) bot.clearControlStates()
+    unwatch()
     client.removeListener('acknowledge_player_digging', ack); bot.inventory.removeListener('updateSlot', pay)
   }
 }
+
+/** The server puts this item on this stack. A name of its own or another component keeps two stacks apart. */
+const merges = (slot, item) => slot.type === item.type && slot.count < slot.stackSize && !slot.components?.length && !item.components?.length
 
 /** Why an action stops half-way. */
 class Stop extends Error { constructor (why, data = {}) { super(why); this.data = data } }
@@ -643,7 +647,8 @@ async function click (bot, { id }, [slot, mouseButton, mode], done, signal) {
 /** Close the window. The server then puts what is in the field and on the cursor in the bag, and she reads the bag. */
 export async function tidy (bot, signal) {
   for (let i = 0; i < 2; i++) { // a window that opened late needs the second one
-    if (bot.currentWindow) bot.closeWindow(bot.currentWindow); else bot._client.write('close_window', { windowId: 0 })
+    if (bot.currentWindow) bot.closeWindow(bot.currentWindow)
+    bot._client.write('close_window', { windowId: 0 }) // also after another window: the field of her bag stays full below it
     const nothing = [-999, 2, 5] // the end of a drag that did not start
     const answers = await Promise.all([click(bot, bot.inventory, nothing, () => true, signal), confirmed(bot, signal)])
     if (answers.includes(false)) return false
@@ -653,9 +658,10 @@ export async function tidy (bot, signal) {
 }
 
 /** Make the recipe one time. `step` does one click or throws a Stop. */
-async function make (window, { cells, table }, item, step, { gained, used, lost }) {
+async function make (window, { cells }, item, step, { gained, used, lost }) {
   const { slots, inventoryStart: start, inventoryEnd: end } = window
-  const held = () => counts([...slots.slice(1, table ? 10 : 5), ...slots.slice(start, end), window.selectedItem].filter(Boolean))
+  const inBag = () => slots.slice(start, end).reduce((n, slot) => n + (slot?.name === item ? slot.count : 0), 0)
+  const add = (to, name, n) => { if (n) to[name] = (to[name] ?? 0) + n }
   const find = test => slots.findIndex((slot, i) => i >= start && i < end && test(slot))
   for (const name of new Set(cells.map(cell => cell.name))) {
     let from = -1
@@ -668,26 +674,27 @@ async function make (window, { cells, table }, item, step, { gained, used, lost 
       await step([slot, 1, 0], () => slots[slot]?.name === name)
     }
     while (window.selectedItem) { // the rest goes back to its slot
-      const { name, count, type, stackSize } = window.selectedItem
-      const to = !slots[from] ? from : find(slot => !slot || (slot.type === type && slot.count < stackSize))
+      const { name, count } = window.selectedItem
+      const to = !slots[from] ? from : find(slot => !slot || merges(slot, window.selectedItem))
       if (to < 0) throw new Stop('full_bag')
       await step([to, 0, 0], () => window.selectedItem?.name !== name || window.selectedItem.count !== count)
     }
   }
   const offer = slots[0]
   if (offer?.name !== item) throw new Stop(offer ? 'other_result' : 'no_result', { offered: offer?.name ?? null })
-  const { count, type, stackSize } = offer
-  const room = slots.slice(start, end).reduce((n, slot) => n + (!slot ? stackSize : slot.type === type ? stackSize - slot.count : 0), 0)
+  const { count, stackSize } = offer
+  const room = slots.slice(start, end).reduce((n, slot) => n + (!slot ? stackSize : merges(slot, offer) ? stackSize - slot.count : 0), 0)
   if (room < count) throw new Stop('full_bag')
-  const before = held()
+  const before = inBag()
   await step([0, 0, 1], () => cells.some(({ name, slot }) => slots[slot]?.name !== name))
-  const after = held()
-  for (const name of Object.keys({ ...before, ...after })) {
-    const more = (after[name] ?? 0) - (before[name] ?? 0)
-    if (more > 0) gained[name] = (gained[name] ?? 0) + more
-    if (more < 0) used[name] = (used[name] ?? 0) - more
+  // Another cause can put things in the bag at the same time. So the field tells what she used, and the offer is the most that came.
+  const came = Math.min(count, Math.max(0, inBag() - before)); add(gained, item, came)
+  for (const { name, slot } of cells) {
+    const rest = slots[slot]
+    if (rest?.name === name) continue
+    add(used, name, 1); if (rest) add(gained, rest.name, rest.count)
   }
-  if ((after[item] ?? 0) - (before[item] ?? 0) < count) { lost.push(item); throw new Stop('dropped') }
+  if (came < count) { lost.push(item); throw new Stop('dropped') }
   for (const { slot } of cells) if (slots[slot]) await step([slot, 0, 1], () => !slots[slot]) // an empty bucket stays there
 }
 
@@ -698,7 +705,7 @@ async function craft (bot, { item, count }, signal, left) {
   const found = plan(bot, { item, count })
   if (found.refusal) return found.refusal
   if (found.lacks) return ['refused', 'missing', told(bot, found)]
-  const had = counts(bot.inventory.items()); const did = { gained: {}, used: {}, lost: [] }; let moved = false; let asked = false; let stop = null
+  const had = carried(bot); const did = { gained: {}, used: {}, lost: [] }; let moved = false; let asked = false; let stop = null
   try {
     const window = found.table ? await openTable(bot, signal) : bot.inventory
     const step = async (what, done) => {
@@ -713,7 +720,7 @@ async function craft (bot, { item, count }, signal, left) {
   } catch (error) { if (!(error instanceof Stop)) throw error; stop = error }
   // A click on the result with no answer: it can be done or not.
   if (!await tidy(bot, signal) || asked) return ['unknown', 'no_confirmation', {}]
-  const now = counts(bot.inventory.items()); const { gained, used } = did
+  const now = carried(bot); const { gained, used } = did
   // What the field or the cursor had and the bag did not take back.
   const short = Object.keys({ ...had, ...gained }).filter(name => (now[name] ?? 0) < (had[name] ?? 0) + (gained[name] ?? 0) - (used[name] ?? 0))
   const lost = [...new Set([...did.lost, ...short])]; const data = { ...state(bot), gained, used, lost, ...stop?.data }

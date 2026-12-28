@@ -66,12 +66,13 @@ export class FakeBot extends EventEmitter {
   spill () { for (const item of [...this.field(), (this.open ?? this.inventory).selectedItem]) if (item) this.fallen.push(item.name) }
 
   /** The server puts this in her bag. What does not fit falls on the ground. */
-  store (window, name, count) {
-    const { stackSize } = registry.itemsByName[name]
+  store (window, name, count, back = false) {
+    const { stackSize } = registry.itemsByName[name]; const other = this.inventory.slots[45]
+    if (back && other?.name === name) { const part = Math.min(count, stackSize - other.count); this.put(45, name, other.count + part); count -= part }
     for (const same of [true, false]) {
       for (let i = window.inventoryEnd - 1; i >= window.inventoryStart; i--) {
         const slot = window.slots[i]; const part = Math.min(count, stackSize - (slot?.count ?? 0))
-        if (part > 0 && (same ? slot?.name === name : !slot)) { this.put(i, name, (slot?.count ?? 0) + part, window); count -= part }
+        if (part > 0 && (same ? slot?.name === name && !slot.components?.length : !slot)) { this.put(i, name, (slot?.count ?? 0) + part, window); count -= part }
       }
     }
     if (count) this.fallen.push(name)
@@ -107,6 +108,7 @@ export class FakeBot extends EventEmitter {
 
   /** The server puts the things of the field and the cursor in the bag. */
   closed () {
+    if (this.foreign) { this.foreign = false; return } // the field of her bag stays full below another window
     if (this.late) { // the window that she asked for comes when she does not wait any more
       this.late = false; this.currentWindow = createWindow(8, 'minecraft:crafting', 'x'); this.emit('windowOpen', this.currentWindow)
     }
@@ -115,7 +117,7 @@ export class FakeBot extends EventEmitter {
     if (open) for (let i = 9; i < 45; i++) this.put(i, open.slots[i + from]?.name, open.slots[i + from]?.count)
     for (let i = 0; i < 5; i++) this.put(i)
     this.open = inventory.selectedItem = null
-    for (const item of back) if (item) this.store(inventory, item.name, item.count)
+    for (const item of back) if (item) this.store(inventory, item.name, item.count, true)
   }
 
   closeWindow ({ id }) { this._client.write('close_window', { windowId: id }); this.currentWindow = null }
