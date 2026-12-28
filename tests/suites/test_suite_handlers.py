@@ -1051,6 +1051,146 @@ def test_s62_chat_work_survives_cache_pressure() -> None:
 
     with contextlib.closing(Store(":memory:")) as store, patch.object(core, "_MAX_CHAT_STATES", 2):
         asyncio.run(scenario(core.AppContext(_flush_settings(), store, None, None)))
+    asyncio.run(_mixed_chat_flood())
+
+
+async def _mixed_chat_flood() -> None:
+    """Cancel both a download and a waiter while other chats edit, speak and get replies."""
+    import random
+    from unittest.mock import AsyncMock, patch
+
+    from tests.doubles import replykit as kit
+
+    from app.handlers import core
+
+    rng = random.Random(6217)
+    rooms = {-100681: "orchid", -100682: "lotus", -100683: "tulip", -100684: "iris"}
+    slots = asyncio.BoundedSemaphore(2)
+    full, release = asyncio.Event(), asyncio.Event()
+    active = {}
+    peak = 0
+    before = asyncio.all_tasks()
+
+    class Bot(kit.FakeBot):
+        async def download(self, voice, destination):
+            nonlocal peak
+            key = voice.file_id
+            active[key] = voice.room
+            peak = max(peak, len(active))
+            assert len(set(active.values())) == len(active) <= 2, ("sound overlap", active)
+            if len(active) == 2:
+                full.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                del active[key]
+                raise
+            destination.write(key.encode())
+
+    async def heard(data, **_):
+        await asyncio.sleep(0)
+        return f"voice {active.pop(data.decode())}"
+
+    class Model(kit.FakeLLM):
+        async def chat(self, messages, **_):
+            prompt = str(messages)
+            tags = [tag for tag in rooms.values() if f"route {tag}" in prompt]
+            assert len(tags) == 1, ("mixed prompt", tags)
+            await asyncio.sleep(0)
+            return f"delivery {tags[0]}"
+
+    bot = Bot()
+    settings = dataclasses.replace(
+        _flush_settings(), allowed_chat_ids=frozenset(rooms), stt_base_url="http://127.0.0.1:8000", stt_api_key="",
+        interject_probability=0, direct_cooldown=0, vision_enabled=False, tools_enabled=False, self_across_chats=False,
+    )
+    started = asyncio.Event()
+    voices = {}
+    entered = 0
+
+    async def send(cid, n, delay):
+        nonlocal entered
+        for _ in range(delay):
+            await asyncio.sleep(0)
+        tag = rooms[cid]
+        # Reuse message IDs across rooms, as Telegram does.
+        user = 200 + n
+        msg = kit.fake_message(None, kit.chat(cid), user, f"Player{user}", message_id=n + 1, quote=None,
+                               external_reply=None, forward_origin=None, media_group_id=None, video=None, video_note=None)
+        if n < 8:
+            msg.voice = SimpleNamespace(file_id=f"{tag}{n}", room=tag, duration=1, file_size=100, mime_type="audio/ogg")
+            entered += 1
+            if entered == len(voices):
+                started.set()
+        elif n < 16:
+            msg.sticker = SimpleNamespace(file_id=f"{tag}{n}", file_unique_id=f"u{tag}{n}", emoji="🍏", set_name=tag)
+        elif n < 24:
+            msg.text = "/id"
+            await core.on_id(msg)
+            msg.reply.assert_awaited_once_with(f"chat_id={cid}\nuser_id={user}")
+            return
+        elif n < 32:
+            msg.text = f"original {tag}"
+            await core.on_group(msg, bot, ctx)
+            msg.edit_date, msg.text = msg.date, f"corrected {tag}"
+            await core.on_edited(msg, ctx)
+            return
+        else:
+            msg.text = f"Nami, please check route {tag}"
+        await core.on_group(msg, bot, ctx)
+
+    with (
+        contextlib.closing(Store(":memory:")) as store,
+        patch.object(core, "_MAX_CHAT_STATES", 2),
+        patch.object(core, "_STT_SLOTS", slots),
+        patch.object(core, "own_sound", lambda data, _: (data, 1.0)),
+        patch.object(core, "transcribe_voice", heard),
+        patch.object(core, "_check_instant_interceptors", AsyncMock(return_value=False)),
+        patch.object(core, "spawn_closure"),
+    ):
+        ctx = core.AppContext(settings, store, Model(), AsyncMock(), bot_id=kit.BOT_ID, bot_name="Nami",
+                              bot_username="NamiBot", started_at=time.time() - 100)
+        # Wait for both places to fill before cancelling a download and a waiter.
+        async with asyncio.timeout(15), asyncio.TaskGroup() as jobs:
+            incoming = set()
+            for cid, tag in rooms.items():
+                for n in range(33):
+                    task = jobs.create_task(send(cid, n, rng.randrange(5)))
+                    incoming.add(task)
+                    if n < 8:
+                        voices[f"{tag}{n}"] = task
+            await started.wait()
+            await full.wait()
+            # At most one memory job per incoming line, plus a reply and typing task per room.
+            assert len(asyncio.all_tasks() - before - incoming) <= len(incoming) + 2 * len(rooms), "task bound"
+            cancelled = {rng.choice(sorted(active)), rng.choice(sorted(voices.keys() - active.keys()))}
+            for key in cancelled:
+                voices[key].cancel()
+            release.set()
+        assert {key for key, job in voices.items() if job.cancelled()} == cancelled, "voice cancellation"
+        assert peak == 2 and not active, ("voice peak", peak, active)
+        # Reacquire both permits. A freed semaphore alone does not prove that both places came back.
+        async with asyncio.timeout(5), slots, slots:
+            assert slots.locked(), "voice permits"
+        remaining = asyncio.all_tasks() - before
+        if remaining:
+            _, stuck = await asyncio.wait(remaining, timeout=5)
+            assert not stuck, ("unfinished background work", stuck)
+        assert asyncio.all_tasks() == before, "tasks after flood"
+        assert sorted((s.chat_id, s.text) for s in bot.sends) == sorted(
+            (cid, f"delivery {tag}") for cid, tag in rooms.items()
+        ), bot.sends
+        for cid, tag in rooms.items():
+            state = ctx.state(cid)
+            assert not state.pending and not state.active_flushes and not state.sound.locked(), ("chat busy", cid)
+            assert len(state.recent_stickers) <= 5, ("sticker bound", cid)
+            rows = {r["message_id"]: r["text"] for r in store.messages.recent(cid, 50)}
+            assert all(rows[n + 1] == f"corrected {tag}" for n in range(24, 32)), ("edit", cid)
+            assert all(tag in rows[n + 1] for n in range(8, 16)), ("sticker", cid)
+            assert {n for n in range(8) if f"voice {tag}" in rows.get(n + 1, "")} == {
+                n for n in range(8) if f"{tag}{n}" not in cancelled
+            }, ("voice", cid)
+        check("s62_mixed_chat_flood_idle_bound", len(ctx.states) <= 2, len(ctx.states))
 
 
 def test_s9_topic_reset_invalidates_replies() -> None:
