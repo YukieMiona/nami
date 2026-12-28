@@ -157,14 +157,14 @@ async function craft (visit, at) {
   await bag()
 }
 
-/** One visit with the client of the bot. The bot can also read each answer of this run. */
+/** One visit with the client of the bot: she crafts from the planks of the last check. The bot can also read each answer of this run. */
 async function client () {
-  order(`clear ${NAME}`); let text = ''
+  let text = ''
   const bot = spawn('python3', [join(here, 'try_client.py'), join(temp, 'body.sock'), join(temp, 'answers.jsonl')], { stdio: ['ignore', 'pipe', 'inherit'] })
   bot.stdout.on('data', data => { text += data })
   const code = await new Promise(resolve => bot.once('close', resolve))
   const { steps, answers, bad } = code === 0 ? JSON.parse(text) : {}
-  mark('the_client_of_the_bot', steps?.join() === ['ok  Place', 'ok  Look', 'ok  Place', 'refused missing Recipe', 'refused bad_count NoneType', 'ok  NoneType'].join(), steps)
+  mark('the_client_of_the_bot', steps?.join() === ['ok  Place', 'ok  Look', 'ok  Place', 'ok  Crafted', 'refused bad_count NoneType', 'ok  NoneType'].join(), steps)
   mark('the_bot_reads_each_answer', answers > 50 && bad.length === 0, `${answers} answers ${JSON.stringify(bad ?? []).slice(0, 1500)}`)
 }
 
