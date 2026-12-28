@@ -4368,7 +4368,7 @@ def _the_transcript_of_the_real_body() -> None:
             check(f"b1_transcript_{seq}", got == want, (got, want))
             seen.append((action["name"], got.get("status")))
         check("b1_transcript_has_each_action", {name for name, status in seen if status == "ok"}
-              == {"", "look", "walk", "dig", "collect", "place"} and ("dig", "refused") in seen and not host.alive(), seen)
+              == {"", "look", "walk", "dig", "collect", "place", "recipe", "craft"} and ("dig", "refused") in seen and not host.alive(), seen)
 
 
 def test_b2_no_action_without_the_right() -> None:
