@@ -3618,6 +3618,8 @@ def test_s17_her_impressions_of_a_chat() -> None:
                 store.profiles.touch(chat, uid, name, "")
             store.profiles.set_note(chat, uid, note, hidden_note="synthetic private note")
         store.forgetme.set(503, True)
+        # /forgetme empties the note. A job that started before it can write one again.
+        store.profiles.set_note(group, 503, "Paints houses")
 
         def ask(chat: object, user: int = owner, method: str = "GET") -> tuple:
             return api.answer(method, f"/api/chats/{chat}/impressions", f"tma {nami_cli.init_data(user, lang='en')}")
