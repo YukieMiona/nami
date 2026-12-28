@@ -15,8 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app.world_body import Body  # noqa: E402
-from app.world_body_data import Action, BadAnswer, read_action, read_data  # noqa: E402
+from app.world_body import Body
+from app.world_body_data import Action, BadAnswer, read_action, read_data
 
 
 async def visit(path: str) -> list[str]:
