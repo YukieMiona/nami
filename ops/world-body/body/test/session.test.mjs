@@ -190,8 +190,9 @@ test('a way that changes stops her', async () => {
   const held = await go(bridge, [6, 64, 0], later(1000, bot => { bot.entity.velocity.z = 0.9 }))
   assert.equal(held.bot.low, 64)
   // The same push when she leaves, while a slow server closes her window.
-  const left = await once(bridge, { silent: true }, 'look', {}, { during: bot => { const { write } = bot._client; bot._client.write = (...a) => { bot.entity.velocity.z = 0.9; write(...a) } } })
-  assert.equal(left.bot.low, 64)
+  const left = new Visit(bridge, { silent: true }); await left.ask('open'); await sleep(200) // she stands after some ticks
+  const { write } = left.bot._client; left.bot._client.write = (...a) => { left.bot.entity.velocity.z = 0.9; write(...a) }
+  left.input.end(); assert.ok(await left.over()); assert.equal(left.bot.low, 64)
 })
 
 test('a dig is ok only when the server changed the cell', async () => {
@@ -348,7 +349,7 @@ test('craft gives what the server put in the bag, and closes the window', async 
     assert.ok(got.did.some(what => what.startsWith('use 2,64,0')))
   }
   // A slow server, which sends the slots two times after the first result, and a field that is not empty at the start.
-  const slow = await craft('torch', 8, { slow: 60, bag: { 1: ['dirt', 1], 9: ['coal', 2], 10: ['stick', 2] } })
+  const slow = await craft('torch', 8, { slow: 60, bag: { 2: ['dirt', 1], 9: ['coal', 2], 10: ['stick', 2] } })
   assert.deepEqual([...slow.said, slow.answer.data.bag], ['ok', '', { torch: 8, dirt: 1 }])
   // Directly after a place she still sneaks on the server.
   const visit = new Visit({ '2,64,0': 'crafting_table' }, { bag: { 9: ['cobblestone', 9], 36: ['dirt', 2] } }); await visit.ask('open')
@@ -374,11 +375,17 @@ test('recipe tells what is missing, and moves nothing', async () => {
 test('craft refuses with nothing moved', async () => {
   const stones = { bag: { 9: ['cobblestone', 8] } }
   await Promise.all([['window_open', { window: { id: 5 } }], ['too_slow', {}, { deadline_ms: 16500 }], ['missing', { bag: { 9: ['cobblestone', 7] } }], ['no_table', {}, { cells: {} }],
-    ['not_opened', { table: null }], ['not_opened', { table: 'minecraft:generic_9x3' }], ['not_opened', { table: null, late: true }]].map(async ([reason, server, more]) => {
+    ['not_opened', { table: null }], ['not_opened', { table: 'minecraft:generic_9x3' }]].map(async ([reason, server, more]) => {
     const got = await craft('furnace', 1, { ...stones, ...server }, { cells: TABLE, ...more })
     assert.deepEqual(got.said, ['refused', reason]); assert.ok(!touched(got) && (server.window || closed(got)), reason)
     if (reason === 'missing') assert.deepEqual(got.answer.data, { needs: { cobblestone: 8 }, missing: { cobblestone: 1 }, makes: 1, table: 'near' })
   }))
+})
+
+test('a window that opens late does not stay', async () => {
+  const visit = new Visit(TABLE, { table: null, late: true, bag: { 9: ['cobblestone', 8] } }); await visit.ask('open')
+  assert.deepEqual(said(await visit.act('craft', { item: 'furnace', count: 1 })), ['refused', 'not_opened']); assert.equal(visit.bot.currentWindow, null)
+  visit.input.end(); assert.ok(await visit.over())
 })
 
 test('a craft that stops half-way gives the things back and tells it', async () => {
@@ -464,7 +471,8 @@ test('each end stops the action, leaves the server and gives no late answer', as
       const more = end || name !== 'walk' ? {} : { deadline_ms: 300 }
       if (!end && name === 'dig') visit.bot.server.dig = 'silent'
       const answer = visit.act(name, args, more)
-      await sleep(100)
+      if (name === 'craft') while (visit.bot.clicks < 2) await sleep(2) // things are in the field and on the cursor
+      else await sleep(100)
       if (!end && name !== 'walk') visit.session.over.abort('deadline')
       end?.(visit)
       assert.deepEqual(said(await answer), what in ends ? null : ['unknown', what], `${name} ${what}`)
