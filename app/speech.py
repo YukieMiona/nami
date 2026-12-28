@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 import aiohttp
 
-from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT, QUIET, media_command
+from .clip_frames import FFMPEG_SEM, FFMPEG_TIMEOUT, QUIET, WAV_PIPE, media_command
 from .config import JA_STYLES, default_stt_model
 
 log = logging.getLogger(__name__)
@@ -304,7 +304,7 @@ def _speech_url(base_url: str) -> str:
 
 def _wav_to_ogg(wav: bytes) -> bytes | None:
     """OGG with Opus, the format of a Telegram voice note, from a WAV file."""
-    cmd = media_command(("pipe:0",), then=("-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"))
+    cmd = media_command((WAV_PIPE, "pipe:0"), then=("-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"))
     try:
         done = subprocess.run(cmd, input=wav, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError) as exc:

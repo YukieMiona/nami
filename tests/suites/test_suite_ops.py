@@ -9978,9 +9978,8 @@ def test_s53b_the_installer_makes_the_first_backup() -> None:
         check(f"s53b_first_backup_{label}", got == want, f"got {got}, want {want}")
 
 
-def test_s55_sensevoice_splits_long_audio() -> None:
-    """A long audio recording goes through the model in bounded windows."""
-    print("\n--- Section 55: SenseVoice splits long audio into windows ---")
+def _load_sensevoice():
+    """`ops/sensevoice/app.py` with stand-ins for its packages."""
     import importlib.util
     import types
 
@@ -10014,6 +10013,14 @@ def test_s55_sensevoice_splits_long_audio() -> None:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = old
+    return mod
+
+
+def test_s55_sensevoice_splits_long_audio() -> None:
+    """A long audio recording goes through the model in bounded windows."""
+    print("\n--- Section 55: SenseVoice splits long audio into windows ---")
+    mod = _load_sensevoice()
+
     class _Stream:
         def __init__(self, i):
             self.result = SimpleNamespace(text=f" part{i} ")
@@ -10039,6 +10046,40 @@ def test_s55_sensevoice_splits_long_audio() -> None:
           len(model.streams) == 3 and [s.length for s in model.streams] == [10, 10, 5]
           and text == "part1 part2 part3" and seconds == 2.5,
           (len(model.streams), [s.length for s in model.streams], text, seconds))
+
+
+def test_s55_sensevoice_opens_only_sound_files() -> None:
+    """An upload is bytes from the network: a list of files does not make ffmpeg open another file, and no error text is kept."""
+    print("\n--- Section 55: SenseVoice opens only sound files ---")
+    import subprocess
+
+    mod = _load_sensevoice()
+
+    class _Samples:
+        def __init__(self, data): self.data = data
+        def astype(self, _type): return len(self.data)
+
+    mod.np = SimpleNamespace(int16=None, float32=None, frombuffer=lambda data, dtype: _Samples(data))
+    with tempfile.TemporaryDirectory() as work:
+        other, listed = os.path.join(work, "other.ogg"), os.path.join(work, "listed.ogg")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "libopus", other],
+                       check=True, stderr=subprocess.DEVNULL, timeout=60)
+        with open(listed, "w", encoding="utf-8") as handle:
+            handle.write("ffconcat version 1.0\nfile other.ogg\n")
+        check("s55_sensevoice_reads_a_voice_message", mod.decode_audio(other) > 0, "no sound")
+        real, runs = subprocess.run, []
+
+        def run(*args, **kwargs):
+            runs.append(real(*args, **kwargs))
+            return runs[-1]
+
+        with patch.object(mod.subprocess, "run", run):
+            try:
+                got = mod.decode_audio(listed)
+            except ValueError as exc:
+                got = str(exc)
+        check("s55_sensevoice_keeps_no_error_text", len(runs) == 1 and runs[0].stderr is None, [done.stderr for done in runs])
+        check("s55_sensevoice_refuses_a_list_of_files", str(got).startswith("ffmpeg failed code="), got)
 
 
 def test_s56_runner_windows_profile_uses_sandbox() -> None:
@@ -11493,6 +11534,7 @@ def main() -> int:
     test_s51_watchdog_default_roots()
     test_s53b_the_installer_makes_the_first_backup()
     test_s55_sensevoice_splits_long_audio()
+    test_s55_sensevoice_opens_only_sound_files()
     test_s56_runner_windows_profile_uses_sandbox()
     test_s57_deployment_config_keeps_memory_and_dockerfile()
     test_s58_the_setup_program_writes_a_start()

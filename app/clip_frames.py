@@ -13,7 +13,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
@@ -48,11 +50,35 @@ FFMPEG_SEM = asyncio.Semaphore(2)
 QUIET = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
 
 
-def media_command(*inputs: Sequence[str], then: Sequence[str], probe: bool = False) -> list[str]:
+@dataclass(frozen=True)
+class Source:
+    """What one input of ffmpeg or ffprobe can be: the demuxers that can read it, and the protocols of its address.
+
+    With no list, the bytes choose the demuxer. A playlist or a list of files then makes ffmpeg open other addresses.
+    """
+
+    formats: str
+    protocols: str = "file"
+
+
+# A video, a video note, a GIF, a video sticker and the copy of a link: MP4 and MOV, WebM and Matroska, GIF.
+CLIP_FILE = Source("mov,matroska,gif")
+# A voice or audio message.
+SOUND_FILE = Source("ogg,mp3,mov,matroska,wav,flac,aac,amr,aiff,asf,caf")
+# A stream of the video site: DASH segments are MP4, and an old video can be FLV. The server gives the address, so it cannot be a file.
+LINK_STREAM = Source("mov,flv", "http,https,httpproxy,tcp,tls")
+# The WAV of a speech service, and the samples that `own_sound` decoded.
+WAV_PIPE = Source("wav", "pipe")
+PCM_PIPE = Source("s16le", "pipe")
+# The error text that `run_for_errors` keeps.
+ERROR_BYTES = 4096
+
+
+def media_command(*inputs: tuple, then: Sequence[str], probe: bool = False) -> list[str]:
     """The command of ffmpeg, or of ffprobe with `probe`, for files of another person. Each call of the two in `app/` is made
     here, and `tests/offline_guard.py` refuses another one.
 
-    An input is its options and then its address. `then` has the options after the inputs. The process has a memory limit, and one
+    An input is its `Source`, its options and then its address. `then` has the options after the inputs. The process has a memory limit, and one
     thread for each step: with the 16 threads of a large computer, a clip of 1920x1080 needs 745 MB and not 122. Both programs
     decode the first picture of a file, also for its length or its sound alone. `choom` and `prlimit` become the program that they
     start, so a time-out ends ffmpeg.
@@ -60,9 +86,31 @@ def media_command(*inputs: Sequence[str], then: Sequence[str], probe: bool = Fal
     cmd = [*_PROCESS_LIMITS] if _LIMITED else []
     cmd += [FFPROBE] if probe else [FFMPEG, "-filter_threads", "1"]
     cmd += ["-v", "error"]
-    for *options, source in inputs:
-        cmd += [*options, "-threads", "1", "-max_pixels", str(_MAX_PIXELS), "-i", source]
+    for source, *options, address in inputs:
+        cmd += ["-protocol_whitelist", source.protocols, "-format_whitelist", source.formats]
+        cmd += [*options, "-threads", "1", "-max_pixels", str(_MAX_PIXELS), "-i", address]
     return [*cmd, *(() if probe else ("-threads", "1")), *then]
+
+
+def run_for_errors(cmd: list[str], timeout: float) -> None:
+    """Run a command of `media_command` whose caller reads the error text. It raises as `subprocess.run(check=True)` does, and
+    `stderr` of the error has the last ERROR_BYTES of the text. No more of it stays in memory."""
+    tail = bytearray()
+    with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        def keep() -> None:
+            while chunk := process.stderr.read(ERROR_BYTES):
+                tail.extend(chunk)
+                del tail[:-ERROR_BYTES]
+
+        reader = threading.Thread(target=keep, daemon=True)
+        reader.start()
+        try:
+            code = process.wait(timeout)
+        finally:
+            process.kill()  # Does nothing after the end of the process.
+            reader.join()
+    if code:
+        raise subprocess.CalledProcessError(code, cmd, stderr=bytes(tail))
 
 
 def missing_program() -> str:
@@ -76,7 +124,7 @@ def clip_seconds(path: str) -> float:
     """Length of a clip in seconds, or 0.0 if ffprobe cannot tell."""
     if not os.path.exists(FFPROBE):
         return 0.0
-    cmd = media_command((path,), then=("-show_entries", "format=duration", "-of", "default=nw=1:nk=1"), probe=True)
+    cmd = media_command((CLIP_FILE, path), then=("-show_entries", "format=duration", "-of", "default=nw=1:nk=1"), probe=True)
     try:
         done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
         seconds = float((done.stdout or b"").strip() or 0)
@@ -90,10 +138,6 @@ def clip_seconds(path: str) -> float:
 SPEECH_OGG = ("-map_metadata", "-1", "-map_chapters", "-1", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k")
 _PCM = ("-f", "s16le", "-ac", "1", "-ar", "16000")
 _PCM_SECOND = 32_000
-# The containers of a voice or audio message. Any other text or file stays closed: a playlist can name a different file of this
-# computer, and ffmpeg then reads that one.
-_SOUND_FILES = "ogg,mp3,mov,matroska,wav,flac,aac,amr,aiff,asf,caf"
-
 
 def own_sound(data: bytes, most: int) -> tuple[bytes, float]:
     """The first sound stream of a file as an Ogg Opus file of ours, and its length in seconds. The decoder stops at `most`.
@@ -107,9 +151,9 @@ def own_sound(data: bytes, most: int) -> tuple[bytes, float]:
         with tempfile.NamedTemporaryFile(prefix="sound-") as handle:
             handle.write(data)
             handle.flush()
-            samples = _output(media_command(("-format_whitelist", _SOUND_FILES, handle.name), then=out))
+            samples = _output(media_command((SOUND_FILE, handle.name), then=out))
         seconds = len(samples) / _PCM_SECOND
-        encode = media_command((*_PCM, "pipe:0"), then=(*SPEECH_OGG, "-f", "ogg", "pipe:1"))
+        encode = media_command((PCM_PIPE, *_PCM, "pipe:0"), then=(*SPEECH_OGG, "-f", "ogg", "pipe:1"))
         return _output(encode, samples) if 0 < seconds < most else b"", seconds
     except (subprocess.SubprocessError, OSError) as exc:
         log.warning("Sound not read error=%s code=%s", type(exc).__name__, getattr(exc, "returncode", "-"))

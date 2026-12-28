@@ -30,6 +30,7 @@ from aiogram.exceptions import AiogramError, TelegramAPIError
 from aiogram.types import Message
 
 from .clip_frames import (
+    CLIP_FILE,
     FFMPEG,
     FFMPEG_SEM,
     FFMPEG_TIMEOUT,
@@ -304,7 +305,7 @@ def clip_has_audio(path: str) -> bool | None:
     """Whether a clip file has an audio track; None if ffprobe cannot tell."""
     if not os.path.exists(FFPROBE):
         return None
-    cmd = media_command((path,), then=("-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"), probe=True)
+    cmd = media_command((CLIP_FILE, path), then=("-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"), probe=True)
     try:
         done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError):
@@ -820,7 +821,7 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
         dst = os.path.join(work, "out.png")
         with open(src, "wb") as handle:
             handle.write(data)
-        cmd = media_command((src,), then=("-y", "-vf", sheet_filter(clip_seconds(src)), "-frames:v", "1", dst))
+        cmd = media_command((CLIP_FILE, src), then=("-y", "-vf", sheet_filter(clip_seconds(src)), "-frames:v", "1", dst))
         try:
             done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
         except (subprocess.SubprocessError, OSError, RuntimeError) as exc:

@@ -32,7 +32,17 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .clip_frames import FFMPEG_SEM, QUIET, SPEECH_OGG, clip_seconds, media_command, sheet_filter
+from .clip_frames import (
+    CLIP_FILE,
+    FFMPEG_SEM,
+    LINK_STREAM,
+    QUIET,
+    SPEECH_OGG,
+    clip_seconds,
+    media_command,
+    run_for_errors,
+    sheet_filter,
+)
 from .db import Store
 from .events import log_event
 from .i18n import normalize_locale
@@ -173,7 +183,7 @@ def _fetch(info: dict[str, Any], out: str) -> None:
         if stream_url.startswith("http"):
             # With no end, one of the video servers of Bilibili answers 403.
             options += ["-end_offset", str(MAX_DOWNLOAD_BYTES)]
-        asked.append((*options, "-t", str(WATCH_SECONDS), stream_url))
+        asked.append((LINK_STREAM, *options, "-t", str(WATCH_SECONDS), stream_url))
     both = ("-map", "0:v:0", "-map", "1:a:0") if len(asked) == 2 else ()
     # A fragmented MP4 stays readable when ffmpeg is killed at the deadline,
     # so a slow stream gives a shorter clip instead of nothing. A fragment ends
@@ -181,7 +191,7 @@ def _fetch(info: dict[str, Any], out: str) -> None:
     cmd = media_command(
         *asked, then=("-y", *both, "-c", "copy", "-movflags", "frag_keyframe+empty_moov", "-fs", str(MAX_DOWNLOAD_BYTES), out))
     try:
-        subprocess.run(cmd, capture_output=True, timeout=DOWNLOAD_TIMEOUT, check=True)
+        run_for_errors(cmd, DOWNLOAD_TIMEOUT)
     except subprocess.TimeoutExpired:
         log.info("Link download cut at %d s; using the part that arrived", int(DOWNLOAD_TIMEOUT))
     if not os.path.exists(out) or os.path.getsize(out) == 0:
@@ -196,7 +206,7 @@ def _contact_sheet(path: str, seconds: float) -> str:
     if seconds >= _KEYFRAME_MIN_SECONDS:
         # Decode keyframes only. On the production host (0.75 CPU, AV1 852x480 at 30 fps, 300 s)
         # the full decode took 67.8 s, past the 60 s timeout; keyframes only took 1.8 s.
-        keyframes = media_command((*start, "-skip_frame", "nokey", path), then=sheet)
+        keyframes = media_command((CLIP_FILE, *start, "-skip_frame", "nokey", path), then=sheet)
         try:
             subprocess.run(keyframes, **QUIET, timeout=60, check=True)
             if os.path.exists(out) and os.path.getsize(out) > 0:
@@ -204,7 +214,7 @@ def _contact_sheet(path: str, seconds: float) -> str:
         except subprocess.CalledProcessError:
             pass  # Only a command error permits another run. A timeout propagates to _look.
         log.warning("Link frames from keyframes only unavailable; the full decode runs")
-    subprocess.run(media_command((*start, path), then=sheet), **QUIET, timeout=60, check=True)
+    subprocess.run(media_command((CLIP_FILE, *start, path), then=sheet), **QUIET, timeout=60, check=True)
     return _png_data_url(out)
 
 
@@ -224,7 +234,7 @@ def _soundtrack(path: str, seconds: float) -> list[bytes]:
     240 s timeout on this host (2026-11-05), so the sound goes in pieces.
     """
     pattern = path + ".part%02d.ogg"
-    cmd = media_command((path,), then=(
+    cmd = media_command((CLIP_FILE, path), then=(
         "-y", "-t", f"{seconds:.3f}", "-vn", *SPEECH_OGG, "-f", "segment",
         "-segment_time", str(_SOUND_PIECE_SECONDS), pattern,
     ))
