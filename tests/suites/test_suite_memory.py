@@ -1820,7 +1820,7 @@ def test_b12_outage_tail_and_backoff() -> None:
 
 
 def _stored_answer_repairs(result, valid, key) -> None:
-    """Check the saved answer, not just what the planner uses to draw its curve or count sleep."""
+    """Check the saved answer. The planner can ignore invalid items while the store still saves them."""
     from datetime import date
     from unittest.mock import AsyncMock, Mock, patch
 
