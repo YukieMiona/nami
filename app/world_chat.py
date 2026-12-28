@@ -86,6 +86,16 @@ WORLD_LOOK = {
     },
 }
 
+
+
+def look_spec(settings: Any) -> dict[str, Any]:
+    """The spec of world_look. With her visits in a real game, it promises no place and no land."""
+    if not real_world(settings):
+        return WORLD_LOOK
+    about = "Look at what you know of your own world of blocks: your last visit, your goal, your last notes."
+    return {**WORLD_LOOK, "function": {**WORLD_LOOK["function"], "description": about}}
+
+
 # Model-only, so English (rule 6). In the style of ROOM_NOTE (app/room.py).
 WORLD_NOTE = (
     "You have a world of blocks of your own, and you go there in your own time. Do not say that you "

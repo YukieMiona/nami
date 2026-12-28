@@ -205,7 +205,7 @@ class BodyWorker(wt.WorldWorker):
     world file stays as it is: only her record in it changes."""
 
     kind = WORLD_DOOR  # until she is in
-    # Why the game did not let her in at the last try ("": it did, or no try): one WARN line for each change.
+    # Why she did not come in or saw nothing at the last try ("": she did, or no try): one WARN line for each change.
     _shut = ""
 
     async def visit(self, now: float) -> RealVisit:
@@ -240,7 +240,7 @@ class BodyWorker(wt.WorldWorker):
                 record_kept = await self._save(world, visit, effect_kinds(visit.effects), engine.save_record)
         shut = visit.error if visit.end == "closed" else ""
         if shut and shut != self._shut:
-            log.warning("World body did not let her in reason=%s; no visit is counted, and a try comes each %d s", shut, wt.RETRY_SECONDS)
+            log.warning("World body gave no first look reason=%s; no visit is counted, and a try comes each %d s", shut, wt.RETRY_SECONDS)
         self._shut = shut
         if world is not None:
             await self._after(world, visit, now=now, started=started, record_kept=record_kept)

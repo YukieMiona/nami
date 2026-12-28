@@ -54,7 +54,7 @@ from .voice import SEND_VOICE, VOICE_NOTE, VoiceBox, send_voice_spec
 from .watch import PAGE_HEAD as VIDEO_PAGE_HEAD
 from .watch import video_page_text, watchable_link
 from .web_text import PAGE_CHARS, fetched_text, one_line, search_items
-from .world_chat import WORLD_LOOK, WORLD_NOTE, look_for_reply
+from .world_chat import WORLD_LOOK, WORLD_NOTE, look_for_reply, look_spec
 from .world_room import room_for_reply
 
 log = logging.getLogger(__name__)
@@ -698,7 +698,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(ROOM_CHANGE, _setting("room_enabled"), _run_room_change, action=True, told=True, topic=mentions_room),
     # Read-only, in each chat as room_look: the text has no words of a chat, except her room words of this chat
     # when she is inside her home (app/world_chat.py).
-    Tool(WORLD_LOOK, _setting("world_enabled"), _run_world_look, note=WORLD_NOTE),
+    Tool(WORLD_LOOK, _setting("world_enabled"), _run_world_look, note=WORLD_NOTE, spec_for=lambda ctx: look_spec(ctx.settings)),
     # Not an action: it sends nothing. The answer carries the sound to the send step (app/voice.py).
     Tool(SEND_VOICE, lambda ctx: ctx.voice is not None, _run_send_voice, note=VOICE_NOTE,
          spec_for=lambda ctx: send_voice_spec(ctx.voice.bot_name, ctx.voice.locale)),

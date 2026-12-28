@@ -5489,7 +5489,7 @@ def test_b17_her_own_visit_goes_to_the_real_world() -> None:
         told = store.thoughts.open(OWNER, now=AFTERNOON + 60)
         check("b17_line_to_tell", kept["told"] == AFTERNOON and "我今天挖到泥土了。" in str(told) and "really want to tell" in llm.note_calls[0][0]["content"], told)
         prompt = llm.tool_rounds[0][0]["content"]
-        check("b17_prompt", all(words in prompt for words in ("Your goal: a red wall", "1. dig some dirt (2 hours ago)", "craft, set_goal.", "stone at 0 63 0"))
+        check("b17_prompt", all(words in prompt for words in ("Your goal: a red wall", "1. dig some dirt (2 hours ago)", "craft, set_goal.", "Write your goal and the short line with which you leave in ", "stone at 0 63 0"))
               and not any(word in llm.sent() for word in ("Old Oak", "sapling", "meadow", "bread")), prompt)
         check("b17_tool", llm.tools[0]["function"]["parameters"]["properties"]["action"]["enum"] == [*wbd.WANTS, "set_goal"], llm.tools)
         info = [x for x in lines("INFO") if "World visit" in x]
@@ -5514,6 +5514,11 @@ def _b17_readers(s, store) -> None:
     real, old = (world_chat.look_text(one, rows, later) for one in (s, off))
     check("b17_world_look_has_her_words", all(x in real for x in ("began 10 minutes ago", "Your goal: a deep cellar", "1. rest a bit", "我挖了一块泥土。")), real)
     check("b17_world_look_has_no_land", len(real.splitlines()) == 10 and "Old Oak" not in real and "Old Oak" in old and "bread" in old, (real, old))
+    from app import tools
+
+    said = [next(spec["function"]["description"] for spec in tools.tool_specs(one) if spec["function"]["name"] == "world_look") for one in (s, off)]
+    check("b17_world_look_promises_no_land", said == ["Look at what you know of your own world of blocks: your last visit, your goal, your last notes.",
+          world_chat.WORLD_LOOK["function"]["description"]] and "what is near" in said[1], said)
     with her_record.take(her_record.WORLD_KIND, AFTERNOON + 540):
         real = world_chat.look_text(s, rows, later)
     check("b17_world_look_during_a_visit", "You are there right now.\nThis visit began 1 minute ago." in real and "Old Oak" not in real, real)
@@ -5586,7 +5591,7 @@ def test_b18_no_world_costs_no_visit() -> None:
         check("b18_a_probe_each_30_minutes", said == ["not_started", "wait", "not_started", "not_started"] and len(probes) == 3, said)
         check("b18_no_charge_and_no_model", _visits_file(s)["visit_count"] == 0 and not model.tool_rounds and not model.note_calls, _visits_file(s))
         check("b18_she_is_not_there", probes == [0.0] * 3 and her_record.visit_running() == 0.0, probes)
-        check("b18_one_warning", [x for x in lines("WARN") if "did not let her in" in x] == ["WARNING World body did not let her in reason=refused no_host; "
+        check("b18_one_warning", [x for x in lines("WARN") if "World body" in x] == ["WARNING World body gave no first look reason=refused no_host; "
               "no visit is counted, and a try comes each 1800 s"] and not lines("INFO"), lines())
         with _scripted(_row("open"), _row("look", does=["die", {}])) as host:
             s.world_body_socket = host.path
@@ -5598,7 +5603,7 @@ def test_b18_no_world_costs_no_visit() -> None:
             check("b18_then_a_visit", tick(w) == "visited" and _visits_file(s)["visits"] == [clock[0]] and len(model.tool_rounds) == 1, lines())
         s.world_body_socket = "/no/such/socket"
         clock[0] += 7200
-        check("b18_a_new_change_is_a_new_line", tick(w) == "not_started" and [x.split("reason=")[1].split(";")[0] for x in lines("WARN") if "let her in" in x]
+        check("b18_a_new_change_is_a_new_line", tick(w) == "not_started" and [x.split("reason=")[1].split(";")[0] for x in lines("WARN") if "World body" in x]
               == ["refused no_host", "unknown died", "refused no_host"], lines("WARN"))
     for name, target, fault, charged in _w33_disk_faults():
         with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:

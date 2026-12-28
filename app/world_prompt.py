@@ -13,6 +13,7 @@ from . import world as engine
 from .own_view import OwnState, who
 from .prompt_files import build_task, task_text
 from .world_body_data import WANTS
+from .world_body_tool import GOAL
 from .world_facts import ago as _ago
 
 TOOL_NAME = "world"
@@ -163,8 +164,10 @@ def body_visit_prompt(*, name: str, look: str, goal: str, wishes: list[str], not
                       actions: Iterable[str] = tuple(WANTS)) -> str:
     """The system prompt of a visit to the real game (`app/world_body_visit.py`; model-only, English, rule 6). It tells only
     what the body can know and do. The sentences about her and her choice are those of `visit_prompt`."""
+    actions = tuple(actions)
+    values = "your goal and the short line with which you leave" if GOAL in actions else "the short line with which you leave"
     return build_task(
-        "world_body_visit.txt", head="", gap="", locale=locale, values="the short line with which you leave", who=who(name),
+        "world_body_visit.txt", head="", gap="", locale=locale, values=values, who=who(name),
         steps=steps, calls=CALLS_PER_REPLY, look=look, goal=goal or NO_GOAL, wishes=_wish_lines(wishes, wished, now),
         notes="\n".join(f"- {n}" for n in notes) or "(none)", actions=", ".join(actions), tool=TOOL_NAME, own=_own_block(own),
     )
