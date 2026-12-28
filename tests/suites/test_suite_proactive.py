@@ -1198,6 +1198,8 @@ def test_s15_her_own_message_keeps_a_label() -> None:
             ("Zed：明天降温", ["明天降温"]),
             # The names of the prompt are in quotes, and the model can copy the marks too.
             (f'"{her}" (you)：明天降温', ["明天降温"]),
+            (f'"{her}"(you)：明天降温', ["明天降温"]),
+            (f"{her}（you）：明天降温", ["明天降温"]),
             (f'"{her}"：明天降温', ["明天降温"]),
             ('"Yuki Mio"：明天降温', ["明天降温"]),
             ('"Yuki Mio": 明天降温|||"Yuki Mio"："早点睡"', ["明天降温", "早点睡"]),

@@ -258,6 +258,8 @@ def unquoted(text: str, names: Iterable[object]) -> str:
         return text
     forms = "|".join(re.escape(form) for form in sorted(real, key=len, reverse=True))
     # A name with a quote in it is put back also where the model left out the outer marks.
-    bare = "|".join(re.escape(form) for form in sorted(real, key=len, reverse=True) if real[form] != form)
+    # Not a name that is little more than marks: `6"` is also a height.
+    bare = "|".join(_form_pattern(form) for form in sorted(real, key=len, reverse=True)
+                    if real[form] != form and len(re.sub(r"['\s]", "", form)) > 1)
     pattern = rf'"({forms})"|“({forms})”|「({forms})」' + (f"|({bare})" if bare else "")
     return re.sub(pattern, lambda found: real[found[found.lastindex]], text)

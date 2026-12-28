@@ -456,7 +456,7 @@ def _name_prefix(text: str, names: Iterable[str]) -> str:
             continue
         # A line that answers another one has `（回复 other：text）` between the name and the colon (`persona`).
         shown = re.escape(one_quote(" ".join(name.split())))
-        label = rf'(?:{re.escape(name)}|{shown}|["“]{shown}["”])(?: \(you\))?'
+        label = rf'(?:{re.escape(name)}|{shown}|["“]{shown}["”])(?:\s*[（(]you[)）])?'
         found = re.match(label + rf"\**\s*(?:[（(]\s*回复 (?:[^（()）:：\n]|[（(][^（()）\n]*[)）]){{1,40}}[:：](?:[^（()）\n]|[（(][^（()）\n]*[)）])*[)）]\s*)?(?!{_BRACKET_FACE})[:：]\s*(?!//)(?=\S)", start, re.IGNORECASE)
         if found:
             return start[found.end():]

@@ -1197,7 +1197,7 @@ class Memories(TableGroup):
             if len(picked) < room:
                 pool = max(self._recent_fill * RRF_POOL_FACTOR, RRF_POOL_FLOOR)
                 newest = self._newest_live(chat_id, pool, exclude, public_only=not allow_avoid)
-                picked = [*picked, *new(copies_last(newest, self._recent_fill, shown=picked)[0])][:room]
+                picked = [*picked, *copies_last(new(newest), self._recent_fill, shown=picked)[0]][:room]
         if left_out:
             trace("prompt", "Texts left out for a /forgetme name", read="recall_dated", chat=chat_id, count=len(left_out))
         out = picked[:limit]

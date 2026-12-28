@@ -4160,6 +4160,19 @@ def test_near_copies_leave_room_for_other_facts() -> None:
         for word, want in (("阿青", (2, 5)), ("漫画", (8, 12))):
             got = m.recall(chat, word, 12)
             check(f"copies_leave_room_in_the_recent_fill_{word}", split(got)[:2] == want, (split(got), got), raise_on_fail=False)
+        # Two members disagree, and only one of the two rows is a hit: the fill still brings the other one.
+        never, always = (f"小林从来{word}吃香菜，点菜的时候总会提醒大家一句" for word in ("不", "都"))
+        for uid, text in ((109, "阿青怕打雷"), (102, always), (101, never)):
+            m.add(chat - 1, text, source_user_id=uid)
+        m.set_recent_fill(2)
+        hit = [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat - 1, 5) if r["content"] == never]
+        got = [r["content"] for r in m.recall_dated(chat - 1, "", 8, vector_rows=hit)]
+        check("the_fill_brings_the_opposite_words", got[:2] == [never, always], got, raise_on_fail=False)
+        # A name that is little more than marks does not change the marks of other words.
+        from app.names import unquoted
+        tall = "It's 6' tall, don't go"
+        check("a_name_of_marks_changes_no_other_word", unquoted(tall, ['"', '6"']) == tall and unquoted("Bo 'Cat' Li naps", ['Bo "Cat" Li']) == 'Bo "Cat" Li naps',
+              unquoted(tall, ['"', '6"']), raise_on_fail=False)
         check("copies_stay_in_the_list_of_the_owner", m.page(chat)[0] == 15 and len(m.list_admin(chat, 20)) == 15, m.page(chat))
 
 
