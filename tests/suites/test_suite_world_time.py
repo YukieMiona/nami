@@ -116,7 +116,7 @@ class _Grab(logging.Handler):
 
 
 GRAB = _Grab()
-for _name in ("app.world_time", "app.world", "app.world_chat", "app.phone_time"):
+for _name in ("app.world_time", "app.world_body_visit", "app.world", "app.world_chat", "app.phone_time"):
     _logger = logging.getLogger(_name)
     _logger.addHandler(GRAB)
     _logger.setLevel(logging.DEBUG)
@@ -203,7 +203,7 @@ def settings(folder: str, **over: object) -> SimpleNamespace:
 
 
 def worker(store, llm, s, clock, *, rng=None, mono=None):
-    return wt.WorldWorker(store, llm, s, rng=rng or Rng(0.0), clock=lambda: clock[0],
+    return wbv.worker_for(s)(store, llm, s, rng=rng or Rng(0.0), clock=lambda: clock[0],
                           monotonic=(lambda: mono[0]) if mono is not None else (lambda: 0.0))
 
 
@@ -2887,14 +2887,14 @@ import asyncio, json, os, random, sys
 from types import SimpleNamespace
 import app.planner
 from app.db import Store
-from app.world_time import WorldWorker
+from app.world_body_visit import worker_for
 app.planner.sleep_state = lambda *a, **k: False
 class Model:
     async def chat_with_tools(self, *a, **k):
         os._exit(73)
 s = SimpleNamespace(**{**json.loads(sys.argv[1]), "owner_ids": frozenset(), "muted_names": ()})
 now = float(sys.argv[2])
-print(asyncio.run(WorldWorker(Store(":memory:"), Model(), s, clock=lambda: now, rng=random.Random(1)).tick()))
+print(asyncio.run(worker_for(s)(Store(":memory:"), Model(), s, clock=lambda: now, rng=random.Random(1)).tick()))
 """
     plain = {k: v for k, v in vars(s).items() if k not in ("owner_ids", "muted_names")}
     done = subprocess.run([sys.executable, "-B", "-", json.dumps(plain), str(now)], input=code, text=True, cwd=ROOT, timeout=60)
@@ -5473,7 +5473,7 @@ def test_b17_her_own_visit_goes_to_the_real_world() -> None:
         said = {"did": "我挖了一块泥土。", "felt": "开心", "tell": "我今天挖到泥土了。", "next": "go back there", "done_wishes": [1]}
         llm = ScriptLLM([first], json.dumps(said, ensure_ascii=False))
         GRAB.lines.clear()
-        with patch.object(wt, "Body", wraps=wb.Body) as made:
+        with patch.object(wbv, "Body", wraps=wb.Body) as made:
             check("b17_visited", tick(worker(store, llm, s, [AFTERNOON])) == "visited", lines())
         charged, running, ran = seen[0]
         check("b17_the_body_has_the_id_of_the_charge", made.call_args.args == (host.path, "g1", charged["active"]), made.call_args)
@@ -5545,13 +5545,27 @@ def _b17_goal_rules() -> None:
 
 def _b17_off() -> None:
     """With the setting empty, or with her world off, no body is made."""
-    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, patch.object(wt, "Body", side_effect=AssertionError("body")):
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, patch.object(wbv, "Body", side_effect=AssertionError("body")):
         s = _own_real(folder, "")
         llm = ScriptLLM([("", [call("look", {})])])
         check("b17_empty_is_the_other_world", tick(worker(store, llm, s, [AFTERNOON])) == "visited" and llm.tools[0] == wp.world_tool()
               and "Old Oak" in llm.sent(), llm.tools)
         s = _own_real(folder, "/no/such/socket", world_enabled=False)
-        check("b17_world_off", tick(worker(store, llm, s, [AFTERNOON + 7200])) == "off" and not world_facts.real_world(s))
+        check("b17_world_off", tick(worker(store, llm, s, [AFTERNOON + 7200])) == "off" and wbv.worker_for(s) is wt.WorldWorker)
+    from tests.suites._fixtures import run_main_until_polling
+
+    made = []
+
+    async def loop(one, _stop) -> None:
+        made.append(type(one))
+
+    async def started(*_a) -> None:
+        await asyncio.sleep(0)
+
+    with patch("app.main._world_loop", loop):
+        for path in ("", "/no/such/socket"):
+            run_main_until_polling(env={"WORLD_ENABLED": "true", "WORLD_BODY_SOCKET": path, "WORLD_BODY_GENERATION": "g1"}, during=started)
+    check("b17_the_start_makes_the_right_worker", made == [wt.WorldWorker, wbv.BodyWorker], made)
 
 
 def test_b18_no_world_costs_no_visit() -> None:

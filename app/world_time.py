@@ -44,7 +44,7 @@ there, and makes what she did there a part of her life.
 - What she did is saved one time at the end of the visit, also after an error (what
   she did so far is kept).
 
-- With WORLD_BODY_SOCKET, she goes to a real game through her body (`_real`, `app/world_body_visit.py`), and not to the
+- With WORLD_BODY_SOCKET, she goes to a real game through her body (`BodyWorker`, `app/world_body_visit.py`), and not to the
   engine. The gates, the note and her record (her goal, her wishes, the times) are the same, and no block of the
   engine changes. She comes in and looks before the visit is charged: a server that does not answer costs no visit
   and no model call.
@@ -71,7 +71,7 @@ from . import notes
 from . import world as engine
 from .config import local_zone
 from .events import log_event
-from .her_record import WORLD_DOOR, WORLD_KIND, came_in, clear_summary, take
+from .her_record import WORLD_KIND, clear_summary, take
 from .i18n import normalize_locale
 from .llm import tool_messages
 from .llm_types import LLMError
@@ -83,9 +83,7 @@ from .trace import text as trace_text
 from .trace import trace
 from .world.describe import far_place, known_places_text, places_text
 from .world.life import clock as world_clock
-from .world_body import Body
 from .world_chat import NOTE_READ_ERRORS, WORLD_NOTES_SHOWN, keep_summary, world_notes
-from .world_facts import real_world
 from .world_gates import GAP_SPREAD, can_tell, closed_gate
 from .world_note import Note, clean_note, done_kinds, settle_wishes, words_check
 from .world_prompt import (
@@ -198,6 +196,8 @@ class WorldWorker:
     tick. `rng` gives the random part of the gap; `clock` gives the time (both replaceable by a test).
     """
 
+    kind = WORLD_KIND  # what she does from the end of the gates on (`her_record.take`)
+
     def __init__(
         self,
         store: Any,
@@ -222,8 +222,6 @@ class WorldWorker:
         self._visits: list[float] | None = None
         # The ID of the last visit that the log told as left open: a close that fails is tried again with no new line.
         self._left_open = ""
-        # Why the real game did not let her in at the last try ("": it did, or no try): one WARN line for each change.
-        self._shut = ""
         self._spread = self.rng.random() * GAP_SPREAD
 
     @property
@@ -270,7 +268,7 @@ class WorldWorker:
                                    logger=log)
         if closed:
             return closed
-        with take(WORLD_DOOR if real_world(settings) else WORLD_KIND, now) as free:
+        with take(self.kind, now) as free:
             if not free:
                 return "busy"
             self._spread = self.rng.random() * GAP_SPREAD
@@ -330,8 +328,6 @@ class WorldWorker:
         """
         settings = self.settings
         started = self.monotonic()
-        if real_world(settings):
-            return await self._real(now, started)
         visit = Visit(started=now)
         world = await self._admit(now)
         if world is None:
@@ -344,46 +340,6 @@ class WorldWorker:
         finally:
             record_kept = await self._save(world, visit, act_kinds(visit.steps), engine.save, door)
         await self._after(world, visit, now=now, started=started, record_kept=record_kept)
-        return visit
-
-    async def _real(self, now: float, started: float) -> Visit:
-        """One visit to a real game. The charge comes when she is in and looked; without it, the body leaves and nothing is kept."""
-        from . import world_body_visit as real  # it imports this module
-
-        settings = self.settings
-        visit, visit_id = real.RealVisit(started=now), secrets.token_hex(8)
-        world: engine.World | None = None
-        why_not = goal_before = ""
-
-        async def admit() -> real.Before | None:
-            nonlocal world, why_not, goal_before
-            world = await self._admit(now, visit_id)
-            if world is None:
-                return None
-            visit.id, goal_before, why_not = visit_id, world.goal, can_tell(settings, world.told, now)
-            came_in()
-            muted = getattr(settings, "muted_names", ()) or ()
-            return real.Before(
-                name=self._name(), goal=world.goal, wishes=tuple(world.wishes), wished=tuple(engine.wish_times(world)),
-                notes=tuple(await self._notes(now)), own=await self._own(now), now=now, locale=normalize_locale(), muted=muted,
-                can_tell=not why_not, set_goal=lambda goal: engine.put_goal(world, goal, words_check(muted)),
-            )
-
-        body = Body(settings.world_body_socket, settings.world_body_generation, visit_id)
-        try:
-            await real.visit_body(self.llm, body, admit, steps=int(settings.world_steps_per_visit), monotonic=self.monotonic, visit=visit)
-            if world is not None:
-                visit.goal, visit.goal_changed = world.goal, world.goal != goal_before
-                self._settle(world, visit, visit.wishes, why_not, now)
-        finally:
-            if world is not None:
-                record_kept = await self._save(world, visit, real.effect_kinds(visit.effects), engine.save_record)
-        shut = visit.error if visit.end == "closed" else ""
-        if shut and shut != self._shut:
-            log.warning("World body did not let her in reason=%s; no visit is counted, and a try comes each %d s", shut, RETRY_SECONDS)
-        self._shut = shut
-        if world is not None:
-            await self._after(world, visit, now=now, started=started, record_kept=record_kept)
         return visit
 
     async def _save(self, world: engine.World, visit: Visit, kinds: list[str], save: Callable[..., None], door: Any = None) -> bool:

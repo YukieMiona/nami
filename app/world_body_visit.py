@@ -10,14 +10,16 @@ are those of a visit to her other world (`WorldWorker.rounds`, `app/world_time.p
 - The evidence of the note is what the body confirmed: `BodyVisit.confirmed` for the things, `Effects` for what she did.
   The texts that she read are no evidence: a recipe names what she lacks, and she chooses the recipe.
 
-This module writes nothing. The caller charges the visit and keeps its result: `WorldWorker` (`app/world_time.py`) for her own
-visits. `tests/eval/nami_cli.py visit --body` with `--model` or `--real` keeps nothing.
+`visit_body` writes nothing. The caller charges the visit and keeps its result: `BodyWorker` does it for her own visits, with the
+gates and the record of `WorldWorker` (`app/world_time.py`). `tests/eval/nami_cli.py visit --body` with `--model` or `--real` keeps nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import logging
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -25,6 +27,8 @@ from typing import Any
 
 from . import world as engine
 from . import world_time as wt
+from .her_record import WORLD_DOOR, came_in
+from .i18n import normalize_locale
 from .llm_types import LLMError
 from .model_json import parse_object
 from .names import mentions_muted
@@ -34,8 +38,12 @@ from .trace import trace
 from .world_body import SPARE_SECONDS, Body
 from .world_body_data import WANTS
 from .world_body_tool import GOAL, TOOL_NAME, BodyVisit, Effects, body_tool
-from .world_note import Note, clean_note
+from .world_facts import real_world
+from .world_gates import can_tell
+from .world_note import Note, clean_note, words_check
 from .world_prompt import body_visit_prompt, note_prompt
+
+log = logging.getLogger(__name__)
 
 ACTION_SECONDS = 30.0 + SPARE_SECONDS
 # A walk of 32 blocks and a `place` have enough time with this.
@@ -190,3 +198,55 @@ async def _note(llm: Any, visit: RealVisit, before: Before, record: str, confirm
     visit.note = clean_note(parse_object(raw, null_non_finite=True), "", before.muted, (), len(visit.wishes),
                             done=_done_kinds(visit.effects), confirmed=confirmed)
     trace("world", "real note", did=trace_text(visit.note.did), reason=visit.note.reason)
+
+
+class BodyWorker(wt.WorldWorker):
+    """Her visits to a real game. The gates, the count, the save and the note are those of `WorldWorker`. The land of the
+    world file stays as it is: only her record in it changes."""
+
+    kind = WORLD_DOOR  # until she is in
+    # Why the game did not let her in at the last try ("": it did, or no try): one WARN line for each change.
+    _shut = ""
+
+    async def visit(self, now: float) -> RealVisit:
+        """One visit. The charge comes when she is in and looked; without it, the body leaves and nothing is kept."""
+        settings, started = self.settings, self.monotonic()
+        visit, visit_id = RealVisit(started=now), secrets.token_hex(8)
+        world: engine.World | None = None
+        why_not = goal_before = ""
+
+        async def admit() -> Before | None:
+            nonlocal world, why_not, goal_before
+            world = await self._admit(now, visit_id)
+            if world is None:
+                return None
+            visit.id, goal_before, why_not = visit_id, world.goal, can_tell(settings, world.told, now)
+            came_in()
+            muted = getattr(settings, "muted_names", ()) or ()
+            return Before(
+                name=self._name(), goal=world.goal, wishes=tuple(world.wishes), wished=tuple(engine.wish_times(world)),
+                notes=tuple(await self._notes(now)), own=await self._own(now), now=now, locale=normalize_locale(), muted=muted,
+                can_tell=not why_not, set_goal=lambda goal: engine.put_goal(world, goal, words_check(muted)),
+            )
+
+        body = Body(settings.world_body_socket, settings.world_body_generation, visit_id)
+        try:
+            await visit_body(self.llm, body, admit, steps=int(settings.world_steps_per_visit), monotonic=self.monotonic, visit=visit)
+            if world is not None:
+                visit.goal, visit.goal_changed = world.goal, world.goal != goal_before
+                self._settle(world, visit, visit.wishes, why_not, now)
+        finally:
+            if world is not None:
+                record_kept = await self._save(world, visit, effect_kinds(visit.effects), engine.save_record)
+        shut = visit.error if visit.end == "closed" else ""
+        if shut and shut != self._shut:
+            log.warning("World body did not let her in reason=%s; no visit is counted, and a try comes each %d s", shut, wt.RETRY_SECONDS)
+        self._shut = shut
+        if world is not None:
+            await self._after(world, visit, now=now, started=started, record_kept=record_kept)
+        return visit
+
+
+def worker_for(settings: Any) -> type[wt.WorldWorker]:
+    """The worker of her own visits for these settings. The socket is a setting of the start, so one process has one worker."""
+    return BodyWorker if real_world(settings) else wt.WorldWorker
