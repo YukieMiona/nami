@@ -1,7 +1,7 @@
-// What the body can do in the world: look, walk, dig, collect and place. An action gives [status, reason, data]
+// What the body can do in the world: look, walk, dig, collect, place and craft. An action gives [status, reason, data]
 // (../README.md). The server decides what happened: a walk ends with a question that the server answers after all moves,
 // a dig is `ok` only when the server sent air or a fluid for the cell after her last hit, and a place only when it sent
-// the block for the cell and took one from her hand.
+// the block for the cell and took one from her hand. A craft reads all slots from the server after each click.
 //
 // The way is a list of cells, but she is a box that is 0.6 wide and does not stop at once. So nothing that hurts or
 // pushes her is in the 8 cells around a cell of the way: her box cannot reach farther. Each tick looks at the next place
@@ -26,6 +26,9 @@ const PICKUP_MS = 2500 // an item that a player threw can be taken after 2 secon
 const NO_WAYS = 3 // the most cells beside one item that she looks for a way to
 const OFFHAND = 45 // the slot of the other hand
 const ITEM_DATA = 8 // where the data of a drop has the item
+const TABLE = 'crafting_table'
+const MOST = 64 // the most items that one craft is asked for
+const END_MS = 3 * CONFIRM_MS + 1000 // of a craft: one click, and `tidy`
 const VIEW = { side: 10, down: 4, up: 5, kinds: 40 }
 
 const AIR = new Set(['air', 'cave_air', 'void_air'])
@@ -323,7 +326,7 @@ async function go (bot, to, signal, most = Infinity) {
     stop = await follow(bot, way, { x: begin[0], z: begin[2] }, signal)
     await until(() => bot.entity.onGround && speed(bot) < 0.01, 1500, signal)
     await sleep(100, undefined, { signal }) // the last move goes out with the next tick
-  } finally { bot.clearControlStates() }
+  } finally { if (!signal.aborted) bot.clearControlStates() } // at the end of the visit she sneaks: session.mjs
   if (!await confirmed(bot, signal)) return ['unknown', 'no_confirmation', {}]
   const data = state(bot)
   if (!stop && same(data.cell, to) && !new View(bot).touches(bot.entity.position)) return ['ok', '', data]
@@ -472,6 +475,15 @@ function covers ({ position, name, width = 0, height = 0 }, cell) {
   return cell.every((n, i) => low[i] < n + 1 && high[i] > n)
 }
 
+/** A line from her eyes comes through this cell to the block beside it: where it ends, in the cell. */
+function aimAt (view, cell, side) {
+  const k = side.findIndex(n => n); const aims = AIMS.map(aim => aim.map((n, i) => i === k ? 0.5 + 0.499 * side[k] : n))
+  return aims.find(aim => far(view.eye, cell.map((n, i) => n + aim[i])) <= REACH && view.sees(cell, [aim]))
+}
+
+/** The same place on the side of the block, for the click. */
+const onSide = (aim, side) => aim.map((n, i) => side[i] ? 0.5 - side[i] / 2 : n)
+
 /** Why this cell cannot take a block now, or the side of the block that she clicks for it. */
 function spot (bot, cell) {
   const view = new View(bot); const block = view.block(...cell); const { eye } = view
@@ -488,21 +500,17 @@ function spot (bot, cell) {
   if (['farmland', 'dirt_path'].includes(beside[1][1]?.name)) return no('not_safe') // it becomes dirt below a block
   for (const [side, base] of beside) {
     if (!base || !full(base)) continue
-    const k = side.findIndex(n => n); const aims = AIMS.map(aim => aim.map((n, i) => i === k ? 0.5 + 0.499 * side[k] : n))
-    // A line from her eyes comes to this side of the block through the cell.
-    const aim = aims.find(aim => {
-      const to = cell.map((n, i) => n + aim[i])
-      return far(eye, to) <= REACH && view.sees(cell, [aim])
-    })
+    const aim = aimAt(view, cell, side)
     if (aim) return { base, side, aim, was: block.name }
   }
   return no('no_neighbour')
 }
 
-/** A block with one state that fills its cell: nothing in it depends on her direction, and it takes no second cell. */
+/** A block that fills its cell and has one state, or only the axis that the side of the click gives (a log): nothing in it
+ * depends on her direction, and it takes no second cell. */
 function plain (bot, name) {
   const kind = bot.registry.blocksByName[name]
-  return !!kind && kind.minStateId === kind.maxStateId && full(kind) && !FALLS.test(name) && !NOT_PLACED.has(name)
+  return !!kind && !!kind.states?.every(state => state.name === 'axis') && full(kind) && !FALLS.test(name) && !NOT_PLACED.has(name)
 }
 
 /** Take this item in her hand. True when the server handled it. */
@@ -532,10 +540,12 @@ async function place (bot, { x, y, z, block: name }, signal, left) {
   const { heldItem } = bot
   if (heldItem?.name !== name) return ['refused', 'not_in_hand', {}]
 
-  const { slot, count } = heldItem; let sent = null; let paid = false; let handled = false; let mine = Infinity
+  const { slot, count } = heldItem; let sent = null; let axis; let paid = false; let handled = false; let mine = Infinity
   const pay = (at, _, now) => { if (at === slot && (now?.count ?? 0) < count) paid = true }
   const ack = ({ sequenceId }) => { if (sequenceId >= mine) handled = true } // not the answer to an earlier dig
-  const client = bot._client; const unwatch = watch(client, cell, () => { sent = new View(bot).block(...cell)?.name ?? null })
+  const client = bot._client; const unwatch = watch(client, cell, () => {
+    const block = new View(bot).block(...cell); sent = block?.name ?? null; axis = block?.getProperties().axis
+  })
   client.on('acknowledge_player_digging', ack); bot.inventory.on('updateSlot', pay)
   try {
     // With a block in her hand, a click of a player that sneaks opens no container and uses no door or button.
@@ -543,23 +553,188 @@ async function place (bot, { x, y, z, block: name }, signal, left) {
     const { refusal, base, side, aim, was } = spot(bot, cell) // the world changed while the server answered
     if (refusal) return refusal
     mine = bot._nextSequence() + 1; sent = null
-    const Vec3 = base.position.constructor; const delta = new Vec3(...aim.map((n, i) => side[i] ? 0.5 - side[i] / 2 : n))
+    const Vec3 = base.position.constructor; const delta = new Vec3(...onSide(aim, side))
     await bot._genericPlace(base, new Vec3(...side.map(n => -n)), { delta, forceLook: true, swingArm: 'right' })
     await until(() => sent === name ? paid : handled, CONFIRM_MS, signal)
-    if (sent === name && paid) return ['ok', '', { cell, was, now: sent }]
+    if (sent === name && paid) return ['ok', '', { cell, was, now: sent, ...(axis && { axis }) }]
     // The server can put it in another cell: when another player takes the block that she clicks. Then only her hand tells.
     if (handled) await sleep(TICKS_MS, undefined, { signal })
     const sure = handled && await confirmed(bot, signal)
     return sure && !paid && sent !== name ? ['refused', 'not_placed', { now: sent ?? was }] : ['unknown', 'no_confirmation', {}]
   } finally {
-    bot.clearControlStates(); unwatch()
+    if (!signal.aborted) bot.clearControlStates()
+    unwatch()
     client.removeListener('acknowledge_player_digging', ack); bot.inventory.removeListener('updateSlot', pay)
   }
 }
 
+/** The server puts this item on this stack. A name of its own or another component keeps two stacks apart. */
+const merges = (slot, item) => slot.type === item.type && slot.count < slot.stackSize && !slot.components?.length && !item.components?.length
+
+/** Why an action stops half-way. */
+class Stop extends Error { constructor (why, data = {}) { super(why); this.data = data } }
+
+/** The recipe of the library for this item that lacks the least, or a refusal. The server can know other recipes. */
+function plan (bot, { item, count }) {
+  const { items, itemsByName, recipes } = bot.registry; const no = why => ({ refusal: ['refused', why, {}] })
+  if (!Object.hasOwn(itemsByName, item) || count < 1 || count > MOST) return no('bad_args')
+  if (SUBSTITUTES.has(item)) return no('ambiguous')
+  const known = recipes[itemsByName[item].id] ?? []
+  if (!known.length) return no('no_recipe')
+  const bag = counts(bot.inventory.items())
+  const all = known.map(({ inShape, ingredients = [], result }) => {
+    const side = ingredients.length > 4 ? 3 : 2
+    const rows = inShape ?? Array.from({ length: Math.ceil(ingredients.length / side) }, (_, y) => ingredients.slice(y * side, (y + 1) * side))
+    const table = rows.length > 2 || rows.some(row => row.length > 2); const wide = table ? 3 : 2
+    const cells = rows.flatMap((row, y) => row.map((id, x) => ({ name: items[id]?.name, slot: 1 + x + y * wide }))).filter(({ name }) => name)
+    const times = Math.ceil(count / result.count)
+    // An item that is its own ingredient is necessary one time: the first copy serves for the next one.
+    const needs = counts(cells.map(({ name }) => ({ name, count: name === item ? 1 : times })))
+    const missing = Object.fromEntries(Object.entries(needs).map(([name, n]) => [name, n - (bag[name] ?? 0)]).filter(([, n]) => n > 0))
+    return { cells, table, needs, missing, makes: times * result.count, lacks: Object.values(missing).reduce((a, b) => a + b, 0) }
+  }).filter(({ needs }) => !Object.keys(needs).some(name => SUBSTITUTES.has(name)))
+  return all.sort((a, b) => a.lacks - b.lacks || a.table - b.table)[0] ?? no('ambiguous')
+}
+
+const told = (bot, { needs, missing, makes, table }) => ({ needs, missing, makes, table: !table ? 'none' : tableNear(bot) ? 'near' : 'missing' })
+
+function recipe (bot, args) {
+  const found = plan(bot, args)
+  return found.refusal ?? ['ok', '', told(bot, found)]
+}
+
+/** A crafting table that she reaches and sees, and the side for the click. */
+function tableNear (bot) {
+  const view = new View(bot); const [x, y, z] = view.eye.map(Math.floor); const five = Array.from({ length: 11 }, (_, i) => i - 5)
+  for (const i of five) for (const j of five) for (const k of five) {
+    const table = view.block(x + i, y + j, z + k)
+    if (table?.name !== TABLE) continue
+    for (const side of AROUND) {
+      const cell = [x + i - side[0], y + j - side[1], z + k - side[2]] // the line comes through this cell
+      const aim = view.block(...cell)?.shapes.length === 0 && aimAt(view, cell, side)
+      if (aim) return { table, side, aim }
+    }
+  }
+  return null
+}
+
+/** Open the table. Her hand can hold a block, so she must not sneak. */
+async function openTable (bot, signal) {
+  bot.clearControlStates(); await sleep(TICKS_MS, undefined, { signal })
+  const found = tableNear(bot)
+  if (!found) throw new Stop('no_table')
+  const { table, side, aim } = found; const Vec3 = table.position.constructor; const delta = new Vec3(...onSide(aim, side))
+  let window = null; const on = opened => { window = opened }
+  bot.on('windowOpen', on)
+  try {
+    await bot.lookAt(table.position.plus(delta), true)
+    bot.activateBlock(table, new Vec3(...side.map(n => -n)), delta).catch(() => {})
+    await until(() => window, CONFIRM_MS, signal)
+  } finally { bot.removeListener('windowOpen', on) }
+  if (window?.type !== 'minecraft:crafting') throw new Stop('not_opened')
+  return window
+}
+
+/** One click. The server gets a wrong `stateId`, so it sends all slots and the cursor after the click: nothing is a guess
+ * of the library. `done` looks at them. `until` looks each 20 ms: Paper kicks a client that sends 500 packets in 7 seconds. */
+async function click (bot, { id }, [slot, mouseButton, mode], done, signal) {
+  let is = false; const on = () => { is ||= done() }
+  bot.on(`setWindowItems:${id}`, on)
+  try {
+    bot._client.write('window_click', { windowId: id, stateId: -1, slot, mouseButton, mode, changedSlots: [], cursorItem: undefined })
+    return await until(() => is, CONFIRM_MS, signal)
+  } finally { bot.removeListener(`setWindowItems:${id}`, on) }
+}
+
+/** Close the window. The server then puts what is in the field and on the cursor in the bag, and she reads the bag. */
+export async function tidy (bot, signal) {
+  for (let i = 0; i < 2; i++) { // a window that opened late needs the second one
+    if (bot.currentWindow) bot.closeWindow(bot.currentWindow)
+    bot._client.write('close_window', { windowId: 0 }) // also after another window: the field of her bag stays full below it
+    const nothing = [-999, 2, 5] // the end of a drag that did not start
+    const answers = await Promise.all([click(bot, bot.inventory, nothing, () => true, signal), confirmed(bot, signal)])
+    if (answers.includes(false)) return false
+    if (!bot.currentWindow) return true
+  }
+  return false
+}
+
+/** Make the recipe one time. `step` does one click or throws a Stop. */
+async function make (window, { cells }, item, step, { gained, used, lost }) {
+  const { slots, inventoryStart: start, inventoryEnd: end } = window
+  const inBag = () => slots.slice(start, end).reduce((n, slot) => n + (slot?.name === item ? slot.count : 0), 0)
+  const add = (to, name, n) => { if (n) to[name] = (to[name] ?? 0) + n }
+  const find = test => slots.findIndex((slot, i) => i >= start && i < end && test(slot))
+  for (const name of new Set(cells.map(cell => cell.name))) {
+    let from = -1
+    for (const { slot } of cells.filter(cell => cell.name === name)) {
+      if (!window.selectedItem) {
+        from = find(slot => slot?.name === name)
+        if (from < 0) throw new Stop('missing')
+        await step([from, 0, 0], () => window.selectedItem?.name === name)
+      }
+      await step([slot, 1, 0], () => slots[slot]?.name === name)
+    }
+    while (window.selectedItem) { // the rest goes back to its slot
+      const { name, count } = window.selectedItem
+      const to = !slots[from] ? from : find(slot => !slot || merges(slot, window.selectedItem))
+      if (to < 0) throw new Stop('full_bag')
+      await step([to, 0, 0], () => window.selectedItem?.name !== name || window.selectedItem.count !== count)
+    }
+  }
+  const offer = slots[0]
+  if (offer?.name !== item) throw new Stop(offer ? 'other_result' : 'no_result', { offered: offer?.name ?? null })
+  const { count, stackSize } = offer
+  const room = slots.slice(start, end).reduce((n, slot) => n + (!slot ? stackSize : merges(slot, offer) ? stackSize - slot.count : 0), 0)
+  if (room < count) throw new Stop('full_bag')
+  const before = inBag()
+  await step([0, 0, 1], () => cells.some(({ name, slot }) => slots[slot]?.name !== name))
+  // Another cause can put things in the bag at the same time. So the field tells what she used, and the offer is the most that came.
+  const came = Math.min(count, Math.max(0, inBag() - before)); add(gained, item, came)
+  for (const { name, slot } of cells) {
+    const rest = slots[slot]
+    if (rest?.name === name) continue
+    add(used, name, 1); if (rest) add(gained, rest.name, rest.count)
+  }
+  if (came < count) { lost.push(item); throw new Stop('dropped') }
+  for (const { slot } of cells) if (slots[slot]) await step([slot, 0, 1], () => !slots[slot]) // an empty bucket stays there
+}
+
+async function craft (bot, { item, count }, signal, left) {
+  if (bot.currentWindow) return ['refused', 'window_open', {}]
+  if (left() < 2 * CONFIRM_MS + END_MS) return ['refused', 'too_slow', {}]
+  if (!await tidy(bot, signal)) return ['unknown', 'no_confirmation', {}]
+  const found = plan(bot, { item, count })
+  if (found.refusal) return found.refusal
+  if (found.lacks) return ['refused', 'missing', told(bot, found)]
+  const had = carried(bot); const did = { gained: {}, used: {}, lost: [] }; let moved = false; let asked = false; let stop = null
+  try {
+    const window = found.table ? await openTable(bot, signal) : bot.inventory
+    const step = async (what, done) => {
+      if (left() < END_MS) throw new Stop('too_slow') // this click, and the end
+      moved = true; asked = !what[0]
+      if (!await click(bot, window, what, done, signal)) {
+        throw new Stop((bot.currentWindow ?? bot.inventory) === window ? 'not_moved' : 'window_changed')
+      }
+      asked = false
+    }
+    while ((did.gained[item] ?? 0) < count) await make(window, found, item, step, did)
+  } catch (error) { if (!(error instanceof Stop)) throw error; stop = error }
+  // A click on the result with no answer: it can be done or not.
+  if (!await tidy(bot, signal) || asked) return ['unknown', 'no_confirmation', {}]
+  const now = carried(bot); const { gained, used } = did
+  // What the field or the cursor had and the bag did not take back.
+  const short = Object.keys({ ...had, ...gained }).filter(name => (now[name] ?? 0) < (had[name] ?? 0) + (gained[name] ?? 0) - (used[name] ?? 0))
+  const lost = [...new Set([...did.lost, ...short])]; const data = { ...state(bot), gained, used, lost, ...stop?.data }
+  if (!stop && !lost.length) return ['ok', '', data]
+  return [moved || lost.length ? 'partial' : 'refused', stop?.message ?? 'dropped', data]
+}
+
 const CELL = { x: 'int', y: 'int', z: 'int' }
 const BLOCK = { ...CELL, block: 'string' }
-const ACTIONS = { look: [look, {}], walk: [walk, CELL], dig: [dig, BLOCK], collect: [collect, {}], place: [place, BLOCK] }
+const ITEM = { item: 'string', count: 'int' }
+const ACTIONS = { look: [look, {}], walk: [walk, CELL], dig: [dig, BLOCK], collect: [collect, {}], place: [place, BLOCK],
+  recipe: [recipe, ITEM], craft: [craft, ITEM] }
 
 /** One action. `left` gives the milliseconds to the deadline. */
 export async function act (bot, { name, args }, signal, left) {

@@ -1,10 +1,11 @@
 // One visit: the frames of ../README.md on stdin and stdout, and the end of the visit. The supervisor checked each
 // frame, and this program checks what it uses again.
 import { setTimeout as sleep } from 'node:timers/promises'
-import { act, settled, state, until } from './actions.mjs'
+import { act, settled, state, tidy, until } from './actions.mjs'
 
 const REQUEST_BYTES = 4096
 const LEAVE_MS = 400 // the supervisor sends SIGKILL after 1 second
+const TIDY_MS = 300 // items in a crafting field fall on the ground when she leaves, so the window closes first
 const FRAME = { v: 'number', op: 'string', generation: 'string', session: 'string', visit: 'string', seq: 'number', deadline_ms: 'number' }
 // The words of the server select a reason here. They go to no answer and to no log.
 const KICKS = [['full', /server_full|server is full/], ['not_allowed', /whitelist|banned|unverified_username|not_authenticated/],
@@ -98,13 +99,17 @@ export class Session {
 
   /** Stop what she does now. Before the login, the bot has none of these functions. */
   halt () {
-    try { this.bot?.clearControlStates?.() } catch {} // a closed connection can refuse the packet
+    // A closed connection can refuse the packet. She sneaks until she is gone, so a slide ends at the edge of a block.
+    try { this.bot?.clearControlStates?.(); this.bot?.setControlState?.('sneak', true) } catch {}
     try { this.bot?.stopDigging?.() } catch {}
   }
 
   async disconnect () {
     if (!this.bot || this.gone) return
     this.halt()
+    // A packet that the server did not handle before the end of the connection is lost, so she waits for the answer.
+    if (this.ready) await tidy(this.bot, AbortSignal.timeout(TIDY_MS)).catch(() => {})
+    if (this.gone) return
     try { this.bot.end('disconnect.quitting') } catch { return } // no connection yet
     for (let waited = 0; !this.gone && waited < LEAVE_MS; waited += 20) await sleep(20)
   }
