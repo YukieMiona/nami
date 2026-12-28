@@ -347,12 +347,12 @@ function watch (client, cell, read) {
 
 async function dig (bot, { x, y, z, block: name }, signal, left) {
   const cell = [x, y, z]; const view = new View(bot); const block = view.block(...cell)
+  if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
   if (!block) return ['refused', 'not_loaded', {}]
   // The name of a block is only for one that she sees, so this comes first.
   if (near(view.eye, cell) > REACH) return ['refused', 'too_far', {}]
   if (!view.sees(cell)) return ['refused', 'not_in_sight', {}]
   if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
-  if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
   if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
   const danger = () => {
     const now = new View(bot); const under = y - feet(bot)[1]

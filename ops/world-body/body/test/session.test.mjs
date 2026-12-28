@@ -245,9 +245,9 @@ test('dig refuses before the first hit', async () => {
 })
 
 test('a refusal names no block that she cannot see or reach', async () => {
-  const cells = { '2,63,0': 'diamond_ore', '9,64,0': 'gold_ore' }
-  for (const [action, x, y, block, reason] of [['dig', 2, 63, 'dirt', 'not_in_sight'], ['dig', 2, 63, 'diamond_ore', 'not_in_sight'], ['dig', 9, 64, 'dirt', 'too_far'],
-    ['place', 2, 63, 'dirt', 'not_in_sight'], ['place', 9, 64, 'dirt', 'too_far']]) {
+  const cells = { '2,62,0': 'diamond_ore', '3,62,0': 'bedrock', '9,64,0': 'gold_ore' }
+  for (const [action, x, y, block, reason] of [['dig', 2, 62, 'dirt', 'not_in_sight'], ['dig', 2, 62, 'diamond_ore', 'not_in_sight'], ['dig', 3, 62, 'bedrock', 'not_in_sight'], ['dig', 9, 64, 'dirt', 'too_far'],
+    ['place', 2, 62, 'dirt', 'not_in_sight'], ['place', 9, 64, 'dirt', 'too_far']]) {
     const got = await once(cells, {}, action, { x, y, z: 0, block })
     assert.deepEqual([...got.said, got.answer.data], ['refused', reason, {}], `${action} ${x} ${block}`)
   }
