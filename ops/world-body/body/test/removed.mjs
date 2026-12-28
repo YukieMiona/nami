@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const M = {
-  'none (control)': ['', ''],
-  'collect: number of items': ["if (tried.size >= ITEMS) { why = 'limit'; break }", '']
+  'the code before': [readFileSync(join(import.meta.dirname, '../actions.mjs'), 'utf8'), readFileSync(join(import.meta.dirname, 'before.mjs'), 'utf8')]
 }
 const home = resolve(import.meta.dirname, '..'); const code = readFileSync(join(home, 'actions.mjs'), 'utf8')
 const run = async ([name, pairs]) => {
@@ -22,6 +21,6 @@ const run = async ([name, pairs]) => {
   const rc = await new Promise(resolve => child.on('exit', resolve))
   const bad = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map(m => m[1])
   const why = [...out.matchAll(/^ +error: (?:\|-\n)?([\s\S]*?)\n +code:/gm)].map(m => m[1].replace(/\s+/g, ' ').trim().slice(0, 160))
-  console.log(`${rc ? 'fails' : 'PASSES'} rc=${rc} | ${name} | ${bad.join('; ')} | ${why[0] ?? ''}`)
+  console.log(`${rc ? 'fails' : 'PASSES'} rc=${rc} | ${name} | ${bad.join('; ')} | ${why.join(' ## ')}`)
 }
 const all = Object.entries(M); await Promise.all(Array.from({ length: 4 }, async () => { while (all.length) await run(all.shift()) }))
