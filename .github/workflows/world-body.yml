@@ -1,0 +1,39 @@
+name: World body
+
+# The tests of ops/world-body/body (Node): the body with a fake bot, and the real program with no game server.
+on:
+  push:
+    paths: [ ops/world-body/body/**, .github/workflows/world-body.yml ]
+  pull_request:
+    branches: [ main ]
+    paths: [ ops/world-body/body/**, .github/workflows/world-body.yml ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # actions/checkout runs `git init` with the SHA-1 default; this repository is SHA-256 (actions/checkout#1843).
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  body:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ops/world-body/body
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Packages of the lock file, with no script of a package
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Tests
+        run: npm test

@@ -14,6 +14,9 @@ it does; each other name gives an `ok`:
     refuse  a `refused` with the reason `no_room`       child   an `ok`, and a process that ignores SIGTERM stays
 
 The process of `child` has a line of its own in LOG: `[pid, "child", seq, name]`.
+
+When WHAT_OPEN_DOES is the path of a `.jsonl` file, the answers come from it: the transcript of the real body
+(`ops/world-body/body/test/transcript.jsonl`), one line for each request, with the names of this visit.
 """
 
 from __future__ import annotations
@@ -53,6 +56,14 @@ def act(frame: dict, what: str, args: dict) -> str:
     return line * 2 if what == "twice" else line
 
 
+def recorded(rows: list[str], frame: dict) -> str:
+    """The answer of the real body to this request. A request that is not the recorded one gets no answer."""
+    row = json.loads(rows[frame["seq"]])
+    if (row["op"], row.get("action")) != (frame["op"], frame.get("action")):
+        os._exit(4)
+    return json.dumps({**row["answer"], **{k: frame[k] for k in IDENTITY}}) + "\n"
+
+
 def leave_a_child() -> int:
     """A process of the same group that ignores SIGTERM. It ignores the signal before it starts."""
     old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -66,6 +77,10 @@ def leave_a_child() -> int:
 
 def main() -> None:
     log, on_open = sys.argv[1], [*sys.argv[2:], ""][0]
+    rows = []
+    if on_open.endswith(".jsonl"):
+        with open(on_open, encoding="utf-8") as file:
+            rows = file.read().splitlines()
     print("text of the server", file=sys.stderr, flush=True)
     for text in sys.stdin:
         frame = json.loads(text)
@@ -74,7 +89,7 @@ def main() -> None:
             if action["name"] == "child":
                 out.write(json.dumps([leave_a_child(), "child", frame["seq"], action["name"]]) + "\n")
             out.write(json.dumps([os.getpid(), frame["op"], frame["seq"], action["name"]]) + "\n")
-        sys.stdout.write(act(frame, action["name"], action["args"]))
+        sys.stdout.write(recorded(rows, frame) if rows else act(frame, action["name"], action["args"]))
         sys.stdout.flush()
 
 

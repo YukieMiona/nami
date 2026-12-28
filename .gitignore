@@ -55,3 +55,5 @@ Thumbs.db
 /web-miuix/src/wasmJsMain/resources/MiSans-License.pdf
 /web-miuix/src/wasmJsMain/resources/FluentUI-Emoji-LICENSE.txt
 /web-miuix/src/wasmJsMain/resources/LICENSE-Apache-2.0.txt
+# The packages of the body of her world (npm ci).
+/ops/world-body/body/node_modules/
