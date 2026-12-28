@@ -9860,7 +9860,7 @@ def _world_after_a_visit(folder: str, now: float, *, long: bool = False) -> None
     engine.save(s, world)
 
 
-def _world_command(text_user: int, chat_id: int, *, enabled: bool = True, folder: str = "", store=None, bot=None):
+def _world_command(text_user: int, chat_id: int, *, enabled: bool = True, folder: str = "", store=None, bot=None, body: str = ""):
     """Run /world once. Returns (bot, message, replies)."""
     from unittest.mock import AsyncMock, patch
 
@@ -9868,7 +9868,7 @@ def _world_command(text_user: int, chat_id: int, *, enabled: bool = True, folder
     from app.handlers import core
     from app.handlers.world import on_world
 
-    settings = kit.settings(owner_ids=frozenset({_WORLD_OWNER}), world_enabled=enabled, world_dir=folder)
+    settings = kit.settings(owner_ids=frozenset({_WORLD_OWNER}), world_enabled=enabled, world_dir=folder, world_body_socket=body)
     own = store is None
     store = Store(":memory:") if own else store
     bot = kit.FakeBot() if bot is None else bot
@@ -9904,6 +9904,7 @@ def test_s39_world_command() -> None:
         try:
             store.activities.add("world", "我在家门口定了一个新目标。", felt="很期待。", hours=36, now=now - 60)
             bot, _, replies = _world_command(_WORLD_OWNER, _WORLD_OWNER, folder=folder, store=store)
+            real, _, words = _world_command(_WORLD_OWNER, _WORLD_OWNER, folder=folder, store=store, body="/no/such/socket")
         finally:
             store.close()
         album = bot.albums[0][1] if bot.albums else []
@@ -9926,6 +9927,8 @@ def test_s39_world_command() -> None:
             ("visits", i18n_t("world_caption_visits", count=visits)),
         ):
             check(f"s39_caption_{part}", want in caption, f"{want!r} not in {caption!r}")
+        # Her visits go to a real game: no picture, and only the lines of the caption that tell nothing of this land.
+        check("s39_no_land_of_a_real_world", real.albums == [] and len(words) == 1 and words[0] == caption[caption.index(i18n_t("world_caption_goal", goal="")):], words)
         weathers = [i18n_t(f"world_weather_{w}") for w in ("clear", "cloudy", "rain", "fog", "snow")]
         check("s39_caption_weather_from_catalog", any(w in caption.splitlines()[0] for w in weathers), caption[:80])
         with open(path, "rb") as handle:
