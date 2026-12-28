@@ -5071,6 +5071,10 @@ def test_b11_each_reason_has_a_sentence() -> None:
             check(f"b11_{name}_{reason}", not got.startswith(general), got)
     got = asyncio.run(_one_answer("look", wbd.Outcome("refused", "one_at_a_time")))
     check("b11_one_at_a_time", "another action still runs" in got[0] and not got[1].over, got[0])
+    for status, told in (("unknown", True), ("refused", False)):
+        visit = wbt.BodyVisit(_Says(wbd.Outcome(status, "deadline")))
+        got = asyncio.run(visit.enter())
+        check(f"b11_open_{status}_tells_the_end", got.endswith(_BACK) == told and visit.over, got)
     ends = ("gone", "died", "memory", "life", "deadline", "stop", "body_frame", "bad_answer", "connection", "kicked", "dead", "body_error", "no_confirmation")
     lost, visit = asyncio.run(_one_answer("dig", wbd.Outcome("unknown", "zz_word")))
     check("b11_an_unknown_end", "you lost the connection" in lost and "zz_word" not in lost and visit.over, lost)
@@ -5086,6 +5090,9 @@ class _Says:
         self.outcome = outcome
 
     async def act(self, name: object, args: object, seconds: float) -> wbd.Outcome:
+        return self.outcome
+
+    async def open(self, seconds: float) -> wbd.Outcome:
         return self.outcome
 
 

@@ -4,8 +4,8 @@
 `BodyVisit` is one visit through one `Body` (`app/world_body.py`): `enter`, then `act` for each tool call. It gives the text
 of the result, and it keeps the confirmed `effects`. A text and an effect say only what the typed `Outcome` has:
 
-- `ok` starts with "Done", `partial` with "Not all of it was done", and `refused` with "Not done", as a `partial` that gave,
-  used and lost nothing;
+- `ok` starts with "Done", `partial` with "Not all of it was done", and `refused` with "Not done", as a `partial` `collect` or
+  `craft` that gave, used and lost nothing;
 - `unknown` tells that nobody knows. It gives no effect and ends the visit: no later call goes to the body.
 
 A reason of the body becomes a sentence of WHY. A reason that is not there gets a general one, so no word of it is shown.
@@ -55,7 +55,8 @@ ABOUT = {
     "dig": "break one block, 4.5 blocks from your eyes at most. `block` is its name; with another block there, nothing is dug.",
     "collect": "pick up the things on the ground that you see, 8 blocks away at most.",
     "place": "put one block of your bag in an empty place beside a whole block, 4.5 blocks from your eyes at most. Only a whole "
-             "block with no front and no other state, such as dirt, planks or a log: no furnace, door, bed, stairs, plant or sand.",
+             "block that does not fall and has no front or other state, such as dirt, planks or a log: no furnace, door, bed, stairs, "
+             "plant, sand or gravel.",
     "recipe": "what one recipe needs to make a thing, and what you lack. Nothing is made.",
     "craft": "make this many of a thing, or some more, from your bag. For some things you must be near a crafting table.",
 }
@@ -125,20 +126,20 @@ WHY: dict[str, dict[str, str]] = {
         "too_far": _REACH,
         "not_in_sight": "something hides it. Walk to a place from which you see it, or dig what is before it.",
         "under_her": "you stand on it. Walk to another place first.",
-        "not_safe": "it is not safe: water, lava or sand can come into the hole, or something below can fall. Choose another block.",
+        "not_safe": "it is not safe: water, lava or something loose, such as sand or gravel, can come into the hole, or something below can fall. Choose another block.",
         "too_slow": "it takes longer than you have for one action. Choose a softer block.",
         "not_broken": "the block is still there, because the world did not let you break it. Leave it.",
     },
     "collect": _STOPPED | {
         "nothing_near": "you see nothing on the ground within 8 blocks. Look: it can be in your bag already.",
-        "not_reached": "a thing that you saw still lies there, and you did not get it. Look, then walk near it and collect again.",
+        "not_reached": "a thing that you saw still lies there, and you did not get it. Collect again, or walk to another place near it first.",
         "gone": "what lay there is gone. Do something else.",
         "full_bag": _NO_ROOM,
-        "limit": "you cannot get all of it at one time. Walk nearer to the rest, then collect again.",
+        "limit": "you cannot get all of it at one time. Collect again.",
     },
     "place": {
         "ambiguous": _NO_NAME,
-        "cannot_place": "you can only place a whole block with no front and no other state, such as dirt, planks or a log. Choose another one.",
+        "cannot_place": "you can only place a whole block that does not fall and has no front or other state, such as dirt, planks or a log. Choose another one.",
         "not_in_bag": "it is not in your bag. Look at what you have, then dig or craft it first.",
         "not_loaded": _NOT_LOADED,
         "not_free": "something is there already. Choose an empty place, or dig what is there first, if it is not water or lava.",
@@ -162,7 +163,7 @@ WHY: dict[str, dict[str, str]] = {
         "no_result": "the world makes nothing from these things. Make something else.",
         "other_result": "the world makes another thing from these things. Make something else.",
         "full_bag": _NO_ROOM,
-        "dropped": "a part of it did not come into your bag.",
+        "dropped": "not all things are in your bag.",
         "not_moved": "a thing did not go where you put it. Look at what you have, then try again.",
         "window_changed": "the crafting table closed, or another window opened. Look, then try again.",
     },
@@ -239,7 +240,7 @@ class BodyVisit:
             self._keep(name, args, outcome.data)
         if isinstance(outcome.data, Place):
             self._cell = outcome.data.cell
-        return tell(name, outcome) + (f" {_END}" if self.over and name != "open" else "")
+        return tell(name, outcome) + (f" {_END}" if self.over and (name, outcome.status) != ("open", "refused") else "")
 
     def _keep(self, name: str, args: Any, data: Data | None) -> None:
         done = self.effects

@@ -1402,7 +1402,8 @@ def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, A
             entered = await trip.enter()
             if trip.over:
                 raise CliError(f"no visit: {trip.last.status} {trip.last.reason}. She reads: {entered}",
-                               "make sure that the supervisor runs, and compare the socket, the `generation` and `peer_uid` of its config")
+                               "make sure that the supervisor and the server of the world run and let her in, and compare the socket, the "
+                               "`generation` and `peer_uid` of the config")
             for name, args in steps:
                 if trip.over:
                     break
