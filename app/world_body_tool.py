@@ -11,7 +11,10 @@ of the result, and it keeps the confirmed `effects`. A text and an effect say on
 A reason of the body becomes a sentence of WHY. A reason that is not there gets a general one, so no word of it is shown.
 The limits of the lists keep each text below TEXT_MAX characters.
 
-No job of the bot calls this module yet. `tests/eval/nami_cli.py visit --body` does.
+`confirmed` has the names of the things that she saw or had. They are the evidence for a note: a sentence can also name a
+thing that is not there, such as the ingredient that she lacks.
+
+No job of the bot calls this module yet. `app/world_body_visit.py` and `tests/eval/nami_cli.py visit --body` do.
 """
 
 from __future__ import annotations
@@ -219,6 +222,7 @@ class BodyVisit:
         self.over = False
         self.last: Outcome | None = None  # of the last call, for a person: she reads only the texts
         self.effects = Effects()
+        self.confirmed: set[str] = set()
 
     async def enter(self, seconds: float = 32.0) -> str:
         return self._take("open", None, await self._body.open(seconds))
@@ -240,6 +244,7 @@ class BodyVisit:
             self._keep(name, args, outcome.data)
         if isinstance(outcome.data, Place):
             self._cell = outcome.data.cell
+        self.confirmed |= _confirmed(outcome.data)
         return tell(name, outcome) + (f" {_END}" if self.over and (name, outcome.status) != ("open", "refused") else "")
 
     def _keep(self, name: str, args: Any, data: Data | None) -> None:
@@ -256,6 +261,24 @@ class BodyVisit:
             _add(done.used, data.used)
         elif name == "walk" and data.cell != self._cell:
             done.walked.append(data.cell)
+
+
+def _confirmed(data: Data | None) -> set[str]:
+    """The names of what she saw, had or changed. Not a block that only looks like its name, what a recipe needs and she
+    lacks, what the world offered in place of the thing that she wanted, or what a refusal tells of a place (`Found`): the
+    body tells it before it knows that she can see the place."""
+    names: set[str | None] = set()
+    if isinstance(data, Changed):
+        names |= {data.was, data.now}
+    elif isinstance(data, Recipe):
+        names |= {thing for thing, count in data.needs.items() if count > data.missing.get(thing, 0)}
+        names |= {"crafting_table"} if data.table == "near" else set()
+    elif isinstance(data, Place):
+        names |= {data.hand, *data.bag}
+        names |= {kind.name for kind in getattr(data, "blocks", ()) if kind.sure}
+        for key in ("gained", "used", "left", "lost"):
+            names |= set(getattr(data, key, ()))
+    return names - {None}
 
 
 def _add(total: Counts, more: Counts) -> None:

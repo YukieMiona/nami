@@ -2612,7 +2612,7 @@ def test_section_33_each_prompt_file_has_the_language_line() -> None:
     from app.reply_model import style_prompt
     from app.summaries import load_summary_prompt
     from app.phone_time import phone_prompt
-    from app.world_prompt import note_prompt
+    from app.world_prompt import body_visit_prompt, note_prompt
 
     built = {
         "memory_extract.txt": lambda: load_memory_prompt("memory_extract", "zh"),
@@ -2626,6 +2626,7 @@ def test_section_33_each_prompt_file_has_the_language_line() -> None:
         "hobby_page.txt": lambda: hobby_prompt("the patch notes of a game", "zh", name="Nami"),
         "diary_evening.txt": lambda: evening_prompt("zh", "Nami"),
         "world_note.txt": lambda: note_prompt(name="Nami", can_tell=False, locale="zh"),
+        "world_body_visit.txt": lambda: body_visit_prompt(name="Nami", look="You are at 0 64 0.", goal="", wishes=[], notes=[], steps=8, locale="zh"),
         "reply_style_examples.txt": lambda: style_prompt("examples", "zh"),
         "phone_turn.txt": lambda: phone_prompt(name="Nami", steps=12, look="App in front: org.example.app", locale="zh"),
     }

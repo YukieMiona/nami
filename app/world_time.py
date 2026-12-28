@@ -58,7 +58,7 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -171,6 +171,17 @@ class Visit:
     same: int = 0
     saved: bool = False
     seconds: float = 0.0
+
+    def refuse(self, name: str, args: Any) -> bool:
+        """Count a refused action. True at the same one for the STUCK_REFUSALS-th time: her actions end."""
+        self.refused += 1
+        tried = f"{name} {_args_key(args)}"
+        self.tried[tried] = self.tried.get(tried, 0) + 1
+        if self.tried[tried] < STUCK_REFUSALS:
+            return False
+        self.end = "stuck"
+        log.info("World visit stuck action=%s count=%d", name, self.tried[tried])
+        return True
 
 
 class WorldWorker:
@@ -400,32 +411,46 @@ class WorldWorker:
 
     async def _actions(self, world: engine.World, visit: Visit, *, limit: int, tz: Zone, muted: Any,
                        started: float, record: list[str], system: str, door: Any = None) -> None:
+        check = words_check(muted)
+
+        async def one(call: Any) -> tuple[str, bool]:
+            done = len(visit.steps)
+            result = await self._one(world, visit, call, limit=limit, tz=tz, check=check, record=record, door=door)
+            return result, len(visit.steps) == done or not result.startswith(engine.NOT_DONE)
+
+        await self.rounds(self.llm, visit, one, system=system, tool=world_tool(), limit=limit,
+                          left=lambda: VISIT_SECONDS - NOTE_SECONDS - (self.monotonic() - started))
+
+    @staticmethod
+    async def rounds(llm: Any, visit: Visit, one: Callable[[Any], Awaitable[tuple[str, bool]]], *, system: str,
+                     tool: dict[str, Any], limit: int, left: Callable[[], float], skipped_text: str = SKIPPED) -> None:
+        """The conversation of a visit, until she stops, `limit` steps, no time (`left`) or a model error. `one` runs one
+        call: it gives the text for her, and False when the rest of that reply must not run. It adds the step to
+        `visit`, and can end her actions with `visit.end`."""
         convo: list[dict[str, Any]] = [
             {"role": "system", "content": system},
             {"role": "user", "content": "(You are in your world now.)"},
         ]
-        tools = [world_tool()]
-        check = words_check(muted)
         while len(visit.steps) < limit:
-            left = VISIT_SECONDS - NOTE_SECONDS - (self.monotonic() - started)
-            if left <= 0:
+            seconds = left()
+            if seconds <= 0:
                 visit.end = "time"
                 return
             try:
                 content, calls = await asyncio.wait_for(
-                    self.llm.chat_with_tools(
-                        convo, tools, max_tokens=ROUND_TOKENS, temperature=1.0, thinking=False, kind="world",
+                    llm.chat_with_tools(
+                        convo, [tool], max_tokens=ROUND_TOKENS, temperature=1.0, thinking=False, kind="world",
                         # Later than the timeout here, so the time limit is a TimeoutError and not a model error.
-                        deadline=time.monotonic() + left + CLIENT_SLACK,
+                        deadline=time.monotonic() + seconds + CLIENT_SLACK,
                     ),
-                    timeout=left,
+                    timeout=seconds,
                 )
             except TimeoutError:
                 visit.end = "time"
                 return
             except LLMError as exc:
                 # An error of the client at the end of the time is the time limit, not a model error.
-                if VISIT_SECONDS - NOTE_SECONDS - (self.monotonic() - started) <= CLIENT_SLACK:
+                if left() <= CLIENT_SLACK:
                     visit.end = "time"
                 else:
                     visit.end, visit.error = "error", type(exc).__name__
@@ -442,18 +467,17 @@ class WorldWorker:
             results: list[str] = []
             skipped = 0
             stop = False
-            for n, one in enumerate(calls):
+            for n, call in enumerate(calls):
                 if stop or n >= CALLS_PER_REPLY:
-                    results.append(SKIPPED if stop else OVER_CALLS)
+                    results.append(skipped_text if stop else OVER_CALLS)
                     skipped += 1
                     continue
-                done = len(visit.steps)
-                results.append(await self._one(world, visit, one, limit=limit, tz=tz, check=check, record=record,
-                                               door=door))
-                stop = len(visit.steps) > done and results[-1].startswith(engine.NOT_DONE)
+                result, go_on = await one(call)
+                results.append(result)
+                stop = not go_on
             if skipped:
                 log.info("World actions skipped count=%d calls=%d steps=%d", skipped, len(calls), len(visit.steps))
-            if visit.end == "stuck":
+            if visit.end != "stopped":
                 return
             convo += tool_messages(calls, results, content if isinstance(content, str) else "")
         visit.end = "steps"
@@ -480,14 +504,8 @@ class WorldWorker:
         key = "_".join(re.sub(r"[_\-]", " ", action).split()).casefold() if isinstance(action, str) else ""
         name = key if key in engine.ACTIONS else "unknown"
         refused = result.startswith(engine.NOT_DONE)
-        visit.refused += refused
-        if refused:
-            tried = f"{name} {_args_key(args)}"
-            visit.tried[tried] = visit.tried.get(tried, 0) + 1
-            if visit.tried[tried] >= STUCK_REFUSALS:
-                visit.end = "stuck"
-                result = f"{result} {STUCK_LINE}"
-                log.info("World visit stuck action=%s count=%d", name, visit.tried[tried])
+        if refused and visit.refuse(name, args):
+            result = f"{result} {STUCK_LINE}"
         if muted := getattr(self.settings, "muted_names", ()):
             result = _shown(world, result, muted)
             if refused and not result.startswith(engine.NOT_DONE):

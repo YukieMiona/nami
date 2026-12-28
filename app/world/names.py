@@ -98,6 +98,44 @@ ROOM_THINGS: dict[str, Names] = {
     "cup": Names(("cup",), ("杯子",), ("杯子",), ("カップ", "コップ")),
     "book": Names(("book",), ("书本",), ("書本",), ()),
 }
+# More things of the real game, for the note of a visit to it (app/world_body_visit.py). A term that is in a table above
+# takes its place. The body tells of no animal, so a note that names one of these is not kept. The game has more things, and
+# they have more words: what is in no table is not checked, such as a person.
+GAME_THINGS: dict[str, Names] = {
+    "shelf": Names(("shelf", "shelves", "bookshelf", "bookshelves"), ("书架", "架子"), ("書架", "架子"), ("本棚",)),
+    "rug": Names(("rug", "carpet"), ("地毯",), ("地毯",), ("絨毯", "カーペット")),
+    "coal_ore": Names(("coal ore",), ("煤矿",), ("煤礦",), ("石炭の鉱石", "石炭鉱石")),
+    "seeds": Names(("seed", "wheat seed", "pumpkin seed", "melon seed", "beetroot seed"), ("种子", "小麦种子", "南瓜种子"), ("種子", "小麥種子", "南瓜種子"),
+                   ("種子", "小麦の種", "カボチャの種", "かぼちゃの種")),
+    "crop": Names(("crop", "wheat", "carrot", "potato", "beetroot"), ("庄稼", "作物"), ("莊稼", "作物"), ("作物",)),
+    "fish": Names(("fish", "cod", "salmon"), ("鱼",), ("魚",), ("魚",)),
+    "crafting_table": Names(("crafting table",), ("工作台", "合成台"), ("工作台", "工作臺", "工作檯", "合成台", "合成臺"), ("作業台", "クラフト台")),
+    "furnace": Names(("furnace",), ("熔炉",), ("熔爐",), ("かまど",)),
+    "barrel": Names(("barrel",), ("木桶",), ("木桶",), ("樽",)),
+    "cobblestone": Names(("cobblestone", "cobbled"), ("圆石", "鹅卵石"), ("圓石", "鵝卵石"), ("丸石",)),
+    "obsidian": Names(("obsidian",), ("黑曜石",), ("黑曜石",), ("黒曜石",)),
+    "gravel": Names(("gravel",), ("沙砾", "砾石"), ("沙礫", "礫石"), ("砂利",)),
+    "lava": Names(("lava", "magma"), ("岩浆", "熔岩"), ("岩漿", "熔岩"), ("溶岩", "マグマ")),
+    "cactus": Names(("cactus", "cacti"), ("仙人掌",), ("仙人掌",), ("サボテン",)),
+    "pumpkin": Names(("pumpkin",), ("南瓜",), ("南瓜",), ("カボチャ", "かぼちゃ")),
+    "wool": Names(("wool",), ("羊毛",), ("羊毛",), ("羊毛",)),
+    "diamond": Names(("diamond",), ("钻石", "颗钻"), ("鑽石", "顆鑽"), ("ダイヤ",)),
+    "gold": Names(("gold",), ("金矿", "金锭", "金块", "金子", "黄金"), ("金礦", "金錠", "金塊", "黃金"), ("金鉱石", "金インゴット", "金塊", "黄金")),
+    "copper": Names(("copper",), ("铜",), ("銅",), ("銅",)),
+    "emerald": Names(("emerald",), ("绿宝石",), ("綠寶石",), ("エメラルド",)),
+    "pickaxe": Names(("pickaxe",), ("镐",), ("鎬",), ("ツルハシ",)),
+    "axe": Names(("axe",), ("斧",), ("斧",), ("斧",)),
+    "sword": Names(("sword",), ("剑",), ("劍",), ("剣",)),
+    "shovel": Names(("shovel",), ("铲子", "铁锹"), ("鏟子", "鐵鍬"), ("シャベル",)),
+    "animal": Names(("sheep", "cow", "pig", "horse", "duck", "dog", "wolf", "wolves"),
+                    ("羊", "奶牛", "小牛", "头牛", "牛群", "猪", "鸭", "匹马", "马儿", "狗", "狼"),
+                    ("羊", "乳牛", "小牛", "頭牛", "牛群", "豬", "鴨", "匹馬", "馬兒", "狗", "狼"), ("羊", "牛", "豚", "馬", "アヒル", "犬", "オオカミ")),
+    # Not with the other animals: her bag can hold the meat, and that is no sheep.
+    "chicken": Names(("chicken",), ("小鸡", "母鸡", "公鸡", "只鸡"), ("小雞", "母雞", "公雞", "隻雞"), ("ニワトリ", "にわとり", "鶏")),
+    "monster": Names(("monster", "zombie", "skeleton", "creeper", "spider"), ("怪物", "僵尸", "骷髅", "苦力怕", "蜘蛛"),
+                     ("怪物", "殭屍", "骷髏", "苦力怕", "蜘蛛"), ("モンスター", "ゾンビ", "スケルトン", "クリーパー")),
+    "villager": Names(("villager",), ("村民",), ("村民",), ("村人",)),
+}
 # A word that names two kinds (桌子 is a table of her land and a desk in her room): a thing of one kind is seen
 # when the record has the other. The room kind that a thing from her bag becomes (inside.FROM_BAG) is here too.
 SAME_KIND: dict[str, tuple[str, ...]] = {
