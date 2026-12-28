@@ -1,41 +1,40 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
-    <img src="docs/images/banner-light.svg" alt="Nami" width="680">
-  </picture>
-</p>
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-en-night.webp">
+  <img src="docs/images/hero-en-day.webp" alt="Nami. By day she swims at the surface; at night she sleeps under the moon" width="100%">
+</picture></p>
 
-<p align="center">An AI member for your Telegram group, on your own computer.</p>
+[中文](docs/README_CN.md)
 
-<p align="center"><a href="docs/README_CN.md">中文</a> &nbsp;&nbsp; <a href="#set-up">Set up</a> &nbsp;&nbsp; <a href="docs/HOWTO.md">How-to</a> &nbsp;&nbsp; <a href="docs/PRIVACY.md">Privacy</a> &nbsp;&nbsp; <a href="docs/CHANGELOG.md">Changelog</a></p>
+Nami is an AI, and a member of your Telegram group. She has a mood, a plan for the day and a time to sleep. She reads the talk, and sometimes she decides to say nothing.
 
-Nami is a member of the group. She reads the conversation, joins it when she has something to say, and remembers the people in it. She has a plan for each day, a mood that the group can change, and hours when she sleeps.
+She runs on your computer. Her memories stay there.
 
-You run her yourself. Her memories and your settings stay on your computer. The language model is a service that you choose and pay for.
+> **Rin** &nbsp; you did fine at the rehearsal though<br>
+> **Mio** &nbsp; i have to give a talk tomorrow and my hands are shaking<br>
+> **Nami** &nbsp; Your hands shaking now just means you care about it. Deep breath, you already got through the rehearsal in one piece.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-en-dark.webp">
-    <img src="docs/images/app-en-light.webp" alt="Two pages of the control app: the settings of a group with how its members made her feel, and the list of her last decisions" width="640">
-  </picture>
-</p>
+<sub>A real answer of hers. Mio and Rin are invented.</sub>
 
-<p align="center"><sub>The control app in Telegram, with sample data: the settings of a group, and the reason for each time she spoke or stayed silent.</sub></p>
+## Who she is
 
-## What she does
+**She remembers people.** She keeps what you tell her, and who told her. In time she has an opinion of each of you. `/whoami` tells you hers.
 
-- **Conversation.** She answers when a member speaks to her. She also joins on her own, as often as you permit, and then waits before the next time.
-- **Memory.** She keeps what members tell her, with the person who said it, and an impression of each member.
-- **Daily life.** Her plan, her mood and her sleep change how she writes. Kind and rude words change how she feels about a person.
-- **Pictures.** She sees photos and stickers, and collects the stickers of the group.
-- **Languages.** English, Simplified Chinese, Traditional Chinese and Japanese.
-- **Optional.** Web search, voice messages, a diary, and a small world of blocks where she builds. [Turn them on](docs/HOWTO.md#turn-on-more-features) when you want them.
+**She has days.** The water line in the picture above is a mood across one day. Kind words lift it, and rude words pull it down. At night she sleeps.
 
-A member who sincerely asks gets a clear answer: she is an AI.
+**She can stay silent.** You set how often she joins on her own. When she decides not to speak, the control app shows you why.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-en-dark.webp">
+  <img src="docs/images/app-en-light.webp" alt="Two pages of the control app with sample data: how the members of a group made her feel, and the times she spoke or chose not to" width="100%">
+</picture></p>
+
+**She forgets when you ask.** Any member can send `/forgetme`. She then stops her notes about that person.
+
+She writes English, Chinese and Japanese. She sees photos and stickers. [With more setup](docs/HOWTO.md#turn-on-more-features) she can search the web, send voice messages, keep a diary, and build in a small world of blocks. If you sincerely ask, she tells you that she is an AI.
 
 ## Set up
 
-No experience with servers is necessary. You need three things:
+You do not have to know servers. You need three things:
 
 - **A computer that stays on.** Windows, Mac or Linux. She cannot answer while it sleeps. On Windows, set the sleep time to **Never** in **Settings**, **System**, **Power**. A rented Linux server with 2 GB of memory is also sufficient.
 - **Telegram,** if possible on the same computer. [web.telegram.org](https://web.telegram.org) works in the browser.
@@ -122,7 +121,7 @@ Wait one minute. Then write in the group, with the username of your bot:
 
 On Windows and Mac, open Docker Desktop after each restart of the computer. She then comes back.
 
-## Commands
+## Talk to her
 
 | Command | Who | What it does |
 |---|---|---|

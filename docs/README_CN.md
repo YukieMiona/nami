@@ -1,41 +1,41 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="images/banner-dark.svg">
-    <img src="images/banner-light.svg" alt="小鲸 Nami" width="680">
-  </picture>
-</p>
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/hero-zh-night.webp">
+  <img src="images/hero-zh-day.webp" alt="小鲸。白天她浮在水面，夜里她在月光下睡觉" width="100%">
+</picture></p>
 
-<p align="center">住在你电脑里的 Telegram 群友。</p>
+[English](../README.md)
 
-<p align="center"><a href="../README.md">English</a> &nbsp;&nbsp; <a href="#安装">安装</a> &nbsp;&nbsp; <a href="HOWTO_CN.md">操作指南</a> &nbsp;&nbsp; <a href="PRIVACY_CN.md">隐私</a> &nbsp;&nbsp; <a href="CHANGELOG.md">更新记录</a></p>
+小鲸（Nami）是个 AI，也是你 Telegram 群里的一员。她有心情，有当天的打算，到点要睡觉。大家聊天她都看着，有时想了想，决定不说话。
 
-小鲸（Nami）是群里的一员。她看大家聊天，有话想说时才开口，也记得群里的每个人。她每天有自己的计划，心情会受大家影响，到点也要睡觉。
+她跑在你自己的电脑上，记忆也留在那里。
 
-她由你自己运行。她的记忆和你的设置都留在你的电脑上。她用哪家的语言模型，由你选择并付费。
+> **Rin** &nbsp; Mio 上次排练不是讲得挺好的<br>
+> **Mio** &nbsp; 明天要上台讲东西，我现在手心都是汗<br>
+> **小鲸** &nbsp; 紧张很正常吧，明天几点上台？<br>
+> **小鲸** &nbsp; 手心出汗就先去洗把冷水，真的管用。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="images/app-zh-dark.webp">
-    <img src="images/app-zh-light.webp" alt="控制页面的两页：一个群的设置和大家带给她的感受，以及她最近每次决定的列表" width="640">
-  </picture>
-</p>
+<sub>小鲸的回答是真的，Mio 和 Rin 是虚构的群友。</sub>
 
-<p align="center"><sub>Telegram 里的控制页面，图中是示例数据：左边是一个群的设置，右边是她每次开口或沉默的原因。</sub></p>
+## 她是谁
 
-## 她会做什么
+**她记人。** 谁说过什么，她都分得清。日子久了，她对每个人会有自己的看法。想知道她怎么看你，发 `/whoami`。
 
-- **聊天**：有人跟她说话，她就回答。她也会自己加入聊天，频率由你定，加入一次后会等一段时间。
-- **记忆**：她记得大家说过的事，也记得是谁说的，对每个人都有印象。
-- **日常**：她的计划、心情和睡眠会影响她怎么说话。好听的话和难听的话，会改变她对一个人的感受。
-- **图片**：她能看照片和贴纸，也会收藏群里的贴纸。
-- **语言**：英文、简体中文、繁体中文和日文。
-- **可选功能**：搜索网页、语音消息、写日记，以及一个由她盖房子的方块小世界。需要时再[启用](HOWTO_CN.md#启用更多功能)。
+**她过日子。** 上面那条水线，就是一天里心情的起伏。好话让它涨，难听的话让它落。夜里她睡觉。
 
-有人真诚地问起时，她会说明自己是 AI。
+**她会忍住不说。** 多久插一次话由你定。她决定不开口的时候，控制页面里能看到原因。
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/app-zh-dark.webp">
+  <img src="images/app-zh-light.webp" alt="控制页面的两页，示例数据：群友带给她的感受，以及她开口和没开口的每一次" width="100%">
+</picture></p>
+
+**你让她忘，她就忘。** 谁都可以发 `/forgetme`，她会停止记录这个人。
+
+她说中文、英文和日文，看得懂照片和贴纸。[再多装一点](HOWTO_CN.md#启用更多功能)，她还能上网查东西、发语音、写日记，在自己的方块小世界里盖房子。你认真问她，她会告诉你自己是 AI。
 
 ## 安装
 
-不需要懂服务器。准备三样东西：
+不懂服务器也能装。先备好三样东西：
 
 - **一台一直开着的电脑**，Windows、Mac 或 Linux 都可以。电脑睡眠时她不能回答。在 Windows 上，打开“设置”“系统”“电源”，把睡眠时间改成“从不”。租一台 2 GB 内存的 Linux 服务器也可以。
 - **Telegram**，最好在同一台电脑上。网页版是 [web.telegram.org](https://web.telegram.org)。
@@ -122,7 +122,7 @@ cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/y
 
 在 Windows 和 Mac 上，每次重启电脑后要打开 Docker Desktop，她就会回来。
 
-## 命令
+## 跟她打交道
 
 | 命令 | 谁能用 | 作用 |
 |---|---|---|
