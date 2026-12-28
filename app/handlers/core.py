@@ -2623,6 +2623,15 @@ def _log_repeat(message: Message, sent_at: float) -> None:
 
 
 async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
+    sound = getattr(message, "voice", None) or getattr(message, "audio", None)
+    if sound:
+        with ctx.store.messages.listening(message.chat.id, int(getattr(message, "message_id", 0) or 0)):
+            await _receive(ctx, bot, message, sound=True)
+    else:
+        await _receive(ctx, bot, message, sound=False)
+
+
+async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) -> None:
     store = ctx.store
     chat = message.chat
     user = message.from_user
@@ -2686,8 +2695,7 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         # Before the read, because the transcript of a voice message can cost money.
         _log_repeat(message, sent_at)
         return
-    sound = getattr(message, "voice", None) or getattr(message, "audio", None)
-    msg_kwargs: dict = {"message_id": message_id, "username": username, "profile": not is_anon, "once": bool(sound)}
+    msg_kwargs: dict = {"message_id": message_id, "username": username, "profile": not is_anon, "once": sound}
     if backlog is not Backlog.NONE:
         # Do not give a row a future time when the host clock is behind Telegram.
         msg_kwargs.update(ts=int(min(sent_at, time.time())), once=True)
@@ -2711,8 +2719,8 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         )
         if still_allowed:
             changes = store.forgetme.changes
-            if not still_allowed() or not read or not read.text:
-                log.info("Voice kept without words chat=%s message=%s reason=privacy_or_no_text", chat_id, message_id)
+            if not still_allowed():
+                log.info("Voice kept without words chat=%s message=%s reason=privacy", chat_id, message_id)
                 return
     else:
         message, read = shown, LineRead("", i18n_t("tag_forward_hidden"), "media", "", None)
@@ -2744,6 +2752,10 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
     saved_kind = stored_kind(message, kind, ctx.bot_id)
     expired = False
     if voice_row:
+        # A finished attempt with no words still gets a normal turn, with the attachment label only.
+        if not text:
+            saved_kind = "voice_unheard"
+
         def finish() -> bool:
             # A /forgetme between the quote read and this worker job can invalidate the quote too.
             with store.transaction():

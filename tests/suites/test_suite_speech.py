@@ -1158,6 +1158,102 @@ def test_voice_survives_a_restart() -> None:
             check("voice_restart_no_fact", not _samples(rows, events=True) and not summaries._transcript(rows), rows)
 
 
+def test_voice_live_turns() -> None:
+    """A pending sound starts no turn. A finished one gets the same acknowledgement even without words."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from tests.doubles import replykit as kit
+
+    from app import closure
+    from app.handlers import core
+    from app.i18n import t
+
+    async def run(case):
+        with _voice_chat(answer=True) as (ctx, send):
+            chat = -100321 if case == "reply" else 111
+            bot = kit.FakeBot()
+            ctx.settings = replace(ctx.settings, ack_reactions=("👍",), direct_cooldown=0, aggregate_delay=0)
+            msg = kit.fake_message(None, kit.chat(chat), message_id=601, voice=SimpleNamespace(duration=5, file_id="v"),
+                                   quote=None, external_reply=None, video=None, video_note=None, forward_origin=None, media_group_id=None)
+            if case == "reply":
+                msg.reply_to_message = kit.fake_message("pick one", msg.chat, kit.BOT_ID, "Bot", message_id=500)
+            if case == "caption":
+                msg.caption = "choose a plate"
+
+            async def heard(*_args):
+                if case == "waiting":
+                    label = t("quote_voice")
+                    await send(bot, chat, 602, text="choose a spoon")
+                    first = str(ctx.llm.prompts[0])
+                    check("voice_wait_other_prompt", "choose a spoon" in first and label not in first)
+                    check("voice_wait_closure", label not in str(closure.lines_for_hint(ctx.store, chat, kit.BOT_ID)))
+                    return "spoken spoon"
+                return None
+
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard):
+                await core._handle(ctx, bot, msg)
+            expected = 2 if case == "waiting" else 1
+            check(f"voice_{case}_reply_and_ack", len(bot.sends) == len(bot.reactions) == len(ctx.llm.prompts) == expected)
+            if case == "waiting":
+                check("voice_wait_one_spoken_turn", str(ctx.llm.prompts).count("spoken spoon") == 1)
+            elif case == "caption":
+                check("voice_unheard_caption", "choose a plate" in str(ctx.llm.prompts))
+
+    for case in ("private", "reply", "caption", "waiting"):
+        asyncio.run(run(case))
+
+
+def test_voice_memory_and_summary() -> None:
+    """Both walks must see the words once, even when twelve lines arrive during transcription."""
+    from tests.doubles import replykit as kit
+
+    from app import summaries
+    from app.handlers import core
+    from app.memory import MEMORY_MARK_ID, MemoryWorker
+
+    async def run() -> None:
+        chat = -100321
+        with _voice_chat() as (ctx, send):
+            store = ctx.store
+            marker = "aquamarine"
+            seen = {"memory": [], "summary": []}
+
+            async def complete(_system, prompt, *, kind, **_):
+                seen[kind].append(prompt.count(marker))
+                return "[]" if kind == "memory" else "Synthetic summary"
+
+            llm = kit.FakeLLM()
+            llm.complete = complete
+            worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=20, quiet_seconds=0)
+
+            async def walk(start):
+                for i in range(start, start + 12):
+                    store.messages.record(chat, 222, "Aki", f"We ate lunch together {i}", message_id=i)
+                await worker.maybe_extract_memories(chat, "Garden")
+                mark = store.counters.get(chat, summaries.SUMMARY_MARK)
+                rows = store.messages.upto(chat, mark, store.messages.max_id(chat), 50)
+                await summaries.maybe_summarize(store, llm, ctx.settings, chat, rows)
+                return store.counters.get(chat, MEMORY_MARK_ID), store.counters.get(chat, summaries.SUMMARY_MARK)
+
+            async def heard(*_args):
+                early = await walk(602)
+                check("voice_marks_wait", early == (0, 0), early)
+                check("voice_search_before", store.messages.search(chat, marker, since_ts=0) == [])
+                return f"I painted my boat {marker}"
+
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard), patch.object(core, "spawn_memory"):
+                await send(kit.FakeBot(), chat, 601)
+            found = store.messages.search(chat, marker, since_ts=0)
+            check("voice_search_after", [r["message_id"] for r in found] == [601], found)
+            after = await walk(614)
+            check("voice_marks_resume", after == (25, 25), after)
+            for kind, counts in seen.items():
+                check(f"voice_{kind}_reads_words_once", sum(counts) == 1, counts)
+
+    asyncio.run(run())
+
+
 def test_voice_opt_out_before_upload() -> None:
     """The download or the wait for a slot can last until after /forgetme."""
     from tests.doubles import replykit as kit
@@ -1223,7 +1319,8 @@ def test_voice_while_waiting() -> None:
                 return await worker(fn, *args, **kwargs)
 
             async def heard(*_args):
-                before.extend(store.messages.recent(111, 5))
+                if store.messages.has(111, 521):
+                    before.append(store.messages.max_id(111))
                 if case in ("edit", "remove"):
                     caption = "corrected" if case == "edit" else None
                     await core.on_edited(kit.fake_message(None, message.chat, message_id=521, caption=caption, voice=message.voice), ctx)
@@ -1243,12 +1340,17 @@ def test_voice_while_waiting() -> None:
                 if case == "slow":
                     await core._handle(ctx, bot, message)
             rows = store.messages.recent(111, 10)
-            check(f"voice_{case}_recorded_first", [r["message_id"] for r in before] == [521], before)
+            check(f"voice_{case}_recorded_first", before == [1], before)
             if case == "slow":
                 check("voice_slow_order", [r["message_id"] for r in rows] == [521, 522, 9001], rows)
-                check("voice_slow_in_place", bool(before) and rows[0]["id"] == before[0]["id"] and rows[0]["kind"] == "text"
+                check("voice_slow_in_place", bool(before) and rows[0]["id"] == before[0] and rows[0]["kind"] == "text"
                       and "synthetic lunch" in rows[0]["text"], rows)
                 check("voice_slow_one_answer", stt.await_count == len(bot.sends) == len(ctx.llm.prompts) == 1)
+                return
+            if case == "empty":
+                member = [r for r in rows if r["user_id"] == 111]
+                check("voice_empty_no_fact", len(member) == 1 and not _samples(member, events=True)
+                      and not summaries._transcript(member), member)
                 return
             check(f"voice_{case}_silent", not bot.sends and not ctx.llm.prompts, bot.sends)
             if case == "edit":
@@ -1256,8 +1358,9 @@ def test_voice_while_waiting() -> None:
             elif case == "delete":
                 check("voice_deleted_stays_out", [r["message_id"] for r in rows] == [522], rows)
             elif case in ("forget", "forget_at_write"):
-                check(f"voice_{case}_no_late_words", rows == before and not store.messages.visible(111, 5, read="test"), rows)
-            elif case in ("empty", "remove"):
+                check(f"voice_{case}_no_late_words", len(rows) == 1 and "synthetic lunch" not in rows[0]["text"]
+                      and not store.messages.visible(111, 5, read="test"), rows)
+            elif case == "remove":
                 check(f"voice_{case}_no_fact", len(rows) == 1 and not _samples(rows, events=True) and not summaries._transcript(rows), rows)
             elif case == "old":
                 check("voice_old_words_stay_in_history", len(rows) == 1 and "synthetic lunch" in rows[0]["text"], rows)
@@ -1278,7 +1381,7 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
     live: list[int] = []
     most = [0, 0]
 
-    async def run() -> tuple[list[int], list[tuple[int, str]], list[bool]]:
+    async def run() -> tuple[list[int], list[str], list[str]]:
         go = {flood: asyncio.Event(), other: asyncio.Event(), third: asyncio.Event()}
         chat_of = {5: flood, 6: other, 7: third}
 
@@ -1312,7 +1415,7 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
             await until(lambda: len(live) >= 2)
             started = sorted(live)
             await asyncio.wait_for(send(bot, other, 6001, text="a line with no voice"), timeout=20)
-            text = [(r["message_id"], r["text"]) for r in ctx.store.messages.recent(other, 5)]
+            text = [r["text"] for r in ctx.store.messages.recent(other, 5)]
             jobs.append(asyncio.create_task(send(bot, flood, 5020)))
             # The 20 still wait. The other two chats end one after the other.
             go[other].set(), go[third].set()
@@ -1327,7 +1430,7 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
         rows = [r["text"] for r in ctx.store.messages.recent(flood, 50)]
         check("voice_flood_two_at_a_time", started == [5000, 6000] and most[0] == 2, (started, most))
         check("voice_flood_one_of_a_chat", most[1] == 1, most)
-        check("voice_flood_text_does_not_wait", [mid for mid, _ in text] == [6000, 6001] and text[1][1] == "a line with no voice", text)
+        check("voice_flood_text_does_not_wait", text == ["a line with no voice"], text)
         check("voice_flood_voice_of_other_chats_does_not_wait", passed == [True, True], passed)
         check("voice_flood_loses_no_line_and_no_order", [row.split()[-1][:4] for row in rows] == [str(5000 + n) for n in range(21)], rows)
 
@@ -1531,6 +1634,8 @@ def main() -> int:
     test_speech_exception_narrowing_and_boundary_resilience()
     test_say_refuses_muted_names_before_speech()
     test_voice_survives_a_restart()
+    test_voice_live_turns()
+    test_voice_memory_and_summary()
     test_voice_opt_out_before_upload()
     test_voice_while_waiting()
     test_many_voice_messages_wait_for_a_slot()
