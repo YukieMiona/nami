@@ -34,7 +34,7 @@ She writes English, Chinese and Japanese. She sees photos and stickers. [With mo
 
 ## Set up
 
-You do not have to know servers. You need three things:
+No knowledge of servers is necessary. You need three things:
 
 - **A computer that stays on.** Windows, Mac or Linux. She cannot answer while it sleeps. On Windows, set the sleep time to **Never** in **Settings**, **System**, **Power**. A rented Linux server with 2 GB of memory is also sufficient.
 - **Telegram,** if possible on the same computer. [web.telegram.org](https://web.telegram.org) works in the browser.
