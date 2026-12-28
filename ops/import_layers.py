@@ -153,6 +153,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("app.world_body", "her own time"),
     ("app.world_body_data", "her own time"),
     ("app.world_body_tool", "her own time"),
+    ("app.world_body_visit", "her own time"),
     ("app.world_gates", "her own time"),
     ("app.world_note", "her own time"),
     ("app.world_prompt", "her own time"),

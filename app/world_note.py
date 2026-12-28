@@ -19,7 +19,7 @@ from . import world as engine
 from .input_checks import is_injection_memory, thought_text_blocked
 from .names import mentions_muted
 from .near_text import alike
-from .world.names import NOT_DONE_EN, NOT_DONE_WORDS, ROOM_THINGS, SAME_KIND, VERBS
+from .world.names import GAME_THINGS, NOT_DONE_EN, NOT_DONE_WORDS, ROOM_THINGS, SAME_KIND, VERBS
 from .world.names import THINGS as WORLD_THINGS
 from .world_facts import WISH_CHARS, one_line
 
@@ -46,16 +46,25 @@ NOT_THINGS = ("钓鱼", "釣魚", "釣り", "鲸鱼", "鯨魚", "鲸", "鯨", "�
 # The words of a thing that is not checked are taken out too (煤矿 is not 煤), and give no result.
 # The things of her room (names.ROOM_THINGS) are checked as the things of her land.
 ALL_THINGS = {**WORLD_THINGS, **ROOM_THINGS}
-_CJK = sorted({(word, term) for term, names in ALL_THINGS.items() for word in (*names.zh, *names.zh_tw, *names.ja)},
-              key=lambda pair: (-len(pair[0]), pair))
+# For a visit to the real game (app/world_body_visit.py).
+REAL_THINGS = {**ALL_THINGS, **GAME_THINGS}
+# The names of a crafting table have a word of `craft`, and to stand beside one is not to craft.
+TABLE_NAMES = ("crafting table", "crafting_table", "合成台")
 
 
 def _english(term: str) -> re.Pattern[str]:
     return re.compile(r"(?<![a-z])" + re.escape(term) + r"(?:s|es)?(?![a-z])")
 
 
-_THING_RES = {term: tuple(_english(word) for word in names.en) for term, names in ALL_THINGS.items()}
-_CHECKED = frozenset(term for term, names in ALL_THINGS.items() if names.check)
+def _tables(things: dict) -> tuple[list[tuple[str, str]], dict[str, tuple[re.Pattern[str], ...]], frozenset[str]]:
+    """The CJK words with their terms, the English words of each term, and the terms that are checked."""
+    return (sorted({(word, term) for term, names in things.items() for word in (*names.zh, *names.zh_tw, *names.ja)},
+                   key=lambda pair: (-len(pair[0]), pair)),
+            {term: tuple(_english(word) for word in names.en) for term, names in things.items()},
+            frozenset(term for term, names in things.items() if names.check))
+
+
+_HER_TABLES, _REAL_TABLES = _tables(ALL_THINGS), _tables(REAL_THINGS)
 
 
 def _without_names(text: str, names: Any) -> str:
@@ -64,24 +73,28 @@ def _without_names(text: str, names: Any) -> str:
     return text
 
 
-def unseen_things(text: str, record: str, names: Any = ()) -> list[str]:
+def unseen_things(text: str, record: str, names: Any = (), *, real: bool = False) -> list[str]:
     """The things (engine names, app/world/names.py) that `text` names and `record` does not have.
 
     `names` are the names that she gave to places and animals: a name is not a thing ("Rabbit Hill").
+    With `real`, the visit was to the real game, which writes `coal_ore`.
     """
     text = _without_names(text, names)
+    cjk, patterns_of, checked = _REAL_TABLES if real else _HER_TABLES
+    if real:
+        text, record = text.replace("_", " "), record.replace("_", " ")
     for word in NOT_THINGS:
         text = text.replace(word, " ")
     found = set()
-    for word, term in _CJK:
+    for word, term in cjk:
         if word in text:
             found.add(term)
             text = text.replace(word, " ")
     low, source = text.casefold(), record.casefold()
-    found.update(term for term, patterns in _THING_RES.items() if any(p.search(low) for p in patterns))
+    found.update(term for term, patterns in patterns_of.items() if any(p.search(low) for p in patterns))
     # A word can name two kinds (桌子: a table of her land or a desk in her room): the record of either counts.
-    return sorted(term for term in found & _CHECKED
-                  if not any(p.search(source) for kind in (term, *SAME_KIND.get(term, ())) for p in _THING_RES[kind]))
+    return sorted(term for term in found & checked
+                  if not any(p.search(source) for kind in (term, *SAME_KIND.get(term, ())) for p in patterns_of[kind]))
 
 
 # The parts of a note: the verb check reads each part alone, so a negation in one part does not hide a verb
@@ -184,15 +197,15 @@ def _lines(value: Any) -> list[str]:
     return [" ".join(line.split()) for line in value.splitlines() if line.strip()]
 
 
-def _blocked(claim: str, muted: Any, record: str, names: Any, done: Any, *, felt: str = "") -> str:
+def _blocked(claim: str, muted: Any, record: str, names: Any, done: Any, *, felt: str = "", real: bool = False) -> str:
     text = f"{claim} {felt}".strip()
     if is_injection_memory(text):
         return "directive"
     if mentions_muted(text, muted):
         return "muted_name"
-    if unseen_things(text, record, names):
+    if unseen_things(text, record, names, real=real):
         return "not_seen"
-    if done is not None and said_done(claim, names) - set(done):
+    if done is not None and said_done(claim, (*names, *TABLE_NAMES) if real else names) - set(done):
         return "not_done"
     return ""
 
@@ -220,7 +233,7 @@ def done_numbers(value: Any, count: int) -> tuple[int, ...]:
 
 
 def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes: int = 0,
-               done: Any = None) -> Note:
+               done: Any = None, real: bool = False) -> Note:
     """Her note from the model's JSON. Model output is untrusted (rule 4): each value is checked.
 
     `did` is one or two lines of at most DID_CHARS, `felt` one line of at most FELT_CHARS, `tell`
@@ -231,7 +244,7 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
     `next_replaces` and `done_wishes` are numbers of those wishes, and a bad number is left out.
 
     `done` lists the completed actions (done_kinds). If `did` or `tell` claims another action, reject that field
-    (`not_done`). None: no verb check.
+    (`not_done`). None: no verb check. `real`: see `unseen_things`.
     """
     if not isinstance(data, dict):
         return Note(reason="unparsed")
@@ -254,13 +267,13 @@ def clean_note(data: Any, record: str, muted: Any = (), names: Any = (), wishes:
         return Note(reason="lines", **wish_part)
     if len(did) > DID_CHARS or len(felt) > FELT_CHARS:
         return Note(reason="too_long", **wish_part)
-    reason = _blocked(did, muted, record, names, done, felt=felt)
+    reason = _blocked(did, muted, record, names, done, felt=felt, real=real)
     if reason:
         return Note(reason=reason, **wish_part)
     tell_reason = ""
     if tell:
         tell_reason = _line_reason(tell_lines, TELL_CHARS) or (
-            "blocked" if thought_text_blocked(tell) else _blocked(tell, muted, record, names, done)
+            "blocked" if thought_text_blocked(tell) else _blocked(tell, muted, record, names, done, real=real)
         )
         if tell_reason:
             tell = ""

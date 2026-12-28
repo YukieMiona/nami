@@ -58,6 +58,13 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: The package that a whole visit imports
+        run: python -m pip install --quiet --constraint requirements/requirements-lock.txt httpx
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin

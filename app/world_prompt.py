@@ -11,6 +11,7 @@ from typing import Any
 from . import world as engine
 from .own_view import OwnState, who
 from .prompt_files import build_task, task_text
+from .world_body_data import WANTS
 from .world_facts import ago as _ago
 
 TOOL_NAME = "world"
@@ -130,11 +131,6 @@ def visit_prompt(*, name: str, changed: str, look: str, goal: str, wishes: list[
     """The system prompt of a visit (model-only, English, rule 6). `room` is the fact line of her room
     (engine.room_fact: a fact, not a task), or "" when her home has no inside. `own` is her own view
     (`own_view.own_view`: her clock, her mood, her last other activities)."""
-    times = list(wished or [])
-    wish_text = "\n".join(
-        f"{n}. {w}" + (f" ({_ago(now - times[n - 1])})" if n <= len(times) and times[n - 1] > 0 else "")
-        for n, w in enumerate(wishes, 1) if w
-    ) or "(none)"
     note_text = "\n".join(f"- {n}" for n in notes) or "(none: this is one of your first visits)"
     return build_task(
         "world_visit.txt",
@@ -150,7 +146,7 @@ def visit_prompt(*, name: str, changed: str, look: str, goal: str, wishes: list[
         changed=changed,
         look=look,
         goal=goal or NO_GOAL,
-        wishes=wish_text,
+        wishes=_wish_lines(wishes, wished, now),
         notes=note_text,
         actions=", ".join(engine.ACTIONS),
         tool=TOOL_NAME,
@@ -159,6 +155,25 @@ def visit_prompt(*, name: str, changed: str, look: str, goal: str, wishes: list[
         project=(project + "\n") if project else "",
         own=_own_block(own),
     )
+
+
+def body_visit_prompt(*, name: str, look: str, goal: str, wishes: list[str], notes: list[str], steps: int, locale: str,
+                      wished: list[float] | None = None, now: float = 0.0, own: OwnState | None = None) -> str:
+    """The system prompt of a visit to the real game (`app/world_body_visit.py`; model-only, English, rule 6). It tells only
+    what the body can know and do. The sentences about her and her choice are those of `visit_prompt`."""
+    return build_task(
+        "world_body_visit.txt", head="", gap="", locale=locale, values="the short line with which you leave", who=who(name),
+        steps=steps, calls=CALLS_PER_REPLY, look=look, goal=goal or NO_GOAL, wishes=_wish_lines(wishes, wished, now),
+        notes="\n".join(f"- {n}" for n in notes) or "(none)", actions=", ".join(WANTS), tool=TOOL_NAME, own=_own_block(own),
+    )
+
+
+def _wish_lines(wishes: list[str], wished: list[float] | None, now: float) -> str:
+    times = list(wished or [])
+    return "\n".join(
+        f"{n}. {w}" + (f" ({_ago(now - times[n - 1])})" if n <= len(times) and times[n - 1] > 0 else "")
+        for n, w in enumerate(wishes, 1) if w
+    ) or "(none)"
 
 
 def _own_block(own: OwnState | None) -> str:

@@ -168,6 +168,17 @@ async function client () {
   mark('the_bot_reads_each_answer', answers > 50 && bad.length === 0, `${answers} answers ${JSON.stringify(bad ?? []).slice(0, 1500)}`)
 }
 
+/** A visit of `nami_cli.py`, as its JSON. */
+async function command (...more) {
+  let text = ''
+  const bot = spawn('python3', [join(here, '../../tests/eval/nami_cli.py'), 'visit', '--json', '--body', join(temp, 'body.sock'), '--generation', 'trial', ...more],
+    { stdio: ['ignore', 'pipe', 'inherit'] })
+  bot.stdout.on('data', data => { text += data })
+  const code = await new Promise(resolve => bot.once('close', resolve)); all += text
+  if (code !== 0) say('  ', text)
+  return code === 0 ? JSON.parse(text) : { steps: [] }
+}
+
 /** One visit from the command line, with calls as a model makes them. The server then tells if each effect is true. */
 async function hands () {
   await sleep(THROTTLE); let visit = new Visit(); await expect('hands_scene', visit.ask('open'), 'ok')
@@ -178,14 +189,10 @@ async function hands () {
 
   const calls = ['look', 'dig:{"x":3,"y":101,"z":5,"block":"dirt"}', 'collect', 'walk:{"x":0,"y":101,"z":5}', 'place:{"x":2,"y":101,"z":5,"block":"dirt"}',
     'craft:{"item":"oak_planks","count":4}', 'dig:{"x":2,"y":101,"z":5,"block":"stone"}', 'recipe:{"item":"furnace","count":1}', 'walk:{"x":"2","y":101,"z":3}']
-  let text = ''
-  const bot = spawn('python3', [join(here, '../../tests/eval/nami_cli.py'), 'visit', '--json', '--body', join(temp, 'body.sock'), '--generation', 'trial', ...calls],
-    { stdio: ['ignore', 'pipe', 'inherit'] })
-  bot.stdout.on('data', data => { text += data })
-  const code = await new Promise(resolve => bot.once('close', resolve)); const told = code === 0 ? JSON.parse(text) : { steps: [] }
+  const told = await command(...calls)
   say('  ', told.entered); for (const { action, result } of told.steps) say('  ', `${action}: ${result}`)
   const starts = told.steps.map(({ result }) => result.split(/[.:]/)[0]); say('  ', JSON.stringify(told.effects))
-  mark('hands_texts', starts.join() === [...Array(6).fill('Done'), 'Not done', 'Done', 'Not done'].join() && !told.over && !text.includes(SECRET), starts.join())
+  mark('hands_texts', starts.join() === [...Array(6).fill('Done'), 'Not done', 'Done', 'Not done'].join() && !told.over, starts.join())
   mark('hands_effects', JSON.stringify(told.effects) === JSON.stringify({
     dug: { dirt: 1 }, placed: { dirt: 1 }, gained: { dirt: 1 }, used: { oak_log: 1 }, crafted: { oak_planks: 4 }, walked: [[0, 101, 5]]
   }))
@@ -194,6 +201,19 @@ async function hands () {
   await expect('hands_effects_are_true', visit.ask('open'), 'ok', async data => await stands([0, 101, 5])(data) && await isBlock([3, 101, 5], 'air') &&
     await isBlock([2, 101, 5], 'dirt') && await has('dirt', 0) && await has('oak_log', 2) && has('oak_planks', 4))
   await visit.ask('close')
+}
+
+/** One whole visit after `hands`, with its prompt, a fake model and its note. */
+async function whole () {
+  await sleep(THROTTLE); const did = '我挖了一块泥土，又做成了四根木棍。'
+  const told = await command('--model', '--note', JSON.stringify({ did }), 'dig:{"x":2,"y":101,"z":5,"block":"dirt"}', 'collect', 'craft:{"item":"stick","count":4}')
+  const left = !await online()
+  for (const { action, result } of told.steps) say('  ', `${action}: ${result}`)
+  say('  ', JSON.stringify(told.effects), JSON.stringify(told.note), told.seconds, 's')
+  mark('whole_visit', left && told.end === 'stopped' && told.model_requests === 5 && told.prompt.includes('oak_planks') && told.note.did === did, told.end)
+  mark('whole_visit_effects', JSON.stringify(told.effects) === JSON.stringify({
+    dug: { dirt: 1 }, placed: {}, gained: { dirt: 1 }, used: { oak_planks: 2 }, crafted: { stick: 4 }, walked: []
+  }) && await isBlock([2, 101, 5], 'air'))
 }
 
 async function main () {
@@ -274,7 +294,7 @@ async function main () {
   order('whitelist on'); await sleep(THROTTLE)
   await expect('not_on_the_list', new Visit().ask('open'), 'refused not_allowed')
   order('whitelist off'); await sleep(THROTTLE)
-  await client(); await hands()
+  await client(); await hands(); await whole()
   mark('no_words_of_players', all.length > 0 && !all.includes(SECRET))
 }
 

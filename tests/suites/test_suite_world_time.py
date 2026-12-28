@@ -16,6 +16,7 @@ her arguments, the step limit, no screen text at INFO, and `nami_cli.py phone`. 
 The stream to her body on the host (sections B1 to B9): the real program `ops/world-body/supervisor.py`, with a
 fake body as its child, and the bot's end of it (`app/world_body.py`). No world, no Node and no network.
 Her hands (sections B10 to B13): `app/world_body_tool.py`, the tool, the texts and the effects, on the same two programs.
+A whole visit of a model (sections B14 to B16): `app/world_body_visit.py`, on the same two programs.
 
 The days of her own time (sections O1 to O4): `tests/eval/own_days.py`, which runs the loops of her visits, her pages,
 her diary and her first message on a simulated clock with a fake model.
@@ -64,6 +65,7 @@ from app import world as engine
 from app import world_body as wb
 from app import world_body_data as wbd
 from app import world_body_tool as wbt
+from app import world_body_visit as wbv
 from app import world_gates as wg
 from app import world_note as wn
 from app import world_prompt as wp
@@ -5201,6 +5203,194 @@ def test_b13_the_tool_and_the_command() -> None:
     check("b13_command_did_not_come_in", code == 2 and "refused no_host" in json.loads(text)["error"], (code, text))
 
 
+_X = {"x": 2, "y": 64, "z": 0}
+_DIRT = {**_X, "block": "dirt"}
+_HERE = wbv.Before(name="Nami", locale="zh")
+
+
+def _refused(name: str, args: dict, reason: str, status: str = "refused", **data) -> dict:
+    return _fits(_answered(name, args, status, reason, **data))
+
+
+async def _whole(rows: list[dict], llm: ScriptLLM, *, steps: int = 6, mono: list[float] | None = None,
+                 before: wbv.Before = _HERE) -> tuple[wbv.RealVisit, list[str], list[float], bool]:
+    """A visit on the real supervisor: what it gave, the requests that the body got, the time of each action, and if the body is gone."""
+    given = []
+
+    class Timed(wb.Body):
+        async def act(self, name: object, args: object, seconds: float) -> wbd.Outcome:
+            given.append(round(seconds, 1))
+            return await super().act(name, args, seconds)
+
+    with _scripted(_row("open"), _row("look"), *rows, _row("close")) as host:
+        llm.host = host
+        visit = await wbv.visit_body(llm, Timed(host.path, "g1", "v1"), before, steps=steps, monotonic=(lambda: mono[0]) if mono else time.monotonic)
+        gone = await _until(lambda: not host.alive())
+        return visit, [name if op == "act" else op for _pid, op, _seq, name in host.rows()], given, gone
+
+
+class _Notes(ScriptLLM):
+    """It keeps what the body had done when the note was asked."""
+
+    before_note: list[str] = []
+
+    async def chat(self, messages, **kwargs):
+        self.before_note = [row[1] for row in self.host.rows()]
+        return await super().chat(messages, **kwargs)
+
+
+def test_b14_each_end_of_a_visit() -> None:
+    asyncio.run(_b14())
+    asyncio.run(_b14_cancel())
+
+
+async def _b14() -> None:
+    dig, look, far = ("", [call("dig", _DIRT)]), call("look", {}, n=1), _refused("dig", _DIRT, "too_far")
+    dug = "Done. You dug dirt at 2 64 0."
+    llm = _Notes([dig], note("我挖了一块泥土。"))
+    visit, ran, given, gone = await _whole([_row("dig")], llm)
+    check("b14_stopped", (visit.end, ran, gone) == ("stopped", ["open", "look", "dig", "close"], True) and visit.steps[0].result.startswith(dug), (visit, ran))
+    check("b14_she_leaves_before_the_note", llm.before_note[-1] == "close" and visit.note.did == "我挖了一块泥土。", (llm.before_note, visit.note))
+    check("b14_first_message", "You see, the nearest first: stone at 0 63 0" in llm.tool_rounds[0][0]["content"] and llm.tools[0] == wbt.body_tool(), llm.tool_rounds[0])
+    record = llm.note_calls[0][1]["content"]
+    check("b14_record", record.startswith("When you came:\nDone. You are at 0 64 0") and f"\n\n1. dig:\n{dug}" in record, record)
+    visit, ran, _, gone = await _whole([_row("dig")], llm := ScriptLLM([("", [call("dig", _DIRT), look])]), steps=1)
+    check("b14_steps", (visit.end, ran, len(visit.steps), gone) == ("steps", ["open", "look", "dig", "close"], 1, True), (visit, ran))
+    visit, ran, _, gone = await _whole([far] * 3, llm := ScriptLLM([("", [call("dig", _DIRT), look])] * 4))
+    check("b14_stuck", (visit.end, ran[2:], visit.refused, gone) == ("stuck", ["dig"] * 3 + ["close"], 3, True) and visit.steps[2].result.endswith(wt.STUCK_LINE)
+          and len(llm.tool_rounds) == 3 and len(llm.note_calls) == 1, (visit, ran))
+    check("b14_a_refusal_stops_the_rest", llm.tool_rounds[1][-1]["content"] == wbv.SKIPPED, llm.tool_rounds[1][-2:])
+    part = _refused("walk", _X, "blocked", "partial", cell=[1, 64, 0])
+    visit, ran, _, _ = await _whole([part], ScriptLLM([("", [call("walk", _X), look])]))
+    check("b14_a_part_stops_the_rest", ran == ["open", "look", "walk", "close"] and len(visit.steps) == 1, (visit.steps, ran))
+    visit, ran, _, _ = await _whole([_row("look")], ScriptLLM([("", [call("look", {}, name="shell")]), ("", [look])]))
+    check("b14_another_tool", ran == ["open", "look", "look", "close"] and "the only tool here is `world`" in visit.steps[0].result, (visit.steps, ran))
+    visit, ran, _, gone = await _whole([_row("dig", does=["die", {}])], llm := ScriptLLM([("", [call("dig", _DIRT), look])] * 2, note("我挖了一块泥土。")))
+    check("b14_over", (visit.end, ran, gone, len(llm.tool_rounds), len(llm.note_calls)) == ("over", ["open", "look", "dig"], True, 1, 1), (visit, ran))
+    check("b14_unknown_is_not_done", visit.note.did == "" and visit.note.reason == "not_done", visit.note)
+    mono = [0.0]
+
+    def at(clock: float, *calls: ToolCall, error: BaseException | None = None):
+        """The answer of a model that comes at this time of the visit. Her actions end at 180 seconds, and the note at 240."""
+        async def answer() -> tuple:
+            mono[0] = clock
+            if error:
+                raise error
+            return "", list(calls)
+        return answer
+
+    llm = ScriptLLM([at(75, call("dig", _DIRT)), at(150, look, call("craft", {"item": "stick", "count": 1})), at(170, look), at(181)])
+    visit, ran, given, gone = await _whole([_row("dig"), _row("look")], llm, mono=mono)
+    check("b14_time_of_an_action", ran == ["open", "look", "dig", "look", "close"] and given == [32.0, 32.0, 30.0]
+          and [step.result for step in visit.steps[2:]] == [wbv.NO_TIME] * 2, (given, visit.steps))
+    for name, clock, answer, want in (("time", 181, note("我挖了一块泥土。"), ("我挖了一块泥土。", "")), ("time_of_the_note", 241, note("我挖了一块泥土。"), ("", "time")),
+                                      ("late_error_of_the_note", 237, LLMError("late"), ("", "time"))):
+        mono[0] = 0.0
+        visit, _, _, gone = await _whole([_row("dig")], llm := ScriptLLM([at(75, call("dig", _DIRT)), at(clock, look)], answer), mono=mono)
+        check(f"b14_{name}", (visit.end, visit.error, visit.note.did, visit.note.reason, gone) == ("time", "", *want, True) and len(llm.note_calls) == (clock < 240), (visit, llm.note_calls))
+    mono[0] = 0.0
+    visit, _, _, gone = await _whole([], llm := ScriptLLM([at(178, error=LLMError("late"))]), mono=mono)
+    check("b14_no_note_of_no_time", (visit.end, llm.note_calls, gone) == ("time", [], True), visit)
+    visit, ran, _, gone = await _whole([_row("dig")], llm := ScriptLLM([dig, LLMError("down")]))
+    check("b14_error", (visit.end, visit.error, ran, gone, llm.note_calls) == ("error", "LLMError", ["open", "look", "dig", "close"], True, [])
+          and visit.effects.dug == {"dirt": 1}, (visit, ran))
+    visit, _, _, _ = await _whole([], llm := ScriptLLM([], LLMError("down")))
+    check("b14_note_error", (visit.note.reason, visit.error, visit.end) == ("error", "LLMError", "stopped") and llm.note_calls[0][1]["content"].endswith("You did no action."), visit)
+    visit = await wbv.visit_body(llm := ScriptLLM(), wb.Body("/no/such/socket", "g1", "v1"), _HERE, steps=6)
+    check("b14_closed", (visit.end, visit.error, llm.tool_rounds, llm.note_calls) == ("closed", "refused no_host", [], []), visit)
+    with _scripted(_row("open"), _row("look", does=["die", {}])) as host:
+        visit = await wbv.visit_body(llm := ScriptLLM(), wb.Body(host.path, "g1", "v1"), _HERE, steps=6)
+        check("b14_closed_at_the_first_look", visit.end == "closed" and llm.tool_rounds == [] and await _until(lambda: not host.alive()), visit)
+
+
+async def _b14_cancel() -> None:
+    """A cancel and an error that nobody expects go on to the caller, and no body stays."""
+    async def never() -> None:
+        await asyncio.Event().wait()
+
+    async def broken() -> None:
+        raise ZeroDivisionError
+
+    hang = _row("dig", does=["hang", {}])
+    for name, rows, step, last in (("model", [_row("close")], never, "look"), ("action", [hang], ("", [call("dig", _DIRT)]), "dig"), ("bug", [_row("close")], broken, "")):
+        with _scripted(_row("open"), _row("look"), *rows) as host:
+            llm = ScriptLLM([step])
+            task = asyncio.create_task(wbv.visit_body(llm, wb.Body(host.path, "g1", "v1"), _HERE, steps=6))
+            if last:
+                await _until(lambda host=host, llm=llm, last=last: llm.tool_rounds and host.ran()[-1:] == [last])
+                task.cancel()
+            got = (await asyncio.gather(task, return_exceptions=True))[0]
+            check(f"b14_{name}_goes_on", isinstance(got, asyncio.CancelledError if last else ZeroDivisionError) and llm.note_calls == [], got)
+            check(f"b14_{name}_leaves_no_body", await _until(lambda host=host: not host.alive()) and (last == "dig" or host.rows()[-1][1] == "close"), host.rows())
+
+
+def test_b15_a_note_tells_only_what_the_body_confirmed() -> None:
+    kinds = [{"name": name, "at": [n, 64, 3], "count": 1, "sure": True} for n, name in enumerate(("coal_ore", "bookshelf", "white_carpet", "crafting_table"))]
+    seen = [_row("dig"), _fits(_answered("look", {}, "ok", "", blocks=kinds)), _refused("place", {**_X, "block": "oak_door"}, "cannot_place")]
+    calls = [("", [call("dig", _DIRT), call("look", {})]), ("", [call("place", {**_X, "block": "oak_door"})])]
+    craft = {"item": "furnace", "count": 1}
+    alone = [_refused("craft", craft, "no_table")], [("", [call("craft", craft)])]
+    made = [_row("place"), _row("craft")], [("", [call(row["action"]["name"], row["action"]["args"]) for row in (_row("place"), _row("craft"))])]
+    cases = [("true_place_and_craft", *made, "我放了一块泥土，又合成了木板。", ""), ("true", seen, calls, "我挖了一块泥土，旁边有煤矿和书架。", ""), ("true_2", seen, calls, "工作台旁边铺着地毯。", ""), ("true_en", seen, calls, "I dug dirt near the coal_ore.", ""),
+             ("no_table", *alone, "There was no crafting table near me.", ""), ("no_table_zh", *alone, "附近没有合成台。", ""), ("advice", seen, calls, "我看到了一些木板。", "not_seen"),
+             ("argument", seen, calls, "I saw a door.", "not_seen"), ("ore", seen, calls, "我挖到了钻石。", "not_seen"), ("animal", seen, calls, "我看见一只羊。", "not_seen"),
+             ("place", seen, calls, "我放了一块泥土。", "not_done"), ("craft", *alone, "I crafted something.", "not_done")]
+    for name, rows, script, did, reason in cases:
+        visit, _, _, _ = asyncio.run(_whole(rows, ScriptLLM(script, note(did))))
+        check(f"b15_{name}", (visit.note.did, visit.note.reason) == ("" if reason else did, reason), visit.note)
+    mine = dataclasses.replace(_HERE, wishes=("dig", "rest"), muted=("泥土",))
+    visit, _, _, _ = asyncio.run(_whole([_row("dig")], ScriptLLM([("", [call("dig", _DIRT)])], '{"did": "我挖了泥土。", "done_wishes": [1, 3]}'), before=mine))
+    check("b15_muted_name_and_wishes", (visit.note.did, visit.note.reason, visit.note.done) == ("", "muted_name", (1,)), visit.note)
+    check("b15_her_other_world_is_as_before", wn.unseen_things("钻石和地毯", "white carpet") == ["rug"] and wn.unseen_things("煤矿", "coal_ore") == ["coal_ore"])
+
+
+def test_b16_the_prompt_and_the_whole_visit_command() -> None:
+    text = wp.body_visit_prompt(name="Nami", look="LOOK", goal="a wall", wishes=["dig sand", "", "rest"], wished=[1000.0, 0.0, 0.0], notes=["I walked."], steps=7, locale="zh", now=8200.0)
+    old = wp.visit_prompt(name="Nami", changed="", look="", goal="", wishes=[], notes=[], steps=7, locale="zh")
+    own = [line for line in old.splitlines() if line.startswith(("You are Nami.", "This is your own time."))]
+    check("b16_her_own_lines_are_the_same", len(own) == 2 and all(line in text.splitlines() for line in own), text)
+    check("b16_her_own_words", all(words in text for words in ("now:\nLOOK\n", "Your goal: a wall", "1. dig sand (2 hours ago)\n3. rest\n", "- I walked.", "at most 7 actions")), text)
+    there = [word for word in ("cat", "home", "room", "meadow", "lake", "grow", "plant", "sit", "sign", "build", "map", "set_goal") if re.search(rf"\b{word}", text)]
+    check("b16_no_promise_of_the_other_world", not there, there)
+
+    sys.path.insert(0, f"{ROOT}/tests/eval")
+    import nami_cli
+
+    def run(*args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(engine, "reserve_visit") as charge, patch.object(engine, "save") as save:
+            code = nami_cli.main(["visit", *args])
+        check("b16_nothing_is_written", not charge.called and not save.called)
+        return code, out.getvalue()
+
+    dig, did = "dig:" + json.dumps(_DIRT), note("我挖了一块泥土。")
+    for more in (["--json"], []):
+        with _scripted(_row("open"), _row("look"), _row("dig"), _row("close")) as host:
+            code, text = run("--body", host.path, "--generation", "g1", "--model", "--note", did, "--set", "world_steps_per_visit=1", *more, dig, "look")
+        got = json.loads(text) if more else {}
+        check("b16_command", code == 0 and "You dug dirt at 2 64 0." in text and "我挖了一块泥土。" in text and "This is your own time." in text, (code, text))
+        check("b16_command_json", not more or (got["model_requests"], got["not_run"], got["end"], got["note"]["did"]) == (2, ["look"], "steps", "我挖了一块泥土。"), got)
+
+    class Client(ScriptLLM):
+        def set_recorder(self, sink) -> None:
+            sink({"kind": "world", "input_tokens": 7, "chat_id": 1})
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    client, keys = Client([("", [call("dig", _DIRT)])], did), {"llm_base_url": "http://model.invalid", "llm_api_key": "sk-synthetic"}
+    with _scripted(_row("open"), _row("look"), _row("dig"), _row("close")) as host, patch("app.main.build_llm", lambda _settings: client):
+        code, text = run("--body", host.path, "--generation", "g1", "--real", "--json", *(part for key, value in keys.items() for part in ("--set", f"{key}={value}")))
+    got = json.loads(text)
+    check("b16_real_model", code == 0 and client.closed and got["attempts"][0]["input_tokens"] == 7 and got["effects"]["dug"] == {"dirt": 1}, text)
+    world = ["--body", "/nothing", "--generation", "g1"]
+    for wrong, said in ((["--model"], "need --body"), (["--real"], "need --body"), ([*world, "--real", "look"], "an ACTION"), ([*world, "--real", "--model"], "--model"),
+                        ([*world, "--real", "--note", "{}"], "--note"), ([*world, "--model", "--at", "x"], "--at"), ([*world, "--model", "--world", "x"], "--world"),
+                        ([*world, "--real", "--set", "llm_api_key="], "--real needs"), ([*world, "--model", "look"], "refused no_host")):
+        code, text = run(*wrong, "--json")
+        check("b16_wrong_options", code == 2 and said in json.loads(text)["error"], (wrong, code, text))
+
+
 def _error_then_signal() -> None:
     """The system gives no second connection (too many open files), and a signal comes while the program ends the body."""
     code = f"""
@@ -5327,6 +5517,9 @@ def main() -> int:
     test_b11_each_reason_has_a_sentence()
     test_b12_no_word_from_another_place()
     test_b13_the_tool_and_the_command()
+    test_b14_each_end_of_a_visit()
+    test_b15_a_note_tells_only_what_the_body_confirmed()
+    test_b16_the_prompt_and_the_whole_visit_command()
     test_o1_a_synthetic_day()
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()

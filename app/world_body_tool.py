@@ -11,7 +11,10 @@ of the result, and it keeps the confirmed `effects`. A text and an effect say on
 A reason of the body becomes a sentence of WHY. A reason that is not there gets a general one, so no word of it is shown.
 The limits of the lists keep each text below TEXT_MAX characters.
 
-No job of the bot calls this module yet. `tests/eval/nami_cli.py visit --body` does.
+`seen` has the sentences that come from the data. They are the evidence for a note: a sentence of advice can name a thing
+that is not there ("such as dirt, planks or a log").
+
+No job of the bot calls this module yet. `app/world_body_visit.py` and `tests/eval/nami_cli.py visit --body` do.
 """
 
 from __future__ import annotations
@@ -219,6 +222,7 @@ class BodyVisit:
         self.over = False
         self.last: Outcome | None = None  # of the last call, for a person: she reads only the texts
         self.effects = Effects()
+        self.seen: list[str] = []
 
     async def enter(self, seconds: float = 32.0) -> str:
         return self._take("open", None, await self._body.open(seconds))
@@ -240,6 +244,9 @@ class BodyVisit:
             self._keep(name, args, outcome.data)
         if isinstance(outcome.data, Place):
             self._cell = outcome.data.cell
+        self.seen += _facts(name, outcome.data)
+        if name == "craft" and outcome.reason in WHY[name]:  # these name only the crafting table, and the body looked for it
+            self.seen.append(WHY[name][outcome.reason])
         return tell(name, outcome) + (f" {_END}" if self.over and (name, outcome.status) != ("open", "refused") else "")
 
     def _keep(self, name: str, args: Any, data: Data | None) -> None:

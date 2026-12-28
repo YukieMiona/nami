@@ -4,7 +4,7 @@ to the control API.
 
 This program is for a coding agent or a person who wants to see what the code does
 without a suite run. It never reads or writes the data of production: `say` uses a new
-store in memory. It calls no model and no network, except `say --real`: then the
+store in memory. It calls no model and no network, except with `--real` (`say`, `video`, `visit --body`): for `say`, the
 reply comes from the model of the environment (synthetic texts only, tools off).
 
     python tests/eval/nami_cli.py say "在吗" --answer "在|||怎么了"
@@ -64,9 +64,13 @@ each action with the result that she would read, the end and her goal. The world
 
 With `--body SOCKET --generation NAME`, `visit` goes to a real world instead: it gives each action to the body behind a
 running `ops/world-body/supervisor.py`, as the call of a model (`app.world_body_tool.BodyVisit`). It prints the tool, each
-text that she reads and the confirmed effects. The actions change that world. No prompt, no note and no model.
+text that she reads and the confirmed effects. The actions change that world. No prompt, no note and no model. With `--model`,
+it is a whole visit (`app.world_body_visit.visit_body`) with a fake model that asks for the actions and then writes the note of
+`--note`. With `--real`, the model of the environment chooses, as for `say --real`. It prints the prompt, each
+round, each text, the effects, the note, and the reason when it is not kept.
 
     python tests/eval/nami_cli.py visit --body /run/body/body.sock --generation g1 look 'walk:{"x": 2, "y": 64, "z": 0}'
+    python tests/eval/nami_cli.py visit --body /run/body/body.sock --generation g1 --model --note '{"did": "I looked around."}' look
 
 `phone` runs one turn on her phone through `app.phone_time.PhoneWorker.turn` with a fake phone and a fake model
 . The fake phone gives the Portal `state` answers of `--screens <file>` in order (a JSON list; each item is
@@ -245,6 +249,23 @@ def _pages(specs: list[str]) -> list[tuple[str, str]]:
     return pages
 
 
+def _real_client(settings: Any, attempts: list[dict[str, Any]]) -> Any:
+    """The model client of production for `--real`. Each HTTP attempt (retries, the fallback, the side calls) goes to
+    `attempts`: kind, model, status, attempt, the tokens, and why it failed. The caller closes the client."""
+    if not settings.llm_base_url or not settings.llm_api_key:
+        raise CliError(
+            "--real needs the model settings in the environment (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL)",
+            "write them in an env file of mode 600 in a folder from `mktemp -d` (not a copy of .env), give it with "
+            "`docker run --env-file`, and delete the folder after the run",
+        )
+    from app.main import build_llm
+
+    client = build_llm(settings)
+    keys = ("kind", "model", "status", "attempt", "duration_ms", "input_tokens", "output_tokens", "usage_known", "retry_reason", "error")
+    client.set_recorder(lambda row: attempts.append({key: row.get(key) for key in keys}))
+    return client
+
+
 def _recorder(base: type, real: Any) -> Any:
     """The real model client inside the record of the fake one (`base` is `replykit.FakeLLM`): the
     messages of each request in `prompts`, the offered tools in `offered`, the side calls in
@@ -392,19 +413,8 @@ def say(
             raise CliError("--tool needs the fake model", "leave out --real, or leave out --tool")
         # The model only: no web search or page read from this tool.
         with_settings = dataclasses.replace(with_settings, tools_enabled=False)
-        if not with_settings.llm_base_url or not with_settings.llm_api_key:
-            raise CliError(
-                "--real needs the model settings in the environment (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL)",
-                "write them in an env file of mode 600 in a folder from `mktemp -d` (not a copy of .env), give it with "
-                "`docker run --env-file`, and delete the folder after the run",
-            )
-        from app.main import build_llm
-
         # Each input is checked above: the client is built last, and `after` closes it.
-        client = build_llm(with_settings)
-        # Each HTTP attempt (retries, the fallback, the side calls): kind, model, status, attempt, and why it failed.
-        client.set_recorder(lambda row: attempts.append(
-            {key: row.get(key) for key in ("kind", "model", "status", "attempt", "duration_ms", "retry_reason", "error")}))
+        client = _real_client(with_settings, attempts)
         llm = _recorder(kit.FakeLLM, client)
         after = client.aclose
     else:
@@ -1186,17 +1196,7 @@ def video(
     speech_calls: list[int] = []
     client = None
     if real:
-        if not settings.llm_base_url or not settings.llm_api_key:
-            raise CliError(
-                "--real needs the model settings in the environment (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL)",
-                "write them in an env file of mode 600 in a folder from `mktemp -d` (not a copy of .env), give it with "
-                "`docker run --env-file`, and delete the folder after the run",
-            )
-        from app.main import build_llm
-
-        client = build_llm(settings)
-        client.set_recorder(lambda row: attempts.append(
-            {key: row.get(key) for key in ("kind", "model", "status", "attempt", "duration_ms", "retry_reason", "error")}))
+        client = _real_client(settings, attempts)
 
     class Vision:
         """Records each description request; the answer is `answer`, or that of the real model."""
@@ -1383,6 +1383,87 @@ def visit(
     }
 
 
+def _no_visit(why: str, entered: str) -> CliError:
+    return CliError(f"no visit: {why}. She reads: {entered}",
+                    "make sure that the supervisor and the server of the world run and let her in, and compare the socket, the "
+                    "`generation` and `peer_uid` of the config")
+
+
+class _VisitModel:
+    """The model of `model_visit`: `real`, or a fake one that asks for the given actions in order and then writes `note`.
+    It keeps what the model answered."""
+
+    def __init__(self, steps: list[tuple[str, dict[str, Any]]], note: str, real: Any = None) -> None:
+        self.left, self.note, self.real = list(steps), note, real
+        self.rounds: list[dict[str, Any]] = []
+        self.notes: list[dict[str, Any]] = []
+
+    async def chat_with_tools(self, messages: list[dict[str, Any]], tools: list[Any], **kwargs: Any) -> Any:
+        from app.llm_types import ToolCall
+
+        self.rounds.append({})
+        if self.real is not None:
+            said, calls = await self.real.chat_with_tools(messages, tools, **kwargs)
+        else:
+            name, args = self.left.pop(0) if self.left else ("", {})
+            said = ""
+            calls = [ToolCall(id=f"cli_{len(self.rounds)}", name="world", arguments={"action": name, "args": args})] if name else []
+        self.rounds[-1] = {"said": said, "calls": [{"name": call.name, "arguments": call.arguments} for call in calls]}
+        return said, calls
+
+    async def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+        self.notes.append({"prompt": messages[0]["content"], "record": messages[1]["content"]})
+        answer = await self.real.chat(messages, **kwargs) if self.real is not None else self.note
+        self.notes[-1]["answer"] = answer
+        return answer
+
+
+def model_visit(actions: list[str], *, path: str, generation: str, real: bool, note: str, sets: list[str]) -> dict[str, Any]:
+    """One whole visit to a real world (`app.world_body_visit.visit_body`), with a fake model or the one of the environment.
+    She has no goal, wish or earlier note. Nothing is kept."""
+    import asyncio
+
+    try:
+        from app.config import Settings
+        from app.db import Store
+        from app.i18n import normalize_locale
+        from app.own_view import own_view
+        from app.world_body import Body
+        from app.world_body_visit import Before, visit_body
+    except ImportError as exc:
+        raise CliError(f"`visit` cannot import the visit: {type(exc).__name__}: {exc.name}", IN_IMAGE) from None
+
+    base, now = Settings.load(), time.time()
+    settings = dataclasses.replace(base, **_overrides(base, sets))
+    store = Store(":memory:")
+    try:
+        own = own_view(store, settings, now=now)
+    finally:
+        store.close()
+    before = Before(name="Nami", own=own, now=now, locale=normalize_locale(), muted=settings.muted_names)
+    attempts: list[dict[str, Any]] = []
+    model = _VisitModel([_action(spec) for spec in actions], note or '{"did": ""}', _real_client(settings, attempts) if real else None)
+
+    async def run() -> Any:
+        try:
+            return await visit_body(model, Body(path, generation, "cli"), before, steps=settings.world_steps_per_visit)
+        finally:
+            if model.real is not None:
+                await model.real.aclose()
+
+    done = asyncio.run(run())
+    if done.end == "closed":
+        raise _no_visit(done.error, done.entered)
+    return {
+        "model": "real" if real else "fake", "prompt": done.system, "rounds": model.rounds,
+        "steps": [dataclasses.asdict(step) for step in done.steps], "not_run": [name for name, _ in model.left],
+        "end": done.end, "error": done.error, "effects": dataclasses.asdict(done.effects), "note": dataclasses.asdict(done.note),
+        "note_request": model.notes[0] if model.notes else None, "model_requests": len(model.rounds) + len(model.notes),
+        # With --real: each HTTP attempt, with its tokens (`usage_known`: the endpoint gave them).
+        "attempts": attempts, "seconds": round(done.seconds, 1),
+    }
+
+
 def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, Any]:
     """One visit to a real world through a running supervisor: each item of `actions` is one tool call, in order."""
     import asyncio
@@ -1390,8 +1471,6 @@ def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, A
     from app.world_body import Body
     from app.world_body_tool import BodyVisit, body_tool
 
-    if not path or not generation:
-        raise CliError("--body and --generation go together", "give the socket and the `generation` of the config of the supervisor")
     steps = [_action(spec) for spec in actions]
     texts: list[str] = []
 
@@ -1401,9 +1480,7 @@ def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, A
         try:
             entered = await trip.enter()
             if trip.over:
-                raise CliError(f"no visit: {trip.last.status} {trip.last.reason}. She reads: {entered}",
-                               "make sure that the supervisor and the server of the world run and let her in, and compare the socket, the "
-                               "`generation` and `peer_uid` of the config")
+                raise _no_visit(f"{trip.last.status} {trip.last.reason}", entered)
             for name, args in steps:
                 if trip.over:
                     break
@@ -1615,6 +1692,20 @@ def _print_body_visit(result: dict[str, Any]) -> None:
     print(f"--- effects: {json.dumps(result['effects'], ensure_ascii=False)}")
 
 
+def _print_model_visit(result: dict[str, Any]) -> None:
+    print(f"model {result['model']}  end={result['end']} {result['error']}  model requests {result['model_requests']}  {result['seconds']} s")
+    print("--- the prompt of the visit")
+    print(result["prompt"])
+    for index, one in enumerate(result["rounds"], 1):
+        print(f"--- round {index}: {json.dumps(one, ensure_ascii=False)}")
+    _print_steps(result)
+    print(f"--- effects: {json.dumps(result['effects'], ensure_ascii=False)}")
+    print(f"--- the answer for the note: {(result['note_request'] or {}).get('answer')}")
+    print(f"--- the note: {json.dumps(result['note'], ensure_ascii=False)}")
+    for one in result["attempts"]:
+        print(f"--- attempt: {json.dumps(one, ensure_ascii=False)}")
+
+
 # ----------------------------------------------------------------------- main
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -1740,6 +1831,10 @@ def _parser() -> argparse.ArgumentParser:
     trip.add_argument("--body", default=None, metavar="SOCKET",
                       help="visit a real world: the socket of a running ops/world-body/supervisor.py (only with --generation)")
     trip.add_argument("--generation", default=None, help="with --body: the `generation` of the config of the supervisor")
+    trip.add_argument("--model", action="store_true",
+                      help="with --body: a whole visit with a fake model that asks for the given actions, then writes the note of --note")
+    trip.add_argument("--real", action="store_true",
+                      help="with --body: a whole visit with the real model of the environment, as for `say --real` (synthetic data only)")
     trip.add_argument("--json", action="store_true", help="print one JSON object")
     hand = commands.add_parser(
         "phone", help="one turn on her phone with a fake phone and a fake model that asks for the given actions",
@@ -1796,11 +1891,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             show = _print_video
         elif args.command == "visit" and (args.body is not None or args.generation is not None):
-            if other := [name for name, value in (("--world", args.world), ("--at", args.at), ("--note", args.note), ("--set", args.sets)) if value]:
-                raise CliError(f"{', '.join(other)}: not for a real world", "leave it out with --body")
-            result = body_visit(args.actions, path=args.body or "", generation=args.generation or "")
-            show = _print_body_visit
+            if not args.body or not args.generation:
+                raise CliError("--body and --generation go together", "give the socket and the `generation` of the config of the supervisor")
+            whole = args.model or args.real
+            unused = [("--at", args.at), ("--world", args.world), ("--set", args.sets and not whole),
+                      ("--note", args.note and not args.model), ("an ACTION", args.actions and args.real), ("--model", args.model and args.real)]
+            if other := [name for name, value in unused if value]:
+                raise CliError(f"{', '.join(other)}: not used by this visit",
+                               "leave it out. --set needs --model or --real, --note needs --model, and --real takes no ACTION")
+            if whole:
+                result = model_visit(args.actions, path=args.body, generation=args.generation, real=args.real, note=args.note, sets=args.sets)
+                show = _print_model_visit
+            else:
+                result = body_visit(args.actions, path=args.body, generation=args.generation)
+                show = _print_body_visit
         elif args.command == "visit":
+            if args.model or args.real:
+                raise CliError("--model and --real need --body", "give --body and --generation, or leave them out")
             result = visit(args.actions, world=args.world, at=args.at, note=args.note, sets=args.sets)
             show = _print_visit
         elif args.command == "own":
