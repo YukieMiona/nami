@@ -178,6 +178,12 @@ test('a way that changes stops her', async () => {
     } })
     assert.deepEqual(got.said, ['partial', 'way_changed'], name); assert.ok(got.bot.low === 64 && !got.bot.touched.has('lava'))
   }
+  // Something comes into the cells that she would fall through, or to the place where she lands.
+  const down = fill('air', [2, 3], [61, 63], [0, 0])
+  await Promise.all([['2,62,0', 'lava', 1.2], ['2,62,0', 'lava', 1.4], ['2,62,0', 'cobweb', 1.4], ['2,61,0', 'fire', 1.4], ['2,60,0', 'magma_block', 1.4]].map(async ([cell, name, x]) => {
+    const got = await go(down, [3, 61, 0], { at: [0.6, 64, 0.5], during: bot => bot.on('physicsTick', () => { if (bot.entity.position.x > x) bot.cells.set(cell, name) }) })
+    assert.deepEqual(got.said, ['partial', 'way_changed'], `${name} ${cell}`); assert.ok(got.bot.low === 64 && !got.bot.touched.has(name), `${name} ${cell}`)
+  }))
   // A strong push on it: she sneaks there, so she stays.
   const held = await go(bridge, [6, 64, 0], later(1000, bot => { bot.entity.velocity.z = 0.9 }))
   assert.equal(held.bot.low, 64)
@@ -198,6 +204,17 @@ test('a dig is ok only when the server changed the cell', async () => {
   }
 })
 
+test('a dig stops when its place is no longer safe', async () => {
+  const put = (cell, name) => bot => bot.cells.set(cell, name)
+  const pit = fill('air', [1, 1], [50, 62], [0, 0])
+  await Promise.all([[{}, put('2,63,0', 'lava'), 'not_safe'], [{}, put('2,63,0', 'water'), 'not_safe'], [{}, put('1,64,0', 'sand'), 'not_safe'],
+    [pit, bot => { bot.entity.position.x = 1.5 }, 'under_her']].map(async ([cells, change, reason], i) => {
+    const got = await once(cells, { digTime: 600 }, 'dig', { x: 1, y: 63, z: 0, block: 'stone' }, { during: bot => setTimeout(() => change(bot), 200) })
+    assert.deepEqual(got.said, ['refused', reason], `case ${i}`)
+    assert.ok(got.did.includes('stop_dig') && got.bot.name(1, 63, 0) === 'stone' && got.bot.low === 64, `case ${i}`)
+  }))
+})
+
 test('dig refuses before the first hit', async () => {
   const cells = { '2,64,0': 'snow_block', '3,64,3': 'bedrock', '2,63,0': 'dirt', '-2,64,0': 'dirt', '9,64,0': 'dirt', '0,64,-3': 'water', '-2,64,3': 'dirt', '-2,65,3': 'gravel', '1,64,-3': 'dirt', '2,64,3': ['oak_slab', { waterlogged: true }] }
   for (const [x, y, z, block, reason, server] of [[2, 64, 0, 'snow_block', 'ambiguous'], [-2, 64, 0, 'stone', 'other_block'], [3, 64, 3, 'bedrock', 'cannot_dig'],
@@ -206,6 +223,8 @@ test('dig refuses before the first hit', async () => {
     const got = await once(cells, server, 'dig', { x, y, z, block })
     assert.deepEqual(got.said, ['refused', reason], `${x},${y},${z}`); assert.ok(!got.did.includes('dig'), reason)
   }
+  const roof = await once({ '0,67,0': 'pointed_dripstone', '0,68,0': 'stone' }, {}, 'dig', { x: 0, y: 68, z: 0, block: 'stone' }, { at: [0.25, 64, 0.5] })
+  assert.deepEqual(roof.said, ['refused', 'not_safe']); assert.ok(!roof.did.includes('dig'))
   const held = await once(fill('air', [0, 0], [40, 63], [0, 0]), {}, 'dig', { x: 1, y: 63, z: 0, block: 'stone' }, { at: [0.8, 64, 0.5] })
   assert.deepEqual(held.said, ['refused', 'under_her'])
 })

@@ -257,7 +257,9 @@ async function follow (bot, way, begin, signal) {
     const aside = Math.hypot(from.x + part * line[0] - p.x, from.z + part * line[1] - p.z)
     // Where she stops when she lets go: one more step of the walk, then the slide.
     const view = new View(bot); const soon = { x: p.x + 4 * v.x, y: p.y, z: p.z + 4 * v.z }
-    if (aside > 0.7 || view.touches(soon) || view.ground(soon) < low - STEP) end = 'way_changed'
+    // Before she steps down, she looks at all that she falls through: DROP is 3, so `safeCell` covers it.
+    const shut = rise < -STEP && bot.entity.onGround && !view.safeCell(...way[i].cell)
+    if (aside > 0.7 || shut || view.touches(soon) || view.ground(soon) < low - STEP) end = 'way_changed'
     else if (Math.hypot(to.x - p.x, to.z - p.z) < 0.25 && bot.entity.onGround && Math.abs(p.y - way[i].floor) < 0.3) next()
     else if (++ticks > STEP_TICKS) end = 'blocked'
   }
@@ -302,18 +304,24 @@ async function walk (bot, { x, y, z }, signal) {
 }
 
 async function dig (bot, { x, y, z, block: name }, signal, left) {
-  const cell = [x, y, z]; const view = new View(bot); const block = view.block(...cell); const under = y - feet(bot)[1]
+  const cell = [x, y, z]; const view = new View(bot); const block = view.block(...cell)
   if (!block) return ['refused', 'not_loaded', {}]
   if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
   if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
   if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
   if (far(view.eye, view.eye.map((n, i) => Math.min(Math.max(n, cell[i]), cell[i] + 1))) > REACH) return ['refused', 'too_far', {}]
   if (!view.sees(cell)) return ['refused', 'not_in_sight', {}]
-  const covers = columns(bot.entity.position).some(([cx, cz]) => cx === x && cz === z)
-  if (covers && block.shapes.length && (under === 0 || under === -1)) return ['refused', 'under_her', {}]
-  // The hole lets a fluid out, and a loose block above falls into it, possibly on her.
-  const beside = AROUND.map(([dx, dy, dz]) => view.block(x + dx, y + dy, z + dz))
-  if (wet(block) || beside.some(other => !other || wet(other)) || FALLS.test(beside[0].name)) return ['refused', 'not_safe', {}]
+  const danger = () => {
+    const now = new View(bot); const under = y - feet(bot)[1]
+    const covers = columns(bot.entity.position).some(([cx, cz]) => cx === x && cz === z)
+    if (covers && block.shapes.length && (under === 0 || under === -1)) return 'under_her'
+    // The hole lets a fluid out. A loose block above falls into it, and a stalactite below falls, possibly on her.
+    const beside = AROUND.map(([dx, dy, dz]) => now.block(x + dx, y + dy, z + dz))
+    const loose = () => FALLS.test(beside[0].name) || beside[1].name === 'pointed_dripstone'
+    return wet(block) || beside.some(other => !other || wet(other)) || loose() ? 'not_safe' : ''
+  }
+  let why = danger()
+  if (why) return ['refused', why, {}]
   const time = bot.digTime(block); const wait = Math.max(CONFIRM_MS, time / 2)
   if (!Number.isFinite(time)) return ['refused', 'cannot_dig', {}]
   if (time + wait > left()) return ['refused', 'too_slow', {}]
@@ -338,8 +346,8 @@ async function dig (bot, { x, y, z, block: name }, signal, left) {
     const ended = () => { finished = true; handled = false; if (sent === name) sent = null }
     let over = false
     bot.dig(block, true).then(ended, ended).then(() => { over = true })
-    await until(() => over || other(), Infinity, signal)
-    if (!finished) { bot.stopDigging(); return ['refused', 'other_block', { now: sent }] }
+    await until(() => over || other() || (!finished && (why = danger())), Infinity, signal)
+    if (!finished) { bot.stopDigging(); return other() ? ['refused', 'other_block', { now: sent }] : ['refused', why, {}] }
     if (await until(() => broken, wait, signal)) return ['ok', '', { cell, was: name, now: sent }]
     if (other()) return ['refused', 'other_block', { now: sent }]
   } finally {

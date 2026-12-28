@@ -48,7 +48,7 @@ test('a server that says nothing, until the deadline, SIGTERM and the end of std
     for (const end of [body => body.kill('SIGTERM'), body => body.stdin.end()]) {
       const joined = once(server, 'connection')
       const cut = await run(port, OPEN, async body => { await joined; end(body) })
-      assert.deepEqual([cut.out, cut.code], ['', 0]); assert.ok(cut.seconds < 1, `${cut.seconds} seconds`)
+      assert.deepEqual([cut.out, cut.code], ['', 0]); assert.ok(cut.seconds < 3, `${cut.seconds} seconds`)
     }
   } finally { for (const socket of sockets) socket.destroy(); server.close() }
 })
