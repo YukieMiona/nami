@@ -4,10 +4,10 @@ name: World body
 # and the supervisor with the body on a real server that lives for one run (job `server`, `try.mjs`).
 on:
   push:
-    paths: [ ops/world-body/**, .github/workflows/world-body.yml ]
+    paths: [ ops/world-body/**, app/world_body*.py, .github/workflows/world-body.yml ]
   pull_request:
     branches: [ main ]
-    paths: [ ops/world-body/**, .github/workflows/world-body.yml ]
+    paths: [ ops/world-body/**, app/world_body*.py, .github/workflows/world-body.yml ]
   workflow_dispatch:
 
 permissions:

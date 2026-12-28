@@ -63,4 +63,4 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 - 期限、踢出、死亡、stdin 结束或 SIGTERM 会结束访问。她停止动作并离开服务器，然后进程结束。身体的期限比帧的期限早 1 秒。如果总时间的四分之一小于 1 秒，提前量是四分之一。
 - 回答只含游戏内的名称，不含聊天、告示牌、玩家名称或服务器的文字。
 
-测试：在 `body/` 中运行 `npm test`。如果回答的内容改变，用 `WRITE_TRANSCRIPT=1 npm test` 重新写入 `test/transcript.jsonl`。Python 测试让这份记录通过 supervisor。`try.mjs` 在一个临时服务器上运行两个程序，并向服务器核对每个结果。
+测试：在 `body/` 中运行 `npm test`。如果回答的内容改变，用 `WRITE_TRANSCRIPT=1 npm test` 重新写入 `test/transcript.jsonl`。Python 测试让这份记录通过 supervisor。`try.mjs` 在一个临时服务器上运行两个程序，并向服务器核对每个结果。它的最后一步是 `try_client.py`：用机器人的客户端完成一次访问，再按机器人的规则读取这次运行的每个回答。
