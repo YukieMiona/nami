@@ -5039,8 +5039,153 @@ def test_b27_vector_scan_reads_without_the_store_lock() -> None:
 
 from hypothesis import example, given, seed, settings as prop_settings
 from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 
 from tests.suites._properties import PROPS, property_result
+
+
+_MEMORY_CHATS = (-100641, -100642)
+_MEMBER = st.sampled_from((101, 102))
+_CHAT = st.sampled_from(_MEMORY_CHATS)
+# Each speaker can replace these speakers, subject to the lifetime of the statement.
+_REPLACES = {101: {101, 0, 900}, 102: {102, 0, 900}, 900: {900}, 0: {0, 900}}
+
+
+@seed(6123)
+class _MemorySequences(RuleBasedStateMachine):
+    """One family of near copies per chat. A serial number identifies each wording even after deletion."""
+
+    def __init__(self):
+        super().__init__()
+        self.store = Store(":memory:")
+        self.now = 1_800_000_000
+        self.store.clock.set(lambda: self.now)
+        self.hidden = {}
+        self.facts = {}
+        self.serial = 0
+        self.ranked = {chat: [] for chat in _MEMORY_CHATS}
+
+    def teardown(self):
+        self.store.close()
+
+    @initialize()
+    def start(self):
+        # A previous import left two wordings. A real merge must keep the stricter label.
+        left, right = _MEMORY_CHATS
+        self.say(right, 900, False, True, False)
+        text = self.facts[1].text + "!"
+        with self.store.transaction():
+            self.store._conn.execute(
+                "INSERT INTO memories(chat_id, content, ts, source_user_id) VALUES (?, ?, ?, ?)", (right, text, self.now, 900)
+            )
+        self.store.memories.dedupe(apply=True, bot_id=900)
+        self.serial = 2
+        self.facts[2] = self.facts.pop(1)
+        self.facts[2].text = text
+        self.say(left, 101, False, False, False)
+        self.say(left, 102, True, False, False)
+        self.say(left, 101, True, False, True)
+        self.visible()
+        self.recall(left)
+        self.forget(101)
+        self.recall(left)  # The vector ranking was made before /forgetme.
+
+    @rule(chat=_CHAT, author=st.sampled_from(tuple(_REPLACES)), opposite=st.booleans(), avoid=st.booleans(), day=st.booleans())
+    def say(self, chat, author, opposite, avoid, day):
+        if author in self.hidden:
+            return
+        self.serial += 1
+        text = (f"The orchestra {'dislikes' if opposite else 'likes'} the piano concert on Sunday afternoons "
+                f"under the old oak tree by the river outside the village library {self.serial}")
+        assert self.store.memories.add(chat, text, source_user_id=author, bot_id=900, expires_in=int(day),
+                                       privacy="avoid" if avoid else "public", embedding=[1.0, 0.0])
+        family = {i: f for i, f in self.facts.items() if f.chat == chat}
+        sealed = avoid or any(f.avoid for f in family.values())
+        for i, fact in family.items():
+            fact.avoid = sealed
+            if fact.author in _REPLACES[author] and not (day and not fact.end):
+                del self.facts[i]
+        self.facts[self.serial] = SimpleNamespace(chat=chat, text=text, author=author, avoid=sealed,
+                                                  end=self.now + 86400 if day else 0)
+
+    @rule(user=_MEMBER)
+    def forget(self, user):
+        if user not in self.hidden:
+            self.store.forgetme.set(user, True)
+            self.hidden[user] = self.now
+
+    def _expire(self, user):
+        if self.now - self.hidden[user] > 600:
+            self.facts = {i: f for i, f in self.facts.items() if f.author != user}
+
+    @rule(user=_MEMBER, seconds=st.sampled_from((0, 599, 600, 601)))
+    def return_to_chat(self, user, seconds):
+        if user in self.hidden:
+            self.now += seconds
+            self._expire(user)
+            self.store.forgetme.set(user, False)
+            del self.hidden[user]
+
+    @rule(seconds=st.sampled_from((1, 600, 601, 86399, 86400)), purge=st.booleans())
+    def advance(self, seconds, purge):
+        self.now += seconds
+        if purge:
+            self.store.forgetme.purge_stash()
+            for user in self.hidden:
+                self._expire(user)
+
+    @rule(chat=_CHAT, newest=st.booleans())
+    def delete(self, chat, newest):
+        if self.facts:
+            i = (max if newest else min)(self.facts)
+            allowed = i in self._live(chat)
+            assert self.store.memories.invalidate(chat, i, live=True) == allowed, ("delete", chat, i)
+            if allowed:
+                self.facts[i].end = self.now
+
+    @rule()
+    def restart(self):
+        old = self.store
+        self.store = Store(":memory:")
+        try:
+            old._raw_conn.backup(self.store._raw_conn)
+        finally:
+            old.close()
+        self.store.clock.set(lambda: self.now)
+
+    @rule(chat=_CHAT)
+    def dedupe(self, chat):
+        # Since the initial import, add has already retired every eligible pair.
+        self.store.memories.dedupe(chat_id=chat, bot_id=900, apply=True)
+
+    def _live(self, chat):
+        return {i: f for i, f in self.facts.items() if f.chat == chat and f.author not in self.hidden
+                and (not f.end or f.end > self.now)}
+
+    @rule(chat=_CHAT)
+    def recall(self, chat):
+        memories = self.store.memories
+        live = self._live(chat)
+        rows = memories.recall_dated(chat, "piano concert on Sunday", 20, vector_rows=self.ranked[chat])
+        assert len(rows) == len({r["content"] for r in rows}), ("duplicate recall", rows)
+        assert {r["id"]: r["content"] for r in rows} == {i: f.text for i, f in live.items() if not f.avoid}, ("recall", chat, rows)
+        self.ranked[chat] = [{"id": i, "content": text, "ts": ts} for i, text, ts, _ in memories.vectors(chat, 8).rows]
+        assert all(r["id"] in live for r in self.ranked[chat]), ("vectors", chat)
+        sample = memories.sample_of_member(chat, "piano", bot_id=900)
+        assert {s.split("] ", 1)[-1] for s in sample} == {f.text for f in live.values() if not f.end and f.author != 900}, ("sample", chat)
+
+    @invariant()
+    def visible(self):
+        for chat in _MEMORY_CHATS:
+            live = self._live(chat)
+            total, rows = self.store.memories.page(chat)
+            assert total == len(live) and {r["id"]: r["content"] for r in rows} == {i: f.text for i, f in live.items()}, (
+                "live facts", chat, list(live), [r["id"] for r in rows])
+            assert set(self.store.memories.newest(chat, 20)) == {f.text for f in live.values() if not f.avoid}, ("newest", chat)
+
+
+def test_memory_sequences() -> None:
+    run_state_machine_as_test(_MemorySequences, settings=prop_settings(PROPS, max_examples=40, stateful_step_count=24))
 
 
 @seed(6101)
@@ -5294,6 +5439,7 @@ def main() -> None:
     test_p36_empty_gram_marker_on_insert_and_reopen()
     test_p28_replay_and_public_search()
     check("order_memory", *property_result(test_order_memory), raise_on_fail=False)
+    check("memory_sequences", *property_result(test_memory_sequences), raise_on_fail=False)
     test_p29_vector_candidate_pages()
     test_p2_vectors_are_finite_float32()
     test_qwen_embed_steady_backfill_and_dims()
