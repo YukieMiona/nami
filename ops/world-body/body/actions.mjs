@@ -1,6 +1,7 @@
-// What the body can do in the world: look, walk and dig. An action gives [status, reason, data] (../README.md).
-// The server decides what happened: a walk ends with a question that the server answers after all moves, and a dig is
-// `ok` only when the server sent air or a fluid for the cell after her last hit.
+// What the body can do in the world: look, walk, dig, collect and place. An action gives [status, reason, data]
+// (../README.md). The server decides what happened: a walk ends with a question that the server answers after all moves,
+// a dig is `ok` only when the server sent air or a fluid for the cell after her last hit, and a place only when it sent
+// the block for the cell and took one from her hand.
 //
 // The way is a list of cells, but she is a box that is 0.6 wide and does not stop at once. So nothing that hurts or
 // pushes her is in the 8 cells around a cell of the way: her box cannot reach farther. Each tick looks at the next place
@@ -16,6 +17,12 @@ const STEP = 0.6 // the height that she goes up with no jump
 const NODES = 6000 // the path search stops after this many cells
 const STEP_TICKS = 60
 const CONFIRM_MS = 3000
+const NEAR = 8 // `collect` takes the items that lie this near
+const ITEMS = 16 // the most items that it goes to
+const SLOW_MS = 1000 // more than the time of one cell of a way, also when she sneaks
+const SPARE_MS = 12000 // the end of a walk, the pick-up and the answers of the server
+const PICKUP_MS = 2500 // an item that a player threw can be taken after 2 seconds
+const ITEM_DATA = 8 // where the data of a drop has the item
 const VIEW = { side: 10, down: 4, up: 5, kinds: 40 }
 
 const AIR = new Set(['air', 'cave_air', 'void_air'])
@@ -26,6 +33,9 @@ const UNSAFE = new Set(['powder_snow', 'fire', 'soul_fire', 'cobweb', 'sweet_ber
   'pointed_dripstone', 'frosted_ice', 'end_stone'])
 const SLIDES = new Set(['ice', 'packed_ice', 'blue_ice', 'slime_block']) // she does not stop on these
 const FALLS = /(^|_)(sand|gravel|concrete_powder|anvil|dragon_egg|scaffolding)$/
+// Blocks that change more than their cell, or become a fluid: they drink water, move doors and pistons, melt, burn her.
+const NOT_PLACED = new Set(['sponge', 'redstone_block', 'ice', 'magma_block'])
+const HANGS = { painting: 2, item_frame: 0.5, glow_item_frame: 0.5 } // their place is their middle; a painting has up to 4 x 4 cells
 const AIMS = [[0.5, 0.5, 0.5], [0.5, 0.95, 0.5], [0.5, 0.05, 0.5], [0.05, 0.5, 0.5], [0.95, 0.5, 0.5], [0.5, 0.5, 0.05], [0.5, 0.5, 0.95]]
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 const AROUND = [[0, 1, 0], [0, -1, 0], ...SIDES.map(([dx, dz]) => [dx, 0, dz])]
@@ -36,6 +46,8 @@ const middle = ([x, , z]) => ({ x: x + 0.5, z: z + 0.5 })
 const round = n => Math.round(n * 100) / 100
 const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 const feet = bot => { const p = bot.entity.position; return [Math.floor(p.x), Math.floor(p.y + 0.2), Math.floor(p.z)] }
+const near = (eye, cell) => far(eye, eye.map((n, i) => Math.min(Math.max(n, cell[i]), cell[i] + 1))) // to the cell
+const full = block => !!block.shapes?.some(s => s.every((n, i) => n === (i < 3 ? 0 : 1))) // it fills its cell
 const wet = block => WET.has(block.name) || !!block.isWaterlogged
 const harms = block => !block || wet(block) || UNSAFE.has(block.name) // a cell that is not loaded can hide all of these
 /** The columns of cells that her box covers. */
@@ -77,9 +89,9 @@ export class View {
   get eye () { const p = this.bot.entity.position; return [p.x, p.y + this.bot.entity.eyeHeight, p.z] }
 
   /** A straight line from her eyes to the cell touches no other block. */
-  sees (cell) {
+  sees (cell, aims = AIMS) {
     const eye = this.eye.map((n, i) => n + (i + 1) * 1e-5) // a line through the edge of two blocks must meet one of them
-    return AIMS.some(aim => {
+    return aims.some(aim => {
       const to = cell.map((n, i) => n + aim[i]); const way = to.map((n, k) => n - eye[k])
       const cuts = [0, 1] // the parts of the line in each cell, as fractions of its length
       for (const k of [0, 1, 2]) {
@@ -104,7 +116,7 @@ export class View {
   bare ([x, y, z]) {
     return AROUND.some(([dx, dy, dz]) => {
       const block = this.block(x + dx, y + dy, z + dz)
-      return !!block && !block.shapes.some(s => s.every((n, i) => n === (i < 3 ? 0 : 1)))
+      return !!block && !full(block)
     })
   }
 
@@ -202,13 +214,18 @@ export class View {
   }
 }
 
+/** How many of each name. */
+function counts (items) {
+  const all = {}
+  for (const { name, count } of items) all[name] = (all[name] ?? 0) + count
+  return all
+}
+
 /** Her place and her state. Names of the game only: no text that a player or the server wrote. */
 export function state (bot) {
-  const bag = {}
-  for (const item of bot.inventory.items()) bag[item.name] = (bag[item.name] ?? 0) + item.count
   return {
     at: point(bot.entity.position).map(round), cell: feet(bot), health: round(bot.health), food: bot.food,
-    time: bot.time.timeOfDay ?? null, hand: bot.heldItem?.name ?? null, bag
+    time: bot.time.timeOfDay ?? null, hand: bot.heldItem?.name ?? null, bag: counts(bot.inventory.items())
   }
 }
 
@@ -227,8 +244,8 @@ function look (bot) {
   const view = new View(bot); const [x, y, z] = feet(bot); const cells = []; const kinds = new Map()
   const { side, down, up } = VIEW
   for (let i = -side; i <= side; i++) for (let j = -down; j <= up; j++) for (let k = -side; k <= side; k++) cells.push([x + i, y + j, z + k])
-  const near = cell => far(view.eye, cell.map(n => n + 0.5))
-  for (const at of cells.sort((a, b) => near(a) - near(b))) {
+  const away = cell => far(view.eye, cell.map(n => n + 0.5))
+  for (const at of cells.sort((a, b) => away(a) - away(b))) {
     const name = view.block(...at)?.name
     if (!name || AIR.has(name) || !view.bare(at) || !view.sees(at)) continue
     if (kinds.has(name)) kinds.get(name).count++
@@ -280,8 +297,11 @@ async function follow (bot, way, begin, signal) {
   return end
 }
 
-async function walk (bot, { x, y, z }, signal) {
-  const to = [x, y, z]; const view = new View(bot); const begin = point(bot.entity.position)
+const walk = (bot, { x, y, z }, signal) => go(bot, [x, y, z], signal)
+
+/** The walk to a cell, on a way of `most` cells at most. */
+async function go (bot, to, signal, most = Infinity) {
+  const [x, y, z] = to; const view = new View(bot); const begin = point(bot.entity.position)
   if (far(begin, [x + 0.5, y, z + 0.5]) > FAR) return ['refused', 'too_far', {}]
   if (!view.block(...to)) return ['refused', 'not_loaded', {}]
   if (!view.sees(to) && !view.sees([x, y + 1, z])) return ['refused', 'not_in_sight', {}]
@@ -291,6 +311,7 @@ async function walk (bot, { x, y, z }, signal) {
   if (!start) return ['refused', 'no_start', {}]
   const way = view.way(start, to)
   if (!way) return ['refused', 'no_way', {}]
+  if (way.length > most) return ['refused', 'too_long', {}]
   let stop
   try {
     stop = await follow(bot, way, { x: begin[0], z: begin[2] }, signal)
@@ -303,13 +324,25 @@ async function walk (bot, { x, y, z }, signal) {
   return [far(begin, point(bot.entity.position)) > 0.3 ? 'partial' : 'refused', stop || 'not_there', data]
 }
 
+/** Call `read` each time that the server sends a block for this cell. The result ends that. */
+function watch (client, cell, read) {
+  const [x, y, z] = cell
+  const one = ({ location: at }) => { if (same(point(at), cell)) read() }
+  const many = ({ chunkCoordinates: at, records }) => {
+    const low = (x & 15) << 8 | (z & 15) << 4 | (y & 15)
+    if (same(point(at), cell.map(n => n >> 4)) && records.some(record => (record & 0xfff) === low)) read()
+  }
+  client.on('block_change', one); client.on('multi_block_change', many)
+  return () => { client.removeListener('block_change', one); client.removeListener('multi_block_change', many) }
+}
+
 async function dig (bot, { x, y, z, block: name }, signal, left) {
   const cell = [x, y, z]; const view = new View(bot); const block = view.block(...cell)
   if (!block) return ['refused', 'not_loaded', {}]
   if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
   if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
   if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
-  if (far(view.eye, view.eye.map((n, i) => Math.min(Math.max(n, cell[i]), cell[i] + 1))) > REACH) return ['refused', 'too_far', {}]
+  if (near(view.eye, cell) > REACH) return ['refused', 'too_far', {}]
   if (!view.sees(cell)) return ['refused', 'not_in_sight', {}]
   const danger = () => {
     const now = new View(bot); const under = y - feet(bot)[1]
@@ -332,14 +365,9 @@ async function dig (bot, { x, y, z, block: name }, signal, left) {
     sent = bot.blockAt(block.position, false)?.name ?? null
     broken ||= finished && (AIR.has(sent) || WET.has(sent))
   }
-  const one = ({ location: at }) => { if (same(point(at), cell)) read() }
-  const many = ({ chunkCoordinates: at, records }) => {
-    const low = (x & 15) << 8 | (z & 15) << 4 | (y & 15)
-    if (same(point(at), cell.map(n => n >> 4)) && records.some(record => (record & 0xfff) === low)) read()
-  }
   const ack = () => { handled = true }
-  const client = bot._client
-  client.on('block_change', one); client.on('multi_block_change', many); client.on('acknowledge_player_digging', ack)
+  const client = bot._client; const unwatch = watch(client, cell, read)
+  client.on('acknowledge_player_digging', ack)
   try {
     const other = () => sent !== null && sent !== name
     // What the server sent before her last hit is not from her: another cause changed the cell, and she stops.
@@ -351,16 +379,168 @@ async function dig (bot, { x, y, z, block: name }, signal, left) {
     if (await until(() => broken, wait, signal)) return ['ok', '', { cell, was: name, now: sent }]
     if (other()) return ['refused', 'other_block', { now: sent }]
   } finally {
-    client.removeListener('block_change', one); client.removeListener('multi_block_change', many)
-    client.removeListener('acknowledge_player_digging', ack)
+    unwatch(); client.removeListener('acknowledge_player_digging', ack)
   }
   if (!handled && sent !== name) return ['unknown', 'no_confirmation', {}]
   bot._updateBlockState(block.position, block.stateId)
   return ['refused', 'not_broken', { now: name }]
 }
 
+/** The items on the ground that she sees, NEAR blocks from `from` at most, the nearest one first. */
+function drops (bot, from) {
+  const view = new View(bot); const me = point(bot.entity.position)
+  return Object.values(bot.entities).filter(drop => drop.name === 'item' && drop.metadata[ITEM_DATA]).map(drop => {
+    const at = point(drop.position); const middle = [at[0], at[1] + 0.125, at[2]]; const cell = middle.map(Math.floor)
+    return { id: drop.id, at, cell, aim: middle.map((n, i) => n - cell[i]), item: drop.getDroppedItem() }
+  }).filter(({ at, cell, aim, item }) => item && far(at, from) <= NEAR && view.sees(cell, [aim]))
+    .sort((a, b) => far(a.at, me) - far(b.at, me))
+}
+
+/** Walk to a cell from which she takes this item: its own, or one beside it, 2 lower at most. */
+async function fetchDrop (bot, { id, at, cell: [x, y, z] }, most, signal) {
+  const view = new View(bot); const away = ([cx, , cz]) => Math.hypot(cx + 0.5 - at[0], cz + 0.5 - at[2])
+  const beside = [0, -1, -2].flatMap(dy => SIDES.map(([dx, dz]) => [x + dx, y + dy, z + dz])).sort((a, b) => away(a) - away(b))
+  for (const cell of [[x, y, z], ...beside]) {
+    if (view.floor(...cell) === null || !view.safeCell(...cell)) continue
+    const [status, reason] = await go(bot, cell, signal, most)
+    if (status === 'ok') await until(() => !bot.entities[id], PICKUP_MS, signal)
+    if (reason !== 'not_in_sight') return [status, reason]
+  }
+  return ['refused', 'not_reached']
+}
+
+async function collect (bot, _, signal, left) {
+  const from = point(bot.entity.position); const had = counts(bot.inventory.items())
+  const { inventoryStart, inventoryEnd } = bot.inventory
+  const seen = new Set(); const tried = new Set(); let why = ''; let owed = false
+  const room = item => bot.inventory.slots.slice(inventoryStart, inventoryEnd)
+    .some(slot => !slot || (slot.type === item.type && slot.count < slot.stackSize))
+  // The server tells that she took a thing, and sends her bag after that. An orb of experience does not go in the bag.
+  const took = ({ collectorEntityId: who, collectedEntityId: what }) => {
+    if (who === bot.entity.id && bot.entities[what]?.name === 'item') owed = true
+  }
+  const paid = () => { owed = false }
+  bot._client.on('collect', took); bot.inventory.on('updateSlot', paid)
+  try {
+    while (true) {
+      const lying = drops(bot, from)
+      for (const { id } of lying) seen.add(id)
+      const next = lying.find(({ id }) => !tried.has(id))
+      if (!next) break
+      const most = Math.floor((left() - SPARE_MS) / SLOW_MS)
+      if (tried.size >= ITEMS || most < 1) { why = 'limit'; break }
+      tried.add(next.id)
+      if (room(next.item)) {
+        const [status, reason] = await fetchDrop(bot, next, most, signal)
+        if (status === 'unknown') return [status, reason, {}]
+        if (reason === 'too_long') why = 'limit'
+        if (['way_changed', 'blocked', 'not_there'].includes(reason)) { why = reason; break }
+      }
+      if (!room(next.item)) why = 'full_bag'
+      await sleep(20, undefined, { signal }) // the frames of the server come in, also when she goes nowhere
+    }
+    if (!seen.size) return ['refused', 'nothing_near', {}]
+    if (!await until(() => !owed, CONFIRM_MS, signal)) return ['unknown', 'no_confirmation', {}]
+  } finally { bot._client.removeListener('collect', took); bot.inventory.removeListener('updateSlot', paid) }
+  const data = state(bot)
+  const more = Object.entries(data.bag).map(([name, n]) => [name, n - (had[name] ?? 0)]).filter(([, n]) => n > 0)
+  const rest = [...seen].map(id => bot.entities[id]?.getDroppedItem()).filter(Boolean)
+  data.gained = Object.fromEntries(more); data.left = Object.fromEntries(Object.entries(counts(rest)).slice(0, VIEW.kinds))
+  if (more.length && !rest.length) return ['ok', '', data]
+  return [more.length || far(from, data.at) > 0.3 ? 'partial' : 'refused', why || (rest.length ? 'not_reached' : 'gone'), data]
+}
+
+/** Her box, or the one of another entity, is in this cell. */
+function covers ({ position, name, width = 0, height = 0 }, cell) {
+  const hangs = HANGS[name]; const p = point(position); const wide = (hangs ?? width / 2) - 1e-6
+  const low = [p[0] - wide, p[1] - (hangs ?? 0), p[2] - wide]
+  const high = [p[0] + wide, p[1] + (hangs ?? height), p[2] + wide]
+  return cell.every((n, i) => low[i] < n + 1 && high[i] > n)
+}
+
+/** Why this cell cannot take a block now, or the side of the block that she clicks for it. */
+function spot (bot, cell) {
+  const view = new View(bot); const block = view.block(...cell); const { eye } = view
+  const no = (why, data = {}) => ({ refusal: ['refused', why, data] })
+  if (!block) return no('not_loaded')
+  // Air only: a plant or a layer of snow would go away, and she did not name it.
+  if (!AIR.has(block.name)) return no('not_free', { now: block.name })
+  if (near(eye, cell) > REACH) return no('too_far')
+  if (!view.sees(cell)) return no('not_in_sight')
+  if ([bot.entity, ...Object.values(bot.entities)].some(entity => covers(entity, cell))) return no('covered')
+  const beside = AROUND.map(side => [side, view.block(...cell.map((n, i) => n + side[i]))])
+  if (beside.some(([, other]) => other?.name === 'cactus')) return no('not_safe') // it breaks beside a block
+  for (const [side, base] of beside) {
+    if (!base || !full(base)) continue
+    const k = side.findIndex(n => n); const aims = AIMS.map(aim => aim.map((n, i) => i === k ? 0.5 + 0.499 * side[k] : n))
+    // A line from her eyes comes to this side of the block through the cell.
+    const aim = aims.find(aim => {
+      const to = cell.map((n, i) => n + aim[i])
+      return far(eye, to) <= REACH && view.sees(cell, [aim])
+    })
+    if (aim) return { base, side, aim, was: block.name }
+  }
+  return no('no_neighbour')
+}
+
+/** A block with one state that fills its cell: nothing in it depends on her direction, and it takes no second cell. */
+function plain (bot, name) {
+  const all = bot.registry.blocksByName; const kind = Object.hasOwn(all, name) ? all[name] : null
+  return !!kind && kind.minStateId === kind.maxStateId && full(kind) && !FALLS.test(name) && !NOT_PLACED.has(name)
+}
+
+/** Take this item in her hand. True when the server handled it. */
+async function hold (bot, { slot }, signal) {
+  const { hotbarStart } = bot.inventory
+  if (slot < hotbarStart) {
+    const to = bot.inventory.firstEmptyHotbarSlot() ?? hotbarStart + bot.quickBarSlot
+    await settled(bot.clickWindow(slot, to - hotbarStart, 2), signal) // one swap: an end of the visit leaves nothing between
+    slot = to
+  }
+  bot.setQuickBarSlot(slot - hotbarStart)
+  return await confirmed(bot, signal)
+}
+
+async function place (bot, { x, y, z, block: name }, signal, left) {
+  const cell = [x, y, z]
+  if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
+  if (!plain(bot, name)) return ['refused', 'cannot_place', {}]
+  const items = bot.inventory.items().filter(item => item.name === name)
+  if (!items.length) return ['refused', 'not_in_bag', {}]
+  const first = spot(bot, cell)
+  if (first.refusal) return first.refusal
+  if (left() < 2 * CONFIRM_MS + 1000) return ['refused', 'too_slow', {}]
+  // The slots of the hand are the last ones.
+  const item = items.find(item => item === bot.heldItem) ?? items.at(-1)
+  if (!await hold(bot, item, signal)) return ['unknown', 'no_confirmation', {}]
+  const { heldItem } = bot
+  if (heldItem?.name !== name) return ['refused', 'not_in_hand', {}]
+
+  const { slot, count } = heldItem; let sent = null; let paid = false; let handled = false; let mine = Infinity
+  const pay = (at, _, now) => { if (at === slot && (now?.count ?? 0) < count) paid = true }
+  const ack = ({ sequenceId }) => { if (sequenceId >= mine) handled = true } // not the answer to an earlier dig
+  const client = bot._client; const unwatch = watch(client, cell, () => { sent = new View(bot).block(...cell)?.name ?? null })
+  client.on('acknowledge_player_digging', ack); bot.inventory.on('updateSlot', pay)
+  try {
+    // With a block in her hand, a click of a player that sneaks opens no container and uses no door or button.
+    bot.setControlState('sneak', true)
+    const { refusal, base, side, aim, was } = spot(bot, cell) // the world changed while the server answered
+    if (refusal) return refusal
+    mine = bot._nextSequence() + 1; sent = null
+    const Vec3 = base.position.constructor; const delta = new Vec3(...aim.map((n, i) => side[i] ? 0.5 - side[i] / 2 : n))
+    await bot._genericPlace(base, new Vec3(...side.map(n => -n)), { delta, forceLook: true, swingArm: 'right' })
+    await until(() => sent === name ? paid : handled, CONFIRM_MS, signal)
+    if (sent === name && paid) return ['ok', '', { cell, was, now: sent }]
+    return handled && !paid && sent !== name ? ['refused', 'not_placed', { now: sent ?? was }] : ['unknown', 'no_confirmation', {}]
+  } finally {
+    bot.clearControlStates(); unwatch()
+    client.removeListener('acknowledge_player_digging', ack); bot.inventory.removeListener('updateSlot', pay)
+  }
+}
+
 const CELL = { x: 'int', y: 'int', z: 'int' }
-const ACTIONS = { look: [look, {}], walk: [walk, CELL], dig: [dig, { ...CELL, block: 'string' }] }
+const BLOCK = { ...CELL, block: 'string' }
+const ACTIONS = { look: [look, {}], walk: [walk, CELL], dig: [dig, BLOCK], collect: [collect, {}], place: [place, BLOCK] }
 
 /** One action. `left` gives the milliseconds to the deadline. */
 export async function act (bot, { name, args }, signal, left) {

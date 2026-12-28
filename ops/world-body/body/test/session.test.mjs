@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Session } from '../session.mjs'
-import { FakeBot, PRIVATE } from './fake.mjs'
+import { FakeBot, PRIVATE, registry } from './fake.mjs'
 
 const RECORD = new URL('transcript.jsonl', import.meta.url)
 const WHO = { v: 1, generation: 'g1', session: 's1', visit: 'v1' }
@@ -20,7 +20,7 @@ class Visit {
     this.session.start()
   }
 
-  send (op, more = {}) { this.input.write(JSON.stringify({ ...WHO, op, seq: this.seq++, deadline_ms: 20000, ...more }) + '\n') }
+  send (op, more = {}) { this.input.write(JSON.stringify({ ...WHO, op, seq: this.seq++, deadline_ms: 30000, ...more }) + '\n') }
 
   async ask (op, more) {
     const had = this.lines.length; const begin = performance.now()
@@ -54,9 +54,10 @@ function fill (name, [x0, x1], [y0, y1], [z0, z1]) {
 const go = (cells, [x, y, z], more, server = {}) => once(cells, server, 'walk', { x, y, z }, more)
 
 test('the transcript is what the body says', async () => {
-  const visit = new Visit({ '2,64,0': 'dirt', '0,64,3': 'snow_block' })
+  const visit = new Visit({ '2,64,0': 'dirt', '0,64,3': 'snow_block' }, { drops: [['coal', 2, [-1.5, 64, 2.5]]] })
   const steps = [['open'], ['act', 'look', {}], ['act', 'dig', { x: 2, y: 64, z: 0, block: 'dirt' }],
-    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'snow_block' }], ['act', 'walk', { x: 2, y: 64, z: 0 }], ['act', 'fly', {}], ['close']]
+    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'snow_block' }], ['act', 'walk', { x: 2, y: 64, z: 0 }],
+    ['act', 'place', { x: 2, y: 64, z: 2, block: 'dirt' }], ['act', 'collect', {}], ['act', 'fly', {}], ['close']]
   const rows = []
   for (const [op, name, args] of steps) {
     const answer = name ? await visit.act(name, args) : await visit.ask(op)
@@ -219,7 +220,7 @@ test('dig refuses before the first hit', async () => {
   const cells = { '2,64,0': 'snow_block', '3,64,3': 'bedrock', '2,63,0': 'dirt', '-2,64,0': 'dirt', '9,64,0': 'dirt', '0,64,-3': 'water', '-2,64,3': 'dirt', '-2,65,3': 'gravel', '1,64,-3': 'dirt', '2,64,3': ['oak_slab', { waterlogged: true }] }
   for (const [x, y, z, block, reason, server] of [[2, 64, 0, 'snow_block', 'ambiguous'], [-2, 64, 0, 'stone', 'other_block'], [3, 64, 3, 'bedrock', 'cannot_dig'],
     [0, 64, -3, 'water', 'cannot_dig'], [1, 64, -3, 'dirt', 'not_safe'], [-2, 64, 3, 'dirt', 'not_safe'], [2, 64, 3, 'oak_slab', 'not_safe'], [2, 63, 0, 'dirt', 'not_in_sight'], [9, 64, 0, 'dirt', 'too_far'], [0, 63, 0, 'stone', 'under_her'],
-    [99, 64, 0, 'dirt', 'not_loaded'], [-2, 64, 0, 'dirt', 'too_slow', { digTime: 17000 }], [-2, 64, 0, 'dirt', 'cannot_dig', { digTime: Infinity }]]) {
+    [99, 64, 0, 'dirt', 'not_loaded'], [-2, 64, 0, 'dirt', 'too_slow', { digTime: 27000 }], [-2, 64, 0, 'dirt', 'cannot_dig', { digTime: Infinity }]]) {
     const got = await once(cells, server, 'dig', { x, y, z, block })
     assert.deepEqual(got.said, ['refused', reason], `${x},${y},${z}`); assert.ok(!got.did.includes('dig'), reason)
   }
@@ -229,8 +230,117 @@ test('dig refuses before the first hit', async () => {
   assert.deepEqual(held.said, ['refused', 'under_her'])
 })
 
+/** The items of the bag: slots 9 to 35, and 36 to 44 for the hand. */
+const bag = (name, count) => Object.fromEntries(Array.from({ length: 36 }, (_, i) => [i + 9, [name, count]]))
+const take = (drops, { cells = {}, ...more } = {}, server = {}) => once(cells, { drops, ...server }, 'collect', {}, more)
+
+test('collect takes what she sees near her, and tells what the bag gained', async () => {
+  const wall = fill('stone', [-9, 9], [64, 67], [-4, -4])
+  const got = await take([['dirt', 3, [4.5, 64, 0.5], 2000], ['coal', 2, [-3.5, 64, 2.5]], ['experience_orb', 1, [2.5, 64, 0.5]],
+    ['diamond', 1, [0.5, 64, 9.5]], ['emerald', 1, [0.5, 64, -5.5]]], { cells: wall })
+  assert.deepEqual(got.said, ['ok', '']); assert.deepEqual([got.answer.data.gained, got.answer.data.left], [{ dirt: 3, coal: 2 }, {}])
+  assert.deepEqual(got.answer.data.bag, { dirt: 8, coal: 2 }); assert.ok(!got.did.some(what => /^(dig|click|hand|swap)/.test(what)))
+  const none = await take([['diamond', 1, [0.5, 64, 9.5]], ['emerald', 1, [0.5, 64, -5.5]]], { cells: wall })
+  assert.deepEqual(none.said, ['refused', 'nothing_near']); assert.ok(!none.did.includes('forward'))
+})
+
+test('collect goes only where a walk goes', async () => {
+  // One item lies on a post, so she takes it from beside it. The other one is in water.
+  const cells = { '3,64,0': 'oak_fence', '-3,64,0': 'water' }
+  const got = await take([['coal', 1, [3.5, 65.5, 0.5]], ['dirt', 1, [-2.5, 64, 0.5]]], { cells })
+  assert.deepEqual(got.said, ['partial', 'not_reached']); assert.deepEqual([got.answer.data.gained, got.answer.data.left], [{ coal: 1 }, { dirt: 1 }])
+  assert.ok(!got.bot.touched.has('water'))
+  const wet = await take([['dirt', 1, [-2.5, 64, 0.5]]], { cells }); assert.deepEqual(wet.said, ['refused', 'not_reached']); assert.ok(!wet.did.includes('forward'))
+})
+
+test('collect tells what the world did to an item or to her way', async () => {
+  const gone = await take([['coal', 1, [6.5, 64, 0.5]]], { during: bot => setTimeout(() => { delete bot.entities[2] }, 500) })
+  assert.deepEqual(gone.said, ['partial', 'gone']); assert.deepEqual([gone.answer.data.gained, gone.answer.data.left, gone.answer.data.bag], [{}, {}, { dirt: 5 }])
+  // After a change on the way, she does not go to the next item.
+  const lava = bot => setTimeout(() => { for (const cell of Object.keys(fill('lava', [5, 5], [64, 64], [-9, 9]))) bot.cells.set(cell, 'lava') }, 500)
+  const cut = await take([['coal', 1, [6.5, 64, 0.5]], ['dirt', 1, [-6, 64, 0.5]]], { during: lava })
+  assert.deepEqual(cut.said, ['partial', 'way_changed']); assert.deepEqual(cut.answer.data.left, { coal: 1, dirt: 1 }); assert.ok(!cut.bot.touched.has('lava'))
+  assert.deepEqual((await take([['coal', 1, [2.5, 64, 0.5]]], {}, { noBag: true })).said, ['unknown', 'no_confirmation'])
+  assert.deepEqual((await take([['coal', 1, [2.5, 64, 0.5]]], {}, { silent: true })).said, ['unknown', 'no_confirmation'])
+})
+
+test('collect stops at a full bag and at its limits', async () => {
+  const full = await take([['dirt', 1, [3.5, 64, 0.5]]], {}, { bag: bag('stone', 64) })
+  assert.deepEqual(full.said, ['refused', 'full_bag']); assert.ok(!full.did.includes('forward'))
+  const last = await take([['dirt', 1, [3.5, 64, 0.5]], ['dirt', 1, [-4.5, 64, 0.5]]], {}, { bag: { ...bag('stone', 64), 20: ['dirt', 63] } })
+  assert.deepEqual(last.said, ['partial', 'full_bag']); assert.deepEqual([last.answer.data.gained, last.answer.data.left], [{ dirt: 1 }, { dirt: 1 }])
+  const names = Object.keys(registry.itemsByName).slice(100, 145); const high = names.map(name => [name, 1, [2.5, 67.5, 0.5]])
+  const many = await take(high); assert.deepEqual(many.said, ['refused', 'limit']); assert.equal(Object.keys(many.answer.data.left).length, 40)
+  const few = await take(high.slice(0, 16)); assert.deepEqual(few.said, ['refused', 'not_reached'])
+  for (const deadline_ms of [12500, 19000]) { // no time at all, and no time for 7 cells
+    const late = await take([['dirt', 1, [7.5, 64, 0.5]]], { deadline_ms }); assert.deepEqual(late.said, ['refused', 'limit']); assert.ok(!late.did.includes('forward'))
+  }
+})
+
+const put = (cells, [x, y, z], server = {}, { block = 'dirt', ...more } = {}) => once(cells, server, 'place', { x, y, z, block }, more)
+const clicks = got => got.did.filter(what => what.startsWith('click'))
+
+test('place clicks the side that she sees, and her hand is the one of the server', async () => {
+  for (const [cells, cell, click] of [[{}, [2, 64, 0], 'click 2,63,0 0,1,0 0.5,1,0.5'], [{ '3,66,0': 'stone' }, [2, 66, 0], 'click 3,66,0 -1,0,0 0,0.5,0.5'],
+    [{ '2,68,0': 'stone' }, [2, 67, 0], 'click 2,68,0 0,-1,0 0.5,0,0.5']]) {
+    const got = await put(cells, cell)
+    assert.deepEqual([...got.said, got.answer.data], ['ok', '', { cell, was: 'air', now: 'dirt' }]); assert.deepEqual(clicks(got), [click])
+    assert.ok(got.did.lastIndexOf('clear') > got.did.indexOf(click))
+  }
+  // From the bag to a free slot of the hand, to the slot in use when none is free, and with no swap when it is there.
+  const hotbar = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [i + 36, ['stone', 1]]))
+  for (const [slots, moves, stone] of [[{ 9: ['dirt', 2], 36: ['stone', 1] }, ['swap 9 1', 'hand 1'], 1], [{ 9: ['dirt', 2], ...hotbar }, ['swap 9 0', 'hand 0'], 9],
+    [{ 9: ['dirt', 1], 40: ['dirt', 1] }, ['hand 4'], undefined], [{ 36: ['dirt', 1], 40: ['dirt', 1] }, ['hand 0'], undefined]]) {
+    const visit = new Visit({}, { bag: slots }); await visit.ask('open')
+    assert.deepEqual(said(await visit.act('place', { x: 2, y: 64, z: 0, block: 'dirt' })), ['ok', ''])
+    assert.deepEqual(visit.bot.did.filter(what => /^(swap|hand)/.test(what)), moves)
+    const { hand, bag } = (await visit.act('look')).data; const more = moves[0] === 'hand 0' || moves[0] === 'hand 4'
+    assert.deepEqual([hand, bag.dirt, bag.stone], [more ? null : 'dirt', 1, stone]); visit.input.end(); assert.ok(await visit.over())
+  }
+})
+
+test('place refuses before she moves her hand', async () => {
+  const wall = fill('stone', [1, 1], [64, 67], [-9, 9]); const mob = (...one) => ({ mobs: [one] })
+  for (const [cells, cell, reason, more, server] of [[{ '2,64,0': 'short_grass' }, [2, 64, 0], 'not_free'], [{ '2,64,0': 'water' }, [2, 64, 0], 'not_free'], [{}, [7, 64, 0], 'too_far'], [{}, [99, 64, 0], 'not_loaded'],
+    [wall, [2, 64, 0], 'not_in_sight'], [{}, [0, 65, 0], 'covered'], [{}, [1, 64, 0], 'covered', { at: [0.8, 64, 0.5] }],
+    [{}, [2, 64, 0], 'covered', {}, mob('pig', 0.9, 0.9, [3.2, 63.5, 0.5])], [{}, [2, 64, 0], 'covered', {}, { drops: [['coal', 1, [2.1, 64, 0.9], 9000]] }],
+    [{}, [2, 64, 0], 'covered', {}, mob('painting', 0.5, 0.5, [2.97, 65.5, 0.5])], [{ '3,64,0': 'cactus' }, [2, 64, 0], 'not_safe'],
+    [{}, [2, 66, 0], 'no_neighbour'], [{ '2,63,0': 'oak_slab' }, [2, 64, 0], 'no_neighbour'], [{ '2,64,0': 'chest' }, [2, 65, 0], 'no_neighbour'],
+    [{ '1,66,0': 'stone' }, [2, 66, 0], 'no_neighbour'], [{ '5,66,0': 'stone' }, [4, 66, 0], 'no_neighbour'], // behind the block, and too far for her arm
+    [{}, [2, 64, 0], 'too_slow', { deadline_ms: 7000 }], [{}, [2, 64, 0], 'not_in_bag', { block: 'gold_block' }], [{}, [2, 64, 0], 'ambiguous', { block: 'birch_planks' }],
+    ...['gravel', 'oak_door', 'white_bed', 'sunflower', 'water', 'oak_log', 'oak_stairs', 'white_carpet', 'torch', 'tnt', 'sponge', 'redstone_block', 'ice', 'magma_block', 'stick', 'constructor']
+      .map(block => [{}, [2, 64, 0], 'cannot_place', { block }])]) {
+    const got = await put(cells, cell, server, more); const what = `${reason} ${more?.block ?? cell}`
+    assert.deepEqual(got.said, ['refused', reason], what); assert.ok(!got.did.some(did => /^(click|hand|swap)/.test(did)), what)
+  }
+})
+
+test('a place is ok only when the server put the block there and took it from her hand', async () => {
+  await Promise.all([['refuse', ['refused', 'not_placed'], 'air'], ['other', ['refused', 'not_placed'], 'cobblestone'], ['theirs', ['unknown', 'no_confirmation']],
+    ['spent', ['unknown', 'no_confirmation']], ['silent', ['unknown', 'no_confirmation']]].map(async ([place, want, now]) => {
+    const got = await put({}, [2, 64, 0], { place }); assert.deepEqual(got.said, want, place); assert.equal(got.answer.data.now, now, place)
+  }))
+})
+
+test('place looks again after the server answered for her hand', async () => {
+  const stone = { '3,66,0': 'stone' }; const drop = bot => bot.drop('coal', 1, [2.5, 66, 0.5], 9000)
+  for (const [change, reason, server] of [[bot => bot.cells.set('2,66,0', 'dirt'), 'not_free'], [bot => bot.cells.delete('3,66,0'), 'no_neighbour'], [drop, 'covered'],
+    [bot => { bot.entity.position.x = -4 }, 'too_far'], [bot => { bot.put(36); bot.put(9) }, 'not_in_hand'], [() => {}, 'not_in_hand', { keepsHand: true, bag: { 40: ['dirt', 1] } }]]) {
+    const got = await put(stone, [2, 66, 0], { slow: 300, ...server }, { during: bot => setTimeout(() => change(bot), 150) })
+    assert.deepEqual(got.said, ['refused', reason]); assert.deepEqual(clicks(got), [], reason)
+  }
+  const none = await put({}, [2, 64, 0], { silent: true }); assert.deepEqual(none.said, ['unknown', 'no_confirmation']); assert.deepEqual(clicks(none), [])
+})
+
+test('a click on a block that reacts places, and opens nothing', async () => {
+  for (const name of ['barrel', 'crafting_table', 'furnace', 'note_block']) {
+    const got = await put({ '2,64,0': name }, [2, 65, 0]); assert.deepEqual(got.said, ['ok', ''], name)
+    assert.ok(clicks(got)[0].startsWith('click 2,64,0') && !got.did.includes('open'), name)
+  }
+})
+
 test('arguments that do not fit do nothing', async () => {
-  for (const [name, args] of [['walk', { x: 1, y: 64 }], ['walk', { x: 1.5, y: 64, z: 0 }], ['walk', { x: '1', y: 64, z: 0 }], ['look', { far: true }],
+  for (const [name, args] of [['walk', { x: 1, y: 64 }], ['walk', { x: 1.5, y: 64, z: 0 }], ['walk', { x: '1', y: 64, z: 0 }], ['look', { far: true }], ['collect', { x: 1 }], ['place', { x: 1, y: 64, z: 0 }],
     ['dig', { x: 1, y: 64, z: 0, block: 7 }], ['walk', { x: 1, y: 64, z: 0, dig: true }]]) {
     assert.deepEqual((await once({}, {}, name, args)).said, ['refused', 'bad_args'])
   }
@@ -240,19 +350,20 @@ test('arguments that do not fit do nothing', async () => {
 test('each end stops the action, leaves the server and gives no late answer', async () => {
   const ends = { eof: v => v.input.end(), signal: v => v.session.leave(), second: v => v.send('close'), garbage: v => v.input.write('{}\n') }
   const kicks = { kicked: v => v.bot.emit('kicked', PRIVATE), connection: v => v.bot.end(), dead: v => v.bot.emit('death') }
-  for (const [name, args] of [['walk', { x: 9, y: 64, z: 0 }], ['dig', { x: 2, y: 64, z: 0, block: 'dirt' }]]) {
+  for (const [name, args] of [['walk', { x: 9, y: 64, z: 0 }], ['dig', { x: 2, y: 64, z: 0, block: 'dirt' }],
+    ['collect', {}], ['place', { x: 2, y: 64, z: 0, block: 'dirt' }]]) {
     for (const [what, end] of Object.entries({ ...ends, ...kicks, deadline: null })) {
-      const visit = new Visit(name === 'dig' ? { '2,64,0': 'dirt' } : {}, { digTime: 600 }); await visit.ask('open')
-      // A dig that does not fit in its time is refused, so the clock of the test moves the end of a dig.
-      const more = end ? {} : { deadline_ms: name === 'walk' ? 300 : 4900 }
+      const visit = new Visit(name === 'dig' ? { '2,64,0': 'dirt' } : {}, { digTime: 600, place: 'silent', drops: [['coal', 1, [7.5, 64, 0.5]]] }); await visit.ask('open')
+      // An action that does not fit in its time is refused, so for each other one the test gives the end.
+      const more = end || name !== 'walk' ? {} : { deadline_ms: 300 }
       if (!end && name === 'dig') visit.bot.server.dig = 'silent'
       const answer = visit.act(name, args, more)
       await sleep(100)
-      if (!end && name === 'dig') visit.session.over.abort('deadline')
+      if (!end && name !== 'walk') visit.session.over.abort('deadline')
       end?.(visit)
       assert.deepEqual(said(await answer), what in ends ? null : ['unknown', what], `${name} ${what}`)
       assert.ok(await visit.over(), `${name} ${what}`)
-      const { did } = visit.bot; const last = Math.max(did.lastIndexOf('forward'), did.lastIndexOf('dig'))
+      const { did } = visit.bot; const last = Math.max(did.lastIndexOf('forward'), did.lastIndexOf('dig'), did.findLastIndex(what => what.startsWith('click')))
       assert.ok(last >= 0 && did.lastIndexOf('clear') > last && did.lastIndexOf('stop_dig') > last, `${name} ${what}`)
       const count = did.length; await sleep(60); assert.equal(did.length, count, `${name} ${what} goes on`)
     }
