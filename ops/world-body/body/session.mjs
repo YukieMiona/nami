@@ -99,7 +99,8 @@ export class Session {
 
   /** Stop what she does now. Before the login, the bot has none of these functions. */
   halt () {
-    try { this.bot?.clearControlStates?.() } catch {} // a closed connection can refuse the packet
+    // A closed connection can refuse the packet. She sneaks until she is gone, so a slide ends at the edge of a block.
+    try { this.bot?.clearControlStates?.(); this.bot?.setControlState?.('sneak', true) } catch {}
     try { this.bot?.stopDigging?.() } catch {}
   }
 

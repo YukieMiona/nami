@@ -654,7 +654,7 @@ export async function tidy (bot, signal) {
 }
 
 /** Make the recipe one time. `step` does one click or throws a Stop. */
-async function make (window, { cells, table }, item, step, { gained, used }) {
+async function make (window, { cells, table }, item, step, { gained, used, lost }) {
   const { slots, inventoryStart: start, inventoryEnd: end } = window
   const held = () => counts([...slots.slice(1, table ? 10 : 5), ...slots.slice(start, end), window.selectedItem].filter(Boolean))
   const find = test => slots.findIndex((slot, i) => i >= start && i < end && test(slot))
@@ -688,7 +688,7 @@ async function make (window, { cells, table }, item, step, { gained, used }) {
     if (more > 0) gained[name] = (gained[name] ?? 0) + more
     if (more < 0) used[name] = (used[name] ?? 0) - more
   }
-  if ((after[item] ?? 0) - (before[item] ?? 0) < count) throw new Stop('dropped')
+  if ((after[item] ?? 0) - (before[item] ?? 0) < count) { lost.push(item); throw new Stop('dropped') }
   for (const { slot } of cells) if (slots[slot]) await step([slot, 0, 1], () => !slots[slot]) // an empty bucket stays there
 }
 
@@ -699,14 +699,13 @@ async function craft (bot, { item, count }, signal, left) {
   const found = plan(bot, { item, count })
   if (found.refusal) return found.refusal
   if (found.lacks) return ['refused', 'missing', told(bot, found)]
-  const had = counts(bot.inventory.items()); const did = { gained: {}, used: {} }; let moved = false; let stop = null
+  const had = counts(bot.inventory.items()); const did = { gained: {}, used: {}, lost: [] }; let moved = false; let stop = null
   try {
     const window = found.table ? await openTable(bot, signal) : bot.inventory
     const step = async (what, done) => {
       if (left() < END_MS) throw new Stop('too_slow') // this click, and the end
-      if ((bot.currentWindow ?? bot.inventory) !== window) throw new Stop('window_closed')
       moved = true
-      if (!await click(bot, window, what, done, signal)) throw new Stop('not_moved')
+      if (!await click(bot, window, what, done, signal)) throw new Stop((bot.currentWindow ?? bot.inventory) === window ? 'not_moved' : 'window_changed')
       await sleep(PACE_MS, undefined, { signal })
     }
     while ((did.gained[item] ?? 0) < count) await make(window, found, item, step, did)
@@ -714,8 +713,8 @@ async function craft (bot, { item, count }, signal, left) {
   if (!await tidy(bot, signal)) return ['unknown', 'no_confirmation', {}]
   const now = counts(bot.inventory.items()); const { gained, used } = did
   // What the field or the cursor had and the bag did not take back.
-  const lost = Object.keys({ ...had, ...gained }).filter(name => (now[name] ?? 0) < (had[name] ?? 0) + (gained[name] ?? 0) - (used[name] ?? 0))
-  const data = { ...state(bot), gained, used, lost, ...stop?.data }
+  const short = Object.keys({ ...had, ...gained }).filter(name => (now[name] ?? 0) < (had[name] ?? 0) + (gained[name] ?? 0) - (used[name] ?? 0))
+  const lost = [...new Set([...did.lost, ...short])]; const data = { ...state(bot), gained, used, lost, ...stop?.data }
   if (!stop && !lost.length) return ['ok', '', data]
   return [moved || lost.length ? 'partial' : 'refused', stop?.message ?? 'dropped', data]
 }

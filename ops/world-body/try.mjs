@@ -85,7 +85,7 @@ const stands = cell => async data => {
 }
 
 /** Is the count of this item in her bag the one of the server? `clear` with 0 counts and takes nothing. */
-const has = async (name, count) => !!await ask(`clear ${NAME} ${name} 0`, new RegExp(`Found ${count} matching`), 2000)
+const has = async (name, count) => !!await ask(`clear ${NAME} ${name} 0`, count ? new RegExp(`Found ${count} matching`) : /No items were found/, 2000)
 
 async function place_and_collect (visit, at) {
   const slot = (n, thing) => order(`item replace entity ${NAME} container.${n} with ${thing}`)
