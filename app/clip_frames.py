@@ -43,6 +43,11 @@ _MAX_PIXELS = 4_800_000
 FFMPEG_SEM = asyncio.Semaphore(2)
 
 
+# How a caller runs a command of `media_command`. The error text goes nowhere: a damaged clip of 3.4 MB writes 93 MB of it, and the
+# bot would hold that in its own memory, where no limit of ffmpeg counts it.
+QUIET = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+
+
 def media_command(*inputs: Sequence[str], then: Sequence[str], probe: bool = False) -> list[str]:
     """The command of ffmpeg, or of ffprobe with `probe`, for files of another person. Each call of the two in `app/` is made
     here, and `tests/offline_guard.py` refuses another one.
@@ -73,7 +78,7 @@ def clip_seconds(path: str) -> float:
         return 0.0
     cmd = media_command((path,), then=("-show_entries", "format=duration", "-of", "default=nw=1:nk=1"), probe=True)
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+        done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
         seconds = float((done.stdout or b"").strip() or 0)
     except (subprocess.SubprocessError, OSError, RuntimeError, ValueError):
         return 0.0
@@ -112,7 +117,7 @@ def own_sound(data: bytes, most: int) -> tuple[bytes, float]:
 
 
 def _output(cmd: list[str], data: bytes = b"") -> bytes:
-    return subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=FFMPEG_TIMEOUT, check=True).stdout
+    return subprocess.run(cmd, input=data, **QUIET, timeout=FFMPEG_TIMEOUT, check=True).stdout
 
 
 def sheet_filter(seconds: float) -> str:

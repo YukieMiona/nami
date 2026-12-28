@@ -2896,8 +2896,8 @@ def test_s25_a_file_does_not_decide_the_memory() -> None:
 
         # A new reader in `app/` cannot forget the limits: the guard of the tests refuses its command.
         whole = clip_frames.media_command((path,), then=("-show_format",), probe=True)
-        for name, cmd, refused in (("no_memory_limit", alone, True), ("one_of_two_frames", [*whole, "-i", path], True), ("whole", whole, False)):
-            reader = compile("run(cmd, stdout=-3, stderr=-3).wait()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
+        for name, cmd, refused in (("no_memory_limit", alone, True), ("one_of_two_frames", [*whole, "-i", path], True), ("whole", whole, False), ("error_text", whole, True)):
+            reader = compile(f"run(cmd, stdout=-3, stderr={-1 if name == 'error_text' else -3}).communicate()", os.path.join(os.path.dirname(clip_frames.__file__), "new_reader.py"), "exec")
             try:
                 exec(reader, {"run": offline_guard.GuardedPopen, "cmd": cmd})
                 got = False

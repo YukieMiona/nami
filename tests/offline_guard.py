@@ -373,9 +373,10 @@ def check_python_cmd_flags(cmd_args: Any, executable: Any = None) -> None:
         idx += 1
 
 
-def check_decoder_limit(cmd_args: Any) -> None:
+def check_decoder_limit(cmd_args: Any, stderr: Any = None) -> None:
     """Refuse a run of ffmpeg or ffprobe from `app/` with no memory limit for the process (where the computer has the programs for
-    it), or with an input that has no frame limit. `clip_frames.media_command` gives both: a file decides how much memory they take."""
+    it), or with an input that has no frame limit. `clip_frames.media_command` gives both: a file decides how much memory they take.
+    A file also decides how much error text there is, so a run keeps none (`clip_frames.QUIET`). `watch._fetch` reads the answer of a server."""
     words = [str(word) for word in cmd_args] if isinstance(cmd_args, (list, tuple)) else []
     names = [Path(word).stem.lower() for word in words]
     start = next((at for at, name in enumerate(names) if name in ("ffmpeg", "ffprobe") and (not at or words[at - 1] == "--")), None)
@@ -388,6 +389,8 @@ def check_decoder_limit(cmd_args: Any) -> None:
     unlimited = not limits <= set(names[:start]) and all(map(shutil.which, limits))
     if unlimited or not 0 < words.count("-i") == words.count("-max_pixels"):
         _deny(f"{names[start]} from {frame.f_code.co_filename} has no memory limit or no -max_pixels; use clip_frames.media_command")
+    if stderr == subprocess.PIPE and frame.f_code.co_name != "_fetch":
+        _deny(f"{names[start]} from {frame.f_code.co_filename} keeps its error text in the memory of the bot; use clip_frames.QUIET")
 
 
 def inject_mock_credentials(env: dict[str, str]) -> None:
@@ -408,7 +411,7 @@ class GuardedPopen(_orig_popen):
         # 1. Check Python options, blocking flags that bypass hooks (-S, -I, -E, etc.)
         cmd_args = kw.get("args") if "args" in kw else (args[0] if args else [])
         check_python_cmd_flags(cmd_args, kw.get("executable"))
-        check_decoder_limit(cmd_args)
+        check_decoder_limit(cmd_args, kw.get("stderr"))
 
         # 2. Environment sanitization and guard bootstrap propagation
         env = dict(kw.get("env") if kw.get("env") is not None else os.environ)

@@ -32,7 +32,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .clip_frames import FFMPEG_SEM, SPEECH_OGG, clip_seconds, media_command, sheet_filter
+from .clip_frames import FFMPEG_SEM, QUIET, SPEECH_OGG, clip_seconds, media_command, sheet_filter
 from .db import Store
 from .events import log_event
 from .i18n import normalize_locale
@@ -198,13 +198,13 @@ def _contact_sheet(path: str, seconds: float) -> str:
         # the full decode took 67.8 s, past the 60 s timeout; keyframes only took 1.8 s.
         keyframes = media_command((*start, "-skip_frame", "nokey", path), then=sheet)
         try:
-            subprocess.run(keyframes, capture_output=True, timeout=60, check=True)
+            subprocess.run(keyframes, **QUIET, timeout=60, check=True)
             if os.path.exists(out) and os.path.getsize(out) > 0:
                 return _png_data_url(out)
         except subprocess.CalledProcessError:
             pass  # Only a command error permits another run. A timeout propagates to _look.
         log.warning("Link frames from keyframes only unavailable; the full decode runs")
-    subprocess.run(media_command((*start, path), then=sheet), capture_output=True, timeout=60, check=True)
+    subprocess.run(media_command((*start, path), then=sheet), **QUIET, timeout=60, check=True)
     return _png_data_url(out)
 
 
@@ -228,7 +228,7 @@ def _soundtrack(path: str, seconds: float) -> list[bytes]:
         "-y", "-t", f"{seconds:.3f}", "-vn", *SPEECH_OGG, "-f", "segment",
         "-segment_time", str(_SOUND_PIECE_SECONDS), pattern,
     ))
-    subprocess.run(cmd, capture_output=True, timeout=60, check=True)
+    subprocess.run(cmd, **QUIET, timeout=60, check=True)
     folder = os.path.dirname(path)
     names = sorted(n for n in os.listdir(folder) if n.startswith(os.path.basename(path) + ".part"))
     pieces = []

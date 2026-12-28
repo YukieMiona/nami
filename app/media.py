@@ -34,6 +34,7 @@ from .clip_frames import (
     FFMPEG_SEM,
     FFMPEG_TIMEOUT,
     FFPROBE,
+    QUIET,
     clip_seconds,
     media_command,
     sheet_filter,
@@ -305,7 +306,7 @@ def clip_has_audio(path: str) -> bool | None:
         return None
     cmd = media_command((path,), then=("-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"), probe=True)
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+        done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
     except (subprocess.SubprocessError, OSError):
         return None
     if done.returncode != 0:
@@ -821,16 +822,12 @@ def _webm_montage(data: bytes, suffix: str = ".webm") -> str | None:
             handle.write(data)
         cmd = media_command((src,), then=("-y", "-vf", sheet_filter(clip_seconds(src)), "-frames:v", "1", dst))
         try:
-            done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+            done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
         except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
             log.warning("ffmpeg frame extraction failed error=%s: %s", type(exc).__name__, exc)
             return None
         if done.returncode != 0 or not os.path.exists(dst):
-            log.warning(
-                "ffmpeg frame extraction returned code=%s: %s",
-                done.returncode,
-                (done.stderr or b"")[-200:].decode("utf-8", "replace"),
-            )
+            log.warning("ffmpeg frame extraction returned code=%s", done.returncode)
             return None
         with open(dst, "rb") as handle:
             png = handle.read()
