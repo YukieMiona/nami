@@ -21,14 +21,14 @@ She runs on your computer. Her memories stay there.
 
 **She has days.** The water line in the picture above is a mood across one day. Kind words lift it, and rude words pull it down. At night she sleeps.
 
-**She can stay silent.** You set how often she joins on her own. When she decides not to speak, the control app shows you why.
+**She can stay silent.** You set how often she joins on her own. When she decides not to speak, [the control app](docs/HOWTO.md#open-the-control-app) shows you why.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-en-dark.webp">
   <img src="docs/images/app-en-light.webp" alt="Two pages of the control app with sample data: how the members of a group made her feel, and the times she spoke or chose not to" width="100%">
 </picture></p>
 
-**She forgets when you ask.** Any member can send `/forgetme`. She then stops her notes about that person.
+**You can ask her to forget.** Any member can send `/forgetme`. She deletes her notes about that person and writes no new ones.
 
 She writes English, Chinese and Japanese. She sees photos and stickers. [With more setup](docs/HOWTO.md#turn-on-more-features) she can search the web, send voice messages, keep a diary, and build in a small world of blocks. If you sincerely ask, she tells you that she is an AI.
 
@@ -36,8 +36,8 @@ She writes English, Chinese and Japanese. She sees photos and stickers. [With mo
 
 No knowledge of servers is necessary. You need three things:
 
-- **A computer that stays on.** Windows, Mac or Linux. She cannot answer while it sleeps. On Windows, set the sleep time to **Never** in **Settings**, **System**, **Power**. A rented Linux server with 2 GB of memory is also sufficient.
-- **Telegram,** if possible on the same computer. [web.telegram.org](https://web.telegram.org) works in the browser.
+- **A computer that stays on.** Windows, Mac or Linux. She cannot answer while it sleeps. On Windows, set the sleep time to **Never** in **Settings**, **System**, **Power**. Keep a laptop open and connected to power. A rented Linux server with 2 GB of memory is also sufficient.
+- **Telegram, and a group** where you can add members. On the computer where you do the setup, [web.telegram.org](https://web.telegram.org) works in the browser.
 - **An account at a model service,** with a small amount of money in it. The setup shows you where to make it.
 
 ### 1. Install Docker
@@ -64,7 +64,7 @@ Download Docker Desktop for an [Apple chip](https://desktop.docker.com/mac/main/
 <details>
 <summary><b>Linux, or a rented server</b></summary>
 
-Open the console of the server. The web page of your provider has one. If you cannot paste there, open a terminal on your own computer (step 2), type `ssh root@` and the address of the server, and press Enter.
+Open the console of the server. The web page of your provider has one. Sign in as `root`, with the password from your provider. If you cannot paste there, open a terminal on your own computer (step 2), type `ssh root@` and the address of the server, and press Enter. If it asks to continue, type `yes`.
 
 Paste these lines one at a time, and press Enter after each. If it asks for a password, type it: the screen shows nothing while you type.
 
@@ -103,7 +103,7 @@ Press Enter. Docker downloads about 180 MB and writes lines in English for some 
 | 1. Language | Type its number. |
 | 2. Bot | Send `/newbot` to [@BotFather](https://t.me/BotFather) in Telegram, and paste the code that you get. |
 | 3. Permission to read the group | Send `/setprivacy` to @BotFather, choose your bot, choose **Disable**. |
-| 4. Group | Open the link that it shows, and choose the group. |
+| 4. Group | Open the link that it shows, on your phone or your computer, and choose the group. |
 | 5. Model | Make a key at [DeepSeek](https://platform.deepseek.com/api_keys), and paste it. DeepSeek is prepaid: when the money is used up, she stops. |
 | 6. Time | Type what your clock shows. |
 
@@ -129,7 +129,7 @@ On Windows and Mac, open Docker Desktop after each restart of the computer. She 
 | `/help` | All members | What she can do, with buttons for games and stats |
 | `/whoami` | All members | What she thinks of you |
 | `/new` | All members | Start a new topic. She keeps her memories. |
-| `/forgetme` | All members | She stops her notes about you and hides what she remembers from you. You can cancel this for 10 minutes. |
+| `/forgetme` | All members | She deletes her notes about you, hides the memories from your messages, and writes no new ones. `/rememberme` brings them back within 10 minutes. |
 | `/rememberme` | All members | Turn the notes on again |
 
 `/panel` sets her tone, how often she joins, and when she writes first. Open the private chat with your bot and press **START** one time. Then she can tell you when the model fails, and you can talk with her there.
@@ -164,7 +164,7 @@ docker compose logs --tail 40 nami
 
 | The log has | What to do |
 |---|---|
-| `Batch taken`, and no error after it | She read your message. Call her by the name of her bot, with the `@`. If she is silent again, open an [issue](https://github.com/YukieMiona/nami/issues). |
+| `Batch taken`, and no error after it | She read your message. Call her with `@` and the username of the bot. If she is silent again, open an [issue](https://github.com/YukieMiona/nami/issues). |
 | `Privacy mode: still enabled` | Do question 3 again. Then remove her from the group and add her again. |
 | `Ignoring group` | Remove her from the group. Turn off “Remain Anonymous” for your admin account. Add her again with your Telegram account from question 4. |
 | `Primary model refused`, or `HTTP 401` | The model key or the model name is wrong. [Change your answers](#every-day), and type `n` at question 5. |
@@ -189,7 +189,7 @@ Open a terminal. On Linux, type `sudo -i` first. Then type `cd ~/nami`.
 
 Her memories are in the folder `nami/data` on your computer, and your answers are in the file `nami/.env`. That file has your secret keys: do not send it to a person.
 
-To add another group, turn off “Remain Anonymous” and add her with your own Telegram account. A new supergroup waits 2 seconds for a possible upgrade notice. To end this permission, remove her from the group.
+To add another group, turn off “Remain Anonymous” and add her with your own Telegram account. To end this permission, remove her from the group.
 
 ## Privacy
 

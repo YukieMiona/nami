@@ -22,14 +22,14 @@
 
 **她过日子。** 上面那条水线，就是一天里心情的起伏。好话让它涨，难听的话让它落。夜里她睡觉。
 
-**她会忍住不说。** 多久插一次话由你定。她决定不开口的时候，控制页面里能看到原因。
+**她会忍住不说。** 多久插一次话由你定。她决定不开口的时候，[控制应用](HOWTO_CN.md#打开控制应用)里能看到原因。
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/app-zh-dark.webp">
-  <img src="images/app-zh-light.webp" alt="控制页面的两页，示例数据：群友带给她的感受，以及她开口和没开口的每一次" width="100%">
+  <img src="images/app-zh-light.webp" alt="控制应用的两页，示例数据：群友带给她的感受，以及她开口和没开口的每一次" width="100%">
 </picture></p>
 
-**你让她忘，她就忘。** 谁都可以发 `/forgetme`，她会停止记录这个人。
+**你可以让她忘记你。** 谁都可以发 `/forgetme`。她会删掉对这个人的记录，以后也不再写新的。
 
 她说中文、英文和日文，看得懂照片和贴纸。[再多装一点](HOWTO_CN.md#启用更多功能)，她还能上网查东西、发语音、写日记。她还有一个方块小世界，可以在里面盖房子。你认真问她，她会告诉你自己是 AI。
 
@@ -37,8 +37,8 @@
 
 不懂服务器也能装。先备好三样东西：
 
-- **一台一直开着的电脑**，Windows、Mac 或 Linux 都可以。电脑睡眠时她不能回答。在 Windows 上，打开“设置”“系统”“电源”，把睡眠时间改成“从不”。租一台 2 GB 内存的 Linux 服务器也可以。
-- **Telegram**，最好在同一台电脑上。网页版是 [web.telegram.org](https://web.telegram.org)。
+- **一台一直开着的电脑**，Windows、Mac 或 Linux 都可以。电脑睡眠时她不能回答。在 Windows 上，打开“设置”“系统”“电源”，把睡眠时间改成“从不”。笔记本电脑要插着电，不要合上盖子。租一台 2 GB 内存的 Linux 服务器也可以。
+- **Telegram，和一个你能加人的群**。安装时用的那台电脑上最好也有 Telegram，网页版是 [web.telegram.org](https://web.telegram.org)。
 - **一个模型服务的账号**，里面有少量余额。安装程序会告诉你在哪里注册。
 
 ### 1. 安装 Docker
@@ -65,7 +65,7 @@ Docker 是运行她的程序。打开你的系统对应的部分。
 <details>
 <summary><b>Linux，或者租来的服务器</b></summary>
 
-打开服务器的控制台，服务商的网页上有。如果那里不能粘贴，就在自己的电脑上打开终端（第 2 步），输入 `ssh root@` 和服务器的地址，按回车。
+打开服务器的控制台，服务商的网页上有。用户名是 `root`，密码由服务商给你。如果那里不能粘贴，就在自己的电脑上打开终端（第 2 步），输入 `ssh root@` 和服务器的地址，按回车。如果它问是否继续，输入 `yes`。
 
 一次粘贴一行，每行后面按回车。如果它问密码，就输入密码：输入时屏幕上什么都不显示。
 
@@ -104,7 +104,7 @@ cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/y
 | 1. 语言 | 输入编号。 |
 | 2. 机器人 | 在 Telegram 里给 [@BotFather](https://t.me/BotFather) 发送 `/newbot`，把它给你的代码粘贴过来。 |
 | 3. 看群消息的许可 | 给 @BotFather 发送 `/setprivacy`，选择你的机器人，选择 **Disable**。 |
-| 4. 你的群 | 打开它给出的链接，选择群。 |
+| 4. 你的群 | 用手机或电脑打开它给出的链接，选择群。 |
 | 5. 模型 | 在 [DeepSeek](https://platform.deepseek.com/api_keys) 新建一个 key，粘贴过来。DeepSeek 是先充值再用，钱用完她就停下。 |
 | 6. 时间 | 输入你的钟现在显示几点。 |
 
@@ -130,7 +130,7 @@ cd ~; mkdir nami; cd nami; docker run -it --rm -u 0 -v "${PWD}:/setup" ghcr.io/y
 | `/help` | 所有人 | 她能做什么，还有游戏和统计的按钮 |
 | `/whoami` | 所有人 | 她对你的印象 |
 | `/new` | 所有人 | 开始新话题。她的记忆会留着。 |
-| `/forgetme` | 所有人 | 她停止记录你，并隐藏从你那里记住的事。10 分钟内可以撤销。 |
+| `/forgetme` | 所有人 | 她删掉对你的记录，隐藏从你的消息里记住的事，也不再写新的。10 分钟内发 `/rememberme` 可以恢复。 |
 | `/rememberme` | 所有人 | 重新启用记录 |
 
 `/panel` 用来设置她的语气、插话的频率，以及她什么时候先开口。打开和机器人的私聊，点一次 **START**（开始）。这样模型出错时她能告诉你，你也可以在那里和她聊天。
@@ -165,7 +165,7 @@ docker compose logs --tail 40 nami
 
 | 日志里有 | 怎么做 |
 |---|---|
-| `Batch taken`，后面没有错误 | 她读到了你的消息。用 `@` 加机器人的名字叫她。如果她还是不回答，新建一个[议题](https://github.com/YukieMiona/nami/issues)。 |
+| `Batch taken`，后面没有错误 | 她读到了你的消息。用 `@` 加机器人的用户名叫她。如果她还是不回答，新建一个[议题](https://github.com/YukieMiona/nami/issues)。 |
 | `Privacy mode: still enabled` | 再做一次第 3 个问题。然后把她移出群，再加进来。 |
 | `Ignoring group` | 把她移出群。关闭群管理员的“保持匿名”。用第 4 个问题里的 Telegram 账号重新加她。 |
 | `Primary model refused` 或 `HTTP 401` | 模型的 key 或模型名称不对。[修改答案](#平时怎么用)，在第 5 个问题输入 `n`。 |
@@ -190,7 +190,7 @@ docker compose logs --tail 40 nami
 
 她的记忆在你电脑的 `nami/data` 文件夹里，你的答案在 `nami/.env` 文件里。这个文件里有你的密钥，不要发给别人。
 
-想再加一个群，请先关闭“保持匿名”。用你自己的 Telegram 账号把她加进群。新超级群会等 2 秒，确认是否有群升级通知。要取消许可，把她移出群。
+想再加一个群，请先关闭“保持匿名”。用你自己的 Telegram 账号把她加进群。要取消许可，把她移出群。
 
 ## 隐私
 
