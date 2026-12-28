@@ -142,10 +142,23 @@ def _longest_asleep_run(slots: list[dict[str, Any]]) -> int:
     return best
 
 
-def _interruptible(item: dict[str, Any]) -> bool:
-    """The `i` of a slot. A model can write it as text, and the text "false" is true for `bool`."""
-    value = item.get("i", True)
-    return value.strip().lower() not in ("false", "0", "no", "") if isinstance(value, str) else bool(value)
+def _day_slots(slots: list) -> list[dict]:
+    """Keep valid slots in their own positions. Check sleep on the same 48 slots that are saved."""
+    indexed = {}
+    for pos, item in enumerate(slots):
+        if not isinstance(item, dict):
+            continue
+        index, text, flag = item.get("s", pos), item.get("t"), item.get("i", True)
+        if type(index) is not int or not 0 <= index < 48 or not isinstance(text, str) or not text.strip():
+            continue
+        if isinstance(flag, str):
+            flag = flag.strip().lower()
+        if flag not in (True, False, "true", "false", "1", "0", "yes", "no", ""):
+            continue
+        indexed[index] = {"s": index, "t": text, "i": flag in (True, "true", "1", "yes")}
+    if len(slots) != len(indexed):
+        _logger.warning("Planner dropped field=slots count=%d", len(slots) - len(indexed))
+    return [indexed.get(i, {"s": i, "t": "日常", "i": True}) for i in range(48)]
 
 
 def _item_asleep(item: dict[str, Any]) -> bool:
@@ -231,34 +244,40 @@ def load_planner_prompt(name: str, locale: str | None = None) -> str:
     return with_output_language(text, loc, "every text field", follow_chat=False)
 
 
+def _minutes(value: str) -> int:
+    hour, minute, *_ = value.strip().split(":")
+    h, m = int(hour), int(minute)
+    if not 0 <= h <= 24 or not 0 <= m < 60 or (h == 24 and m):
+        raise ValueError("invalid clock time")
+    return h * 60 + m
+
+
+def _mood_event(event: Any) -> tuple[float, float] | None:
+    """Read the current clock format and the older slot and hour formats."""
+    if not isinstance(event, dict) or not isinstance(event.get("desc", ""), str):
+        return None
+    weight = event.get("weight", event.get("w"))
+    when = event.get("time", event.get("slot", event.get("t")))
+    if isinstance(when, bool) or isinstance(weight, bool):
+        return None
+    try:
+        if "time" in event:
+            if not isinstance(when, str):
+                return None
+            hour = _minutes(when) / 60
+        else:
+            hour = int(when) * 0.5 if "slot" in event else float(when)
+        weight = float(weight)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if 0 <= hour < 24 and -0.5 <= weight <= 0.5:
+        return hour, weight
+    return None
+
+
 def build_mood_curve(baseline: float, events: list[dict], day: date) -> list[float]:
     """计算当天 48 个半小时槽的心情曲线。纯函数，48 个点，确定性。"""
-    parsed_events: list[tuple[float, float]] = []
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        t_val: float | None = None
-        if "time" in ev:
-            raw_time = str(ev["time"]).strip()
-            if ":" in raw_time:
-                parts = raw_time.split(":")
-                with contextlib.suppress(ValueError, IndexError):
-                    t_val = int(parts[0]) + int(parts[1]) / 60.0
-        if t_val is None and "slot" in ev:
-            with contextlib.suppress(ValueError, TypeError, OverflowError):
-                t_val = int(ev["slot"]) * 0.5
-        if t_val is None and "t" in ev:
-            with contextlib.suppress(ValueError, TypeError, OverflowError):
-                t_val = float(ev["t"])
-        if t_val is None or not math.isfinite(t_val):
-            continue
-        try:
-            w_val = float(ev.get("weight", ev.get("w", 0.0)))
-            if not math.isfinite(w_val):
-                w_val = 0.0
-        except (ValueError, TypeError, OverflowError):
-            w_val = 0.0
-        parsed_events.append((t_val, w_val))
+    parsed_events = [pair for ev in events if (pair := _mood_event(ev)) is not None]
 
     day_str = day.isoformat()
     raw_vals: list[float] = []
@@ -901,22 +920,24 @@ def default_day_blocks(d: date, *, holiday_aware: bool = True, region: str = "AU
     }
 
 
-def expand_blocks_to_slots(blocks: list[list[str]]) -> list[dict[str, Any]]:
-    """将粗块机械铺满 48 个半小时槽。"""
+def _expand_blocks(blocks: Any) -> tuple[list[list[str]], list[dict[str, Any]]]:
+    """Return the blocks that made the schedule, and the schedule to check and use."""
+    kept, parsed = [], []
+    if not isinstance(blocks, list):
+        blocks = []
+    for block in blocks:
+        if not isinstance(block, (list, tuple)) or len(block) < 3 or not all(isinstance(s, str) for s in block):
+            continue
+        try:
+            start, end = _minutes(block[0]), _minutes(block[1])
+        except ValueError:
+            continue
+        if start <= end:
+            kept.append(block)
+            parsed.append((start, end, block[2]))
+    if len(kept) != len(blocks):
+        _logger.warning("Planner dropped field=blocks count=%d", len(blocks) - len(kept))
     slots: list[dict[str, Any]] = []
-
-    def parse_minutes(s: str) -> int:
-        parts = s.strip().split(":")
-        return int(parts[0]) * 60 + int(parts[1])
-
-    # Pre-parse each coarse block into [start_m, end_m, text].
-    parsed: list[tuple[int, int, str]] = []
-    for blk in blocks:
-        if len(blk) >= 3:
-            try:
-                parsed.append((parse_minutes(blk[0]), parse_minutes(blk[1]), str(blk[2])))
-            except (ValueError, TypeError, IndexError, AttributeError):
-                continue
 
     for s in range(48):
         m = s * 30 + 15
@@ -937,14 +958,12 @@ def expand_blocks_to_slots(blocks: list[list[str]]) -> list[dict[str, Any]]:
             or "interview" in act_lower
         )
         slots.append({"s": s, "t": act, "i": interruptible})
-    return slots
+    return kept, slots
 
 
-def _blocks_slots(blocks: Any) -> list[dict[str, Any]]:
-    """The 48 slots of coarse blocks; no slot when the blocks cannot be read."""
-    if not isinstance(blocks, list):
-        return []
-    return expand_blocks_to_slots([b for b in blocks if isinstance(b, (list, tuple))])
+def expand_blocks_to_slots(blocks: list[list[str]]) -> list[dict[str, Any]]:
+    """Expand readable blocks into 48 half-hour slots, also for weeks saved by older versions."""
+    return _expand_blocks(blocks)[1]
 
 
 # ---------------------------------------------------------------- Worker
@@ -953,6 +972,8 @@ def _validate_mood_payload(data: Any, day_key: str = "") -> tuple[float, list]:
     """Validate mood payload schema, rejecting non-finite baselines (inf, nan)."""
     if not isinstance(data, dict):
         raise ValueError(f"invalid payload schema: root must be dict for {day_key}")
+    if isinstance(data.get("baseline"), bool):
+        raise ValueError(f"invalid baseline: boolean for {day_key}")
     try:
         baseline = float(data.get("baseline", 0.0))
     except OverflowError as exc:
@@ -964,7 +985,10 @@ def _validate_mood_payload(data: Any, day_key: str = "") -> tuple[float, list]:
     events = data.get("events")
     if not isinstance(events, list):
         raise ValueError(f"invalid payload schema: events must be list for {day_key}")
-    return baseline, events
+    kept = [event for event in events if _mood_event(event) is not None]
+    if len(kept) != len(events):
+        _logger.warning("Planner dropped field=events count=%d", len(events) - len(kept))
+    return baseline, kept
 
 
 class PlannerWorker:
@@ -1136,10 +1160,11 @@ class PlannerWorker:
                     f"invalid payload schema: missing dates in days dict for {week_key}"
                 )
             for d in days:
-                day_blocks = days_dict[d.isoformat()]
-                day_blocks = day_blocks.get("blocks") if isinstance(day_blocks, dict) else None
-                if isinstance(day_blocks, list) and day_blocks:
-                    _check_sleep(_blocks_slots(day_blocks), d.isoformat())
+                day = days_dict[d.isoformat()]
+                if not isinstance(day, dict):
+                    raise ValueError(f"invalid day for {d}")
+                day["blocks"], slots = _expand_blocks(day.get("blocks"))
+                _check_sleep(slots, d.isoformat())
             return data
 
         last_exc: Exception | None = None
@@ -1233,8 +1258,9 @@ class PlannerWorker:
                 raise ValueError(
                     f"invalid payload schema: slots < 40 items for {day_key}"
                 )
-            _check_sleep(slots, day_key)
-            return slots
+            normalized = _day_slots(slots)
+            _check_sleep(normalized, day_key)
+            return normalized
 
         last_exc: Exception | None = None
         try:
@@ -1244,31 +1270,7 @@ class PlannerWorker:
                 max_tokens=self.max_tokens,
                 validate=_validate_day,
             )
-            # Pad or trim to exactly 48 entries.
-            norm_slots = []
-            by_s = {item.get("s"): item for item in slots if isinstance(item, dict)}
-            for s_idx in range(48):
-                if s_idx in by_s:
-                    item = by_s[s_idx]
-                    norm_slots.append(
-                        {
-                            "s": s_idx,
-                            "t": str(item.get("t") or "日常"),
-                            "i": _interruptible(item),
-                        }
-                    )
-                elif s_idx < len(slots) and isinstance(slots[s_idx], dict):
-                    item = slots[s_idx]
-                    norm_slots.append(
-                        {
-                            "s": s_idx,
-                            "t": str(item.get("t") or "日常"),
-                            "i": _interruptible(item),
-                        }
-                    )
-                else:
-                    norm_slots.append({"s": s_idx, "t": "日常", "i": True})
-            payload_str = json.dumps({"slots": norm_slots}, ensure_ascii=False)
+            payload_str = json.dumps({"slots": slots}, ensure_ascii=False)
             chash = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:16]
             self.store.plans.put(
                 "day",
@@ -1288,10 +1290,10 @@ class PlannerWorker:
             day_key, type(last_exc).__name__, getattr(last_exc, "asleep_slots", "n/a"), getattr(last_exc, "night_slots", "n/a"),
             getattr(last_exc, "wake_slot", "n/a"),
         )
-        if not _sleep_ok(_blocks_slots(blocks)):
-            # The week blocks have no normal night either: use the template.
-            blocks = default_day_blocks(day_obj, holiday_aware=True, region=region)["blocks"]
         fb_slots = expand_blocks_to_slots(blocks)
+        if not _sleep_ok(fb_slots):
+            # The week blocks have no normal night either: use the template.
+            fb_slots = expand_blocks_to_slots(default_day_blocks(day_obj, holiday_aware=True, region=region)["blocks"])
         fb_payload = json.dumps({"slots": fb_slots}, ensure_ascii=False)
         self.store.plans.put(
             "day",
