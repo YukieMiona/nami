@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -67,6 +68,21 @@ def _read(text: str, allow_non_finite: bool) -> Any | Refused:
         return Refused("not_json")
 
 
+#: The start of an object, or of a list of objects or texts. A note such as [note] and a face such as {^_^} or :[ is prose.
+_JSON_START = re.compile(r'\{\s*"|(?<!:)\[\s*[{"]')
+
+
+def _is_cut(text: str) -> bool:
+    """True when a JSON value in the text has no end. A span that can be read is then a part of a cut answer, or prose."""
+    at = 0
+    while found := _JSON_START.search(text, at):
+        try:
+            at = json.JSONDecoder().raw_decode(text, found.start())[1]
+        except (ValueError, RecursionError):
+            return True
+    return False
+
+
 def _decode(raw: Any, *, allow_non_finite: bool) -> Any | Refused:
     """Decode the outer value only. The caller cleans its fields before use."""
     if not isinstance(raw, str) or not raw.strip():
@@ -74,17 +90,11 @@ def _decode(raw: Any, *, allow_non_finite: bool) -> Any | Refused:
     text = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     value = _read(text, allow_non_finite)
     if value == Refused("not_json"):
-        # A list inside a cut object is not a bare answer. Never try the inner span.
-        end = -1
         for start, closer in sorted((text.find(a), b) for a, b in ("{}", "[]") if a in text):
-            if start < end:
-                break
-            end = text.rfind(closer)
-            if end < start:
-                break
-            value = _read(text[start : end + 1], allow_non_finite)
-            if value != Refused("not_json"):
-                break
+            found = _read(text[start : text.rfind(closer) + 1], allow_non_finite)
+            if found != Refused("not_json"):
+                # A list inside a cut object is not a bare answer.
+                return value if _is_cut(text) else found
     return value
 
 
@@ -206,6 +216,17 @@ def _fact_field(value: Any) -> Any:
     return _whole(value)
 
 
+_TEXT_KEYS = ("text", "fact", "memory", "content", "term", "meaning")
+
+
+def _has_content(item: Any) -> bool:
+    """False for a placeholder: a blank text, or an object with only blank texts, numbers and a label."""
+    if isinstance(item, dict):
+        # A number is content only as the text: in `msg_id` it says nothing.
+        return any(key in _TEXT_KEYS if isinstance(value, (bool, int, float)) else _has_content(value) for key, value in item.items() if key != "privacy")
+    return bool(item.strip()) if isinstance(item, str) else bool(item)
+
+
 def _usable_items(items: list) -> list:
     kept = []
     for item in items:
@@ -240,10 +261,11 @@ def parse_extraction(raw: Any) -> Extraction | Refused:
     slangs = [(str(t["term"]).strip(), str(t["meaning"]).strip()) for t in terms
               if isinstance(t, dict) and all(isinstance(t.get(k), str) or type(t.get(k)) is int for k in ("term", "meaning"))]
     kept = (memories, slangs, thoughts)
-    if not any(kept) and any(item is not None for group in groups for item in group):
+    # A text in place of a term or a thought, such as "none", holds nothing to ask again for.
+    if not any(kept) and any(_has_content(item) for group in groups for item in group if group is groups[0] or isinstance(item, dict)):
         return Refused("no_usable_items")
     # A list or an unknown word as the label was stored as public before.
     restricted = sum(_restrict(item) for item in (*memories, *thoughts) if isinstance(item, dict))
-    drops = {key: len(group) - len(items) if isinstance(data.get(key), list) else int(key in data)
+    drops = {key: len(group) - len(items) if isinstance(data.get(key), list) else int(bool(data.get(key)))
              for key, group, items in zip(fields, groups, kept, strict=True)}
     return Extraction(memories, slangs, thoughts, sum(drops.values()), restricted, tuple(k for k in fields if drops[k]))

@@ -145,25 +145,27 @@ def _longest_asleep_run(slots: list[dict[str, Any]]) -> int:
 def _day_slots(slots: list) -> list[dict]:
     """Keep valid slots in their own positions. Check sleep on the same 48 slots that are saved.
 
-    A slot with no usable number takes its place in the list, and one with no usable `i` can be interrupted.
+    A slot with no usable number takes its place in the list. A number that no slot has gets the slot at that place.
     """
-    indexed = {}
+    indexed, placed = {}, {}
     for pos, item in enumerate(slots):
         if not isinstance(item, dict):
             continue
-        index, text, flag = item.get("s", pos), item.get("t"), item.get("i", True)
+        index, text, flag = item.get("s", pos), item.get("t") or item.get("activity"), item.get("i", True)
         if isinstance(index, str) and index.strip().isdecimal() and len(index) < 9:
             index = int(index)
         if isinstance(index, bool) or not isinstance(index, (int, float)):
             index = pos
-        if index not in range(48) or not isinstance(text, str) or not text.strip():
+        if not isinstance(text, str) or not text.strip():
             continue
         if isinstance(flag, str):
-            flag = flag.strip().lower()
-        indexed[int(index)] = {"s": int(index), "t": text, "i": flag not in (False, "false", "0", "no", "")}
-    if len(slots) != len(indexed):
-        _logger.warning("Planner dropped field=slots count=%d", len(slots) - len(indexed))
-    return [indexed.get(i, {"s": i, "t": "日常", "i": True}) for i in range(48)]
+            flag = flag.strip().lower() not in ("false", "0", "no", "")
+        placed[pos] = {"t": text, "i": bool(flag)}
+        if index in range(48):
+            indexed[int(index)] = placed[pos]
+    if len(slots) != len(placed):
+        _logger.warning("Planner dropped field=slots count=%d", len(slots) - len(placed))
+    return [{"s": i, **(indexed.get(i) or placed.get(i) or {"t": "日常", "i": True})} for i in range(48)]
 
 
 def _item_asleep(item: dict[str, Any]) -> bool:
@@ -252,14 +254,14 @@ def load_planner_prompt(name: str, locale: str | None = None) -> str:
 def _minutes(value: str) -> int:
     hour, minute, *_ = value.strip().split(":")
     h, m = int(hour), int(minute)
-    if not 0 <= h <= 24 or not 0 <= m < 60 or (h == 24 and m):
+    if h < 0 or not 0 <= m < 60:
         raise ValueError("invalid clock time")
     return h * 60 + m
 
 
 def _mood_event(event: Any) -> tuple[float, float] | None:
     """Read the current clock format and the older slot and hour formats. A weight out of the range of the prompt is cut."""
-    if not isinstance(event, dict) or not isinstance(event.get("desc", ""), str):
+    if not isinstance(event, dict):
         return None
     weight = event.get("weight", event.get("w", 0.0))
     when = event.get("time", event.get("slot", event.get("t")))
@@ -275,7 +277,8 @@ def _mood_event(event: Any) -> tuple[float, float] | None:
         weight = float(weight)
     except (TypeError, ValueError, OverflowError):
         return None
-    if 0 <= hour <= 24 and math.isfinite(weight):
+    # 24:30 is after midnight of the same evening.
+    if 0 <= hour < 30 and math.isfinite(weight):
         return hour, max(-0.5, min(0.5, weight))
     return None
 
@@ -990,7 +993,7 @@ def _validate_mood_payload(data: Any, day_key: str = "") -> tuple[float, list]:
     events = data.get("events")
     if not isinstance(events, list):
         raise ValueError(f"invalid payload schema: events must be list for {day_key}")
-    kept = [event for event in events if _mood_event(event) is not None]
+    kept = [event if isinstance(event.get("desc", ""), str) else {**event, "desc": ""} for event in events if _mood_event(event) is not None]
     if len(kept) != len(events):
         _logger.warning("Planner dropped field=events count=%d", len(events) - len(kept))
     return baseline, kept
@@ -1167,9 +1170,12 @@ class PlannerWorker:
             for d in days:
                 day = days_dict[d.isoformat()]
                 if not isinstance(day, dict):
-                    raise ValueError(f"invalid day for {d}")
-                day["blocks"], slots = _expand_blocks(day.get("blocks"))
-                _check_sleep(slots, d.isoformat())
+                    day = days_dict[d.isoformat()] = {}
+                given = day.get("blocks")
+                day["blocks"], slots = _expand_blocks(given)
+                # A day with no blocks gets the template of that day. It does not cost the other six.
+                if isinstance(given, list) and given:
+                    _check_sleep(slots, d.isoformat())
             return data
 
         last_exc: Exception | None = None
