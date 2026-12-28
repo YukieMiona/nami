@@ -1534,7 +1534,7 @@ def test_s9_proactive_logging_in_english() -> None:
     check("s9_cost_failure_assumes_over_budget", over_cost is True)
     check(
         "s9_cost_failure_logged_english",
-        any("Proactive cost read unavailable: cost error; over budget is assumed" in i for i in logged_infos),
+        any("Proactive cost read unavailable error=" in i and i.endswith("over budget is assumed") for i in logged_warnings),
     )
 
     # 4. novelty duplicate rejection logs English info

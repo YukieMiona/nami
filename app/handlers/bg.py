@@ -260,7 +260,7 @@ def spawn_sticker_tag(ctx, bot: Bot, message: Message) -> None:
 
     async def run() -> None:
         try:
-            await tag_sticker(bot, ctx.llm, ctx.store, sticker, kind)
+            await tag_sticker(bot, ctx.llm, ctx.store, sticker, kind, settings=ctx.settings)
         except Exception as exc:
             log.warning("Sticker tagging task failed error=%s", type(exc).__name__)
 

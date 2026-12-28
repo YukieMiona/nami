@@ -6,6 +6,7 @@ structured as (cached_input, uncached_input, output). Off-peak hours are priced 
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -50,6 +51,22 @@ COST_REPLY_RESERVE_MAX = 0.9
 def background_limit(budget: float, reserve: float) -> float:
     """The spend of one day at which the background jobs stop: the budget less the reply reserve."""
     return budget * (1.0 - min(max(reserve, 0.0), COST_REPLY_RESERVE_MAX))
+
+
+def background_over_budget(store: Any, settings: Any, since: int, *, job: str, logger: Any) -> bool:
+    """Whether a background job must stop: with COST_GATE=on, the spend since `since` reached `background_limit`.
+
+    Each background job that checks the budget uses this function. `job` starts the log line of a failed read, and a failed read
+    counts as over the budget."""
+    budget = float(getattr(settings, "cost_budget_daily", 0) or 0)
+    if getattr(settings, "cost_gate", "off") != "on" or budget <= 0:
+        return False
+    try:
+        spent = store.llm.spend_since(since, overrides=getattr(settings, "cost_prices", None))
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("%s cost read unavailable error=%s; over budget is assumed", job, type(exc).__name__)
+        return True
+    return spent >= background_limit(budget, float(getattr(settings, "cost_reply_reserve", 0.0)))
 
 
 @dataclass(frozen=True)

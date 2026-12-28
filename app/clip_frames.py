@@ -1,4 +1,4 @@
-"""The frame and ffmpeg limits that a sticker, an uploaded video and a link video share.
+"""The limits of ffmpeg for each file of another person: a sticker, a video, the video of a link, a voice message.
 
 `app/media.py` and `app/watch.py` both cut a clip into frames. They share these constants and helpers so
 that `watch` imports no name of `media` (no import cycle, `ops/import_layers.py`).
@@ -7,33 +7,128 @@ that `watch` imports no name of `media` (no import cycle, `ops/import_layers.py`
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Sequence
 
+log = logging.getLogger(__name__)
+
+FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "/usr/bin/ffprobe"
 FPS = 4
 TILE_COLS = 5
 TILE_ROWS = 2
 FRAME_PX = 224
 FFMPEG_TIMEOUT = 25.0
+# The memory of one ffmpeg or ffprobe (`media_command`). A file has more ways to ask for memory than a list of checks can name: 60
+# covers, 8 video streams that appear late, 1 sample for a second. So the operating system limits the process. It is the limit of the
+# data and not of the address space: with the libraries and the arenas of the threads, a GIF of 1080x1920 needs 602 MB of address
+# space, and takes 131 MB of memory. The ordinary clip that needs most (HEVC, 1440x3200, 10 bits) needs 212 MB. 3 processes (2 of
+# `FFMPEG_SEM` and the copy of a link) fit next to the bot in 1 GB. Before Linux 4.7, this limit does not count the large blocks.
+_MEMORY_BYTES = 256 << 20
+# `choom`: when the container has no memory left, for example on a server with no swap, the kernel stops the largest process. With
+# this limit, that is the bot. So ffmpeg offers itself first.
+_PROCESS_LIMITS = [shutil.which("choom"), "-n", "1000", "--", shutil.which("prlimit"), f"--data={_MEMORY_BYTES}", "--"]
+_LIMITED = None not in _PROCESS_LIMITS
+# The largest frame that a decoder opens. The decoder rounds the width up to a multiple of 64 and the height to 16 or more before it
+# compares, so a phone recording of 1440x3200 needs 4.71 million. A clip with a larger frame has no contact sheet, and the caller uses
+# the thumbnail. A sound with a large cover keeps its sound.
+_MAX_PIXELS = 4_800_000
 
 # Limit concurrency to at most 2 ffmpeg subprocesses to protect CPU and memory resources.
 FFMPEG_SEM = asyncio.Semaphore(2)
+
+
+# How a caller runs a command of `media_command`. The error text goes nowhere: a damaged clip of 3.4 MB writes 93 MB of it, and the
+# bot would hold that in its own memory, where no limit of ffmpeg counts it.
+QUIET = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+
+
+def media_command(*inputs: Sequence[str], then: Sequence[str], probe: bool = False) -> list[str]:
+    """The command of ffmpeg, or of ffprobe with `probe`, for files of another person. Each call of the two in `app/` is made
+    here, and `tests/offline_guard.py` refuses another one.
+
+    An input is its options and then its address. `then` has the options after the inputs. The process has a memory limit, and one
+    thread for each step: with the 16 threads of a large computer, a clip of 1920x1080 needs 745 MB and not 122. Both programs
+    decode the first picture of a file, also for its length or its sound alone. `choom` and `prlimit` become the program that they
+    start, so a time-out ends ffmpeg.
+    """
+    cmd = [*_PROCESS_LIMITS] if _LIMITED else []
+    cmd += [FFPROBE] if probe else [FFMPEG, "-filter_threads", "1"]
+    cmd += ["-v", "error"]
+    for *options, source in inputs:
+        cmd += [*options, "-threads", "1", "-max_pixels", str(_MAX_PIXELS), "-i", source]
+    return [*cmd, *(() if probe else ("-threads", "1")), *then]
+
+
+def missing_program() -> str:
+    """What the start of the bot tells the owner about a program that is not on this computer, or ""."""
+    if not os.path.exists(FFMPEG):
+        return "ffmpeg not found; animations, videos and voice messages are not read"
+    return "" if _LIMITED else "prlimit or choom not found; ffmpeg has no memory limit, so a file of a member can take all of the memory"
 
 
 def clip_seconds(path: str) -> float:
     """Length of a clip in seconds, or 0.0 if ffprobe cannot tell."""
     if not os.path.exists(FFPROBE):
         return 0.0
-    cmd = [FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path]
+    cmd = media_command((path,), then=("-show_entries", "format=duration", "-of", "default=nw=1:nk=1"), probe=True)
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False)
+        done = subprocess.run(cmd, **QUIET, timeout=FFMPEG_TIMEOUT, check=False)
         seconds = float((done.stdout or b"").strip() or 0)
     except (subprocess.SubprocessError, OSError, RuntimeError, ValueError):
         return 0.0
     return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
+
+
+# The sound for a speech service: Ogg Opus. The services work with 16 kHz mono. No tag and no chapter of the file goes with it: the
+# video of a phone can name the place where it was made.
+SPEECH_OGG = ("-map_metadata", "-1", "-map_chapters", "-1", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k")
+_PCM = ("-f", "s16le", "-ac", "1", "-ar", "16000")
+_PCM_SECOND = 32_000
+# The containers of a voice or audio message. Any other text or file stays closed: a playlist can name a different file of this
+# computer, and ffmpeg then reads that one.
+_SOUND_FILES = "ogg,mp3,mov,matroska,wav,flac,aac,amr,aiff,asf,caf"
+
+
+def own_sound(data: bytes, most: int) -> tuple[bytes, float]:
+    """The first sound stream of a file as an Ogg Opus file of ours, and its length in seconds. The decoder stops at `most`.
+
+    The speech service gets this sound and not the file, so it hears what was measured. A header can give another length, and a
+    file can have a second sound stream. The length is the number of the decoded samples. The sound is b"" when the file has
+    none (0.0 seconds), or more than `most`.
+    """
+    out = ("-map", "0:a:0", *_PCM, "-fs", str(most * _PCM_SECOND), "pipe:1")
+    try:
+        with tempfile.NamedTemporaryFile(prefix="sound-") as handle:
+            handle.write(data)
+            handle.flush()
+            samples = _output(media_command(("-format_whitelist", _SOUND_FILES, handle.name), then=out))
+        seconds = len(samples) / _PCM_SECOND
+        encode = media_command((*_PCM, "pipe:0"), then=(*SPEECH_OGG, "-f", "ogg", "pipe:1"))
+        return _output(encode, samples) if 0 < seconds < most else b"", seconds
+    except (subprocess.SubprocessError, OSError) as exc:
+        log.warning("Sound not read error=%s code=%s", type(exc).__name__, getattr(exc, "returncode", "-"))
+        return b"", 0.0
+
+
+def _output(cmd: list[str], data: bytes = b"") -> bytes:
+    return subprocess.run(cmd, input=data, **QUIET, timeout=FFMPEG_TIMEOUT, check=True).stdout
+
+
+def sheet_filter(seconds: float) -> str:
+    """The ffmpeg filter of a contact sheet: ten frames, spread over `seconds` of the clip.
+
+    Each frame fits into FRAME_PX x 2 * FRAME_PX, so the sender does not decide the size of the sheet: with a limit for the width
+    only, a clip of 16x4096 made a sheet of 1120x114688. The height is double because a 9:16 clip then keeps its full width
+    (224x398). In a square box it is 126 pixels wide, and a small caption in it cannot be read.
+    """
+    box = f"scale={FRAME_PX}:{2 * FRAME_PX}:force_original_aspect_ratio=decrease:flags=lanczos"
+    return f"fps={sample_rate(seconds)},{box},tile={TILE_COLS}x{TILE_ROWS}"
 
 
 def sample_rate(seconds: float) -> str:

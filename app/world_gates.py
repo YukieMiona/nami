@@ -15,7 +15,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .cost import background_limit
+from .cost import background_over_budget
 from .hobby import JOB_KINDS
 from .planner import asleep_for_own_time, her_day
 
@@ -36,14 +36,7 @@ def day_start(now: float, settings: Any) -> float:
 def over_budget(store: Any, settings: Any, now: float, *, logger: Any) -> bool:
     """With COST_GATE=on, a day over COST_BUDGET_DAILY less COST_REPLY_RESERVE has no visit: the reserve
     stays for replies (as the proactive and phone workers)."""
-    if getattr(settings, "cost_gate", "off") != "on" or float(getattr(settings, "cost_budget_daily", 0) or 0) <= 0:
-        return False
-    try:
-        spent = store.llm.spend_since(int(day_start(now, settings)), overrides=getattr(settings, "cost_prices", None))
-    except (sqlite3.Error, OSError) as exc:
-        logger.warning("World cost read unavailable error=%s; over budget is assumed", type(exc).__name__)
-        return True
-    return spent >= background_limit(settings.cost_budget_daily, float(getattr(settings, "cost_reply_reserve", 0.0)))
+    return background_over_budget(store, settings, int(day_start(now, settings)), job="World", logger=logger)
 
 
 def _just_read(store: Any, now: float, *, logger: Any) -> bool:
