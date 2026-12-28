@@ -128,7 +128,7 @@ WHY: dict[str, dict[str, str]] = {
         "not_broken": "the block is still there, because the world did not let you break it. Leave it.",
     },
     "collect": _STOPPED | {
-        "nothing_near": "you see nothing on the ground within 8 blocks. Look, or go to another place.",
+        "nothing_near": "you see nothing on the ground within 8 blocks. Look: it can be in your bag already.",
         "not_reached": "you found no safe way to a thing that lies there. Leave it, or make a way to it.",
         "gone": "what lay there is gone. Do something else.",
         "full_bag": _NO_ROOM,
@@ -286,7 +286,7 @@ def _facts(name: str, data: Data | None) -> list[str]:
     """The sentences for what the data has."""
     if isinstance(data, Changed):
         if name == "dig":
-            return [f"You dug {data.was} at {_at(data.cell)}. That place shows {data.now} now.", "If a thing fell out, `collect` picks it up."]
+            return [f"You dug {data.was} at {_at(data.cell)}. That place shows {data.now} now.", "What fell out can be in your bag already; `collect` picks up the rest."]
         return [f"You placed {data.now} at {_at(data.cell)}." + (f" It lies along {data.axis}." if data.axis else "")]
     if isinstance(data, Found):
         return [f"That place shows {data.now}."]

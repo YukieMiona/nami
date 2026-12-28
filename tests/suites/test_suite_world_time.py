@@ -4950,9 +4950,9 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
         (_row("open"), "Done. You are at 0 64 0 at midday. In your hand: nothing. In your bag: 5 dirt."),
         (_row("look"), "Done. You are at 0 64 0 at midday. In your hand: nothing. In your bag: 5 dirt. You see, the nearest first: "
                        "stone at 0 63 0 (413 of them); dirt at 2 64 0; looks like snow_block at 0 64 3."),
-        (_row("dig"), "Done. You dug dirt at 2 64 0. That place shows air now. If a thing fell out, `collect` picks it up."),
+        (_row("dig"), "Done. You dug dirt at 2 64 0. That place shows air now. What fell out can be in your bag already; `collect` picks up the rest."),
         (_answered("dig", {**x, "block": "dirt"}, "ok", "", **dirt),
-         "Done. You dug dirt at 2 64 0. That place shows water now. If a thing fell out, `collect` picks it up."),
+         "Done. You dug dirt at 2 64 0. That place shows water now. What fell out can be in your bag already; `collect` picks up the rest."),
         (_answered("dig", {**x, "block": "dirt"}, "refused", "ambiguous"), f"Not done: {wbt.WHY['dig']['ambiguous']}"),
         (_answered("dig", {**x, "block": "dirt"}, "refused", "other_block", drop="cell", now="snow_block", was=None),
          f"Not done: {wbt.WHY['dig']['other_block']} That place shows snow_block."),
