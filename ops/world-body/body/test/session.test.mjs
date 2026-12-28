@@ -269,13 +269,15 @@ test('collect counts what she took, also of a part of a stack and in the other h
   assert.deepEqual(part.said, ['partial', 'full_bag']); assert.deepEqual([part.answer.data.gained, part.answer.data.left], [{ dirt: 1 }, { dirt: 4 }])
   const two = await take([['dirt', 5, [3.5, 64, 0.5]], ['dirt', 2, [-3.5, 64, 0.5]]], { deadline_ms: 40000 }, { bag: { ...bag('stone', 64), 20: ['dirt', 62] } })
   assert.deepEqual([two.answer.data.gained, two.answer.data.left], [{ dirt: 2 }, { dirt: 5 }])
+  const whole = await take([['dirt', 2, [3.5, 64, 0.5]], ['dirt', 5, [-4.5, 64, 0.5]]], { deadline_ms: 40000 }, { bag: { ...bag('stone', 64), 20: ['dirt', 61] } })
+  assert.deepEqual([whole.answer.data.gained, whole.answer.data.left], [{ dirt: 3 }, { dirt: 4 }])
   const other = await take([['dirt', 3, [3.5, 64, 0.5]]], {}, { bag: { 45: ['dirt', 10] } })
   assert.deepEqual(other.said, ['ok', '']); assert.deepEqual([other.answer.data.gained, other.answer.data.bag], [{ dirt: 3 }, { dirt: 13 }])
 })
 
 test('collect tells that she walked, also when she comes back', async () => {
   const back = await take([['coal', 1, [6.5, 64, 0.5]]], { deadline_ms: 40000, during: bot => {
-    const wait = setInterval(() => { if (bot.entity.position.x > 5) { clearInterval(wait); bot.drop('dirt', 1, [0.5, 64, 0.5], 60000); delete bot.entities[2] } }, 5)
+    const wait = setInterval(() => { if (bot.entity.position.x > 4) { clearInterval(wait); bot.drop('dirt', 1, [0.5, 64, 0.5], 60000); delete bot.entities[2] } }, 5)
   } })
   assert.equal(back.answer.data.cell[0], 0); assert.deepEqual(back.said, ['partial', 'not_reached']); assert.deepEqual(back.answer.data.left, { dirt: 1 })
 })
