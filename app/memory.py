@@ -871,8 +871,9 @@ class MemoryWorker:
             return _EXTRACT_MALFORMED
         items, slangs = parsed.memories, parsed.slangs
         if parsed.dropped or parsed.restricted:
-            log.warning("Memory extraction repaired chat=%s kept=%d dropped=%d restricted=%d reason=invalid_fields",
-                        chat_id, len(items) + len(slangs) + len(parsed.thoughts), parsed.dropped, parsed.restricted)
+            log.warning("Memory extraction repaired chat=%s kept=%d dropped=%d fields=%s restricted=%d reason=invalid_fields",
+                        chat_id, len(items) + len(slangs) + len(parsed.thoughts), parsed.dropped,
+                        ",".join(parsed.dropped_fields) or "privacy", parsed.restricted)
         speakers = {int(r.get("user_id") or 0) for r in rows} - opted_out - {0}
 
         def stale() -> bool:

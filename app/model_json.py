@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -55,9 +56,9 @@ def _whole(value: Any) -> Any:
     return value.encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else value
 
 
-def _read(text: str, null_non_finite: bool) -> Any | Refused:
+def _read(text: str, allow_non_finite: bool) -> Any | Refused:
     try:
-        if null_non_finite:
+        if allow_non_finite:
             return json.loads(text)
         return json.loads(text, parse_float=_finite_float, parse_constant=_no_constant)
     except _NotFinite:
@@ -67,29 +68,55 @@ def _read(text: str, null_non_finite: bool) -> Any | Refused:
         return Refused("not_json")
 
 
-def parse_value(raw: Any, *, null_non_finite: bool = False) -> Any | Refused:
-    """The JSON value of a model answer.
+#: The start of an object, or of a list of objects or texts. A note such as [note] and a face such as {^_^} or :[ is prose.
+_JSON_START = re.compile(r'\{\s*"|(?<!:)\[\s*[{"]')
 
-    A Markdown code fence is removed. When the whole text is not JSON, the outermost `{...}` or
-    `[...]` span is read, so JSON in prose is found. The span whose opening bracket comes first is
-    tried first: a list of objects in prose is read as the list, not as its first object.
-    With `null_non_finite`, a number that is not finite becomes None and the answer is not refused:
-    for a caller that checks each value and drops only the bad one (`world_time.clean_note`).
+
+_JSON_MARK = re.compile(r'"(?:[^"\\]|\\.)*"|["{}\[\]]', re.DOTALL)
+
+
+def _is_cut(text: str, end: int) -> bool:
+    """True when the text stops inside a JSON value that starts before `end`: a text or a bracket is still open.
+
+    A value that is not valid but has its end (a comma too many, a `None`, a note on the format) is not a cut.
     """
+    at = 0
+    while (start := _JSON_START.search(text, at)) and start.start() < end:
+        depth = 0
+        for mark in _JSON_MARK.finditer(text, start.start()):
+            if mark[0] == '"':
+                return True
+            depth += {"{": 1, "[": 1, "}": -1, "]": -1}.get(mark[0], 0)
+            if not depth:
+                at = mark.end()
+                break
+        else:
+            return True
+    return False
+
+
+def _decode(raw: Any, *, allow_non_finite: bool) -> Any | Refused:
+    """Decode the outer value only. The caller cleans its fields before use."""
     if not isinstance(raw, str) or not raw.strip():
         return Refused("empty")
     text = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    value = _read(text, null_non_finite)
-    if isinstance(value, Refused) and value.reason == "not_json":
-        spans = sorted(
-            (start, end)
-            for opener, closer in ("{}", "[]")
-            if (start := text.find(opener)) != -1 and (end := text.rfind(closer)) > start
-        )
-        for start, end in spans:
-            value = _read(text[start : end + 1], null_non_finite)
-            if not (isinstance(value, Refused) and value.reason == "not_json"):
-                break
+    value = _read(text, allow_non_finite)
+    if value == Refused("not_json"):
+        for start, closer in sorted((text.find(a), b) for a, b in ("{}", "[]") if a in text):
+            found = _read(text[start : text.rfind(closer) + 1], allow_non_finite)
+            if found != Refused("not_json"):
+                # A list inside a cut object is not a bare answer. An object is the answer, also with prose after it.
+                return value if _is_cut(text, start if isinstance(found, dict) else len(text)) else found
+    return value
+
+
+def parse_value(raw: Any, *, null_non_finite: bool = False) -> Any | Refused:
+    """The JSON value of a model answer, also inside a Markdown fence or prose.
+
+    With `null_non_finite`, a number that is not finite becomes None and the answer is not refused:
+    for a caller that checks each value and drops only the bad one (`world_note.clean_note`).
+    """
+    value = _decode(raw, allow_non_finite=null_non_finite)
     if isinstance(value, Refused):
         return value
     try:
@@ -175,6 +202,7 @@ class Extraction:
     thoughts: list[dict]
     dropped: int
     restricted: int
+    dropped_fields: tuple[str, ...]
 
 
 def memory_text(item: dict) -> str:
@@ -193,14 +221,43 @@ def _restrict(item: dict) -> bool:
     return True
 
 
+def _fact_field(value: Any) -> Any:
+    # A non-finite privacy label must never become null: null means public.
+    if isinstance(value, float) and not math.isfinite(value):
+        raise _NotFinite
+    return _whole(value)
+
+
+_TEXT_KEYS = ("text", "fact", "memory", "content", "term", "meaning")
+
+
+def _has_content(item: Any, level: int = 0) -> bool:
+    """False for a placeholder: a blank text, or an object with only blank texts, numbers and a label."""
+    if level > MAX_LEVELS:
+        return True
+    if isinstance(item, dict):
+        # A number is content only as the text: in `msg_id` it says nothing.
+        return any(key in _TEXT_KEYS if isinstance(value, (bool, int, float)) else _has_content(value, level + 1) for key, value in item.items() if key != "privacy")
+    return bool(item.strip()) if isinstance(item, str) else bool(item)
+
+
+def _usable_items(items: list) -> list:
+    kept = []
+    for item in items:
+        try:
+            kept.append(_copy(_fact_field, item, MAX_LEVELS - 2))
+        except (_NotFinite, RecursionError):
+            continue
+    return kept
+
+
 def parse_extraction(raw: Any) -> Extraction | Refused:
     """The facts, terms and thoughts of one answer. A bare list is the older format for facts.
 
     One bad item, or one bad field beside a good one, is dropped and counted: a refused answer is asked again, and after
     three of them the lines are skipped, so a hard check here loses the good facts.
     """
-    # A number that is not finite refuses the answer: as null, a label would mean public.
-    data = parse_value(raw)
+    data = _decode(raw, allow_non_finite=True)
     if isinstance(data, Refused):
         return data
     if isinstance(data, list):
@@ -210,16 +267,19 @@ def parse_extraction(raw: Any) -> Extraction | Refused:
         return Refused("extraction")
     if data and not any(isinstance(data.get(k), list) for k in fields):
         return Refused("expected_list")
-    facts, terms, notes = (get_list(data, k) or [] for k in fields)
-    dropped = sum(1 for k in fields if data.get(k) and not isinstance(data[k], list))
+    groups = [get_list(data, k) or [] for k in fields]
+    facts, terms, notes = map(_usable_items, groups)
     memories = [item for item in facts if (item.strip() if isinstance(item, str) else isinstance(item, dict) and memory_text(item).strip())]
     thoughts = [item for item in notes if isinstance(item, dict) and memory_text(item).strip()]
     # A term can be a number: 666.
     slangs = [(str(t["term"]).strip(), str(t["meaning"]).strip()) for t in terms
               if isinstance(t, dict) and all(isinstance(t.get(k), str) or type(t.get(k)) is int for k in ("term", "meaning"))]
-    if any(facts) and not (memories or slangs or thoughts):
-        return Refused("no_usable_facts")
+    kept = (memories, slangs, thoughts)
+    # A text in place of a term or a thought, such as "none", holds nothing to ask again for.
+    if not any(kept) and any(_has_content(item) for group in groups for item in group if group is groups[0] or isinstance(item, dict)):
+        return Refused("no_usable_items")
     # A list or an unknown word as the label was stored as public before.
     restricted = sum(_restrict(item) for item in (*memories, *thoughts) if isinstance(item, dict))
-    dropped += len(facts) + len(notes) + len(terms) - len(memories) - len(thoughts) - len(slangs)
-    return Extraction(memories, slangs, thoughts, dropped, restricted)
+    drops = {key: len(group) - len(items) if isinstance(data.get(key), list) else int(bool(data.get(key)))
+             for key, group, items in zip(fields, groups, kept, strict=True)}
+    return Extraction(memories, slangs, thoughts, sum(drops.values()), restricted, tuple(k for k in fields if drops[k]))

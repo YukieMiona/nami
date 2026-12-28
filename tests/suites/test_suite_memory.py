@@ -1819,6 +1819,162 @@ def test_b12_outage_tail_and_backoff() -> None:
         store_g.close()
 
 
+def _answers_beside_prose() -> None:
+    """Prose around a complete answer costs nothing. A part of a cut answer is not an answer."""
+    from app.model_json import Refused, parse_extraction, parse_object
+
+    fact = {"text": "Lin likes tea", "msg_id": 1}
+    whole = json.dumps({"memories": [fact], "slangs": [], "thoughts": []})
+    short = json.dumps({"memories": [fact]})
+    for n, raw in enumerate((
+        f"[note] {whole}", f"Note [1]: here it is\n{whole}", f"[json]\n```json\n{whole}\n```", f"(see [1]) {whole}", f"[1,2]\n{whole}", f':["x"] {whole}',
+        f":[ {whole}", f"I write [ for tags. {whole}", f"[[sticker]] {whole}", f"Here: {json.dumps([fact])} done",
+        short[:-1] + ",}", short[:-1] + ', "slangs": None}', short[:-1] + " // the end\n}", f'{whole}\nFormat used: ["text", msg_id].', f'{short} (keys {{"text", "msg_id"}})',
+        f'Each fact is ["text", id].\n{whole}', f'{whole} The key {{"text is short.',
+    )):
+        got = parse_extraction(raw)
+        check(f"answer_beside_prose_{n}", not isinstance(got, Refused) and got.memories == [fact], (raw, got), raise_on_fail=False)
+    check("answer_object_beside_prose", parse_object('[plan] {"a": [1]}') == {"a": [1]}, parse_object('[plan] {"a": [1]}'))
+    for n, raw in enumerate((
+        '{^_^} {"memories":["Lin likes tea"],"thoughts":[{"te', '{y} {"memories":[],"thoughts":[{"te', '[note] {"memories":["Lin likes tea"],"thoughts":[{"te',
+        '{"memories":["Lin likes tea"],"thoughts":', '[1] {"memories":["Lin', '{"memories":["Lin likes tea"],"slangs":[],"thoughts":["a \\" b', '- [ ] {"memories":["Lin', '[{"memories": []},', '["Lin likes tea", {"text": "Lin"},',
+    )):
+        check(f"answer_cut_beside_prose_{n}", isinstance(parse_extraction(raw), Refused), (raw, parse_extraction(raw)), raise_on_fail=False)
+    for n, (raw, drops) in enumerate((
+        ('{"memories":[""],"slangs":[],"thoughts":[]}', 1), ('{"memories":[{}]}', 1), ('{"thoughts":[{"text":"", "msg_id": 3}]}', 1),
+        ('{"memories":[],"slangs":["none"],"thoughts":[]}', 1), ('[""]', 1), ('{"memories":[],"slangs":null,"thoughts":null}', 0),
+    )):
+        got = parse_extraction(raw)
+        check(f"answer_empty_on_purpose_{n}", not isinstance(got, Refused) and not got.memories and got.dropped == drops, (raw, got), raise_on_fail=False)
+
+
+def _stored_answer_repairs(result, valid, key) -> None:
+    """Check the saved answer. The planner can ignore invalid items while the store still saves them."""
+    from datetime import date
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from app.planner import PlannerWorker
+
+    for name, raw in (
+        ("cut_object", '{"memories": [], "thoughts":'),
+        ("cut_in_prose", 'Here: {"memories": [{"text":"A cut fact"}], "slangs":'),
+        ("cut_array", '[{"memories": []},'),
+        ("bad_slang", '{"slangs":[{"term":false}]}'),
+        ("bad_thought", '{"thoughts":[{"text":false}]}'),
+    ):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("memory", raw, store)
+            check(f"answer_{name}_no_mark", len(calls) == 1 and saved == (0, {}, []), saved)
+
+    fact = valid["memory"]["memories"][0]
+    for number in ("1e999", "NaN"):
+        raw = '{"memories":[' + json.dumps(fact) + ',{"text":"Never public","msg_id":1,"privacy":' + number + '}]}'
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("memory", raw, store)
+            check(f"answer_mixed_{number}", len(calls) == 1 and saved == (12, {}, [(fact["text"], "public", 211)]), saved)
+
+    days = valid["week"]["days"]
+    blocks = days[key]["blocks"]
+    mixed = {"days": {**days, key: {**days[key], "blocks": [None, *blocks]}}}
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("week", json.dumps(mixed), store)
+        check("answer_week_clean_blocks", len(calls) == 1 and json.loads(saved[1]) == valid["week"], saved[0])
+        # A week saved by an earlier version can still have a null block.
+        store.plans.put("week", "2026-W46", status="done", payload=json.dumps(mixed))
+        llm = SimpleNamespace(complete=AsyncMock(return_value="not json"))
+        worker = PlannerWorker(store=store, llm=llm, tz=0.0, log=Mock())
+        with patch("app.planner.asyncio.sleep", new=AsyncMock()):
+            try:
+                asyncio.run(worker._generate_day(key, date.fromisoformat(key)))
+            except TypeError as exc:
+                check("answer_legacy_week_fallback", False, str(exc))
+            else:
+                row = store.plans.get("day", key)
+                check("answer_legacy_week_fallback", llm.complete.await_count == 3 and row["status"] == "fallback"
+                      and json.loads(row["payload"]) == valid["day"], row["status"])
+
+    slots = valid["day"]["slots"]
+    # A slot with a bad text is lost. A bad `i` or `s` has a default, so the text stays.
+    for field, value, kept in (("t", ["unexpected"], {"s": 47, "t": "日常", "i": True}), ("i", {}, {**slots[-1], "i": False}), ("s", [], slots[-1])):
+        mixed = {"slots": [*slots[:-1], {**slots[-1], field: value}]}
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("day", json.dumps(mixed), store)
+            want = [*slots[:-1], kept]
+            check(f"answer_day_bad_{field}", len(calls) == 1 and saved[0] == "done" and json.loads(saved[1])["slots"] == want, saved[0])
+
+    for name, number in (("text", str), ("float", float)):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("day", json.dumps({"slots": [{**slot, "s": number(slot["s"])} for slot in slots]}), store)
+            check(f"answer_day_{name}_numbers", len(calls) == 1 and json.loads(saved[1])["slots"] == slots, saved[0])
+    night = [slot | {"t": "Asleep" if slot["s"] < 16 else "Awake", "i": slot["s"] >= 16} for slot in slots]
+    for name, given in (
+        ("null_flag", [slot | {"i": slot["i"] or None} for slot in night]),
+        ("double_number", [slot | {"s": 7} if slot["s"] == 8 else slot for slot in night]),
+        ("numbers_from_1", [slot | {"s": slot["s"] + 1} for slot in night]),
+        ("activity", [{"s": slot["s"], "activity": slot["t"], "i": slot["i"]} for slot in night]),
+    ):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("day", json.dumps({"slots": given}), store)
+            asleep = [slot["s"] for slot in json.loads(saved[1])["slots"] if slot["t"] == "Asleep" and not slot["i"]]
+            check(f"answer_day_{name}_night", len(calls) == 1 and set(range(16)) <= set(asleep), (len(calls), asleep), raise_on_fail=False)
+
+    for name, day_value in (("no_blocks", {}), ("empty", {"blocks": []}), ("list", blocks), ("null", None), ("text", {"blocks": "later"})):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("week", json.dumps({"days": {**days, key: day_value}}), store)
+            kept = json.loads(saved[1])["days"]
+            check(f"answer_week_one_day_{name}", len(calls) == 1 and saved[0] == "done" and kept[key]["blocks"] == []
+                  and all(kept[d] == days[d] for d in days if d != key), (len(calls), saved[0]), raise_on_fail=False)
+    from app.planner import expand_blocks_to_slots
+
+    for end in ("24:00", "24:30", "31:00"):
+        late = [slot["s"] for slot in expand_blocks_to_slots([["23:00", end, "Asleep"]]) if slot["t"] == "Asleep"]
+        check(f"answer_block_to_{end[:2]}{end[3:]}", late == [46, 47], late, raise_on_fail=False)
+    late = [*blocks, ["23:00", "07:00", "Asleep"]]
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("week", json.dumps({"days": {**days, key: {**days[key], "blocks": late}}}), store)
+        check("answer_week_keeps_a_block_past_midnight", len(calls) == 1 and json.loads(saved[1])["days"][key]["blocks"] == late, saved[0], raise_on_fail=False)
+    longer = {"days": {**days, key: {**days[key], "blocks": [[*block, None] for block in blocks]}}}
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("week", json.dumps(longer), store)
+        check("answer_week_longer_blocks", len(calls) == 1 and json.loads(saved[1]) == valid["week"], saved[0])
+
+    mood = valid["mood"]
+    from app.model_json import Refused, parse_extraction
+    from app.planner import build_mood_curve
+
+    day = date.fromisoformat(key)
+    flat, most = build_mood_curve(0.0, [], day), build_mood_curve(0.0, [{"time": "14:00", "weight": 0.5}], day)
+    check("answer_mood_large_weight_is_cut", flat != most == build_mood_curve(0.0, [{"time": "14:00", "weight": 0.8}], day), most[28])
+    for name, event in (("large", {"time": "14:00", "weight": 0.8, "desc": "x"}), ("midnight", {"time": "24:00", "weight": 0.1, "desc": "x"}),
+                        ("no_weight", {"time": "14:00", "desc": "x"})):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("mood", json.dumps({**mood, "events": [event]}), store)
+            check(f"answer_mood_keeps_{name}", len(calls) == 1 and json.loads(saved[2]) == [event], saved[2])
+    for name, event in (("slot", {"time": "noon", "slot": 28}), ("hour", {"time": None, "t": 14.0}), ("minute_60", {"time": "13:60"})):
+        got = build_mood_curve(0.0, [{**event, "weight": 0.5}], day)
+        check(f"answer_mood_reads_{name}", got == most, got[28], raise_on_fail=False)
+    deep = '{"memories":[' + '{"a":' * 600 + '"x"' + "}" * 600 + "]}"
+    check("answer_deep_item_is_refused", isinstance(parse_extraction(deep), Refused), "")
+    for desc in (None, 5):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("mood", json.dumps({**mood, "events": [{"time": "24:30", "weight": 0.1, "desc": desc}]}), store)
+            check(f"answer_mood_desc_{desc}", len(calls) == 1 and json.loads(saved[2]) == [{"time": "24:30", "weight": 0.1, "desc": ""}], saved[2], raise_on_fail=False)
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("mood", json.dumps({**mood, "baseline": True}), store)
+        check("answer_mood_bool_retries", len(calls) == 2 and saved[1] == mood["baseline"], saved[:2])
+    for name, bad in (("hour", {"time": "9" * 350 + ":00", "weight": 0.3}), ("slot", {"slot": 10**350, "weight": 0.2}),
+                      ("weight", {"time": "10:00", "weight": []}), ("null", None)):
+        mixed = {**mood, "events": [bad, *mood["events"]]}
+        with contextlib.closing(Store(":memory:")) as store:
+            try:
+                calls, saved = result("mood", json.dumps(mixed), store)
+            except OverflowError as exc:
+                check(f"answer_mood_bad_{name}", False, str(exc))
+            else:
+                check(f"answer_mood_bad_{name}", len(calls) == 1 and saved[0] == "done"
+                      and json.loads(saved[2]) == mood["events"], saved[0])
+
+
 def _answer_matrix() -> None:
     """Exercise the same unusable answers at each boundary, then the fields inside valid objects."""
     from datetime import date
@@ -1891,6 +2047,9 @@ def _answer_matrix() -> None:
                     ok = requests == calls * 2 and stored == saved and saved[0] == "done"
                 check(f"answer_{kind}_{index}", ok and len(calls) == 1, (len(requests), str(stored)[:110]))
 
+    _answers_beside_prose()
+    _stored_answer_repairs(result, valid, key)
+
     # What a small model gets wrong in an answer that can be used: one request, and the good part is saved.
     fact = valid["memory"]["memories"][0]
     terms, fact_row = valid["memory"]["slangs"], (fact["text"], "public", 211)
@@ -1910,7 +2069,7 @@ def _answer_matrix() -> None:
         ("day", {"slots": day_answer}, day_saved),
         ("mood", {"events": [event]}, (0.0, [event])),
         ("mood", {"baseline": "0.3", "events": [None, {**event, "time": "12:30:00", "weight": "0.1"}]},
-         (0.3, [None, {**event, "time": "12:30:00", "weight": "0.1"}])),
+         (0.3, [{**event, "time": "12:30:00", "weight": "0.1"}])),
         *(("memory", {"memories": [{**fact, "privacy": label}]}, (12, {}, [(fact["text"], stored, 211)]))
           for label, stored in ((["avoid"], "avoid"), ({"level": "avoid"}, "avoid"), ("secret", "avoid"), (3, "avoid"), (" PRIVATE ", "avoid"),
                                 (None, "public"), ("", "public"), ("Public ", "public"))),
