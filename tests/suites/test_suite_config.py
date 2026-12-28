@@ -3613,7 +3613,7 @@ def test_s17_her_impressions_of_a_chat() -> None:
         api = control_api.Api(ctx, clock=time.time, ticks=lambda: 0.0)
         for chat, uid, name, lines, note in (
             (group, 501, "Lin", 1, "Plays badminton"), (group, 502, "Kai", 3, "Argues with Hush <b>often</b>"), (group, 503, "Gonzalo", 5, "Sings opera"),
-            (group, 504, "Mio", 4, "Sings with Gonzalo"), (group, 505, "Silent", 2, ""), (other_group, 505, "Silent", 9, "Climbs mountains"),
+            (group, 504, "Mio", 4, "Sings with Gonzalo"), (group, 505, "Silent", 2, ""), (group, 506, "Hush Puppy", 6, "Likes shoes"), (group, 507, "Blank", 7, "\n\t"), (other_group, 505, "Silent", 9, "Climbs mountains"),
         ):
             for _ in range(lines):
                 store.profiles.touch(chat, uid, name, "")
@@ -3627,14 +3627,17 @@ def test_s17_her_impressions_of_a_chat() -> None:
 
         got = ask(group)
         rows = [(row["name"], row["text"]) for row in got[1].get("impressions", [])]
-        check("s17_impressions_of_this_chat_the_most_active_first", got[0] == 200 and [name for name, _ in rows] == ["Kai", "Lin"]
-              and rows[1][1] == "Plays badminton", got)
+        check("s17_impressions_of_this_chat_the_most_active_first", got[0] == 200 and [name for name, _ in rows] == ["◯◯ Puppy", "Kai", "Lin"]
+              and rows[2][1] == "Plays badminton" and all(set(row) == {"name", "text"} for row in got[1]["impressions"]), got)
+        # Mio writes more than Kai, and her impression names a /forgetme member: it takes no place of the limit.
+        with patch.object(control_api, "IMPRESSIONS_MAX", 2):
+            check("s17_a_hidden_impression_takes_no_place", [row["name"] for row in ask(group)[1]["impressions"]] == ["◯◯ Puppy", "Kai"], ask(group))
         check("s17_impressions_hide_a_muted_name", "Hush" not in repr(got) and "often" in repr(got), got)
         check("s17_impressions_have_no_private_note", "private note" not in repr(got), got)
         check("s17_impressions_only_for_an_owner_and_a_chat_of_the_list", ask(group, 222) == (401, {"error": "unauthorized"})
               and ask(-100999) == (404, {"error": "not_a_chat"}) and ask(group, method="POST")[0] == 404, "")
         count = api.answer("GET", f"/api/chats/{group}", f"tma {nami_cli.init_data(owner, lang='en')}")[1]["counts"]["impressions"]
-        check("s17_the_count_of_impressions_is_the_count_of_the_page", count == len(rows) == 2, count)
+        check("s17_the_count_of_impressions_is_the_count_of_the_page", count == len(rows) == 3, count)
 
 
 def test_s17_the_memories_of_a_chat() -> None:

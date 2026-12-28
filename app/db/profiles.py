@@ -264,15 +264,17 @@ class Profiles(TableGroup):
 
     def impressions(self, chat_id: int, limit: int) -> list[dict]:
         """Her public impression of each member of this chat, for the owner: the members who write most first. A
-        /forgetme member is not in it, and an impression that names one is left out. The hidden note stays out."""
+        /forgetme member is not in it, and an impression that names one is left out. Neither takes a place of `limit`.
+        The hidden note stays out."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT user_id, name, username, note FROM profiles"
-                f" WHERE chat_id = ? AND TRIM(note) != ''{not_opted_out(column='user_id')} ORDER BY msg_count DESC, user_id LIMIT ?",
-                (chat_id, limit),
+                f" WHERE chat_id = ? AND note != ''{not_opted_out(column='user_id')} ORDER BY msg_count DESC, user_id",
+                (chat_id,),
             ).fetchall()
         forgotten = self._forgetme.names()
-        return [dict(row) for row in rows if not (forgotten and names_in_text(str(row["note"]), forgotten))]
+        shown = [dict(row) for row in rows if str(row["note"]).strip() and not (forgotten and names_in_text(str(row["note"]), forgotten))]
+        return shown[:limit]
 
     def _most_active(self, chat_id: int, limit: int, *, rule: str = "") -> list[dict]:
         with self._lock:

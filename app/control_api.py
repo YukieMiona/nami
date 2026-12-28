@@ -460,10 +460,11 @@ MODEL_PRESETS_PATH = "/api/models/presets"
 MODEL_PROVIDER_PATH = "/api/models/provider/"
 #: The turns of the page Activity: `GET /api/turns[?chat=<id>]` and `GET /api/turns/<id>`.
 TURNS_PATH = "/api/turns"
-#: The memories of a chat: `GET .../memories[?q=<text>&limit=<n>]` and `DELETE .../memories/<number>`.
+#: Her impression of each member of a chat: `GET /api/chats/<ID>/impressions`.
 IMPRESSIONS_PATH = re.compile(r"/api/chats/(-?[0-9]{1,20})/impressions")
 #: The most members on the page of her impressions.
 IMPRESSIONS_MAX = 200
+#: The memories of a chat: `GET .../memories[?q=<text>&limit=<n>]` and `DELETE .../memories/<number>`.
 MEMORIES_PATH = re.compile(r"/api/chats/(-?[0-9]{1,20})/memories(?:/([0-9]{1,18}))?")
 MEMORIES_STEP = 50
 MEMORIES_MAX = 500

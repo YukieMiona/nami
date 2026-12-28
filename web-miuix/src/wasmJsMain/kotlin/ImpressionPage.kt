@@ -30,7 +30,8 @@ fun ImpressionPage(frame: Frame, chat: String) {
     }
     val members = page.list("impressions")
     PageColumn {
-        if (members.isNotEmpty()) PageCard {
+        PageCard {
+            if (members.isEmpty()) BasicComponent(title = frame.texts["none"])
             for (member in members) BasicComponent(title = plain(member.text("name")), summary = plain(member.text("text")))
         }
     }

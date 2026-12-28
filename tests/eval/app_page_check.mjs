@@ -424,12 +424,17 @@ async function miuix({ url, send, evaluate, settle, posts, gets }) {
     }
     console.log(`step miuix memories: search=${Boolean(search)} sent=${JSON.stringify(deleted)}`);
   }
-  // Her impressions of the members, opened by their link: the page asks for them.
-  const impressionMark = gets.length;
-  if (await open("miuix impressions", "?chat=-100123/impressions")) {
+  // Her impressions of the members: the second row of the last card of the page of a chat opens them.
+  if (await open("miuix impressions", "?chat=-100123")) {
+    for (let n = 0; n < 3; n++) { await dragUp(); }
+    const rest = await still();
+    const impressionMark = gets.length;
+    await touch([{ x: 200, y: 719 }]);
+    const shown = await still();
     const asked = gets.slice(impressionMark).includes("/api/chats/-100123/impressions");
-    if (!asked) { problems.push("miuix impressions: the page asks for no impressions"); }
-    console.log(`step miuix impressions: asked=${asked}`);
+    if (!asked) { problems.push("miuix impressions: a tap on the row asks for no impressions"); }
+    if (shown === rest) { problems.push("miuix impressions: a tap on the row opens no page"); }
+    console.log(`step miuix impressions: asked=${asked} shown=${shown !== rest}`);
   }
   // 26. Her room, opened by its link: it asks for the room, and the page with the picture moves under a finger.
   const roomMark = gets.length;
