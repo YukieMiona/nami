@@ -6,7 +6,7 @@
 // asks the server about each result. It ends the server in each case. First run `npm ci --ignore-scripts` in `body/`.
 // It prints one line for each check, and `RESULT PASS` with exit code 0 when all are correct.
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -48,13 +48,13 @@ class Visit {
     this.who = { v: 1, generation: 'trial', session: '', visit: 'try' }; this.seq = 0; this.waiting = null
     this.socket = net.connect(join(temp, 'body.sock')); this.socket.on('error', () => {})
     const lines = createInterface({ input: this.socket })
-    lines.on('error', () => {}); lines.on('line', line => { all += line; this.waiting?.(JSON.parse(line)) }); lines.on('close', () => this.waiting?.({ status: 'closed', data: {} }))
+    lines.on('error', () => {}); lines.on('line', line => { all += line; this.waiting?.(JSON.parse(line)) }); lines.on('close', () => { this.closed = true; this.waiting?.({ status: 'closed', data: {} }) })
   }
 
   async ask (op, more = {}) {
     const begin = performance.now()
     const answer = await new Promise(resolve => {
-      this.waiting = resolve
+      this.waiting = resolve; if (this.closed) resolve({ status: 'closed', data: {} })
       this.socket.write(JSON.stringify({ ...this.who, op, seq: this.seq++, deadline_ms: 30000, ...more }) + '\n')
     })
     this.waiting = null
@@ -91,8 +91,8 @@ async function main () {
   let visit = new Visit()
   await expect('open', visit.ask('open'), 'ok', data => data.health > 0 && data.food > 0 && data.time !== null)
   if (!results.open) return
-  const children = pid => readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(' ').filter(Boolean)
-  const body = children(supervisor.pid)[0]
+  const tasks = `/proc/${supervisor.pid}/task` // the supervisor starts the body in a thread
+  const body = readdirSync(tasks).map(task => readFileSync(`${tasks}/${task}/children`, 'utf8').trim()).find(Boolean)
   // A floor at y=100, a wall of 1 block, one part 3 lower, one part 4 lower.
   for (const text of [`gamemode survival ${NAME}`, `clear ${NAME}`, 'fill -12 96 -12 12 100 12 stone', 'fill -12 101 -12 12 107 12 air',
     'fill 7 98 -12 12 100 12 air', 'fill -12 97 7 4 100 12 air', 'fill -4 101 -12 -4 101 6 stone', 'setblock 2 101 0 oak_fence',
@@ -145,7 +145,9 @@ const supervisor = spawn('python3', [join(here, 'supervisor.py'), join(temp, 'co
 supervisor.stderr.on('data', data => { for (const line of data.toString().trim().split('\n')) say('  ', line) })
 const cap = setTimeout(() => { say('RESULT FAIL time cap'); server?.kill('SIGKILL'); supervisor.kill('SIGTERM'); process.exit(4) }, 8 * 60000)
 try { await sleep(1000); await main() } catch (error) { mark('script', false, String(error.stack).slice(0, 600)) }
-supervisor.kill('SIGTERM')
+const ended = new Promise(resolve => supervisor.once('exit', resolve))
+supervisor.kill('SIGTERM'); await Promise.race([ended, sleep(5000)])
+mark('supervisor_ends', supervisor.exitCode === 0)
 if (server) {
   const gone = new Promise(resolve => server.once('exit', resolve))
   if (server.exitCode === null) { order('stop'); await Promise.race([gone, sleep(40000)]); server.kill('SIGKILL') }
