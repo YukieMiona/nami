@@ -66,6 +66,7 @@ class Visit {
 
   act (name, args = {}, more = {}) { return this.ask('act', { action: { name, args }, ...more }) }
   walk (x, y, z, more) { return this.act('walk', { x, y, z }, more) }
+  place (x, y, z, block) { return this.act('place', { x, y, z, block }) }
   dig (x, y, z, block, more) { return this.act('dig', { x, y, z, block }, more) }
 }
 
@@ -80,6 +81,37 @@ const stands = cell => async data => {
   const at = await place(); const gap = at ? Math.hypot(...at.map((n, i) => n - data.at[i])) : 99
   if (gap > 0.2) say('  the server has', at)
   return gap <= 0.2 && cell.every((n, i) => n === Math.floor(at[i] + (i === 1 ? 0.2 : 0)))
+}
+
+/** Is the count of this item in her bag the one of the server? `clear` with 0 counts and takes nothing. */
+const has = async (name, count) => !!await ask(`clear ${NAME} ${name} 0`, new RegExp(`Found ${count} matching`), 2000)
+
+async function place_and_collect (visit, at) {
+  const slot = (n, thing) => order(`item replace entity ${NAME} container.${n} with ${thing}`)
+  order('fill -12 100 7 4 100 12 stone') // the part that was 4 lower
+  order('kill @e[type=item]'); order(`clear ${NAME}`); slot(20, 'dirt 5'); order('setblock 0 101 7 barrel'); await at(0.5, 101, 5.5)
+  await expect('place_that_the_server_refuses', visit.place(1, 101, 7, 'dirt'), 'refused not_placed', async () => await isBlock([1, 101, 7], 'air') && has('dirt', 5))
+  order(`gamemode survival ${NAME}`); await sleep(500)
+  await expect('place_on_a_barrel', visit.place(0, 102, 7, 'dirt'), 'ok', async () =>
+    await isBlock([0, 102, 7], 'dirt') && await isBlock([0, 101, 7], 'barrel[open=false]') && has('dirt', 4))
+  await expect('hand', visit.act('look'), 'ok', async data => data.hand === 'dirt' && data.bag.dirt === 4 &&
+    !!await ask(`data get entity ${NAME} SelectedItem`, /entity data: .*minecraft:dirt/))
+  order('summon armor_stand 2.5 101 5.5'); await sleep(500)
+  await expect('place_in_an_entity', visit.place(2, 101, 5, 'dirt'), 'refused covered', () => isBlock([2, 101, 5], 'air'))
+  order(`give ${NAME} snow_block 1`); await sleep(500)
+  await expect('place_a_substitute', visit.place(1, 101, 7, 'snow_block'), 'refused ambiguous', () => isBlock([1, 101, 7], 'air'))
+  const lies = (name, count, ...where) => order(`summon item ${where.join(' ')} {PickupDelay:40s,Item:{id:"minecraft:${name}",count:${count}}}`)
+  order('kill @e[type=armor_stand]'); lies('coal', 3, 4.5, 101, 8.5); lies('dirt', 2, -2.5, 101, 8.5); lies('emerald', 1, 0.5, 101, -6.5); await sleep(500)
+  await expect('collect', visit.act('collect'), 'ok', async data => data.gained.coal === 3 && data.gained.dirt === 2 && await has('coal', 3) && has('dirt', 6))
+  await expect('collect_nothing', visit.act('collect'), 'refused nothing_near')
+  order('setblock 3 100 9 lava'); order('setblock 5 100 11 lava'); lies('coal', 1, 4.5, 101, 10.5); await at(0.5, 101, 5.5)
+  await expect('collect_beside_lava', visit.act('collect'), 'refused not_reached', data => data.left.includes('coal'))
+  order('setblock 3 100 9 stone'); order('setblock 5 100 11 stone'); for (let n = 0; n < 36; n++) slot(n, 'stone 64')
+  await sleep(1000); await expect('collect_with_a_full_bag', visit.act('collect'), 'refused full_bag', data => data.left.includes('coal'))
+  slot(20, 'dirt 63'); order('kill @e[type=item]'); lies('dirt', 5, 4.5, 101, 8.5); await sleep(1000)
+  const lying = async () => (await ask('execute as @e[type=item,limit=1] run data get entity @s Item.count', /entity data: (\d+)/))?.[1]
+  await expect('collect_a_part', visit.act('collect'), 'partial full_bag', async data => data.gained.dirt === 1 && data.left.includes('dirt') && await lying() === '4')
+  order(`clear ${NAME}`); order('kill @e[type=!player]'); await sleep(500)
 }
 
 async function main () {
@@ -132,7 +164,7 @@ async function main () {
   await at(0.5, 101, 5.5)
   order(`gamemode adventure ${NAME}`); order('setblock 0 101 4 dirt'); await sleep(1000)
   await expect('dig_that_the_server_refuses', visit.dig(0, 101, 4, 'dirt'), 'refused not_broken', () => isBlock([0, 101, 4], 'dirt'))
-  order(`gamemode survival ${NAME}`)
+  await place_and_collect(visit, at)
   mark('second_stream', (await new Visit().ask('open'))[0] === 'refused busy')
   const memory = readFileSync(`/proc/${body}/status`, 'utf8').match(/VmHWM:\s+(\d+)/); say('  most memory of the body:', Math.round(memory[1] / 1024), 'MB (the default limit of the supervisor is 256)')
   await expect('close', visit.ask('close'), 'ok', async () => !await online())
