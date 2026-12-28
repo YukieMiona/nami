@@ -41,7 +41,7 @@ export class FakeBot extends EventEmitter {
     this.entity = { id: 1, name: 'player', width: 0.6, position: new Vec3(...this.start), velocity: new Vec3(0, 0, 0), eyeHeight: 1.62, height: 1.8, yaw: 0, pitch: 0, onGround: true, effects: {}, attributes: {} }
     this.entities = { 1: this.entity }
     for (const drop of this.server.drops ?? []) this.drop(...drop)
-    for (const [name, width, height, at] of this.server.mobs ?? []) this.entities[name] = { name, width, height, position: new Vec3(...at) }
+    for (const [name, width, height, at] of this.server.mobs ?? []) this.entities[name] = { name, width, height, position: new Vec3(...at), metadata: [] }
     this.health = dead ? 0 : 20
     if (dead) this.emit('death')
     this.timer = setInterval(() => this.tick(), 50)
@@ -129,6 +129,7 @@ export class FakeBot extends EventEmitter {
     setTimeout(() => {
       if (opens || place === 'silent') return
       if (place === 'put' || place === 'theirs') this.tell(at, name)
+      if (place === 'theirs') this.put(20) // the server sends another slot
       if (place === 'other') this.tell(at, 'cobblestone')
       if (place === 'spent') this.put(slot, name, count - 1)
       ack(sequenceId)

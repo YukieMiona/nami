@@ -392,7 +392,7 @@ function drops (bot, from) {
   return Object.values(bot.entities).filter(drop => drop.name === 'item' && drop.metadata[ITEM_DATA]).map(drop => {
     const at = point(drop.position); const middle = [at[0], at[1] + 0.125, at[2]]; const cell = middle.map(Math.floor)
     return { id: drop.id, at, cell, aim: middle.map((n, i) => n - cell[i]), item: drop.getDroppedItem() }
-  }).filter(({ at, cell, aim, item }) => item && far(at, from) <= NEAR && view.sees(cell, [aim]))
+  }).filter(({ at, cell, aim }) => far(at, from) <= NEAR && view.sees(cell, [aim]))
     .sort((a, b) => far(a.at, me) - far(b.at, me))
 }
 
@@ -428,7 +428,7 @@ async function collect (bot, _, signal, left) {
       const next = lying.find(({ id }) => !tried.has(id))
       if (!next) break
       const most = Math.floor((left() - SPARE_MS) / SLOW_MS)
-      if (tried.size >= ITEMS || most < 1) { why = 'limit'; break }
+      if (tried.size >= ITEMS) { why = 'limit'; break }
       tried.add(next.id)
       if (room(next.item)) {
         const [status, reason] = await fetchDrop(bot, next, most, signal)
@@ -485,7 +485,7 @@ function spot (bot, cell) {
 
 /** A block with one state that fills its cell: nothing in it depends on her direction, and it takes no second cell. */
 function plain (bot, name) {
-  const all = bot.registry.blocksByName; const kind = Object.hasOwn(all, name) ? all[name] : null
+  const kind = bot.registry.blocksByName[name]
   return !!kind && kind.minStateId === kind.maxStateId && full(kind) && !FALLS.test(name) && !NOT_PLACED.has(name)
 }
 

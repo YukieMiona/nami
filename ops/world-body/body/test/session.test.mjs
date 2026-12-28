@@ -237,7 +237,7 @@ const take = (drops, { cells = {}, ...more } = {}, server = {}) => once(cells, {
 test('collect takes what she sees near her, and tells what the bag gained', async () => {
   const wall = fill('stone', [-9, 9], [64, 67], [-4, -4])
   const got = await take([['dirt', 3, [4.5, 64, 0.5], 2000], ['coal', 2, [-3.5, 64, 2.5]], ['experience_orb', 1, [2.5, 64, 0.5]],
-    ['diamond', 1, [0.5, 64, 9.5]], ['emerald', 1, [0.5, 64, -5.5]]], { cells: wall })
+    ['diamond', 1, [0.5, 64, 9.5]], ['emerald', 1, [0.5, 64, -5.5]]], { cells: wall }, { mobs: [['item', 0.25, 0.25, [1.5, 64, 0.5]]] }) // the last one has no data yet
   assert.deepEqual(got.said, ['ok', '']); assert.deepEqual([got.answer.data.gained, got.answer.data.left], [{ dirt: 3, coal: 2 }, {}])
   assert.deepEqual(got.answer.data.bag, { dirt: 8, coal: 2 }); assert.ok(!got.did.some(what => /^(dig|click|hand|swap)/.test(what)))
   const none = await take([['diamond', 1, [0.5, 64, 9.5]], ['emerald', 1, [0.5, 64, -5.5]]], { cells: wall })
@@ -254,7 +254,7 @@ test('collect goes only where a walk goes', async () => {
 })
 
 test('collect tells what the world did to an item or to her way', async () => {
-  const gone = await take([['coal', 1, [6.5, 64, 0.5]]], { during: bot => setTimeout(() => { delete bot.entities[2] }, 500) })
+  const gone = await take([['coal', 1, [6.5, 64, 0.5]], ['experience_orb', 1, [5.5, 64, 0.5]]], { during: bot => setTimeout(() => { delete bot.entities[2] }, 500) })
   assert.deepEqual(gone.said, ['partial', 'gone']); assert.deepEqual([gone.answer.data.gained, gone.answer.data.left, gone.answer.data.bag], [{}, {}, { dirt: 5 }])
   // After a change on the way, she does not go to the next item.
   const lava = bot => setTimeout(() => { for (const cell of Object.keys(fill('lava', [5, 5], [64, 64], [-9, 9]))) bot.cells.set(cell, 'lava') }, 500)
@@ -292,7 +292,7 @@ test('place clicks the side that she sees, and her hand is the one of the server
   for (const [slots, moves, stone] of [[{ 9: ['dirt', 2], 36: ['stone', 1] }, ['swap 9 1', 'hand 1'], 1], [{ 9: ['dirt', 2], ...hotbar }, ['swap 9 0', 'hand 0'], 9],
     [{ 9: ['dirt', 1], 40: ['dirt', 1] }, ['hand 4'], undefined], [{ 36: ['dirt', 1], 40: ['dirt', 1] }, ['hand 0'], undefined]]) {
     const visit = new Visit({}, { bag: slots }); await visit.ask('open')
-    assert.deepEqual(said(await visit.act('place', { x: 2, y: 64, z: 0, block: 'dirt' })), ['ok', ''])
+    assert.deepEqual(said(await visit.act('place', { x: 2, y: 64, z: 0, block: 'dirt' })), ['ok', '']); assert.equal(visit.bot.controls.sneak, false)
     assert.deepEqual(visit.bot.did.filter(what => /^(swap|hand)/.test(what)), moves)
     const { hand, bag } = (await visit.act('look')).data; const more = moves[0] === 'hand 0' || moves[0] === 'hand 4'
     assert.deepEqual([hand, bag.dirt, bag.stone], [more ? null : 'dirt', 1, stone]); visit.input.end(); assert.ok(await visit.over())
