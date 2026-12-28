@@ -105,12 +105,12 @@ async function place_and_collect (visit, at) {
   await expect('collect', visit.act('collect'), 'ok', async data => data.gained.coal === 3 && data.gained.dirt === 2 && await has('coal', 3) && has('dirt', 6))
   await expect('collect_nothing', visit.act('collect'), 'refused nothing_near')
   order('setblock 3 100 9 lava'); order('setblock 5 100 11 lava'); lies('coal', 1, 4.5, 101, 10.5); await at(0.5, 101, 5.5)
-  await expect('collect_beside_lava', visit.act('collect'), 'refused not_reached', data => data.left.coal === 1)
+  await expect('collect_beside_lava', visit.act('collect'), 'refused not_reached', data => data.left.includes('coal'))
   order('setblock 3 100 9 stone'); order('setblock 5 100 11 stone'); for (let n = 0; n < 36; n++) slot(n, 'stone 64')
-  await sleep(1000); await expect('collect_with_a_full_bag', visit.act('collect'), 'refused full_bag', data => data.left.coal === 1)
+  await sleep(1000); await expect('collect_with_a_full_bag', visit.act('collect'), 'refused full_bag', data => data.left.includes('coal'))
   slot(20, 'dirt 63'); order('kill @e[type=item]'); lies('dirt', 5, 4.5, 101, 8.5); await sleep(1000)
   const lying = async () => (await ask('execute as @e[type=item,limit=1] run data get entity @s Item.count', /entity data: (\d+)/))?.[1]
-  await expect('collect_a_part', visit.act('collect'), 'partial full_bag', async data => data.gained.dirt === 1 && data.left.dirt === 4 && await lying() === '4')
+  await expect('collect_a_part', visit.act('collect'), 'partial full_bag', async data => data.gained.dirt === 1 && data.left.includes('dirt') && await lying() === '4')
   order(`clear ${NAME}`); order('kill @e[type=!player]'); await sleep(500)
 }
 

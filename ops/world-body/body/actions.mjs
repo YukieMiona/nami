@@ -420,13 +420,14 @@ async function fetchDrop (bot, { id, at, cell: [x, y, z] }, most, signal) {
 async function collect (bot, _, signal, left) {
   const from = point(bot.entity.position); const had = carried(bot)
   const { inventoryStart, inventoryEnd } = bot.inventory
-  const seen = new Set(); const tried = new Set(); const taken = []; let why = ''; let owed = false; let moved = false
-  const room = item => bot.inventory.slots.slice(inventoryStart, inventoryEnd)
-    .some(slot => !slot || (slot.type === item.type && slot.count < slot.stackSize))
+  const seen = new Set(); const tried = new Set(); let why = ''; let owed = false; let moved = false
+  const room = item => {
+    const fits = slot => slot?.type === item.type && slot.count < slot.stackSize
+    return bot.inventory.slots.slice(inventoryStart, inventoryEnd).some(slot => !slot || fits(slot)) || fits(bot.inventory.slots[OFFHAND])
+  }
   // The server tells that she took a thing, and sends her bag after that. An orb of experience does not go in the bag.
   const took = ({ collectorEntityId: who, collectedEntityId: what }) => {
-    const drop = bot.entities[what]
-    if (who === bot.entity.id && drop?.name === 'item') { owed = true; taken.push(drop.getDroppedItem()) }
+    if (who === bot.entity.id && bot.entities[what]?.name === 'item') owed = true
   }
   const paid = () => { owed = false }
   bot._client.on('collect', took); bot.inventory.on('updateSlot', paid)
@@ -455,12 +456,10 @@ async function collect (bot, _, signal, left) {
   } finally { bot._client.removeListener('collect', took); bot.inventory.removeListener('updateSlot', paid) }
   const data = state(bot)
   const more = Object.entries(data.bag).map(([name, n]) => [name, n - (had[name] ?? 0)]).filter(([, n]) => n > 0)
-  const rest = [...seen].map(id => bot.entities[id]?.getDroppedItem()).filter(Boolean); const still = counts(rest); const whole = counts(taken.filter(Boolean))
+  // Names with no count: when only a part of a stack fits, the server does not tell how many are left.
+  const rest = [...new Set([...seen].map(id => bot.entities[id]?.getDroppedItem()?.name).filter(Boolean))]
   data.gained = Object.fromEntries(more)
-  // The server tells nothing when she takes only a part of a stack. Then the bag has more than the whole stacks that she took.
-  for (const [name, n] of more) if (still[name]) still[name] = Math.max(1, still[name] - Math.max(0, n - (whole[name] ?? 0)))
-  const kinds = Object.entries(still)
-  data.left = Object.fromEntries(kinds.slice(0, VIEW.kinds)); data.more = Math.max(0, kinds.length - VIEW.kinds)
+  data.left = rest.slice(0, VIEW.kinds); data.more = Math.max(0, rest.length - VIEW.kinds)
   if (more.length && !rest.length) return ['ok', '', data]
   return [more.length || moved ? 'partial' : 'refused', why || (rest.length ? 'not_reached' : 'gone'), data]
 }
@@ -526,7 +525,7 @@ async function place (bot, { x, y, z, block: name }, signal, left) {
   if (!items.length) return ['refused', 'not_in_bag', {}]
   const first = spot(bot, cell)
   if (first.refusal) return first.refusal
-  if (left() < 2 * CONFIRM_MS + 1000) return ['refused', 'too_slow', {}]
+  if (left() < 3 * CONFIRM_MS + TICKS_MS + 1000) return ['refused', 'too_slow', {}]
   // The slots of the hand are the last ones.
   const item = items.find(item => item === bot.heldItem) ?? items.at(-1)
   if (!await hold(bot, item, signal)) return ['unknown', 'no_confirmation', {}]
