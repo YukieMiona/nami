@@ -4352,6 +4352,23 @@ def test_b1_one_visit() -> None:
         check("b1_next_visit", *host.next_visit())
         check("b1_ran_one_time_each", host.ran() == ["env", "say", "say", "look"], host.ran())
         check("b1_socket_mode", os.stat(host.path).st_mode & 0o777 == 0o660)
+    _the_transcript_of_the_real_body()
+
+
+def _the_transcript_of_the_real_body() -> None:
+    """What the Node body says (its own test compares it with this file) goes through the supervisor unchanged."""
+    path = f"{ROOT}/ops/world-body/body/test/transcript.jsonl"
+    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+    with _host(path) as host:
+        bot, seen = _Bot(host.path), []
+        for seq, row in enumerate(rows):
+            action = row.get("action", {"name": "", "args": {}})
+            got = bot.open() if seq == 0 else bot.ask(bot.act(seq, action["name"], action["args"], op=row["op"]))
+            want = {**row["answer"], "session": bot.who["session"]}
+            check(f"b1_transcript_{seq}", got == want, (got, want))
+            seen.append((action["name"], got.get("status")))
+        check("b1_transcript_has_each_action", {name for name, status in seen if status == "ok"} == {"", "look", "walk", "dig"}
+              and ("dig", "refused") in seen and not host.alive(), seen)
 
 
 def test_b2_no_action_without_the_right() -> None:

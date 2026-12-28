@@ -1,0 +1,9 @@
+{
+  "name": "nami-world-body",
+  "private": true,
+  "description": "The body of her world: one player on one server, for one visit",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test --test-force-exit test/*.test.mjs" },
+  "dependencies": { "mineflayer": "4.39.1" }
+}

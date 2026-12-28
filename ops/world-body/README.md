@@ -1,8 +1,8 @@
 # The body of her world: the host side
 
-`supervisor.py` lets the bot in its container move one player through one process on the host. **No part of the bot uses it now**, and this folder has no body: the tests use `tests/doubles/fake_world_body.py`.
+`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs and leaves. **No part of the bot uses them now.** The tests of the supervisor use `tests/doubles/fake_world_body.py`.
 
-It needs Linux and Python 3.11, and no package. Start it as a user of its own: `python3 supervisor.py config.json`.
+The supervisor needs Linux and Python 3.11, and no package. Start it as a user of its own: `python3 supervisor.py config.json`.
 
 | Key of the config | Value |
 |---|---|
@@ -35,3 +35,26 @@ Each frame is one line of JSON: at most 4096 bytes to the body, and at most 1638
 - After `unknown`, or after a frame that does not fit, the stream is closed. Do not send the action again: look at the world in the next visit.
 - A `refused` from this program for a stream that is not open has no visit and no session: `peer`, `busy`, `frame`, `version`, `sequence`, `generation`, `start`, `deadline`, `died`, `body_frame`, `life`, `memory`, `gone`, `stop`, or the reason of the body. A client must accept a reason that is not in this list.
 - The body reads the same frames from stdin and must write one answer for each. At the end of stdin or at SIGTERM, it must leave the server and stop. After 1 second it gets SIGKILL.
+
+## The body
+
+It needs Node 22. Install its one package, [mineflayer](https://github.com/PrismarineJS/mineflayer), from the lock file: `cd body && npm ci --ignore-scripts`. The folder then has 547 MB, 510 MB of it the data of all game versions. Then `command` is `["/usr/bin/node", "<path>/body/body.mjs", "<path>/body.json"]`, and `body.json` is `{"host": "127.0.0.1", "port": 25565, "username": "<player>"}`. The default of `host` is 127.0.0.1. There is no password: the server must have `online-mode=false`, so do not make it reachable from the internet.
+
+It speaks the version 26.1. A newer server needs the plugins ViaVersion and ViaBackwards.
+
+| Request | `data` of an `ok`, and the reasons of a `refused` |
+|---|---|
+| `open` | `at`, `cell` (of her feet), `health`, `food`, `time` (0 to 23999), `hand` and `bag`. `no_server`, `no_answer`, `no_chunks`, `full`, `not_allowed`, `version`, `twice`, `too_soon`, `kicked`, `connection`. |
+| `look` `{}` | The same, and `blocks`: at most 40 kinds in sight, each with its nearest cell, a count and `sure`. `more` is the number of other kinds. |
+| `walk` `{"x","y","z"}` | The same as `open`. The cell is the one of her feet, in sight and at most 32 blocks away. She breaks and places nothing, and the way goes up 1 block and down 3 at most. `too_far`, `not_loaded`, `not_in_sight`, `no_floor`, `not_safe`, `no_start`, `no_way`. |
+| `dig` `{"x","y","z","block"}` | `cell`, `was`, `now`. `block` is the name that the cell must have. `not_loaded`, `other_block`, `ambiguous`, `cannot_dig`, `too_far`, `not_in_sight`, `under_her`, `not_safe`, `too_slow`, `not_broken`. |
+
+- The server confirms each result. A `walk` that stops on its way is `partial` (`blocked`, `way_changed`, `not_there`) with the place where she is; with no step done, it is `refused`. A `dig` is `ok` when the server sent air or a fluid for the cell after her last hit. If another cause changed the block, it is `refused` with `other_block`. With no word from the server, the answer is `unknown` with `no_confirmation`.
+- Her box is 0.6 wide, and she does not stop at once. So a cell with water, lava, fire or another harmful block in it or in the 8 cells around it is `not_safe`, also one level lower. She walks no shore. Ice and slime are no floor. Beside an edge she sneaks, at 1.3 blocks each second. If the server moves her more than 0.7 from the way, or a block changes, she stops with `way_changed`. She cannot prevent a push into a hole.
+- A walk starts from a cell that holds her box. In water, or on a block that is no floor, it is `refused` with `no_start`.
+- `dig` gives `not_safe` when a fluid touches the block, or when sand, gravel or another loose block is above it: they come into the hole. It also gives `not_safe` when a `pointed_dripstone` is below the block. `under_her` is for each block under her box. If one of these becomes true during the dig, she stops and gives the same reason.
+- ViaBackwards shows a newer block as an older one. A name that can stand for two blocks has `sure: false`, and `dig` gives `ambiguous`. The list is `body/substitutes.mjs`. It fits a server of 26.4. Make it again for a newer one. `now` and `bag` can have such names too.
+- A deadline, a kick, a death, the end of stdin or SIGTERM ends the visit: she stops, leaves the server, and the process ends. A deadline comes 1 second before the one of the frame (a quarter of the time, if that is less).
+- An answer has only names of the game: no chat, no sign, no name of a player, no text of the server.
+
+Tests: `npm test` in `body/`. With a changed answer, `WRITE_TRANSCRIPT=1 npm test` writes `test/transcript.jsonl` again, which the Python suite sends through the supervisor. `try.mjs` runs both programs on a throwaway server and asks the server about each result.

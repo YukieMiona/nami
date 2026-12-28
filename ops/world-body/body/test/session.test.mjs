@@ -1,0 +1,269 @@
+// The body with a fake bot (fake.mjs), which has the physics of the library: `npm ci` and `npm test` in the folder above.
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { PassThrough } from 'node:stream'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { Session } from '../session.mjs'
+import { FakeBot, PRIVATE } from './fake.mjs'
+
+const RECORD = new URL('transcript.jsonl', import.meta.url)
+const WHO = { v: 1, generation: 'g1', session: 's1', visit: 'v1' }
+
+/** One visit. `ask` gives the answer, or null when the body ended with no answer. */
+class Visit {
+  constructor (cells, server, at) {
+    this.input = new PassThrough(); this.output = new PassThrough(); this.lines = []; this.seq = 0; this.code = null; this.log = []
+    this.output.on('data', data => this.lines.push(...data.toString().trim().split('\n')))
+    const connect = () => { this.bot = new FakeBot(cells, server, at); return this.bot }
+    this.session = new Session({ input: this.input, output: this.output, connect, exit: code => { this.code = code } })
+    this.session.start()
+  }
+
+  send (op, more = {}) { this.input.write(JSON.stringify({ ...WHO, op, seq: this.seq++, deadline_ms: 20000, ...more }) + '\n') }
+
+  async ask (op, more) {
+    const had = this.lines.length; const begin = performance.now()
+    this.send(op, more)
+    while (this.lines.length === had) { if (this.code !== null) return null; assert.ok(performance.now() - begin < 20000, 'no answer'); await sleep(5) }
+    assert.equal(this.lines.length, had + 1)
+    assert.ok(!this.lines[had].includes(PRIVATE) && this.lines[had].length < 16384)
+    return JSON.parse(this.lines[had])
+  }
+
+  async act (name, args = {}, more = {}) { return await this.ask('act', { action: { name, args }, ...more }) }
+  async over (ms = 1000) { for (let i = 0; i < ms && this.code === null; i += 5) await sleep(5); return this.code === 0 && this.bot?.ended !== false }
+}
+
+const said = answer => answer && [answer.status, answer.reason]
+
+/** An open visit, one action, and the end. `during` can change the world while she acts. */
+async function once (cells, server, name, args, { at, during, ...more } = {}) {
+  const visit = new Visit(cells, server, at)
+  assert.deepEqual(said(await visit.ask('open')), ['ok', ''])
+  const asked = visit.act(name, args, more); during?.(visit.bot); const answer = await asked; const { x = 0, z = 0 } = visit.bot.entity.velocity
+  visit.input.end(); assert.ok(await visit.over())
+  return { answer, said: said(answer), did: visit.bot.did, bot: visit.bot, still: Math.hypot(x, z) < 0.01 }
+}
+
+/** Cells with this name: each range is [first, last]. */
+function fill (name, [x0, x1], [y0, y1], [z0, z1]) {
+  const cells = {}; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) cells[`${x},${y},${z}`] = name
+  return cells
+}
+const go = (cells, [x, y, z], more, server = {}) => once(cells, server, 'walk', { x, y, z }, more)
+
+test('the transcript is what the body says', async () => {
+  const visit = new Visit({ '2,64,0': 'dirt', '0,64,3': 'snow_block' })
+  const steps = [['open'], ['act', 'look', {}], ['act', 'dig', { x: 2, y: 64, z: 0, block: 'dirt' }],
+    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'snow_block' }], ['act', 'walk', { x: 2, y: 64, z: 0 }], ['act', 'fly', {}], ['close']]
+  const rows = []
+  for (const [op, name, args] of steps) {
+    const answer = name ? await visit.act(name, args) : await visit.ask(op)
+    if (answer.data.at) answer.data.at = answer.data.at.map(Math.floor) // the last centimeters depend on the clock
+    rows.push(JSON.stringify({ op, ...(name && { action: { name, args } }), answer }))
+  }
+  assert.ok(await visit.over())
+  if (process.env.WRITE_TRANSCRIPT) writeFileSync(RECORD, rows.join('\n') + '\n')
+  assert.deepEqual(rows, readFileSync(RECORD, 'utf8').trim().split('\n'))
+})
+
+test('open gives a reason for each server that does not let her in', async () => {
+  const cases = [[{ refuse: true }, 'no_server'], [{ hang: true }, 'no_answer'], [{ noChunks: true }, 'no_chunks'],
+    [{ kick: { value: 'The server is full! ' + PRIVATE } }, 'full'], [{ kick: '{"translate":"multiplayer.disconnect.not_whitelisted"}' }, 'not_allowed'],
+    [{ kick: 'Outdated client' }, 'version'], [{ kick: 'Connection throttled!' }, 'too_soon'], [{ kick: PRIVATE }, 'kicked']]
+  for (const [server, reason] of cases) {
+    const visit = new Visit({}, server); const begin = performance.now()
+    assert.deepEqual(said(await visit.ask('open', { deadline_ms: 400 })), ['refused', reason])
+    assert.ok(performance.now() - begin < 390); assert.ok(await visit.over(), reason)
+  }
+  const late = new Visit({}, { hang: true }); late.session.begin -= 350; const begin = performance.now() // the time before the first frame counts
+  assert.deepEqual(said(await late.ask('open', { deadline_ms: 400 })), ['refused', 'no_answer']); assert.ok(performance.now() - begin < 200)
+})
+
+test('a player that died before comes back, and a death in the visit ends it', async () => {
+  const visit = new Visit({}, { dead: true })
+  assert.deepEqual(said(await visit.ask('open')), ['ok', '']); assert.ok(visit.bot.did.includes('respawn'))
+  visit.bot.emit('death'); assert.ok(await visit.over())
+})
+
+test('look tells only what a line from her eyes reaches', async () => {
+  // Two walls that meet at a corner have no gap between them.
+  const corner = { ...fill('stone', [-1, -1], [64, 66], [0, 0]), ...fill('stone', [0, 0], [64, 66], [1, 1]), '-1,65,1': 'gold_ore' }
+  const { answer } = await once({ ...fill('glass', [-2, 2], [64, 67], [-3, -3]), ...corner, '0,65,-5': 'diamond_ore', '3,64,0': 'birch_log', '3,64,2': 'oak_sign' }, {}, 'look', {})
+  const names = Object.fromEntries(answer.data.blocks.map(b => [b.name, b]))
+  assert.equal(names.diamond_ore, undefined); assert.equal(names.gold_ore, undefined); assert.equal(names.birch_log.sure, false); assert.equal(names.oak_sign.sure, true)
+  assert.deepEqual(names.birch_log.at, [3, 64, 0]); assert.deepEqual(answer.data.bag, { dirt: 5 })
+})
+
+test('walk goes there: around a post, up a block, over a slab, down 3, on narrow ways', async () => {
+  const bridge = { ...fill('air', [-9, 14], [40, 63], [-9, 9]), ...fill('stone', [0, 3], [63, 63], [0, 0]), ...fill('stone', [3, 3], [63, 63], [0, 3]) }
+  await Promise.all([[{ '2,64,0': 'oak_fence' }, [4, 64, 0]], [{ '2,64,0': 'stone' }, [2, 65, 0]], [{ '1,64,0': 'oak_slab' }, [1, 64, 0]], [{ '2,64,0': 'oak_slab' }, [3, 64, 0], [0.7, 64, 0.5]],
+    [{ '2,64,0': 'white_carpet', '3,63,0': 'soul_sand', '4,63,0': 'farmland' }, [6, 64, 0]], [fill('air', [4, 14], [61, 63], [-1, 1]), [11, 61, 0]],
+    [bridge, [3, 64, 3]], [{ ...bridge, '3,64,0': 'stone' }, [3, 65, 0]],
+    [{ ...fill('air', [3, 3], [62, 63], [0, 0]), ...fill('air', [4, 6], [40, 63], [0, 0]) }, [3, 62, 0]] // deeper behind the landing
+  ].map(async ([cells, to, at], i) => {
+    const got = await go(cells, to, { at })
+    assert.deepEqual(got.said, ['ok', ''], `case ${i}`); assert.deepEqual(got.answer.data.cell, to); assert.ok(got.bot.low > Math.min(64, to[1]) - 0.1 && got.still, `case ${i}`)
+    assert.ok(got.did.includes('client_command request_stats') && !got.did.includes('dig'))
+  }))
+})
+
+test('walk refuses before the first step', async () => {
+  const ring = (name, y0) => { const cells = fill(name, [-1, 1], [y0, 64], [-1, 1]); for (const y of [60, 61, 62, 63, 64]) delete cells[`0,${y},0`]; return cells }
+  await Promise.all([[{}, [33, 64, 0], 'too_far'], [fill('stone', [-9, 9], [64, 68], [3, 3]), [0, 64, 5], 'not_in_sight'], [{}, [3, 66, 0], 'no_floor'],
+    [{ '3,63,0': 'magma_block' }, [3, 64, 0], 'no_floor'], [{ '3,64,0': 'water' }, [3, 64, 0], 'no_floor'], [{ '3,64,0': ['oak_sign', { waterlogged: true }] }, [3, 64, 0], 'no_floor'],
+    [ring('air', 60), [3, 64, 0], 'no_way'], [fill('air', [4, 14], [60, 63], [-1, 1]), [13, 60, 0], 'no_way'],
+    [{ ...fill('stone', [-40, 1], [66, 66], [-40, 40]), ...fill('stone', [2, 9], [64, 64], [-40, 40]) }, [3, 65, 0], 'no_way'], // no room for the jump
+    [{ ...fill('air', [2, 14], [61, 63], [-40, 40]), ...fill('glass', [2, 2], [65, 65], [-40, 40]) }, [8, 61, 0], 'no_way'] // glass above the way down
+  ].map(async ([cells, to, reason], i) => {
+    const got = await go(cells, to)
+    assert.deepEqual(got.said, ['refused', reason], `case ${i}`); assert.ok(!got.did.includes('forward'), reason)
+  }))
+})
+
+test('walk keeps her box away from what harms her', async () => {
+  const pass = bad => ({ ...fill('stone', [2, 2], [64, 66], [-40, 40]), ...fill('air', [2, 2], [64, 66], [0, 0]), '3,64,1': bad })
+  await Promise.all([[{ '6,64,4': 'lava' }, [6, 64, 3], 'not_safe'], [{ '7,63,1': 'lava' }, [6, 64, 0], 'not_safe'], [pass('fire'), [5, 64, 0], 'no_way'],
+    [fill('blue_ice', [1, 6], [63, 63], [0, 0]), [6, 64, 0], 'no_floor'], [fill('slime_block', [1, 6], [63, 63], [-40, 40]), [8, 64, 0], 'no_way']
+  ].map(async ([cells, to, reason], i) => {
+    const got = await go(cells, to)
+    assert.deepEqual(got.said, ['refused', reason], `case ${i}`); assert.ok(!got.did.includes('forward'), reason)
+  }))
+  const around = await go({ '3,64,0': 'lava' }, [6, 64, 0]); assert.deepEqual(around.said, ['ok', '']); assert.ok(!around.bot.touched.has('lava'))
+  const away = await go({ '1,64,0': 'lava' }, [-3, 64, 0]); assert.deepEqual(away.said, ['ok', '']); assert.ok(!away.bot.touched.has('lava'))
+})
+
+test('a walk from the edge of a block starts with the block that holds her', async () => {
+  const hole = fill('air', [0, 0], [34, 63], [0, 0])
+  for (const to of [[-3, 64, 0], [3, 64, 0]]) {
+    const got = await go(hole, to, { at: [0.8, 64, 0.5] })
+    assert.deepEqual(got.said, ['ok', '']); assert.equal(got.bot.low, 64)
+  }
+  const post = await go({ '1,64,0': 'oak_fence' }, [3, 64, 0], { at: [1.5, 65.5, 0.5] }); assert.deepEqual(post.said, ['refused', 'no_start'])
+  const wet = await go({ '1,64,0': 'water' }, [-3, 64, 0], { at: [0.8, 64, 0.5] }); assert.deepEqual(wet.said, ['refused', 'no_start'])
+})
+
+test('the place of a walk is the one of the server', async () => {
+  const put = await go({}, [4, 64, 0], {}, { correct: { x: 1.5 } })
+  assert.deepEqual([...put.said, put.answer.data.cell[0]], ['partial', 'not_there', 1])
+  // Lava comes to her while the server answers.
+  const hot = await go({}, [2, 64, 0], { during: bot => { const { write } = bot._client; bot._client.write = (...a) => { bot.cells.set('2,65,0', 'lava'); write(...a) } } })
+  assert.deepEqual(hot.said, ['partial', 'not_there'])
+  assert.deepEqual((await go({}, [2, 64, 0], {}, { silent: true })).said, ['unknown', 'no_confirmation'])
+  assert.deepEqual((await go({}, [2, 64, 0], {}, { stuck: true })).said, ['refused', 'blocked'])
+})
+
+test('a way that changes stops her', async () => {
+  const later = (ms, act) => ({ during: bot => setTimeout(() => act(bot), ms) })
+  const set = (name, ...ranges) => bot => { for (const [cell, value] of Object.entries(fill(name, ...ranges))) bot.cells.set(cell, value) }
+  const pit = await go({}, [8, 64, 0], later(500, set('air', [5, 5], [40, 63], [-9, 9])))
+  assert.deepEqual(pit.said, ['partial', 'way_changed']); assert.equal(pit.bot.low, 64)
+  const lava = await go({}, [8, 64, 0], later(500, set('lava', [6, 6], [64, 64], [-9, 9])))
+  assert.deepEqual(lava.said, ['partial', 'way_changed']); assert.ok(!lava.bot.touched.has('lava') && lava.answer.data.cell[0] < 5)
+  // The server moves her to the other side of a pit that the way does not cross.
+  const moved = await go(fill('air', [-1, 12], [40, 63], [2, 4]), [10, 64, 0], later(500, bot => { bot.entity.position.z = 6.5; bot.entity.velocity.set(0, 0, 0) }))
+  assert.deepEqual([...moved.said, moved.answer.data.cell[2]], ['partial', 'way_changed', 6]); assert.equal(moved.bot.low, 64)
+  // It pushes her beside the way, to the edge of a pit: she does not go on.
+  const pushed = await go(fill('air', [-1, 12], [40, 63], [1, 4]), [10, 64, 0], later(500, bot => { bot.entity.position.z = 1.15; bot.entity.velocity.z = 0.12 }))
+  assert.equal(pushed.said[0], 'partial'); assert.equal(pushed.bot.low, 64)
+  // The next cell of a bridge changes in the middle of a step.
+  const bridge = { ...fill('air', [-9, 14], [40, 63], [-9, 9]), ...fill('stone', [0, 6], [63, 63], [0, 0]) }
+  for (const [name, y] of [['lava', 64], ['air', 63]]) {
+    const got = await go(bridge, [6, 64, 0], { during: bot => {
+      const wait = setInterval(() => {
+        const { x } = bot.entity.position
+        if (x > 2.3 && x < 2.45) { clearInterval(wait); bot.cells.set(`3,${y},0`, name) }
+      }, 5)
+    } })
+    assert.deepEqual(got.said, ['partial', 'way_changed'], name); assert.ok(got.bot.low === 64 && !got.bot.touched.has('lava'))
+  }
+  // Something comes into the cells that she would fall through, or to the place where she lands.
+  const down = fill('air', [2, 3], [61, 63], [0, 0])
+  await Promise.all([['2,62,0', 'lava', 1.2], ['2,62,0', 'lava', 1.4], ['2,62,0', 'cobweb', 1.4], ['2,61,0', 'fire', 1.4], ['2,60,0', 'magma_block', 1.4]].map(async ([cell, name, x]) => {
+    const got = await go(down, [3, 61, 0], { at: [0.6, 64, 0.5], during: bot => bot.on('physicsTick', () => { if (bot.entity.position.x > x) bot.cells.set(cell, name) }) })
+    assert.deepEqual(got.said, ['partial', 'way_changed'], `${name} ${cell}`); assert.ok(got.bot.low === 64 && !got.bot.touched.has(name), `${name} ${cell}`)
+  }))
+  // A strong push on it: she sneaks there, so she stays.
+  const held = await go(bridge, [6, 64, 0], later(1000, bot => { bot.entity.velocity.z = 0.9 }))
+  assert.equal(held.bot.low, 64)
+})
+
+test('a dig is ok only when the server changed the cell', async () => {
+  const args = { x: 2, y: 64, z: 0, block: 'dirt' }; const cells = { '2,64,0': 'dirt' }
+  for (const [dig, want] of [['break', ['ok', '']], ['many', ['ok', '']], ['refuse', ['refused', 'not_broken']],
+    ['ack', ['refused', 'not_broken']], ['silent', ['unknown', 'no_confirmation']], ['other', ['refused', 'other_block']]]) {
+    const got = await once(cells, { dig }, 'dig', args)
+    assert.deepEqual(got.said, want, dig)
+    if (want[1] === 'not_broken') assert.equal(got.bot.name(2, 64, 0), 'dirt') // the guess of the library is gone
+  }
+  // Another cause changes the block before her last hit: she stops, and the dig is not hers.
+  for (const now of ['stone', 'air', 'water']) {
+    const got = await once(cells, { meanwhile: now, dig: 'ack', digTime: 300 }, 'dig', args)
+    assert.deepEqual([...got.said, got.answer.data.now], ['refused', 'other_block', now]); assert.ok(got.did.includes('stop_dig')); assert.equal(got.bot.name(2, 64, 0), now)
+  }
+})
+
+test('a dig stops when its place is no longer safe', async () => {
+  const put = (cell, name) => bot => bot.cells.set(cell, name)
+  const pit = fill('air', [1, 1], [50, 62], [0, 0])
+  await Promise.all([[{}, put('2,63,0', 'lava'), 'not_safe'], [{}, put('2,63,0', 'water'), 'not_safe'], [{}, put('1,64,0', 'sand'), 'not_safe'],
+    [pit, bot => { bot.entity.position.x = 1.5 }, 'under_her']].map(async ([cells, change, reason], i) => {
+    const got = await once(cells, { digTime: 600 }, 'dig', { x: 1, y: 63, z: 0, block: 'stone' }, { during: bot => setTimeout(() => change(bot), 200) })
+    assert.deepEqual(got.said, ['refused', reason], `case ${i}`)
+    assert.ok(got.did.includes('stop_dig') && got.bot.name(1, 63, 0) === 'stone' && got.bot.low === 64, `case ${i}`)
+  }))
+})
+
+test('dig refuses before the first hit', async () => {
+  const cells = { '2,64,0': 'snow_block', '3,64,3': 'bedrock', '2,63,0': 'dirt', '-2,64,0': 'dirt', '9,64,0': 'dirt', '0,64,-3': 'water', '-2,64,3': 'dirt', '-2,65,3': 'gravel', '1,64,-3': 'dirt', '2,64,3': ['oak_slab', { waterlogged: true }] }
+  for (const [x, y, z, block, reason, server] of [[2, 64, 0, 'snow_block', 'ambiguous'], [-2, 64, 0, 'stone', 'other_block'], [3, 64, 3, 'bedrock', 'cannot_dig'],
+    [0, 64, -3, 'water', 'cannot_dig'], [1, 64, -3, 'dirt', 'not_safe'], [-2, 64, 3, 'dirt', 'not_safe'], [2, 64, 3, 'oak_slab', 'not_safe'], [2, 63, 0, 'dirt', 'not_in_sight'], [9, 64, 0, 'dirt', 'too_far'], [0, 63, 0, 'stone', 'under_her'],
+    [99, 64, 0, 'dirt', 'not_loaded'], [-2, 64, 0, 'dirt', 'too_slow', { digTime: 17000 }], [-2, 64, 0, 'dirt', 'cannot_dig', { digTime: Infinity }]]) {
+    const got = await once(cells, server, 'dig', { x, y, z, block })
+    assert.deepEqual(got.said, ['refused', reason], `${x},${y},${z}`); assert.ok(!got.did.includes('dig'), reason)
+  }
+  const roof = await once({ '0,67,0': 'pointed_dripstone', '0,68,0': 'stone' }, {}, 'dig', { x: 0, y: 68, z: 0, block: 'stone' }, { at: [0.25, 64, 0.5] })
+  assert.deepEqual(roof.said, ['refused', 'not_safe']); assert.ok(!roof.did.includes('dig'))
+  const held = await once(fill('air', [0, 0], [40, 63], [0, 0]), {}, 'dig', { x: 1, y: 63, z: 0, block: 'stone' }, { at: [0.8, 64, 0.5] })
+  assert.deepEqual(held.said, ['refused', 'under_her'])
+})
+
+test('arguments that do not fit do nothing', async () => {
+  for (const [name, args] of [['walk', { x: 1, y: 64 }], ['walk', { x: 1.5, y: 64, z: 0 }], ['walk', { x: '1', y: 64, z: 0 }], ['look', { far: true }],
+    ['dig', { x: 1, y: 64, z: 0, block: 7 }], ['walk', { x: 1, y: 64, z: 0, dig: true }]]) {
+    assert.deepEqual((await once({}, {}, name, args)).said, ['refused', 'bad_args'])
+  }
+  assert.deepEqual((await once({}, {}, 'constructor', {})).said, ['refused', 'unknown_action'])
+})
+
+test('each end stops the action, leaves the server and gives no late answer', async () => {
+  const ends = { eof: v => v.input.end(), signal: v => v.session.leave(), second: v => v.send('close'), garbage: v => v.input.write('{}\n') }
+  const kicks = { kicked: v => v.bot.emit('kicked', PRIVATE), connection: v => v.bot.end(), dead: v => v.bot.emit('death') }
+  for (const [name, args] of [['walk', { x: 9, y: 64, z: 0 }], ['dig', { x: 2, y: 64, z: 0, block: 'dirt' }]]) {
+    for (const [what, end] of Object.entries({ ...ends, ...kicks, deadline: null })) {
+      const visit = new Visit(name === 'dig' ? { '2,64,0': 'dirt' } : {}, { digTime: 600 }); await visit.ask('open')
+      // A dig that does not fit in its time is refused, so the clock of the test moves the end of a dig.
+      const more = end ? {} : { deadline_ms: name === 'walk' ? 300 : 4900 }
+      if (!end && name === 'dig') visit.bot.server.dig = 'silent'
+      const answer = visit.act(name, args, more)
+      await sleep(100)
+      if (!end && name === 'dig') visit.session.over.abort('deadline')
+      end?.(visit)
+      assert.deepEqual(said(await answer), what in ends ? null : ['unknown', what], `${name} ${what}`)
+      assert.ok(await visit.over(), `${name} ${what}`)
+      const { did } = visit.bot; const last = Math.max(did.lastIndexOf('forward'), did.lastIndexOf('dig'))
+      assert.ok(last >= 0 && did.lastIndexOf('clear') > last && did.lastIndexOf('stop_dig') > last, `${name} ${what}`)
+      const count = did.length; await sleep(60); assert.equal(did.length, count, `${name} ${what} goes on`)
+    }
+  }
+})
+
+test('a frame of another visit, or out of its turn, ends the visit with no action', async () => {
+  for (const more of [{ visit: 'v2' }, { session: 's2' }, { generation: 'g2' }, { seq: 5 }, { v: 2 }, { deadline_ms: 0 }, { extra: 1 }, { action: { name: 'look', args: [] } }]) {
+    const visit = new Visit({}); await visit.ask('open')
+    assert.equal(await visit.act('look', {}, more), null); assert.ok(await visit.over())
+  }
+  const long = new Visit({}); assert.equal(await long.ask('open', { generation: 'g'.repeat(4096) }), null); assert.equal(long.bot, undefined)
+  const early = new Visit({}); assert.equal(await early.act('look'), null); assert.equal(early.bot, undefined)
+})

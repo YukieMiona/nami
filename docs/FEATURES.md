@@ -113,7 +113,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 
 ## area/world — her world and her room
 
-- **Starts at:** `app/world_time.py` `WorldWorker.tick()` and `visit()` (in `trace.turn`), `app/world_gates.py`, `app/world_prompt.py`, `app/world_note.py`, `app/world/`, `app/world_room.py`, `app/room.py`, `app/world_chat.py`. Her phone: `app/phone_time.py` `PhoneWorker.turn()` (in `trace.turn("phone")`; no job starts it yet). The host side of a body in a real world of blocks: `ops/world-body/supervisor.py` (no part of the bot uses it yet).
+- **Starts at:** `app/world_time.py` `WorldWorker.tick()` and `visit()` (in `trace.turn`), `app/world_gates.py`, `app/world_prompt.py`, `app/world_note.py`, `app/world/`, `app/world_room.py`, `app/room.py`, `app/world_chat.py`. Her phone: `app/phone_time.py` `PhoneWorker.turn()` (in `trace.turn("phone")`; no job starts it yet). The host side of a body in a real world of blocks: `ops/world-body/supervisor.py`, and the body `ops/world-body/body/` (no part of the bot uses them yet).
 - **A user causes it:** nobody for a visit (her own time); `/world` shows it; a member can ask about it in a talk. An owner looks at her room in the control app (Discover → Her room): `GET /api/room`, drawn by `web-miuix/src/wasmJsMain/kotlin/RoomPage.kt`, which has the shape of each kind of `room.KINDS`.
 - **Operate:** the `DEBUG` topic `world` (each action, her note and her goal), and the `DEBUG` topic `phone` (each screen and each action of a phone turn). `tests/eval/nami_cli.py visit` and `phone` run one visit or one phone turn with a fake model.
 - **Suites:** `planner`, `handlers`, `world_time` (also the phone and the supervisor of the body).

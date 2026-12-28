@@ -1,0 +1,174 @@
+// One run of the supervisor and the body on a real server: `node try.mjs SERVER_FOLDER JAVA JAR`.
+// (MEMORY_MB in the environment changes the memory limit of the body).
+//
+// SERVER_FOLDER is a throwaway Paper server on loopback, with ViaVersion and ViaBackwards, `online-mode=false`,
+// `level-type=minecraft\:flat` and an accepted EULA. This script starts the server, builds a platform in the air, and
+// asks the server about each result. It ends the server in each case. First run `npm ci --ignore-scripts` in `body/`.
+// It prints one line for each check, and `RESULT PASS` with exit code 0 when all are correct.
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const [folder, java, jar] = process.argv.slice(2).map(path => resolve(path))
+if (!jar) throw new Error('use: node try.mjs SERVER_FOLDER JAVA JAR')
+const PORT = Number(readFileSync(join(folder, 'server.properties'), 'utf8').match(/^server-port=(\d+)/m)[1])
+const THROTTLE = 4500 // Paper refuses a second connection in 4 seconds
+const NAME = 'NamiTrial'; const SECRET = 'words-of-a-player'
+const t0 = performance.now(); const results = {}
+const say = (...words) => console.log(((performance.now() - t0) / 1000).toFixed(1).padStart(6), ...words)
+const mark = (name, ok, more = '') => { results[name] = !!ok; say(ok ? '[OK]' : '[BAD]', name, more) }
+
+const temp = mkdtempSync(join(tmpdir(), 'world-body-')); const here = import.meta.dirname
+writeFileSync(join(temp, 'body.json'), JSON.stringify({ port: PORT, username: NAME }))
+writeFileSync(join(temp, 'config.json'), JSON.stringify({
+  socket: join(temp, 'body.sock'), lock: join(temp, 'player.lock'), peer_uid: process.getuid(), generation: 'trial',
+  memory_mb: Number(process.env.MEMORY_MB ?? 256),
+  command: [process.execPath, join(here, 'body/body.mjs'), join(temp, 'body.json')]
+}))
+
+let server; let out = ''; let all = ''
+const order = text => server.stdin.write(text + '\n')
+/** Send a command to the console and give the match in the lines that come after it. */
+async function ask (text, pattern, ms = 4000) {
+  const from = out.length; if (text) order(text)
+  for (let i = 0; i < ms; i += 50) { const found = out.slice(from).match(pattern); if (found) return found; await sleep(50) }
+  return null
+}
+const isBlock = async (at, name) => !!await ask(`execute if block ${at.join(' ')} ${name}`, /Test passed/, 2000)
+const place = async () => (await ask(`data get entity ${NAME} Pos`, /entity data: \[([-\d.]+)d, ([-\d.]+)d, ([-\d.]+)d\]/))?.slice(1).map(Number)
+const online = async () => !!await ask('list', new RegExp(`players online:.*${NAME}`), 700)
+
+/** The bot's end of one stream. `ask` gives [status reason, data, seconds]. */
+class Visit {
+  constructor () {
+    this.who = { v: 1, generation: 'trial', session: '', visit: 'try' }; this.seq = 0; this.waiting = null
+    this.socket = net.connect(join(temp, 'body.sock')); this.socket.on('error', () => {})
+    const lines = createInterface({ input: this.socket })
+    lines.on('error', () => {}); lines.on('line', line => { all += line; this.waiting?.(JSON.parse(line)) })
+    // `lines` gives no `close` when this side ends the socket.
+    this.socket.on('close', () => { this.closed = true; this.waiting?.({ status: 'closed', data: {} }) })
+  }
+
+  async ask (op, more = {}) {
+    const begin = performance.now()
+    const answer = await new Promise(resolve => {
+      this.waiting = resolve; if (this.closed) resolve({ status: 'closed', data: {} })
+      this.socket.write(JSON.stringify({ ...this.who, op, seq: this.seq++, deadline_ms: 30000, ...more }) + '\n')
+    })
+    this.waiting = null
+    if (op === 'open') this.who.session = answer.session
+    return [`${answer.status} ${answer.reason ?? ''}`.trim(), answer.data, ((performance.now() - begin) / 1000).toFixed(1)]
+  }
+
+  act (name, args = {}, more = {}) { return this.ask('act', { action: { name, args }, ...more }) }
+  walk (x, y, z, more) { return this.act('walk', { x, y, z }, more) }
+  dig (x, y, z, block, more) { return this.act('dig', { x, y, z, block }, more) }
+}
+
+async function expect (name, asked, want, also = () => true) {
+  const [got, data, seconds] = await asked; const more = got === want ? await also(data) : false
+  mark(name, more, `${got} ${seconds} s ${more ? '' : JSON.stringify(data).slice(0, 400)}`)
+  return data
+}
+
+/** The server has her in this cell, and the answer told the same place. */
+const stands = cell => async data => {
+  const at = await place(); const gap = at ? Math.hypot(...at.map((n, i) => n - data.at[i])) : 99
+  if (gap > 0.2) say('  the server has', at)
+  return gap <= 0.2 && cell.every((n, i) => n === Math.floor(at[i] + (i === 1 ? 0.2 : 0)))
+}
+
+async function main () {
+  await expect('no_server', new Visit().ask('open'), 'refused no_server')
+  server = spawn(java, ['-Xms1G', '-Xmx2G', '-jar', jar, 'nogui'], { cwd: folder, stdio: ['pipe', 'pipe', 'ignore'] })
+  server.stdin.on('error', () => {}); server.stdout.on('data', data => { out += data }); server.on('error', () => {})
+  for (let i = 0; i < 360 && server.exitCode === null && !out.includes('Done ('); i++) await sleep(500)
+  mark('server_start', out.includes('Done (') && /ViaVersion/.test(out) && /ViaBackwards/.test(out)); if (!results.server_start) return
+  for (const rule of ['whitelist off', 'gamerule spawn_mobs false', 'time set noon']) order(rule)
+
+  let visit = new Visit()
+  await expect('open', visit.ask('open'), 'ok', data => data.health > 0 && data.food > 0 && data.time !== null)
+  if (!results.open) return
+  const tasks = `/proc/${supervisor.pid}/task` // the supervisor starts the body in a thread
+  const body = readdirSync(tasks).map(task => readFileSync(`${tasks}/${task}/children`, 'utf8').trim()).find(Boolean)
+  // A floor at y=100, a wall of 1 block, one part 3 lower, one part 4 lower.
+  for (const text of [`gamemode survival ${NAME}`, `clear ${NAME}`, 'fill -12 96 -12 12 100 12 stone', 'fill -12 101 -12 12 107 12 air',
+    'fill 7 98 -12 12 100 12 air', 'fill -12 97 7 4 100 12 air', 'fill -4 101 -12 -4 101 6 stone', 'setblock 2 101 0 oak_fence',
+    'setblock 0 101 -2 dirt', 'setblock 1 101 -2 snow_bricks', 'setblock -1 101 -2 snow_block',
+    `setblock -2 101 -2 oak_sign{front_text:{messages:["${SECRET}","","",""]}}`, `tp ${NAME} 0.5 101 0.5 0 0`, `say ${SECRET}`]) order(text)
+  await sleep(3000)
+
+  await expect('look', visit.act('look'), 'ok', data => {
+    const seen = Object.fromEntries(data.blocks.map(b => [b.name, b]))
+    return seen.dirt?.sure === true && seen.snow_block?.sure === false && seen.oak_sign && !seen.snow_bricks
+  })
+  await expect('dig', visit.dig(0, 101, -2, 'dirt'), 'ok', () => isBlock([0, 101, -2], 'air'))
+  await expect('dig_a_substitute', visit.dig(1, 101, -2, 'snow_block'), 'refused ambiguous', () => isBlock([1, 101, -2], 'snow_bricks'))
+  await expect('dig_another_block', visit.dig(2, 101, 0, 'dirt'), 'refused other_block')
+  await expect('walk_around_a_fence', visit.walk(4, 101, 0), 'ok', stands([4, 101, 0]))
+  await expect('walk_up_1', visit.walk(-4, 102, 2), 'ok', stands([-4, 102, 2]))
+  await expect('walk_to_the_edge', visit.walk(5, 101, 0), 'ok', stands([5, 101, 0]))
+  await expect('walk_down_3', visit.walk(10, 98, 0), 'ok', stands([10, 98, 0]))
+  await expect('walk_up_3', visit.walk(8, 98, 0), 'ok', stands([8, 98, 0]))
+  order(`tp ${NAME} 0.5 101 5.5 0 0`); await sleep(1500)
+  await expect('walk_down_4', visit.walk(0, 97, 10), 'refused no_way', async () => (await place())[1] === 101)
+  const at = async (...place) => { order(`tp ${NAME} ${place.join(' ')} 0 0`); await sleep(1500) }
+  // Lava in a hole of the floor, blue ice up to the edge of the part that is 3 lower, and a shaft under half of her box.
+  for (const text of ['setblock 3 100 4 lava', 'fill 1 100 -6 6 100 -6 blue_ice', 'fill 0 96 -8 0 100 -8 air']) order(text)
+  await sleep(1000)
+  await expect('walk_beside_lava', visit.walk(3, 101, 3), 'refused not_safe')
+  await expect('walk_on_ice_to_an_edge', visit.walk(6, 101, -6), 'refused no_floor')
+  await at(0.8, 101, -7.5)
+  await expect('dig_the_block_that_holds_her', visit.dig(1, 100, -8, 'stone'), 'refused under_her', () => isBlock([1, 100, -8], 'stone'))
+  await expect('walk_from_the_edge_of_a_block', visit.walk(-2, 101, -8), 'ok', stands([-2, 101, -8]))
+  await at(-2.5, 101, -9.5)
+  const pushed = visit.walk(5, 101, -10); await sleep(700); order(`execute as ${NAME} at @s run tp @s ~ ~ ~-1`)
+  await expect('push_in_a_walk', pushed, 'partial way_changed', data => stands(data.cell)(data))
+  for (const text of ['setblock 3 100 4 stone', 'fill 0 96 -8 0 100 -8 stone']) order(text)
+  await at(0.5, 101, 5.5)
+  order(`gamemode adventure ${NAME}`); order('setblock 0 101 4 dirt'); await sleep(1000)
+  await expect('dig_that_the_server_refuses', visit.dig(0, 101, 4, 'dirt'), 'refused not_broken', () => isBlock([0, 101, 4], 'dirt'))
+  order(`gamemode survival ${NAME}`)
+  mark('second_stream', (await new Visit().ask('open'))[0] === 'refused busy')
+  const memory = readFileSync(`/proc/${body}/status`, 'utf8').match(/VmHWM:\s+(\d+)/); say('  most memory of the body:', Math.round(memory[1] / 1024), 'MB (the default limit of the supervisor is 256)')
+  await expect('close', visit.ask('close'), 'ok', async () => !await online())
+
+  /** A new visit with an action that takes long, and an end in its middle: she leaves, and nothing goes on. */
+  const cut = async (name, begin, end, want) => {
+    await sleep(THROTTLE); visit = new Visit(); await expect(`${name}_open`, visit.ask('open'), 'ok')
+    order(`tp ${NAME} 0.5 101 0.5 0 0`); order('setblock 0 101 -2 obsidian'); order('setblock 0 101 2 stone'); await sleep(1500)
+    const from = out.length; const asked = begin(); await sleep(1000); await end()
+    const at = performance.now(); let left = false
+    while (!left && performance.now() - at < 3500) { left = out.slice(from).includes(`${NAME} left the game`); await sleep(20) }
+    const seconds = (performance.now() - at) / 1000; const [got] = await asked
+    mark(name, left && seconds < 3 && (want === null || got === want) && await isBlock([0, 101, 2], 'stone'), `${got}, left after ${seconds.toFixed(1)} s`)
+  }
+  await cut('end_of_the_stream_in_a_walk', () => visit.walk(0, 101, -10), () => visit.socket.destroy(), null)
+  await cut('kick_in_a_dig', () => visit.dig(0, 101, 2, 'stone'), () => order(`kick ${NAME} ${SECRET}`), 'unknown kicked')
+  await cut('deadline_in_a_walk', () => visit.walk(0, 101, -10, { deadline_ms: 1400 }), () => {}, 'unknown deadline')
+
+  order('whitelist on'); await sleep(THROTTLE)
+  await expect('not_on_the_list', new Visit().ask('open'), 'refused not_allowed')
+  order('whitelist off')
+  mark('no_words_of_players', all.length > 0 && !all.includes(SECRET))
+}
+
+const supervisor = spawn('python3', [join(here, 'supervisor.py'), join(temp, 'config.json')], { stdio: ['ignore', 'ignore', 'pipe'] })
+supervisor.stderr.on('data', data => { for (const line of data.toString().trim().split('\n')) say('  ', line) })
+const cap = setTimeout(() => { say('RESULT FAIL time cap'); server?.kill('SIGKILL'); supervisor.kill('SIGTERM'); process.exit(4) }, 8 * 60000)
+try { await sleep(1000); await main() } catch (error) { mark('script', false, String(error.stack).slice(0, 600)) }
+const ended = new Promise(resolve => supervisor.once('exit', resolve))
+supervisor.kill('SIGTERM'); await Promise.race([ended, sleep(5000)])
+mark('supervisor_ends', supervisor.exitCode === 0)
+if (server) {
+  const gone = new Promise(resolve => server.once('exit', resolve))
+  if (server.exitCode === null) { order('stop'); await Promise.race([gone, sleep(40000)]); server.kill('SIGKILL') }
+}
+clearTimeout(cap); rmSync(temp, { recursive: true, force: true })
+const bad = Object.keys(results).filter(name => !results[name])
+say('RESULT', bad.length ? 'FAIL' : 'PASS', `${Object.keys(results).length - bad.length} of ${Object.keys(results).length}`, bad.join(' '))
+process.exit(bad.length ? 1 : 0)
