@@ -20,7 +20,7 @@ export class FakeBot extends EventEmitter {
   constructor (cells = {}, server = {}, at = [0.5, 64, 0.5]) {
     super()
     Object.assign(this, { cells: new Map(Object.entries(cells)), server, start: at, did: [], touched: new Set(), low: at[1], ended: false })
-    Object.assign(this, { registry, version: '26.1', food: 20, time: { timeOfDay: 6000 }, quickBarSlot: 0, sequence: 10, coming: new Map(), jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0 })
+    Object.assign(this, { registry, version: '26.1', food: 20, time: { timeOfDay: 6000 }, quickBarSlot: 0, sequence: 10, currentWindow: server.window ?? null, coming: new Map(), jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0 })
     this.inventory = createWindow(0, 'minecraft:inventory', 'Inventory')
     for (const [slot, thing] of Object.entries(server.bag ?? { 9: ['dirt', 3], 10: ['dirt', 2] })) this.put(Number(slot), ...thing)
     this.world = { getBlock: p => this.blockAt(p) }; this.physics = Physics(registry, this.world); this.clearControlStates()
@@ -73,11 +73,16 @@ export class FakeBot extends EventEmitter {
       if (!ready || performance.now() < ready || !near) continue
       const item = getDroppedItem()
       const slots = this.inventory.slots.map((slot, i) => this.coming.get(i) ?? slot)
-      const slot = item && slots.findIndex((s, i) => i > 8 && i < 45 && (!s || (s.name === item.name && s.count + item.count <= s.stackSize)))
+      const start = item && slots.findIndex((s, i) => i > 8 && s?.name === item.name && s.count < s.stackSize) // also slot 45, the other hand
+      const slot = start === -1 ? slots.findIndex((s, i) => i > 8 && i < 45 && !s) : start
       if (slot === -1) continue
-      this._client.emit('collect', { collectedEntityId: id, collectorEntityId: 1, pickupItemCount: item?.count ?? 1 }); delete this.entities[id]
+      const had = slots[slot]?.count ?? 0; const part = item ? Math.min(item.count, item.stackSize - had) : 0
+      this._client.emit('collect', { collectedEntityId: id, collectorEntityId: 1, pickupItemCount: item?.count ?? 1 })
+      // The rest of a stack stays, and the server does not tell its new count.
+      if (item && part < item.count) this.entities[id].ready = Infinity
+      else delete this.entities[id]
       if (!item || this.server.noBag) continue
-      item.count += slots[slot]?.count ?? 0; this.coming.set(slot, item)
+      item.count = had + part; this.coming.set(slot, item)
       setTimeout(() => { this.coming.delete(slot); this.put(slot, item.name, item.count) }, 200)
     }
   }
@@ -133,7 +138,7 @@ export class FakeBot extends EventEmitter {
       if (place === 'other') this.tell(at, 'cobblestone')
       if (place === 'spent') this.put(slot, name, count - 1)
       ack(sequenceId)
-      if (place === 'put') setTimeout(() => this.put(slot, name, count - 1), 30)
+      if (place === 'put' || place === 'elsewhere') setTimeout(() => this.put(slot, name, count - 1), 30)
     }, 10)
   }
 

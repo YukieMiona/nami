@@ -21,7 +21,10 @@ const NEAR = 8 // `collect` takes the items that lie this near
 const ITEMS = 16 // the most items that it goes to
 const SLOW_MS = 1000 // more than the time of one cell of a way, also when she sneaks
 const SPARE_MS = 12000 // the end of a walk, the pick-up and the answers of the server
+const TICKS_MS = 100 // 2 ticks of the server: it sends the changes of her bag at the end of a tick
 const PICKUP_MS = 2500 // an item that a player threw can be taken after 2 seconds
+const NO_WAYS = 3 // the most cells beside one item that she looks for a way to
+const OFFHAND = 45 // the slot of the other hand
 const ITEM_DATA = 8 // where the data of a drop has the item
 const VIEW = { side: 10, down: 4, up: 5, kinds: 40 }
 
@@ -34,8 +37,8 @@ const UNSAFE = new Set(['powder_snow', 'fire', 'soul_fire', 'cobweb', 'sweet_ber
 const SLIDES = new Set(['ice', 'packed_ice', 'blue_ice', 'slime_block']) // she does not stop on these
 const FALLS = /(^|_)(sand|gravel|concrete_powder|anvil|dragon_egg|scaffolding)$/
 // Blocks that change more than their cell, or become a fluid: they drink water, move doors and pistons, melt, burn her.
-const NOT_PLACED = new Set(['sponge', 'redstone_block', 'ice', 'magma_block'])
-const HANGS = { painting: 2, item_frame: 0.5, glow_item_frame: 0.5 } // their place is their middle; a painting has up to 4 x 4 cells
+const NOT_PLACED = new Set(['sponge', 'wet_sponge', 'redstone_block', 'ice', 'magma_block'])
+const HANGS = { painting: 3, item_frame: 0.5, glow_item_frame: 0.5 } // around their place; a painting has up to 4 x 4 cells, and its place can be a corner
 const AIMS = [[0.5, 0.5, 0.5], [0.5, 0.95, 0.5], [0.5, 0.05, 0.5], [0.05, 0.5, 0.5], [0.95, 0.5, 0.5], [0.5, 0.5, 0.05], [0.5, 0.5, 0.95]]
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 const AROUND = [[0, 1, 0], [0, -1, 0], ...SIDES.map(([dx, dz]) => [dx, 0, dz])]
@@ -221,11 +224,14 @@ function counts (items) {
   return all
 }
 
+/** All that she has, also in the other hand: the server puts things there too. */
+const carried = bot => counts([...bot.inventory.items(), bot.inventory.slots[OFFHAND]].filter(Boolean))
+
 /** Her place and her state. Names of the game only: no text that a player or the server wrote. */
 export function state (bot) {
   return {
     at: point(bot.entity.position).map(round), cell: feet(bot), health: round(bot.health), food: bot.food,
-    time: bot.time.timeOfDay ?? null, hand: bot.heldItem?.name ?? null, bag: counts(bot.inventory.items())
+    time: bot.time.timeOfDay ?? null, hand: bot.heldItem?.name ?? null, bag: carried(bot)
   }
 }
 
@@ -400,38 +406,42 @@ function drops (bot, from) {
 async function fetchDrop (bot, { id, at, cell: [x, y, z] }, most, signal) {
   const view = new View(bot); const away = ([cx, , cz]) => Math.hypot(cx + 0.5 - at[0], cz + 0.5 - at[2])
   const beside = [0, -1, -2].flatMap(dy => SIDES.map(([dx, dz]) => [x + dx, y + dy, z + dz])).sort((a, b) => away(a) - away(b))
+  let ways = 0
   for (const cell of [[x, y, z], ...beside]) {
     if (view.floor(...cell) === null || !view.safeCell(...cell)) continue
     const [status, reason] = await go(bot, cell, signal, most)
     if (status === 'ok') await until(() => !bot.entities[id], PICKUP_MS, signal)
+    if (reason === 'no_way' && ++ways < NO_WAYS) continue
     if (reason !== 'not_in_sight') return [status, reason]
   }
   return ['refused', 'not_reached']
 }
 
 async function collect (bot, _, signal, left) {
-  const from = point(bot.entity.position); const had = counts(bot.inventory.items())
+  const from = point(bot.entity.position); const had = carried(bot)
   const { inventoryStart, inventoryEnd } = bot.inventory
-  const seen = new Set(); const tried = new Set(); let why = ''; let owed = false
+  const seen = new Map(); const tried = new Set(); const taken = new Set(); let why = ''; let owed = false; let moved = false
   const room = item => bot.inventory.slots.slice(inventoryStart, inventoryEnd)
     .some(slot => !slot || (slot.type === item.type && slot.count < slot.stackSize))
   // The server tells that she took a thing, and sends her bag after that. An orb of experience does not go in the bag.
   const took = ({ collectorEntityId: who, collectedEntityId: what }) => {
-    if (who === bot.entity.id && bot.entities[what]?.name === 'item') owed = true
+    if (who === bot.entity.id && bot.entities[what]?.name === 'item') { owed = true; taken.add(what) }
   }
   const paid = () => { owed = false }
   bot._client.on('collect', took); bot.inventory.on('updateSlot', paid)
   try {
     while (true) {
       const lying = drops(bot, from)
-      for (const { id } of lying) seen.add(id)
+      for (const { id, item } of lying) if (!seen.has(id)) seen.set(id, item)
       const next = lying.find(({ id }) => !tried.has(id))
       if (!next) break
       const most = Math.floor((left() - SPARE_MS) / SLOW_MS)
       if (tried.size >= ITEMS) { why = 'limit'; break }
       tried.add(next.id)
       if (room(next.item)) {
+        const before = point(bot.entity.position)
         const [status, reason] = await fetchDrop(bot, next, most, signal)
+        moved ||= far(before, point(bot.entity.position)) > 0.3
         if (status === 'unknown') return [status, reason, {}]
         if (reason === 'too_long') why = 'limit'
         if (['way_changed', 'blocked', 'not_there'].includes(reason)) { why = reason; break }
@@ -444,10 +454,18 @@ async function collect (bot, _, signal, left) {
   } finally { bot._client.removeListener('collect', took); bot.inventory.removeListener('updateSlot', paid) }
   const data = state(bot)
   const more = Object.entries(data.bag).map(([name, n]) => [name, n - (had[name] ?? 0)]).filter(([, n]) => n > 0)
-  const rest = [...seen].map(id => bot.entities[id]?.getDroppedItem()).filter(Boolean)
-  data.gained = Object.fromEntries(more); data.left = Object.fromEntries(Object.entries(counts(rest)).slice(0, VIEW.kinds))
+  const rest = [...seen.keys()].filter(id => bot.entities[id]?.getDroppedItem()); const still = counts(rest.map(id => bot.entities[id].getDroppedItem()))
+  data.gained = Object.fromEntries(more)
+  // When she takes a part of a stack, the server does not send the new count of the rest.
+  const lay = counts(seen.values())
+  for (const id of rest) {
+    const { name } = seen.get(id)
+    if (taken.has(id)) still[name] = Math.max(1, Math.min(still[name], lay[name] - (data.gained[name] ?? 0)))
+  }
+  const kinds = Object.entries(still)
+  data.left = Object.fromEntries(kinds.slice(0, VIEW.kinds)); data.more = Math.max(0, kinds.length - VIEW.kinds)
   if (more.length && !rest.length) return ['ok', '', data]
-  return [more.length || far(from, data.at) > 0.3 ? 'partial' : 'refused', why || (rest.length ? 'not_reached' : 'gone'), data]
+  return [more.length || moved ? 'partial' : 'refused', why || (rest.length ? 'not_reached' : 'gone'), data]
 }
 
 /** Her box, or the one of another entity, is in this cell. */
@@ -462,6 +480,7 @@ function covers ({ position, name, width = 0, height = 0 }, cell) {
 function spot (bot, cell) {
   const view = new View(bot); const block = view.block(...cell); const { eye } = view
   const no = (why, data = {}) => ({ refusal: ['refused', why, data] })
+  if (bot.currentWindow) return no('window_open') // the numbers of its slots are not the ones of her bag
   if (!block) return no('not_loaded')
   // Air only: a plant or a layer of snow would go away, and she did not name it.
   if (!AIR.has(block.name)) return no('not_free', { now: block.name })
@@ -470,6 +489,7 @@ function spot (bot, cell) {
   if ([bot.entity, ...Object.values(bot.entities)].some(entity => covers(entity, cell))) return no('covered')
   const beside = AROUND.map(side => [side, view.block(...cell.map((n, i) => n + side[i]))])
   if (beside.some(([, other]) => other?.name === 'cactus')) return no('not_safe') // it breaks beside a block
+  if (['farmland', 'dirt_path'].includes(beside[1][1]?.name)) return no('not_safe') // it becomes dirt below a block
   for (const [side, base] of beside) {
     if (!base || !full(base)) continue
     const k = side.findIndex(n => n); const aims = AIMS.map(aim => aim.map((n, i) => i === k ? 0.5 + 0.499 * side[k] : n))
@@ -531,7 +551,10 @@ async function place (bot, { x, y, z, block: name }, signal, left) {
     await bot._genericPlace(base, new Vec3(...side.map(n => -n)), { delta, forceLook: true, swingArm: 'right' })
     await until(() => sent === name ? paid : handled, CONFIRM_MS, signal)
     if (sent === name && paid) return ['ok', '', { cell, was, now: sent }]
-    return handled && !paid && sent !== name ? ['refused', 'not_placed', { now: sent ?? was }] : ['unknown', 'no_confirmation', {}]
+    // The server can put it in another cell: when another player takes the block that she clicks. Then only her hand tells.
+    if (handled) await sleep(TICKS_MS, undefined, { signal })
+    const sure = handled && await confirmed(bot, signal)
+    return sure && !paid && sent !== name ? ['refused', 'not_placed', { now: sent ?? was }] : ['unknown', 'no_confirmation', {}]
   } finally {
     bot.clearControlStates(); unwatch()
     client.removeListener('acknowledge_player_digging', ack); bot.inventory.removeListener('updateSlot', pay)
