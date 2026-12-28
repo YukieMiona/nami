@@ -5359,7 +5359,10 @@ def test_b16_the_prompt_and_the_whole_visit_command() -> None:
     def run(*args: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), patch.object(engine, "reserve_visit") as charge, patch.object(engine, "save") as save:
-            code = nami_cli.main(["visit", *args])
+            try:
+                code = nami_cli.main(["visit", *args])
+            except Exception as error:
+                code = type(error).__name__
         check("b16_nothing_is_written", not charge.called and not save.called)
         return code, out.getvalue()
 
@@ -5372,6 +5375,8 @@ def test_b16_the_prompt_and_the_whole_visit_command() -> None:
         check("b16_command_json", not more or (got["model_requests"], got["not_run"], got["end"], got["note"]["did"]) == (2, ["look"], "steps", "我挖了一块泥土。"), got)
 
     class Client(ScriptLLM):
+        closed = False
+
         def set_recorder(self, sink) -> None:
             sink({"kind": "world", "input_tokens": 7, "chat_id": 1})
 

@@ -2189,10 +2189,29 @@ async def _muted_world(ctx, seen, now):
     seen.see("world-view", await world_chat.look_for_reply(s, db, chat_id=_GROUP, now=now))
     worker = world_time.WorldWorker(db, seen, s, clock=lambda: now)
     visit = await worker.visit(now)
+    await _muted_real_visit(s, seen, now)
     if s.muted_names:
         check("muted_world_refusal_stops_batch", len(visit.steps) == 1 and visit.steps[0].result == "Not done.",
               [x.result for x in visit.steps], raise_on_fail=False)
         check("muted_world_other_place", "Quiet Bay" in seen.text["world"], raise_on_fail=False)
+
+
+async def _muted_real_visit(s, seen, now):
+    """A whole visit to the real game: her goal, her wishes and her notes are the texts that can have a name."""
+    from unittest.mock import AsyncMock
+    from app.world_body_data import Look, Outcome
+    from app.world_body_visit import Before, visit_body
+    here = Outcome("ok", "", Look((0, 64, 0), (0, 64, 0), 20, 20, 6000, None, {}, (), 0))
+    body = AsyncMock(open=AsyncMock(return_value=here), act=AsyncMock(return_value=here))
+    before = Before("Nami", "goal " + _MARK, ("wish " + _MARK, "a plain wish"), (now, now), ("note " + _MARK,), muted=s.muted_names)
+    asked = _Requests()
+    visit = await visit_body(asked, body, before, steps=2)
+    seen.see("world-real", asked.text["world"], asked.text["world-note"])
+    plain = "1. a plain wish" if s.muted_names else "2. a plain wish"
+    check("muted_real_visit_numbers", all(plain in asked.text[path] for path in ("world", "world-note")) and visit.wishes[-1] == "a plain wish",
+          visit.wishes, raise_on_fail=False)
+    if not s.muted_names:
+        check("muted_real_visit_control", all(word + _MARK in asked.text["world"] for word in ("goal ", "wish ", "note ")), raise_on_fail=False)
 
 
 async def _muted_jobs(ctx, seen, now):
@@ -2480,7 +2499,7 @@ def test_muted_everywhere() -> None:
     kinds = set("chat followup proactive sticker remold voice vision memory profile summary planner hobby diary world phone".split())
     templates = set("core_persona diary_evening first_message_group hobby_page media_pick media_tag media_vision memory_extract "
                     "memory_profile phone_turn planner_day planner_mood planner_week reply_style_examples summaries traits_mild "
-                    "traits_normal traits_savage world_note world_repeat world_visit".split())
+                    "traits_normal traits_savage world_body_visit world_note world_repeat world_visit".split())
     new = (set(llm.USE_GROUPS) | {phone_time.PHONE_KIND}) - kinds
     new |= {p.stem for p in prompt_files.PROMPTS_DIR.glob("*/*.txt")} - templates
     builders = {name for mod, obj in tuple(sys.modules.items()) if mod.startswith("app.handlers.") and obj
@@ -2545,7 +2564,7 @@ def test_muted_everywhere() -> None:
     allowed = {"muted", "taboos", "talk", "summary", "memory", "profile", "remold"}
     # These paths take counts, dates, fixed words, a screen, a picture or a page instead of stored chat text.
     no_sample = {"stats", "games", "menu", "forgetme", "hobby", "phone", "week", "voice", "vision"}
-    expected = set("group private first-group first-private followup day mood world-note world-view search room diary-read feeling".split())
+    expected = set("group private first-group first-private followup day mood world-note world-view world-real search room diary-read feeling".split())
     expected |= {"jev-" + key for key in "closure join gate sensitive plan repeat topic voice".split()}
     for path in sorted(control.keys() | protected.keys() | expected | allowed | no_sample):
         check("muted_exercised_" + path, bool(protected.get(path)), raise_on_fail=False)

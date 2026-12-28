@@ -249,9 +249,9 @@ def _pages(specs: list[str]) -> list[tuple[str, str]]:
     return pages
 
 
-def _real_client(settings: Any, attempts: list[dict[str, Any]]) -> Any:
+def _real_client(settings: Any, attempts: list[dict[str, Any]], *more: str) -> Any:
     """The model client of production for `--real`. Each HTTP attempt (retries, the fallback, the side calls) goes to
-    `attempts`: kind, model, status, attempt, the tokens, and why it failed. The caller closes the client."""
+    `attempts`: kind, model, status, attempt, why it failed, and the fields of `more`. The caller closes the client."""
     if not settings.llm_base_url or not settings.llm_api_key:
         raise CliError(
             "--real needs the model settings in the environment (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL)",
@@ -261,7 +261,7 @@ def _real_client(settings: Any, attempts: list[dict[str, Any]]) -> Any:
     from app.main import build_llm
 
     client = build_llm(settings)
-    keys = ("kind", "model", "status", "attempt", "duration_ms", "input_tokens", "output_tokens", "usage_known", "retry_reason", "error")
+    keys = ("kind", "model", "status", "attempt", "duration_ms", "retry_reason", "error", *more)
     client.set_recorder(lambda row: attempts.append({key: row.get(key) for key in keys}))
     return client
 
@@ -1442,7 +1442,9 @@ def model_visit(actions: list[str], *, path: str, generation: str, real: bool, n
         store.close()
     before = Before(name="Nami", own=own, now=now, locale=normalize_locale(), muted=settings.muted_names)
     attempts: list[dict[str, Any]] = []
-    model = _VisitModel([_action(spec) for spec in actions], note or '{"did": ""}', _real_client(settings, attempts) if real else None)
+    steps = [_action(spec) for spec in actions]
+    client = _real_client(settings, attempts, "input_tokens", "output_tokens", "usage_known") if real else None
+    model = _VisitModel(steps, note or '{"did": ""}', client)
 
     async def run() -> Any:
         try:

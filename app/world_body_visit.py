@@ -26,6 +26,7 @@ from . import world as engine
 from . import world_time as wt
 from .llm_types import LLMError
 from .model_json import parse_object
+from .names import mentions_muted
 from .own_view import OwnState
 from .trace import text as trace_text
 from .trace import trace
@@ -45,7 +46,8 @@ SKIPPED = f"{engine.NOT_DONE}: this was not run, because an earlier action in th
 
 @dataclass(frozen=True)
 class Before:
-    """What she brings to a visit: her own words and her own view, with no muted name. The caller reads them."""
+    """What she brings to a visit: her own words and her own view. The caller reads them; the visit leaves out each text that has
+    a name of `muted`."""
 
     name: str = ""
     goal: str = ""
@@ -65,6 +67,7 @@ class RealVisit(wt.Visit):
 
     entered: str = ""  # what she read when she came
     system: str = ""
+    wishes: list[str] = field(default_factory=list)  # as she read them: `note.done` and `note.replaces` are numbers in it
     effects: Effects = field(default_factory=Effects)
 
 
@@ -82,6 +85,9 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
     started = monotonic()
     visit, trip = RealVisit(started=before.now), BodyVisit(body)
     record: list[str] = []
+    wished = [*before.wished, *[0.0] * len(before.wishes)]
+    kept = [(wish, when) for wish, when in zip(before.wishes, wished, strict=False) if not mentions_muted(wish, before.muted)]
+    visit.wishes = [wish for wish, _ in kept]
 
     def left() -> float:
         return wt.VISIT_SECONDS - wt.NOTE_SECONDS - (monotonic() - started)
@@ -116,8 +122,9 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
             return visit
         record.append(f"When you came:\n{visit.entered}")
         visit.system = body_visit_prompt(
-            name=before.name, look=visit.entered.removeprefix("Done. "), goal=before.goal, wishes=list(before.wishes),
-            wished=list(before.wished), notes=list(before.notes), steps=steps, locale=before.locale, now=before.now, own=before.own,
+            name=before.name, look=visit.entered.removeprefix("Done. "), wishes=visit.wishes, wished=[when for _, when in kept],
+            goal="" if mentions_muted(before.goal, before.muted) else before.goal, steps=steps, locale=before.locale,
+            notes=[line for line in before.notes if not mentions_muted(line, before.muted)], now=before.now, own=before.own,
         )
         await wt.WorldWorker.rounds(llm, visit, one, system=visit.system, tool=body_tool(), limit=steps, left=left, skipped_text=SKIPPED)
     finally:
@@ -132,7 +139,7 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
 async def _note(llm: Any, visit: RealVisit, before: Before, record: str, seen: str, *, left: Callable[[], float]) -> None:
     if not visit.steps:
         record += "\n\nYou did no action."
-    system = note_prompt(name=before.name, can_tell=False, locale=before.locale, wishes=list(before.wishes), own=before.own)
+    system = note_prompt(name=before.name, can_tell=False, locale=before.locale, wishes=visit.wishes, own=before.own)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": record[-wt.RECORD_CHARS:]}]
     seconds = left()
     try:
@@ -145,6 +152,6 @@ async def _note(llm: Any, visit: RealVisit, before: Before, record: str, seen: s
         late = left() <= wt.CLIENT_SLACK
         visit.note, visit.error = Note(reason="time" if late else "error"), "" if late else type(exc).__name__
         return
-    visit.note = clean_note(parse_object(raw, null_non_finite=True), seen, before.muted, (), len(before.wishes),
+    visit.note = clean_note(parse_object(raw, null_non_finite=True), seen, before.muted, (), len(visit.wishes),
                             done=_done_kinds(visit.effects), real=True)
     trace("world", "real note", did=trace_text(visit.note.did), reason=visit.note.reason)
