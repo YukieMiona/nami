@@ -1759,16 +1759,14 @@ async def _handle_edit(ctx: AppContext, message: Message) -> None:
         return
     _note_newest(ctx.state(message.chat.id), message, edited=True)
     text = (message.text or message.caption or "").strip()
-    sound = getattr(message, "voice", None) or getattr(message, "audio", None)
-    if not (text or sound) or without_forgotten_forward(message, ctx.store.forgetme) is not message:
+    if not text or without_forgotten_forward(message, ctx.store.forgetme) is not message:
         return
     message_id = int(getattr(message, "message_id", 0) or 0)
     if not message_id:
         return
     # Through the same ordered worker as record_message, so an edit can never
     # overtake the insert of the message it corrects.
-    pending_kind = stored_kind(message, "media", ctx.bot_id) if text else "voice_unheard"
-    await ctx.store.run(ctx.store.messages.update_by_message_id, message.chat.id, message_id, text, pending_kind=pending_kind)
+    await ctx.store.run(ctx.store.messages.update_by_message_id, message.chat.id, message_id, text)
 
 
 # Tailscale hands out 100.64.0.0/10 addresses, which `is_private` does not cover.
@@ -1967,12 +1965,12 @@ async def _check_instant_interceptors(
 
 
 def _voice_permission(store: Store, message: Message, user_id: int) -> Callable[[], bool]:
-    """Check again after a wait. A member who already used /forgetme still gets replies in this chat."""
-    changes = store.forgetme.changes
+    """False after a /forgetme of the sender or of the writer of a forward in the wait. A member who used it before the
+    message still gets answers in this chat."""
     was_out = store.forgetme.opted_out(user_id)
 
     def allowed() -> bool:
-        if changes != store.forgetme.changes and not was_out and store.forgetme.opted_out(user_id):
+        if not was_out and store.forgetme.opted_out(user_id):
             return False
         return without_forgotten_forward(message, store.forgetme) is message
 
@@ -2377,6 +2375,7 @@ async def _read_line(
     sent_at: float,
     message_id: int,
     still_allowed: Callable[[], bool] | None,
+    label: str,
 ) -> LineRead | None:
     """The `record` step of `_handle`, part 1: read a photo, a GIF, a sticker, a video, a voice note,
     a text, a poll or another attachment as one line. None: nothing to record. An old line (`Backlog.OLD`) starts no
@@ -2439,6 +2438,10 @@ async def _read_line(
                 ctx, bot, voice_obj, chat_id, is_group, still_allowed
             )
         caption = (getattr(message, "caption", None) or "").strip()
+        # An edit in the wait corrected the stored line already.
+        now = store.messages.anchor_labels(chat_id, message_id)[1]
+        if now and now != label:
+            caption = now
         if voice_transcription:
             spoken = None if is_group else locale_from_text(voice_transcription, getattr(user, "language_code", None))
             if spoken:
@@ -2702,27 +2705,28 @@ async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) 
     shown = without_forgotten_forward(message, store.forgetme)
     voice_row = 0
     if shown is message:
-        still_allowed = None
+        still_allowed, label = None, ""
         if sound:
-            # Reserve the row before the first wait for sound. Keep captions, metadata and quotes out until the privacy check.
+            # The row comes before the wait, so a restart does not lose the line. The caption, the title and the quote stay
+            # out until the check after the wait.
             label = i18n_t("quote_audio" if getattr(message, "audio", None) else "quote_voice")
             still_allowed = _voice_permission(store, message, user_id)
             voice_row = await store.run(
-                store.messages.record, chat_id, user_id, display, label, kind="voice_pending", **msg_kwargs,
+                store.messages.record, chat_id, user_id, display, label, kind=stored_kind(message, "media", ctx.bot_id), **msg_kwargs,
             )
             if not voice_row:
                 _log_repeat(message, sent_at)
                 return
         read = await _read_line(
             ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_old=backlog is Backlog.OLD,
-            sent_at=sent_at, message_id=message_id, still_allowed=still_allowed,
+            sent_at=sent_at, message_id=message_id, still_allowed=still_allowed, label=label,
         )
-        if still_allowed:
-            changes = store.forgetme.changes
-            if not still_allowed():
-                log.info("Voice kept without words chat=%s message=%s reason=privacy", chat_id, message_id)
-                return
-    else:
+        # The transcript of a voice message is a wait: the writer of the forward can use /forgetme in it.
+        shown = without_forgotten_forward(message, store.forgetme)
+        if still_allowed and shown is message and not still_allowed():
+            read = LineRead("", label, "media", "", None)
+            log.info("Voice kept without words chat=%s message=%s reason=forgetme", chat_id, message_id)
+    if shown is not message:
         message, read = shown, LineRead("", i18n_t("tag_forward_hidden"), "media", "", None)
         log_event(log, "Forward stored without its content chat=%s message=%s reason=writer_used_forgetme", chat_id, message_id)
     if read is None:
@@ -2750,28 +2754,15 @@ async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) 
     text, stored, kind = read.text, read.stored, read.kind
     voice_transcription = read.voice_transcription
     saved_kind = stored_kind(message, kind, ctx.bot_id)
-    expired = False
     if voice_row:
-        # A finished attempt with no words still gets a normal turn, with the attachment label only.
-        if not text:
-            saved_kind = "voice_unheard"
-
-        def finish() -> bool:
-            # A /forgetme between the quote read and this worker job can invalidate the quote too.
-            with store.transaction():
-                return changes == store.forgetme.changes and store.messages.finish_voice(
-                    chat_id, voice_row, stored, saved_kind, **reply_kwargs,
-                )
-
-        if not await store.run(finish):
-            log.info("Transcript discarded chat=%s message=%s reason=line_or_privacy_changed", chat_id, message_id)
-            return
         row_id = voice_row
-        if backlog is not Backlog.OLD and backlog_of(message, ctx.started_at) is Backlog.OLD:
-            expired = True
-            backlog = Backlog.OLD
-            sent_at = message.date.timestamp()
+        if not await store.run(
+            store.messages.finish_voice, chat_id, message_id, voice_row, stored, saved_kind, **reply_kwargs,
+        ):
+            log.info("Transcript discarded chat=%s message=%s reason=line_removed", chat_id, message_id)
+            return
     else:
+        # Off the event loop: a slow fsync, or a maintenance pass with the store lock, stalls this chat only.
         row_id = await store.run(
             store.messages.record, chat_id, user_id, display, stored, kind=saved_kind, **reply_kwargs, **msg_kwargs,
         )
@@ -2806,12 +2797,12 @@ async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) 
         now = time.time()
         log_event(
             log, "Recorded catch-up message id=%s age=%ds without reply chat=%s reason=%s", message_id, now - sent_at,
-            chat_id, "transcript_wait" if expired else "old" if backlog is Backlog.OLD else "not_to_her",
+            chat_id, "old" if backlog is Backlog.OLD else "not_to_her",
         )
         if sent_at - now > BACKLOG_AGE_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
             ctx.late_warned_at = now
             log.warning("Host clock is behind, so the messages of the first minute get no reply behind_seconds=%d", sent_at - now)
-        elif not expired and now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
+        elif now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
             # With a clock that is ahead, each message is late and she answers nobody: the owner must see the reason.
             ctx.late_warned_at = now
             log.warning("Messages come late and get no reply age_seconds=%d reason=network_outage_or_host_clock_ahead", now - sent_at)

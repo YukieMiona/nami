@@ -14,7 +14,6 @@ import contextlib
 import json
 import math
 import sqlite3
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from itertools import islice, takewhile
 from typing import Any, NamedTuple
@@ -192,27 +191,26 @@ class Messages(TableGroup):
         # Rows written since the last prune of each chat. Asking SQLite for
         # COUNT(*) on every stored message put a scan on the hot path.
         self._since_prune: dict[int, int] = {}
-        self._listening: Counter[tuple[int, int]] = Counter()
+        self._listening: set[tuple[int, int]] = set()
 
     @contextlib.contextmanager
     def listening(self, chat_id: int, message_id: int) -> Iterator[None]:
-        """Only a live handler can still fill a label. Count overlapping deliveries of the same message.
-
-        Registration precedes the insert. Cancellation releases it, and a restart has no live handlers.
-        """
+        """The line of this message gets its words later (`finish_voice`): no other turn reads it before that. Only in
+        memory, because no handler lives after a restart. A second delivery of the same message changes nothing."""
         key = (chat_id, message_id)
         with self._lock:
-            self._listening[key] += 1
+            mine = bool(message_id) and key not in self._listening and not self.has(chat_id, message_id)
+            if mine:
+                self._listening.add(key)
         try:
             yield
         finally:
-            with self._lock:
-                self._listening[key] -= 1
-                if not self._listening[key]:
-                    del self._listening[key]
+            if mine:
+                with self._lock:
+                    self._listening.discard(key)
 
     def _waiting(self, chat_id: int, row: sqlite3.Row) -> bool:
-        return row["kind"] == "voice_pending" and (chat_id, row["message_id"]) in self._listening
+        return (chat_id, row["message_id"]) in self._listening
 
     def _ready_prefix(self, chat_id: int, rows: list[sqlite3.Row]) -> list[dict]:
         """A memory or summary mark cannot pass a line whose words can still arrive."""
@@ -746,17 +744,18 @@ class Messages(TableGroup):
             self._commit()
 
     def finish_voice(
-        self, chat_id: int, row_id: int, text: str, kind: str, *,
+        self, chat_id: int, message_id: int, row_id: int, text: str, kind: str, *,
         reply_to_id: int = 0, reply_to_name: str = "", reply_to_text: str = "",
     ) -> bool:
-        """Fill the original line once. An edit changes its kind and pruning removes it."""
+        """Fill the line that waited for its words, and show it to each read. False: the line is gone."""
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE messages SET text = ?, kind = ?, reply_to_id = ?, reply_to_name = ?, reply_to_text = ?"
-                " WHERE id = ? AND chat_id = ? AND kind = 'voice_pending'",
+                " WHERE id = ? AND chat_id = ?",
                 (text[:2000], kind, reply_to_id, reply_to_name[:64], reply_to_text[:200], row_id, chat_id),
             )
             self._commit()
+            self._listening.discard((chat_id, message_id))
             return cur.rowcount == 1
 
     def mark_spoken(self, chat_id: int, message_id: int) -> None:
@@ -769,7 +768,7 @@ class Messages(TableGroup):
             self._commit()
 
     def update_by_message_id(
-        self, chat_id: int, message_id: int, text: str, *, pending_kind: str = "media"
+        self, chat_id: int, message_id: int, text: str
     ) -> int:
         """Update an ingested message with edited text, returning affected row count.
 
@@ -777,15 +776,12 @@ class Messages(TableGroup):
         Locates specifically by (chat_id, message_id). Returns 0 if never stored or past retention window.
         """
         clean = (text or "").strip()[:2000]
-        if not chat_id or not message_id or (not clean and pending_kind != "voice_unheard"):
+        if not chat_id or not message_id or not clean:
             return 0
         with self._lock:
-            # A removed caption keeps only the neutral label. It also stops the old transcript.
             cur = self._conn.execute(
-                "UPDATE messages SET text = COALESCE(NULLIF(?, ''), text),"
-                " kind = CASE WHEN kind IN ('voice_pending', 'voice_unheard') THEN ? ELSE kind END"
-                " WHERE chat_id = ? AND message_id = ? AND (? != '' OR kind = 'voice_pending')",
-                (clean, pending_kind, int(chat_id), int(message_id), clean),
+                "UPDATE messages SET text = ? WHERE chat_id = ? AND message_id = ?",
+                (clean, int(chat_id), int(message_id)),
             )
             changed = int(cur.rowcount or 0)
             self._commit()

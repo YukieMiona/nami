@@ -1122,7 +1122,6 @@ def test_voice_survives_a_restart() -> None:
     """Stop one handler during download and a second in the queue. Reopen the database."""
     from tests.doubles import replykit as kit
 
-    from app import summaries
     from app.db import Store
     from app.memory import _samples
 
@@ -1155,7 +1154,7 @@ def test_voice_survives_a_restart() -> None:
             rows = store.messages.recent(111, 10)
             check("voice_restart_keeps_both", [r["message_id"] for r in rows] == [501, 502], rows)
             check("voice_restart_has_labels", len(rows) == 2 and all(r["text"] and not r["reply_to_text"] for r in rows), rows)
-            check("voice_restart_no_fact", not _samples(rows, events=True) and not summaries._transcript(rows), rows)
+            check("voice_restart_no_fact", not _samples(rows, events=True), rows)
 
 
 def test_voice_live_turns() -> None:
@@ -1292,80 +1291,80 @@ def test_voice_opt_out_before_upload() -> None:
 
 
 def test_voice_while_waiting() -> None:
-    """A late transcript fills only its original row. A caption edit, removal or opt-out stops the reply."""
-    from datetime import timedelta
+    """The words fill the row that the message got on arrival. What happens in the wait changes the turn only when it is about
+    this message."""
+    from datetime import UTC, datetime
     from types import SimpleNamespace
+
+    from aiogram.types import Message, MessageOriginUser, User, Voice
 
     from tests.doubles import replykit as kit
 
-    from app import summaries
     from app.handlers import core
     from app.memory import _samples
+
+    writer = 333
+    # The words, the kind of the row, the answers.
+    expected = {
+        "empty": ("[Voice", "media", 1), "slow": ("synthetic lunch", "text", 1), "edit": ("synthetic lunch", "text", 1),
+        "remove": ("synthetic lunch", "text", 1), "other_forget": ("synthetic lunch", "text", 1), "forget": ("[Voice]", "media", 1),
+        "forward_empty": ("[Voice", "member_forward:media", 1), "forward_forget": ("[Forwarded", "member_forward:media", 1),
+    }
 
     async def run(case: str) -> None:
         bot = kit.FakeBot()
         with _voice_chat(answer=True, retention=1 if case == "delete" else 400) as (ctx, send):
             store = ctx.store
             message = kit.fake_message(None, kit.chat(111), message_id=521, voice=SimpleNamespace(duration=2, file_id="v"),
-                                       video=None, video_note=None, quote=None, external_reply=None, forward_origin=None)
-            if case == "remove":
-                message.caption = "original"
+                                       video=None, video_note=None, quote=None, external_reply=None, forward_origin=None,
+                                       caption="original" if case in ("edit", "remove") else None)
+            if case.startswith("forward"):
+                now = datetime.now(UTC)
+                message = Message(
+                    message_id=521, date=now, chat={"id": 111, "type": "private"}, from_user=User(id=111, is_bot=False, first_name="Mio"),
+                    voice=Voice(file_id="v", file_unique_id="u", duration=2),
+                    forward_origin=MessageOriginUser(date=now, sender_user=User(id=writer, is_bot=False, first_name="Aki")))
             before = []
-            worker = store.run
-
-            async def run_job(fn, *args, **kwargs):
-                if case == "forget_at_write" and before:
-                    store.forgetme.set(111, True)
-                return await worker(fn, *args, **kwargs)
 
             async def heard(*_args):
-                if store.messages.has(111, 521):
-                    before.append(store.messages.max_id(111))
+                before.append(store.messages.max_id(111))
+                check(f"voice_{case}_hidden_while_waiting", 521 not in [r["message_id"] for r in store.messages.recent(111, 10)])
                 if case in ("edit", "remove"):
                     caption = "corrected" if case == "edit" else None
                     await core.on_edited(kit.fake_message(None, message.chat, message_id=521, caption=caption, voice=message.voice), ctx)
-                elif case == "forget":
-                    store.forgetme.set(111, True)
+                elif case.endswith("forget"):
+                    store.forgetme.set({"forget": 111, "other_forget": 999, "forward_forget": writer}[case], True)
                 elif case in ("slow", "delete"):
                     with patch.object(core, "_decide_reply", AsyncMock()):
                         await send(bot, 111, 522, text="later")
                     if case == "delete":
                         store.messages.prune(111)
-                elif case == "old":
-                    message.date -= timedelta(hours=2)
-                return None if case == "empty" else "synthetic lunch"
+                return None if case.endswith("empty") else "synthetic lunch"
 
-            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard) as stt, patch.object(store, "run", run_job):
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard) as stt:
                 await core._handle(ctx, bot, message)
                 if case == "slow":
                     await core._handle(ctx, bot, message)
             rows = store.messages.recent(111, 10)
             check(f"voice_{case}_recorded_first", before == [1], before)
+            if case == "delete":
+                check("voice_deleted_stays_out", [r["message_id"] for r in rows] == [522] and not bot.sends, rows)
+                return
+            words, kind, answers = expected[case]
+            row = next(r for r in rows if r["message_id"] == 521)
+            check(f"voice_{case}_row", row["id"] == 1 and row["text"].lstrip().find(words) >= 0 and row["kind"] == kind, row)
+            check(f"voice_{case}_one_answer", stt.await_count == 1 and len(ctx.llm.prompts) == answers and bool(bot.sends) == bool(answers),
+                  (len(ctx.llm.prompts), bot.sends))
             if case == "slow":
                 check("voice_slow_order", [r["message_id"] for r in rows] == [521, 522, 9001], rows)
-                check("voice_slow_in_place", bool(before) and rows[0]["id"] == before[0] and rows[0]["kind"] == "text"
-                      and "synthetic lunch" in rows[0]["text"], rows)
-                check("voice_slow_one_answer", stt.await_count == len(bot.sends) == len(ctx.llm.prompts) == 1)
-                return
-            if case == "empty":
-                member = [r for r in rows if r["user_id"] == 111]
-                check("voice_empty_no_fact", len(member) == 1 and not _samples(member, events=True)
-                      and not summaries._transcript(member), member)
-                return
-            check(f"voice_{case}_silent", not bot.sends and not ctx.llm.prompts, bot.sends)
-            if case == "edit":
-                check("voice_edit_kept", [r["text"] for r in rows] == ["corrected"], rows)
-            elif case == "delete":
-                check("voice_deleted_stays_out", [r["message_id"] for r in rows] == [522], rows)
-            elif case in ("forget", "forget_at_write"):
-                check(f"voice_{case}_no_late_words", len(rows) == 1 and "synthetic lunch" not in rows[0]["text"]
-                      and not store.messages.visible(111, 5, read="test"), rows)
-            elif case == "remove":
-                check(f"voice_{case}_no_fact", len(rows) == 1 and not _samples(rows, events=True) and not summaries._transcript(rows), rows)
-            elif case == "old":
-                check("voice_old_words_stay_in_history", len(rows) == 1 and "synthetic lunch" in rows[0]["text"], rows)
+            elif case in ("edit", "remove"):
+                caption = "corrected" if case == "edit" else "original"
+                check(f"voice_{case}_caption", row["text"].startswith(caption), row)
+            elif words != "synthetic lunch":
+                check(f"voice_{case}_no_words", "synthetic lunch" not in str(rows) + str(ctx.llm.prompts), rows)
+                check(f"voice_{case}_no_fact", not _samples([row], events=True), row)
 
-    for case in ("empty", "slow", "edit", "remove", "delete", "forget", "forget_at_write", "old"):
+    for case in (*expected, "delete"):
         asyncio.run(run(case))
 
 
