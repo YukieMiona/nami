@@ -62,6 +62,12 @@ each action with the result that she would read, the end and her goal. The world
 
     python tests/eval/nami_cli.py visit 'look:{}' 'move:{"to": "tree"}' 'dig:{"what": "log"}'
 
+With `--body SOCKET --generation NAME`, `visit` goes to a real world instead: it gives each action to the body behind a
+running `ops/world-body/supervisor.py`, as the call of a model (`app.world_body_tool.BodyVisit`). It prints the tool, each
+text that she reads and the confirmed effects. The actions change that world. No prompt, no note and no model.
+
+    python tests/eval/nami_cli.py visit --body /run/body/body.sock --generation g1 look 'walk:{"x": 2, "y": 64, "z": 0}'
+
 `phone` runs one turn on her phone through `app.phone_time.PhoneWorker.turn` with a fake phone and a fake model
 . The fake phone gives the Portal `state` answers of `--screens <file>` in order (a JSON list; each item is
 the Portal JSON object, or the raw `Row: 0 result=...` text; the last one repeats), or a synthetic home screen.
@@ -1377,6 +1383,39 @@ def visit(
     }
 
 
+def body_visit(actions: list[str], *, path: str, generation: str) -> dict[str, Any]:
+    """One visit to a real world through a running supervisor: each item of `actions` is one tool call, in order."""
+    import asyncio
+
+    from app.world_body import Body
+    from app.world_body_tool import BodyVisit, body_tool
+
+    if not generation:
+        raise CliError("--body needs --generation", "give the `generation` of the config of the supervisor")
+    steps = [_action(spec) for spec in actions]
+    texts: list[str] = []
+
+    async def run() -> tuple[str, BodyVisit]:
+        body = Body(path, generation, "cli")
+        trip = BodyVisit(body)
+        try:
+            entered = await trip.enter()
+            for name, args in steps:
+                if trip.over:
+                    break
+                texts.append(await trip.act({"action": name, "args": args}))
+        finally:
+            await body.close()
+        return entered, trip
+
+    entered, trip = asyncio.run(run())
+    return {
+        "tool": body_tool(), "entered": entered, "over": trip.over, "effects": dataclasses.asdict(trip.effects),
+        "steps": [{"action": name, "args": args, "result": text} for (name, args), text in zip(steps, texts, strict=False)],
+        "not_run": [name for name, _ in steps[len(texts):]],
+    }
+
+
 # ---------------------------------------------------------------------- phone
 def _node(index: int, cls: str, text: str, bounds: str, children: list[Any] | None = None, rid: str = "") -> dict[str, Any]:
     return {"index": index, "resourceId": rid, "className": cls, "text": text, "bounds": bounds,
@@ -1551,12 +1590,25 @@ def _print_visit(result: dict[str, Any]) -> None:
     print(f"at {result['at']} world {result['world'] or '(new)'} end={result['end']}")
     print("--- the prompt of the visit")
     print(result["prompt"])
+    _print_steps(result)
+    print(f"--- goal: {result['goal'] or '(none)'}{' (changed)' if result['goal_changed'] else ''}")
+
+
+def _print_steps(result: dict[str, Any]) -> None:
     for index, step in enumerate(result["steps"], 1):
         print(f"--- {index}. {step['action']} {json.dumps(step['args'], ensure_ascii=False)}")
         print(step["result"])
     if result["not_run"]:
         print(f"--- not run (the visit ended first): {', '.join(result['not_run'])}")
-    print(f"--- goal: {result['goal'] or '(none)'}{' (changed)' if result['goal_changed'] else ''}")
+
+
+def _print_body_visit(result: dict[str, Any]) -> None:
+    print("--- the tool")
+    print(json.dumps(result["tool"], ensure_ascii=False, indent=1))
+    print("--- enter")
+    print(result["entered"])
+    _print_steps(result)
+    print(f"--- effects: {json.dumps(result['effects'], ensure_ascii=False)}")
 
 
 # ----------------------------------------------------------------------- main
@@ -1681,6 +1733,9 @@ def _parser() -> argparse.ArgumentParser:
     trip.add_argument("--note", default="", help='the JSON answer for her note (default: an empty note)')
     trip.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", dest="sets",
                       help="a field of Settings, for example world_steps_per_visit=4")
+    trip.add_argument("--body", default="", metavar="SOCKET",
+                      help="visit a real world: the socket of a running ops/world-body/supervisor.py (only with --generation)")
+    trip.add_argument("--generation", default="", help="with --body: the `generation` of the config of the supervisor")
     trip.add_argument("--json", action="store_true", help="print one JSON object")
     hand = commands.add_parser(
         "phone", help="one turn on her phone with a fake phone and a fake model that asks for the given actions",
@@ -1736,6 +1791,9 @@ def main(argv: list[str] | None = None) -> int:
                 lang=args.lang, silent=args.silent, no_stt=args.no_stt, stt_fails=args.stt_fails, sets=args.sets, real=args.real,
             )
             show = _print_video
+        elif args.command == "visit" and args.body:
+            result = body_visit(args.actions, path=args.body, generation=args.generation)
+            show = _print_body_visit
         elif args.command == "visit":
             result = visit(args.actions, world=args.world, at=args.at, note=args.note, sets=args.sets)
             show = _print_visit
