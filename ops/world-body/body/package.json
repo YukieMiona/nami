@@ -5,5 +5,6 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": { "test": "node --test --test-force-exit test/*.test.mjs" },
-  "dependencies": { "mineflayer": "4.39.1" }
+  "dependencies": { "mineflayer": "4.39.1" },
+  "overrides": { "uuid": "11.1.1" }
 }
