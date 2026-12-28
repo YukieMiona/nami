@@ -1819,6 +1819,76 @@ def test_b12_outage_tail_and_backoff() -> None:
         store_g.close()
 
 
+def _stored_answer_repairs(result, valid, key) -> None:
+    """Check the saved answer, not just what the planner uses to draw its curve or count sleep."""
+    from datetime import date
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from app.planner import PlannerWorker
+
+    for name, raw in (
+        ("cut_object", '{"memories": [], "thoughts":'),
+        ("cut_in_prose", 'Here: {"memories": [{"text":"A cut fact"}], "slangs":'),
+        ("cut_array", '[{"memories": []},'),
+        ("bad_slang", '{"slangs":[{"term":false}]}'),
+        ("bad_thought", '{"thoughts":[{"text":false}]}'),
+    ):
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("memory", raw, store)
+            check(f"answer_{name}_no_mark", len(calls) == 1 and saved == (0, {}, []), saved)
+
+    fact = valid["memory"]["memories"][0]
+    for number in ("1e999", "NaN"):
+        raw = '{"memories":[' + json.dumps(fact) + ',{"text":"Never public","msg_id":1,"privacy":' + number + '}]}'
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("memory", raw, store)
+            check(f"answer_mixed_{number}", len(calls) == 1 and saved == (12, {}, [(fact["text"], "public", 211)]), saved)
+
+    days = valid["week"]["days"]
+    blocks = days[key]["blocks"]
+    mixed = {"days": {**days, key: {**days[key], "blocks": [None, *blocks]}}}
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("week", json.dumps(mixed), store)
+        check("answer_week_clean_blocks", len(calls) == 1 and json.loads(saved[1]) == valid["week"], saved[0])
+        # A week saved by an earlier version can still have a null block.
+        store.plans.put("week", "2026-W46", status="done", payload=json.dumps(mixed))
+        llm = SimpleNamespace(complete=AsyncMock(return_value="not json"))
+        worker = PlannerWorker(store=store, llm=llm, tz=0.0, log=Mock())
+        with patch("app.planner.asyncio.sleep", new=AsyncMock()):
+            try:
+                asyncio.run(worker._generate_day(key, date.fromisoformat(key)))
+            except TypeError as exc:
+                check("answer_legacy_week_fallback", False, str(exc))
+            else:
+                row = store.plans.get("day", key)
+                check("answer_legacy_week_fallback", llm.complete.await_count == 3 and row["status"] == "fallback"
+                      and json.loads(row["payload"]) == valid["day"], row["status"])
+
+    slots = valid["day"]["slots"]
+    for field, value in (("t", ["unexpected"]), ("i", {}), ("s", [])):
+        mixed = {"slots": [*slots[:-1], {**slots[-1], field: value}]}
+        with contextlib.closing(Store(":memory:")) as store:
+            calls, saved = result("day", json.dumps(mixed), store)
+            want = [*slots[:-1], {"s": 47, "t": "日常", "i": True}]
+            check(f"answer_day_bad_{field}", len(calls) == 1 and saved[0] == "done" and json.loads(saved[1])["slots"] == want, saved[0])
+
+    mood = valid["mood"]
+    with contextlib.closing(Store(":memory:")) as store:
+        calls, saved = result("mood", json.dumps({**mood, "baseline": True}), store)
+        check("answer_mood_bool_retries", len(calls) == 2 and saved[1] == mood["baseline"], saved[:2])
+    for name, bad in (("hour", {"time": "9" * 350 + ":00", "weight": 0.3}), ("slot", {"slot": 10**350, "weight": 0.2}),
+                      ("weight", {"time": "10:00", "weight": []}), ("null", None)):
+        mixed = {**mood, "events": [bad, *mood["events"]]}
+        with contextlib.closing(Store(":memory:")) as store:
+            try:
+                calls, saved = result("mood", json.dumps(mixed), store)
+            except OverflowError as exc:
+                check(f"answer_mood_bad_{name}", False, str(exc))
+            else:
+                check(f"answer_mood_bad_{name}", len(calls) == 1 and saved[0] == "done"
+                      and json.loads(saved[2]) == mood["events"], saved[0])
+
+
 def _answer_matrix() -> None:
     """Exercise the same unusable answers at each boundary, then the fields inside valid objects."""
     from datetime import date
@@ -1891,6 +1961,8 @@ def _answer_matrix() -> None:
                     ok = requests == calls * 2 and stored == saved and saved[0] == "done"
                 check(f"answer_{kind}_{index}", ok and len(calls) == 1, (len(requests), str(stored)[:110]))
 
+    _stored_answer_repairs(result, valid, key)
+
     # What a small model gets wrong in an answer that can be used: one request, and the good part is saved.
     fact = valid["memory"]["memories"][0]
     terms, fact_row = valid["memory"]["slangs"], (fact["text"], "public", 211)
@@ -1910,7 +1982,7 @@ def _answer_matrix() -> None:
         ("day", {"slots": day_answer}, day_saved),
         ("mood", {"events": [event]}, (0.0, [event])),
         ("mood", {"baseline": "0.3", "events": [None, {**event, "time": "12:30:00", "weight": "0.1"}]},
-         (0.3, [None, {**event, "time": "12:30:00", "weight": "0.1"}])),
+         (0.3, [{**event, "time": "12:30:00", "weight": "0.1"}])),
         *(("memory", {"memories": [{**fact, "privacy": label}]}, (12, {}, [(fact["text"], stored, 211)]))
           for label, stored in ((["avoid"], "avoid"), ({"level": "avoid"}, "avoid"), ("secret", "avoid"), (3, "avoid"), (" PRIVATE ", "avoid"),
                                 (None, "public"), ("", "public"), ("Public ", "public"))),
