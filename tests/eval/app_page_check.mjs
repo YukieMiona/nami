@@ -60,7 +60,7 @@ const TELEGRAM_DOUBLE = `(function () {
     ready: none, expand: none, onEvent: none,
     disableVerticalSwipes: function () { window.namiTelegramCalls.push("disableVerticalSwipes"); },
     showConfirm: function (question, done) { done(false); },
-    BackButton: { show: none, hide: none, onClick: none }
+    BackButton: { show: none, hide: none, onClick: none, offClick: none }
   } };
 }());`;
 
