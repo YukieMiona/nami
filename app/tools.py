@@ -39,7 +39,7 @@ from .link_digest import GIVEN_ADDRESS_RE, is_safe_public_url
 from .llm import tool_messages
 from .llm_types import LLMError
 from .model_json import whole_text
-from .names import FoldedMutedNames, mask_muted
+from .names import FoldedMutedNames, mask_muted, quoted
 from .refusal import Refusal
 from .reminders import NOT_SAVED, SENSITIVE_REFUSAL, SET_REMINDER, check_reminder, save_reminder
 from .report_bug import REPORT_BUG, report_bug
@@ -163,7 +163,7 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
         if boundary.hides(row):
             continue
         full = one_line(row.get("text"), 20_000)
-        name = one_line(row.get("name") or "?", 40)
+        name = " ".join(str(row.get("name") or "").split())
         # Muted names in any case: the search itself ignores case.
         if not full or muted.matches(full + " " + name):
             continue
@@ -180,7 +180,7 @@ def search_chat(store: Any, settings: Any, chat_id: int, query: Any, *, now: flo
                 excerpt = f"[{media} description] {excerpt}"
             else:
                 excerpt = excerpt.replace(VISION_NOTE_MARK, f" [{media} description] ", 1)
-        picked.append(f"{when:%m-%d %H:%M} {name}: {forward_mark(row)}{excerpt}")
+        picked.append(f"{when:%m-%d %H:%M} {quoted(name, chars=None)}: {forward_mark(row)}{excerpt}")
         if len(picked) >= SEARCH_CHAT_LINES:
             break
     lines = list(reversed(picked))

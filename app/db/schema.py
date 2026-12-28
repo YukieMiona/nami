@@ -393,10 +393,9 @@ POST_MIGRATE: tuple[str, ...] = (
     # prune_ledgers keeps the newest media_cache rows by `ORDER BY ts DESC`; this
     # index turns that LIMIT subquery into an ordered index scan.
     "CREATE INDEX IF NOT EXISTS idx_media_cache_ts ON media_cache (ts DESC)",
-    # Mirrors the sticker pickers' `WHERE kind = ? ORDER BY score DESC,
-    # use_count ASC, last_used ASC` so the planner can walk the index in order
-    # and skip the sort. `score` comes from MIGRATIONS, hence the post-migrate
-    # placement in POST_MIGRATE.
+    # No pick reads it now: a pick starts from the stickers of its chat (`_SAME_ORIGIN` in stickers.py), and this
+    # index has the stickers of each chat. It stays, because a schema change needs its own approval. `score` comes
+    # from MIGRATIONS, hence the post-migrate placement in POST_MIGRATE.
     "CREATE INDEX IF NOT EXISTS idx_stickers_pick"
     " ON stickers (kind, score DESC, use_count ASC, last_used ASC)",
 )

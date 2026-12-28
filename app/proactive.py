@@ -43,7 +43,7 @@ from .jev import looks_like_a_plan
 from .llm import LLMClient, answer_route, chat_scope, direct_reply, error_text, reply_model_for_all
 from .llm_types import LLMError
 from .local_time import Zone
-from .names import mask_muted, mentions_muted
+from .names import mask_muted, mentions_muted, quoted
 from .near_text import repeats_topic, same_topic
 from .outbound import prepare_text
 from .own_prompts import RECENT_WINDOW_SECONDS, dm_task, group_task, member_count
@@ -613,13 +613,12 @@ class OwnMessages:
             if not text:
                 continue
             name = str(row.get("name") or NO_NAME)
-            if bot_id and user_id == bot_id:
-                name = f"{name} (you)"
             shown, speaker = mask_muted(text, muted), mask_muted(name, muted)
             if sources is not None and shown == text and speaker == name:
                 sources.member(user_id, page_source_text(text, row.get("kind"))[:chars])
             shown_names.add(speaker)
-            lines.append(f"{speaker}：{forward_mark(row)}{shown[:chars]}")
+            you = " (you)" if bot_id and user_id == bot_id else ""
+            lines.append(f"{quoted(name, muted, chars=None)}{you}：{forward_mark(row)}{shown[:chars]}")
         return lines
 
     def _max_bubbles(self, chat_id: int) -> int:
@@ -658,7 +657,7 @@ class OwnMessages:
     def _parse_options(self, chat_id: int) -> dict[str, Any]:
         """The options of each parse of a message that she starts, as `_parse_options` of a reply. With names, the parse
         takes a name off the start of a bubble and keeps a label of hers: `提醒：明天降温` went out as `明天降温`. The
-        names are hers, those of the chat and of her prompt (the model can copy `Name：text` and `Name (you)：text`), and
+        names are hers, those of the chat and of her prompt (the model can copy `Name：text` and `"Name" (you)：text`), and
         the muted ones."""
         names = her_names(self.ctx.bot_name, self.settings) | self._shown_names.get(chat_id, set()) | set(self.settings.muted_names)
         return {"max_segments": self._max_bubbles(chat_id), "names": names}

@@ -31,7 +31,7 @@ from .access import her_groups
 from .config import local_zone
 from .db.messages import forward_mark, page_source_text
 from .link_digest import GIVEN_ADDRESS_RE
-from .names import mask_muted, mentions_muted
+from .names import mask_muted, mentions_muted, quoted
 
 log = logging.getLogger(__name__)
 
@@ -79,9 +79,9 @@ def group_line(row: dict, prefix: str, muted: Iterable[str] = ()) -> GroupLine:
 
 
 def _line(row: dict, tz: tzinfo, muted: Iterable[str]) -> GroupLine:
-    name = " ".join(str(row.get("name") or "?").split())
+    # The whole name: she can write it in a reply or a note, and /forgetme finds the member by it.
     when = datetime.fromtimestamp(float(row.get("ts") or 0), tz)
-    return group_line(row, f"{when:%H:%M} {name}: ", muted)
+    return group_line(row, f"{when:%H:%M} {quoted(row.get('name'), muted, chars=None)}: ", muted)
 
 
 MIN_LINE_CHARS = 40

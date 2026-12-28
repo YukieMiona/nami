@@ -8,7 +8,7 @@ import math
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -27,7 +27,7 @@ from .llm import LLMClient, error_text
 from .llm_types import LLMError
 from .local_time import Zone, zone_of
 from .model_json import Refused, get_object, memory_text, parse_extraction, parse_object
-from .names import is_member_id
+from .names import is_member_id, quoted, unquoted
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -815,7 +815,8 @@ class MemoryWorker:
         visible = self._store.forgetme.drop_lines(lines, read="memory_extract", chat_id=chat_id)
         lines = _samples(visible, events=True)
         # One line for each message: with its own line ends, a message could have a line of another member in it.
-        transcript = "\n".join(f"[#{int(r['id'])}] {' '.join(str(r['name']).split())}：{' '.join(r['sample'].split())}" for r in lines)
+        # The whole name: the model copies it into a fact, and /forgetme finds the member by it.
+        transcript = "\n".join(f"[#{int(r['id'])}] {quoted(r['name'], chars=None)}：{' '.join(r['sample'].split())}" for r in lines)
         if len(transcript) < 80:
             return 0
 
@@ -893,22 +894,26 @@ class MemoryWorker:
                 shard_mark=shard_mark,
                 initial_mark=initial_mark,
             )
+        names = {str(r["name"]) for r in lines}
         candidates: list[tuple[str, dict]] = []
         shown = tuple((uid, " ".join(str(r["name"]).split()).casefold()) for r in lines
                       if is_member_id(uid := sender_of[int(r["id"])], self.bot_id))
         ambiguous = 0
         for item in items:
             text, ids, expires_in = _memory_source(item, sender_of)
+            text = unquoted(text, names)
             if not 4 <= len(text) <= 120 or is_injection_memory(text):
                 continue
             source = _one_source(ids, sender_of)
             sender = sender_of.get(source, 0)
+            named = False
             if not source:
                 # Only the cited rows count when present. Similarity can date a fact but cannot identify its author.
                 humans = {sender_of[mid] for mid in ids or sender_of if is_member_id(sender_of[mid], self.bot_id)}
-                sender = humans.pop() if len(humans) == 1 else self._store.memories.named_member(
+                named = len(humans) != 1
+                sender = self._store.memories.named_member(
                     chat_id, text, bot_id=self.bot_id, shown=shown,
-                )
+                ) if named else humans.pop()
             # An explicit citation can identify a channel. Only inference needs a human member.
             if not sender:
                 ambiguous += 1
@@ -946,6 +951,7 @@ class MemoryWorker:
                         "observed": by_id.get(source, observed),
                         "source_user_id": sender,
                         "inferred": inferred,
+                        "named": named,
                         "expires_in": expires_in,
                         "privacy": privacy,
                         "reweight": reweight,
@@ -971,14 +977,16 @@ class MemoryWorker:
             log.info("Memories skipped chat=%s reason=ambiguous_author count=%d", chat_id, ambiguous)
         added = 0
         for (text, fields), vec in zip(candidates, vectors, strict=True):
-            self._store.memories.add(
+            added += self._store.memories.add(
                 chat_id,
                 text,
                 embedding=vec, bot_id=self.bot_id,
                 embedding_model=self._embedding_model if vec is not None else "",
                 **fields,
             )
-            added += 1
+        if added < len(candidates):
+            # The words have no known speaker, and the member has other words on the fact.
+            log.info("Memories skipped chat=%s reason=no_known_speaker count=%d", chat_id, len(candidates) - added)
 
         if slangs:
             # Only the body of one visible member line can attest a term. Names and bot replies cannot.
@@ -1009,7 +1017,7 @@ class MemoryWorker:
             mark = shard_mark or initial_mark
             fresh = {mid: uid for mid, uid in sender_of.items() if mid > mark}
             try:
-                await self._save_thoughts(chat_id, parsed.thoughts, fresh, by_id)
+                await self._save_thoughts(chat_id, parsed.thoughts, fresh, by_id, names)
             except _STORE_ERRORS as exc:
                 log.error("Thoughts not saved chat=%s: %s", chat_id, exc)
 
@@ -1017,7 +1025,9 @@ class MemoryWorker:
             log.info("Memories added chat=%s added=%d refused=%d", chat_id, added, len(items) - added)
         return added
 
-    async def _save_thoughts(self, chat_id: int, items: Any, sender_of: dict[int, int], sent_at: dict[int, int]) -> None:
+    async def _save_thoughts(
+        self, chat_id: int, items: Any, sender_of: dict[int, int], sent_at: dict[int, int], names: Iterable[str] = (),
+    ) -> None:
         """Keep what she may want to bring up. The model read member text, so check each field."""
         if not isinstance(items, list):
             return
@@ -1035,6 +1045,7 @@ class MemoryWorker:
             if not isinstance(item, dict):
                 continue
             text, ids, _ = _memory_source(item, sender_of)
+            text = unquoted(text, names)
             # Without a known message, /forgetme could not find this thought later.
             source = _one_source(ids, sender_of)
             sender = sender_of.get(source, 0)

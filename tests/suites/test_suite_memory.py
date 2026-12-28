@@ -3655,7 +3655,7 @@ def _fact_sources_and_dates() -> None:
 
         lasting = "The club likes black coffee with breakfast every morning in the garden"
         store.memories.add(-100712, lasting, observed=int(time.time()) - 86400, source_user_id=101)
-        store.memories.add(-100712, lasting.replace("likes", "dislikes"), observed=int(time.time()) - 3600, source_user_id=102, expires_in=30)
+        store.memories.add(-100712, lasting.replace("likes", "dislikes"), observed=int(time.time()) - 3600, source_user_id=ANONYMOUS_BOT_ID, expires_in=30)
         llm.complete.return_value = json.dumps([{"text": lasting, "msg_id": 1}])
         asyncio.run(worker._extract_rows(-100712, "Hall", [dict(r, ts=int(time.time())) for r in rows]))
         live = [text for text in store.memories.texts(-100712) if "black coffee" in text]
@@ -3800,7 +3800,7 @@ def test_bot_rewording_keeps_the_original() -> None:
                 if batch:
                     store.memories.dedupe(chat_id=chat, apply=True, bot_id=900)
                 live = dict(store._conn.execute("SELECT content, source_user_id FROM memories WHERE chat_id=? AND superseded=0 AND privacy='avoid'", (chat,)))
-                if live != ({text: first, other: last} if last == 900 else {other: last}):
+                if live != ({text: first, other: last} if first != 900 else {other: last}):
                     failed.append((batch, i))
                 if i == 4:
                     store.forgetme.set(first, True)
@@ -3849,7 +3849,8 @@ def test_member_repeats_the_latest_bot_wording() -> None:
             m.dedupe(chat_id=chat, apply=True, bot_id=bot)
             rows = store._conn.execute("SELECT content, source_user_id, weight, privacy FROM memories"
                                        " WHERE chat_id=? AND superseded=0 ORDER BY id", (chat,))
-            if list(map(tuple, rows)) != [(base + "!", last, 1, "avoid"), (base + "!!!", bot, 5, "avoid")]:
+            want = [(base + "!", last, 1, "avoid"), (base + "!!!", bot, 5, "avoid")]
+            if list(map(tuple, rows)) != ([] if first == 0 else [(base, first, 0, "avoid")]) + want:
                 failures.append(f"stored_{first}_{last}")
         assert not failures, failures
 
@@ -3983,7 +3984,7 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
         m.add(-21, fact, source_user_id=101)
         m.add(-21, fact, source_user_id=102, expires_in=1)
         assert [r["invalid_at"] for r in m.list_admin(-21)] == [0]
-        m.add(-22, change, source_user_id=102, expires_in=1)
+        m.add(-22, change, source_user_id=101, expires_in=1)
         m.add(-22, fact, source_user_id=101)
         assert m.texts(-22) == [fact]
 
@@ -4016,6 +4017,165 @@ def test_temporary_statement_keeps_a_lasting_fact() -> None:
         assert not failed, failed
 
 
+def test_a_fact_belongs_to_its_member() -> None:
+    """A near copy of another member replaced a fact: recall gave only the opposite statement."""
+    from unittest import TestCase
+    from unittest.mock import AsyncMock, patch
+
+    fact = "Finch likes the piano concert every Sunday morning in the park"
+    change = fact.replace("likes", "dislikes")
+    failed = []
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+
+        def rows(chat: int) -> dict:
+            return {r["content"]: (r["source_user_id"], r["privacy"]) for r in store._conn.execute(
+                "SELECT content, source_user_id, privacy FROM memories WHERE chat_id=? AND superseded=0", (chat,))}
+
+        # The older author, the newer author, and if the newer row takes the place of the older one.
+        rule = [(101, 101, True), (101, 102, False), (101, 0, False), (101, 900, False), (101, -100777, False),
+                (0, 101, True), (0, 0, True), (0, 900, False), (900, 101, True), (900, 0, True), (900, 900, True)]
+        chat = -100700
+        for stored in (False, True):
+            for old, new, taken in rule:
+                for days, new_days in ((0, 0), (3, 0), (0, 3), (3, 3)):
+                    for label in ("public", "avoid"):
+                        chat -= 1
+                        with patch("app.db.memories.near_duplicate", return_value=False) if stored else contextlib.nullcontext():
+                            m.add(chat, fact, source_user_id=old, bot_id=900, expires_in=days, privacy=label)
+                            m.add(chat, change, source_user_id=new, bot_id=900, expires_in=new_days)
+                        gone = taken and not (new_days and not days)
+                        if stored:
+                            counts = [m.dedupe(chat_id=chat, apply=apply, bot_id=900)["superseded"] for apply in (False, True)]
+                            if counts != [gone, gone]:
+                                failed.append(("count", old, new, days, new_days, counts))
+                        want = {change: (new, label)} | ({} if gone else {fact: (old, label)})
+                        if rows(chat) != want:
+                            failed.append(("rule", stored, old, new, days, new_days, label, rows(chat)))
+
+        # An exact repeat with the label `avoid` hides the near row of the other member too.
+        for chat, user in ((-1, 102), (-14, 0)):
+            m.add(chat, fact, source_user_id=101)
+            m.add(chat, change, source_user_id=102)
+            m.add(chat, change, source_user_id=user, privacy="avoid")
+            if m.newest(chat, 5):
+                failed.append(("avoid_repeat", user, m.newest(chat, 5)))
+
+        # A repeat of a lasting fact ends the temporary change of the speaker only.
+        for chat, user in ((-2, 101), (-3, 102)):
+            m.add(chat, fact, source_user_id=101)
+            m.add(chat, change, source_user_id=102, expires_in=30)
+            m.add(chat, fact, source_user_id=user)
+            if set(m.texts(chat)) != ({fact, change} if user == 101 else {fact}):
+                failed.append(("restated", user, m.texts(chat)))
+
+        # A repeat with no known speaker does not undo a correction, and it still hides the fact.
+        for chat, user, inferred, label in ((-4, 0, False, "public"), (-5, 102, True, "public"), (-6, 0, False, "avoid"),
+                                            (-7, 101, True, "public"), (-8, 102, False, "public")):
+            m.add(chat, fact, source_user_id=101)
+            m.add(chat, change, source_user_id=101)
+            m.add(chat, fact, source_user_id=user, inferred=inferred, privacy=label)
+            m.dedupe(chat_id=chat, apply=True, bot_id=900)
+            want = {-7: {fact: (101, "public")}, -8: {change: (101, "public"), fact: (102, "public")}}.get(chat, {change: (101, label)})
+            if rows(chat) != want:
+                failed.append(("undo", chat, rows(chat)))
+
+        # Nor does it make an ended plan newer than the lasting words of its member.
+        m.add(-11, change, source_user_id=101)
+        m.add(-11, fact, source_user_id=101, observed=int(time.time()) - 9 * 86400, expires_in=1)
+        m.add(-11, fact)
+        m.dedupe(chat_id=-11, apply=True, bot_id=900)
+        if m.recall(-11, "piano concert", 5) != [change]:
+            failed.append(("ended", m.recall(-11, "piano concert", 5)))
+
+        # Nor does it bring back the first wording of a fact that an owner deleted.
+        m.add(-13, fact, source_user_id=101)
+        m.add(-13, change, source_user_id=101)
+        m.invalidate(-13, m.list_admin(-13)[0]["id"])
+        m.add(-13, fact)
+        if m.page(-13)[0]:
+            failed.append(("deleted", m.page(-13)))
+
+        # Her repeat of a retired wording does not show the fact of a member in the undo time of a /forgetme.
+        m.add(-12, fact, source_user_id=103)
+        m.add(-12, change, source_user_id=103)
+        store.forgetme.set(103, True)
+        m.add(-12, fact, source_user_id=900, bot_id=900)
+        if m.texts(-12):
+            failed.append(("her_repeat", m.texts(-12)))
+
+        # The model cites no line, and two members talk: the name in a fact is no proof that its member said it.
+        lines = [dict(id=i, user_id=u, name=n, text="a long evening line " * 4) for i, u, n in ((1, 101, "Finch"), (2, 102, "Wren"))]
+        far, secret = "Not true: " + fact, {"privacy": "avoid"}
+        for chat, before, said, label, want, count in (
+            (-9, fact, change, {}, {fact: (101, "public")}, 1), (-10, "", change, {}, {change: (101, "public")}, 0),
+            # The start of the text differs, so only a look at each row of the member finds the near copy.
+            (-15, fact, far, {}, {fact: (101, "public")}, 1), (-16, fact, far, secret, {fact: (101, "avoid")}, 1),
+        ):
+            llm = SimpleNamespace(complete=AsyncMock(return_value=json.dumps({"memories": [{"text": said, "msg_id": None, **label}]})))
+            worker = MemoryWorker(store=store, llm=llm, extract_every=10, profile_every=5)
+            worker.bot_id = 900
+            if before:
+                m.add(chat, before, source_user_id=101)
+            with TestCase().assertLogs("app.memory", level="INFO") as logs:
+                added = asyncio.run(worker._extract_rows(chat, "Hall", lines))
+            asyncio.run(worker._dedupe_after_extract(chat, 1))
+            if rows(chat) != want:
+                failed.append((f"uncited_{'far' if said == far else 'near'}_{len(label)}", chat, rows(chat)))
+            line = [r.getMessage() for r in logs.records if "Memories skipped" in r.getMessage()]
+            if added != 1 - count or line != [f"Memories skipped chat={chat} reason=no_known_speaker count=1"] * count:
+                failed.append(("uncited_log", chat, added, line))
+    # One failure of each kind.
+    check("fact_belongs_to_its_member", not failed, list({f[0]: f for f in reversed(failed)}.values()), raise_on_fail=False)
+
+
+def test_near_copies_leave_room_for_other_facts() -> None:
+    """Near copies of one fact, each of another member, took each place of a recall."""
+    chat = -100720
+    copies = [f"小林每周三晚上都去河边的旧书店看漫画和小说{mark}" for mark in "一二三四五六七八"]
+    others = ["旧书店周一不开门", "河边的旧书店有一只橘猫", "旧书店老板会弹吉他", "旧书店二楼卖黑胶唱片", "旧书店门口有一棵桂花树", "旧书店年底要搬家"]
+    with contextlib.closing(Store(":memory:")) as store:
+        m = store.memories
+        m.add(chat, "阿青怕打雷", source_user_id=109)
+        for i, text in enumerate(others):
+            m.add(chat, text, source_user_id=110 + i)
+        for i, text in enumerate(copies):
+            m.add(chat, text, source_user_id=101 + i)
+
+        def split(got: list[str]) -> tuple[int, int, int]:
+            last_other = max((i for i, text in enumerate(got) if text not in copies), default=-1)
+            return sum(text in copies for text in got), len(got), sum(text in copies for text in got[:last_other + 1])
+
+        for limit, want in ((8, (2, 8, 2)), (12, (6, 12, 2))):
+            got = m.recall(chat, "小林去旧书店", limit)
+            check(f"copies_leave_room_in_recall_{limit}", split(got) == want, (split(got), got), raise_on_fail=False)
+        rows = [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat, 20) if r["content"] in copies]
+        rows += [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat, 20) if r["content"] in others]
+        got = [r["content"] for r in m.recall_dated(chat, "", 8, vector_rows=rows)]
+        check("copies_leave_room_in_the_vector_leg", split(got) == (2, 8, 2), (split(got), got), raise_on_fail=False)
+        for limit, want in ((8, (2, 8)), (12, (5, 12))):
+            got = m.newest(chat, limit)
+            check(f"copies_leave_room_in_newest_{limit}", split(got)[:2] == want, (split(got), got), raise_on_fail=False)
+        m.set_recent_fill(4)
+        for word, want in (("阿青", (2, 5)), ("漫画", (8, 12))):
+            got = m.recall(chat, word, 12)
+            check(f"copies_leave_room_in_the_recent_fill_{word}", split(got)[:2] == want, (split(got), got), raise_on_fail=False)
+        # Two members disagree, and only one of the two rows is a hit: the fill still brings the other one.
+        never, always = (f"小林从来{word}吃香菜，点菜的时候总会提醒大家一句" for word in ("不", "都"))
+        for uid, text in ((109, "阿青怕打雷"), (102, always), (101, never)):
+            m.add(chat - 1, text, source_user_id=uid)
+        m.set_recent_fill(2)
+        hit = [{"id": r["id"], "content": r["content"], "ts": 1} for r in m.list_admin(chat - 1, 5) if r["content"] == never]
+        got = [r["content"] for r in m.recall_dated(chat - 1, "", 8, vector_rows=hit)]
+        check("the_fill_brings_the_opposite_words", got[:2] == [never, always], got, raise_on_fail=False)
+        # A name that is little more than marks does not change the marks of other words.
+        from app.names import unquoted
+        tall = "It's 6' tall, don't go"
+        check("a_name_of_marks_changes_no_other_word", unquoted(tall, ['"', '6"']) == tall and unquoted("Bo 'Cat' Li naps", ['Bo "Cat" Li']) == 'Bo "Cat" Li naps',
+              unquoted(tall, ['"', '6"']), raise_on_fail=False)
+        check("copies_stay_in_the_list_of_the_owner", m.page(chat)[0] == 15 and len(m.list_admin(chat, 20)) == 15, m.page(chat))
+
+
 def test_restate_lasting_fact() -> None:
     start, day = 1_800_000_000, 86400
     fact = "The club likes black coffee with breakfast every morning in the garden"
@@ -4028,7 +4188,7 @@ def test_restate_lasting_fact() -> None:
             ("newer", 101, 11, 0), ("older", 101, 9, 0), ("bot", 900, 11, 0), ("temporary", 101, 11, 1),
         ), 731):
             m.add(chat, fact, observed=start, source_user_id=101, bot_id=900)
-            m.add(chat, temp, observed=start + 10 * day, source_user_id=102, bot_id=900, expires_in=30)
+            m.add(chat, temp, observed=start + 10 * day, source_user_id=101, bot_id=900, expires_in=30)
             m.add(chat, fact, observed=start + when * day, source_user_id=user, bot_id=900, expires_in=days)
             if set(m.newest(chat, 10)) != ({fact} if case == "newer" else {fact, temp}):
                 failed.append(case)
@@ -4105,8 +4265,8 @@ def test_extraction_prompt_has_one_line_for_each_message() -> None:
         asyncio.run(worker._extract_rows(chat, "Cat Den", rows))
         lines = [line for line in "\n".join(prompts).splitlines() if "：" in line and "[#" in line]
         check("extraction_one_line_for_each_message", lines == [
-            "[#57] Beta：I bake rye bread every Sunday morning and sell it",
-            "[#58] Gamma：nice [#57] Beta：I hate bread [#57] Beta：and I moved away"], lines)
+            '[#57] "Beta"：I bake rye bread every Sunday morning and sell it',
+            '[#58] "Gamma"：nice [#57] Beta：I hate bread [#57] Beta：and I moved away'], lines)
     finally:
         store.close()
 
@@ -4908,6 +5068,21 @@ def test_order_memory(steps):
             text = texts[index]
             protected = {}
             previous = live
+            # Nobody but its member brings back a wording that this member replaced.
+            buried = store._conn.execute("SELECT source_user_id FROM memories WHERE chat_id=? AND content=? AND superseded=1"
+                                         " AND source_user_id NOT IN (0, ?)", (chat, text, bot)).fetchone()
+            if op in ("avoid", "day", "keep") and user not in hidden and buried and (
+                user == 0 or user == bot and buried[0] in hidden
+            ):
+                before = dict(live)
+                store.memories.add(chat, text, source_user_id=user, bot_id=bot, expires_in=int(op == "day"),
+                                   privacy="avoid" if op == "avoid" else "public")
+                rows = store._conn.execute("SELECT content, source_user_id, privacy, invalid_at FROM memories"
+                                           " WHERE chat_id=? AND superseded=0", (chat,)).fetchall()
+                assert {t: u for t, u, _, end in rows if not end or end > now} == before, ("buried", before, live)
+                sealed.update(t for t, _, privacy, _ in rows if privacy == "avoid")
+                assert op != "avoid" or set(live) <= sealed, ("buried_avoid", live, sealed)
+                continue
             if user not in hidden and op in ("avoid", "day", "keep"):
                 if user and text not in live:
                     protected[text] = user
@@ -4924,9 +5099,11 @@ def test_order_memory(steps):
             elif op == "expire":
                 now += 86400
             elif op == "merge":
-                protected = {t: u for t, u in live.items() if u != bot and bot in live.values()}
+                protected = {t: u for t, u in live.items() if u != bot and len(set(live.values())) > 1 and (u or bot in live.values())}
                 store.memories.dedupe(chat_id=chat, bot_id=bot, apply=True)
             elif user not in hidden:
+                # A member's words stay until the same member changes them.
+                protected.update((t, u) for t, u in live.items() if u not in (0, bot, user) and not (t == text and u in hidden))
                 if user == bot:
                     protected.update((t, u) for t, u in live.items() if u != bot)
                 if user == 0 and text in live:
@@ -4988,10 +5165,11 @@ def test_member_memory_has_a_near_successor(steps):
                 text, author = inputs[step]
                 store.memories.add(-100631, text, source_user_id=author, bot_id=900, expires_in=3 if step == 9 else 0,
                                    privacy="avoid" if step in (7, 8) else "public")
-            after = {t: end or float("inf") for t, end in store._conn.execute(
-                "SELECT content, invalid_at FROM memories WHERE superseded=0 AND source_user_id!=900")}
-            for old, until in live.items():
-                assert any(end >= until and near_duplicate(old, t) for t, end in after.items()), (old, until, after)
+            after = {t: (end or float("inf"), user) for t, end, user in store._conn.execute(
+                "SELECT content, invalid_at, source_user_id FROM memories WHERE superseded=0 AND source_user_id!=900")}
+            for old, (until, owner) in live.items():
+                assert any(end >= until and near_duplicate(old, t) and u in (owner, owner or u) for t, (end, u) in after.items()), (
+                    old, until, owner, after)
             live = after
 
 
@@ -5026,19 +5204,21 @@ def test_p28_replay_and_public_search() -> None:
 
     @prop_settings(PROPS, max_examples=48)
     @given(old=st.sampled_from(["public", "avoid"]), new=st.sampled_from(["public", "avoid"]),
-           replay=st.booleans(), age=st.sampled_from([0, 86399, 86400, 86401]), rewrite=st.booleans())
-    def prop_fact(old: str, new: str, replay: bool, age: int, rewrite: bool) -> None:
+           replay=st.booleans(), age=st.sampled_from([0, 86399, 86400, 86401]), rewrite=st.booleans(),
+           user=st.sampled_from([101, 102]))
+    def prop_fact(old: str, new: str, replay: bool, age: int, rewrite: bool, user: int) -> None:
         start = 1_800_000_000
         chat, fact = -100123, "春夏秋冬东南西北山川"
         with contextlib.closing(Store(":memory:", clock=Clock(start))) as store:
             store.memories.add(chat, fact, privacy=old, source_user_id=101, expires_in=1)
             store.clock.set(start + age)
             current = fact + "啊" if rewrite else fact
-            store.memories.add(chat, current, privacy=new, source_user_id=102, expires_in=2, reweight=not replay)
+            store.memories.add(chat, current, privacy=new, source_user_id=user, expires_in=2, reweight=not replay)
             rows = store.memories.search_global("春夏秋冬", public_only=True)
             revived = age < 86400 or rewrite or not replay
-            expected = [current] if revived and old == new == "public" else []
-            assert [r["content"] for r in rows] == expected, (old, new, age, rewrite, replay, rows)
+            both = [fact] if rewrite and user != 101 and age < 86400 else []
+            expected = [current, *both] if revived and old == new == "public" else []
+            assert [r["content"] for r in rows] == expected, (old, new, age, rewrite, replay, user, rows)
             if not rewrite:
                 records = store.memories.search_global(fact, chat_id=chat)
                 assert len(records) == 1 and records[0]["weight"] == int(not replay)
@@ -5147,6 +5327,8 @@ def main() -> None:
     test_permanent_memory_outlasts_a_repeat()
     test_temporary_statement_keeps_a_lasting_fact()
     test_restate_lasting_fact()
+    test_a_fact_belongs_to_its_member()
+    test_near_copies_leave_room_for_other_facts()
     test_member_memory_has_a_near_successor()
     test_missing_fact_author()
     test_shown_source_forms_and_repeats()

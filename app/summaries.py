@@ -16,7 +16,7 @@ from .db.messages import forward_kind, member_parts, shared_text
 from .i18n import normalize_locale, t, template_variants
 from .llm import LLMClient, error_text
 from .llm_types import LLMError
-from .names import mask_muted, mentions_muted
+from .names import mask_muted, mentions_muted, quoted, unquoted
 from .prompt_files import prompt_template, with_output_language
 
 log = logging.getLogger(__name__)
@@ -40,13 +40,14 @@ def load_summary_prompt(locale: str | None = None) -> str:
 
 
 def _transcript(rows: list[dict]) -> str:
-    """One line for each message, also for a message with several lines: a member cannot write a line of another one."""
+    """One line for each message, also for a message with several lines: a member cannot write a line of another one.
+    The name is whole and in quotes: a name cannot hold a line of another one, and /forgetme finds a name in the note."""
     lines: list[str] = []
     for row in rows:
         text = " ".join(shared_text(row).split())
         if not text:
             continue
-        lines.append(f"{' '.join(str(row.get('name') or '?').split())}：{text}")
+        lines.append(f"{quoted(row.get('name'), chars=None)}：{text}")
     return "\n".join(lines)
 
 
@@ -104,7 +105,7 @@ async def maybe_summarize(
     except LLMError as exc:
         log.warning("Summary generation failed chat=%s error=%s", chat_id, error_text(exc))
         return mark
-    text = " ".join(str(raw or "").split())
+    text = unquoted(" ".join(str(raw or "").split()), (row.get("name") for row in lines))
     if not text:
         return mark
 

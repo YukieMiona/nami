@@ -52,14 +52,23 @@ def whole_name(name: str) -> str:
     return _WHOLE_MARK + str(name or "")
 
 
+def one_quote(text: str) -> str:
+    """`text` with each double quote as a single one, with the same length.
+
+    A model reads the double quotes of a name so (`quoted`) and can write the name so. Each test for a name in a
+    text compares the two in this form.
+    """
+    return text.replace('"', "'")
+
+
 def name_forms(name: str) -> list[str]:
     """The forms of one name that names_in_text matches: the whole name, and the parts of a Latin name.
 
-    Without case, with single spaces and without a leading "@". A name from whole_name gives the whole name only.
+    Without case, with single spaces, with `one_quote` and without a leading "@". A name from whole_name gives the whole name only.
     """
     raw = str(name or "")
     whole = raw.startswith(_WHOLE_MARK)
-    clean = " ".join(raw.lstrip(_WHOLE_MARK).split()).lstrip("@").casefold()
+    clean = one_quote(" ".join(raw.lstrip(_WHOLE_MARK).split()).lstrip("@").casefold())
     forms = [clean] if clean else []
     if not whole and clean.isascii() and " " in clean:
         forms += clean.split(" ")
@@ -115,7 +124,7 @@ def names_in_text(text: str, names: Iterable[str]) -> bool:
     if not text:
         return False
     pattern = _names_regex(frozenset(n for n in names if n))
-    return bool(pattern and pattern.search(" ".join(str(text).split()).casefold()))
+    return bool(pattern and pattern.search(one_quote(" ".join(str(text).split()).casefold())))
 
 
 def name_spans(text: str, names: Iterable[str], *, cut: bool = False) -> list[tuple[int, int]]:
@@ -134,7 +143,7 @@ def name_spans(text: str, names: Iterable[str], *, cut: bool = False) -> list[tu
     # The text as `names_in_text` reads it, with the place in `text` of each of its characters.
     folded = [
         (char, found.start(), found.end())
-        for found in re.finditer(r"\s+|\S", text)
+        for found in re.finditer(r"\s+|\S", one_quote(text))
         for char in (" " if found[0].isspace() else found[0].casefold())
     ]
     read = "".join(char for char, _, _ in folded)
@@ -161,7 +170,7 @@ def muted_spans(text: str, names: Iterable[str], *, query: bool = False) -> Iter
     """
     if not text or not names:
         return
-    folded = text.casefold()
+    folded = one_quote(text.casefold())
     offsets = None
     for name in names:
         if not name:
@@ -169,7 +178,7 @@ def muted_spans(text: str, names: Iterable[str], *, query: bool = False) -> Iter
         if query:
             for hit in re.finditer(rf"(?=({re.escape(name)}))", text, re.IGNORECASE):
                 yield hit.span(1)
-        key = name.casefold()
+        key = one_quote(name.casefold())
         at = folded.find(key)
         while at >= 0:
             start, end = at, at + len(key)
@@ -202,13 +211,13 @@ class FoldedMutedNames:
     """Sends and writes keep the stricter folded substring check even inside longer words."""
 
     def __init__(self, settings: object) -> None:
-        self._names = tuple(str(n).casefold() for n in getattr(settings, "muted_names", ()) or () if n)
+        self._names = tuple(one_quote(str(n).casefold()) for n in getattr(settings, "muted_names", ()) or () if n)
 
     def __bool__(self) -> bool:
         return bool(self._names)
 
     def matches(self, text: str) -> bool:
-        folded = text.casefold()
+        folded = one_quote(text.casefold())
         return any(name in folded for name in self._names)
 
 
@@ -221,3 +230,36 @@ def mask_muted(text: str, names: Iterable[str], *, query: bool = False) -> str:
             parts.extend((text[done:start], " " if query else "◯◯"))
         done = max(done, end)
     return "".join(parts) + text[done:] if parts else text or ""
+
+
+NAME_CHARS = 32
+
+
+def quoted(name: object, muted: Iterable[str] = (), *, chars: int | None = NAME_CHARS) -> str:
+    """A name or a title from a chat for a line of a transcript, in double quotes on one line.
+
+    Each `name: text` line that goes to a model uses it: with no quotes, a member named `Aster: I pay for all`
+    puts words in the mouth of Aster. With `chars=None` the name is not cut.
+    """
+    # Spaces first: a muted name of two words also matches when the chat name has two spaces. The cut is last.
+    clean = one_quote(mask_muted(" ".join(str(name or "").split()), muted))[:chars]
+    return f'"{clean or "?"}"'
+
+
+def unquoted(text: str, names: Iterable[object]) -> str:
+    """`text` with each of `names` as its member wrote it, for a note that the model made from lines with `quoted`.
+
+    The model can copy the marks, and `"Aster" likes tea` is then no repeat of `Aster likes tea`. A name with a
+    colon keeps its marks: with none it reads as a line of another member.
+    """
+    real = {one_quote(name): name for name in (" ".join(str(name or "").split()) for name in names)
+            if name and not re.search("[:：]", name)}
+    if not real:
+        return text
+    forms = "|".join(re.escape(form) for form in sorted(real, key=len, reverse=True))
+    # A name with a quote in it is put back also where the model left out the outer marks.
+    # Not a name that is little more than marks: `6"` is also a height.
+    bare = "|".join(_form_pattern(form) for form in sorted(real, key=len, reverse=True)
+                    if real[form] != form and len(re.sub(r"['\s]", "", form)) > 1)
+    pattern = rf'"({forms})"|“({forms})”|「({forms})」' + (f"|({bare})" if bare else "")
+    return re.sub(pattern, lambda found: real[found[found.lastindex]], text)

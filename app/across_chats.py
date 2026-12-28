@@ -51,12 +51,11 @@ from .dm_groups import (
     fit_lines,
     group_line,
 )
-from .names import mask_muted, mentions_muted
+from .names import mentions_muted, quoted
 
 ROWS_PER_CHAT = ROWS_PER_GROUP
 ANCHOR_ROWS = 4
 MAX_CHATS = 5
-NAME_CHARS = 32
 GAP = "…"
 
 NOTE = (
@@ -69,13 +68,6 @@ NOTE = (
     "some things belong to the chat where they were said. If a thing from another chat is not shown, you did "
     "not see it or do not remember it. Do not guess."
 )
-
-
-def quoted(name: Any, muted: Iterable[str] = ()) -> str:
-    """A name or a title from a chat, in double quotes on one line."""
-    # Spaces first: a muted name of two words also matches when the chat name has two spaces. The cut is last.
-    clean = mask_muted(" ".join(str(name or "").split()), muted).replace('"', "'")[:NAME_CHARS]
-    return f'"{clean or "?"}"'
 
 
 def _line(row: dict, tz: tzinfo, own: bool) -> GroupLine:
