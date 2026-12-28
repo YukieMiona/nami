@@ -471,7 +471,7 @@ test('each end stops the action, leaves the server and gives no late answer', as
       const more = end || name !== 'walk' ? {} : { deadline_ms: 300 }
       if (!end && name === 'dig') visit.bot.server.dig = 'silent'
       const answer = visit.act(name, args, more)
-      if (name === 'craft') while (visit.bot.clicks < 2) await sleep(2) // things are in the field and on the cursor
+      if (name === 'craft') for (let i = 0; i < 500 && visit.bot.clicks < 2; i++) await sleep(2) // things are in the field and on the cursor
       else await sleep(100)
       if (!end && name !== 'walk') visit.session.over.abort('deadline')
       end?.(visit)

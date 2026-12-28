@@ -91,7 +91,9 @@ export class FakeBot extends EventEmitter {
   /** A click as Paper 26.4.1 handles it: all slots and the cursor come after it, two times after a click on the result. */
   clicked ({ windowId, slot, mouseButton, mode }) {
     const window = this.open ?? this.inventory; const cell = slot > 0 && slot < window.inventoryStart; const item = window.slots[slot]
-    if (windowId !== window.id || this.server.deaf || (slot >= 0 && this.server.onClick?.(this, ++this.clicks, slot) === false)) return
+    if (windowId !== window.id || this.server.deaf) return
+    if (slot >= 0) this.clicks++
+    if (slot >= 0 && this.server.onClick?.(this, this.clicks) === false) return
     if (mode === 0) window.acceptClick({ slot, mouseButton, mode, item })
     if (mode === 1 && item) {
       if (cell) this.put(slot, null, 0, window)
