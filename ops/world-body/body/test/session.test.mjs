@@ -412,6 +412,7 @@ test('a craft that stops half-way gives the things back and tells it', async () 
     // Something else comes into the free slot: the coal has no place, then a part of the torches.
     ['full_bag', { ...full({ 20: ['coal', 1], 21: ['stick', 2] }), ...at(2, bot => bot.put(20, 'dirt', 1)) }, ['coal']],
     ['full_bag', { ...full({ 20: ['coal', 2], 21: ['stick', 2] }), ...at(2, bot => bot.put(20, 'dirt', 1)) }, ['coal']],
+    ['full_bag', { ...full({ 20: ['coal', 1], 21: ['stick', 2], 45: ['coal', 64] }), ...at(2, bot => bot.put(20, 'dirt', 1)) }, ['coal']], // the other hand is full
     ['dropped', { ...full({ 20: ['coal', 1], 21: ['stick', 1], 22: ['torch', 62] }), ...at(5, bot => { bot.put(20, 'dirt', 1); bot.put(21, 'dirt', 1) }) }, ['torch']],
     ['too_slow', { ...two, slow: 2500 }, [], {}, { deadline_ms: 17200 }]].map(async ([reason, server, lost = [], also = {}, more = {}]) => {
     const got = await craft('torch', 4, server, more); const { data } = got.answer
