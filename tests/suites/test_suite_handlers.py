@@ -1061,7 +1061,7 @@ async def _mixed_chat_flood() -> None:
 
     from tests.doubles import replykit as kit
 
-    from app.handlers import bg, core
+    from app.handlers import core
 
     rng = random.Random(6217)
     rooms = {-100681: "orchid", -100682: "lotus", -100683: "tulip", -100684: "iris"}
@@ -1150,7 +1150,7 @@ async def _mixed_chat_flood() -> None:
     ):
         ctx = core.AppContext(settings, store, Model(), AsyncMock(), bot_id=kit.BOT_ID, bot_name="Nami",
                               bot_username="NamiBot", started_at=time.time() - 100)
-        # The barrier, not a wall-clock delay, selects which in-flight operations to cancel.
+        # Wait for both places to fill before cancelling a download and a waiter.
         async with asyncio.timeout(15), asyncio.TaskGroup() as jobs:
             incoming = set()
             for cid, tag in rooms.items():
@@ -1172,9 +1172,14 @@ async def _mixed_chat_flood() -> None:
         # Reacquire both permits. A freed semaphore alone does not prove that both places came back.
         async with asyncio.timeout(5), slots, slots:
             assert slots.locked(), "voice permits"
-        await bg.drain_background()
+        remaining = asyncio.all_tasks() - before
+        if remaining:
+            _, stuck = await asyncio.wait(remaining, timeout=5)
+            assert not stuck, ("unfinished background work", stuck)
         assert asyncio.all_tasks() == before, "tasks after flood"
-        assert {(s.chat_id, s.text) for s in bot.sends} == {(cid, f"delivery {tag}") for cid, tag in rooms.items()}, bot.sends
+        assert sorted((s.chat_id, s.text) for s in bot.sends) == sorted(
+            (cid, f"delivery {tag}") for cid, tag in rooms.items()
+        ), bot.sends
         for cid, tag in rooms.items():
             state = ctx.state(cid)
             assert not state.pending and not state.active_flushes and not state.sound.locked(), ("chat busy", cid)
@@ -1185,8 +1190,7 @@ async def _mixed_chat_flood() -> None:
             assert {n for n in range(8) if f"voice {tag}" in rows.get(n + 1, "")} == {
                 n for n in range(8) if f"{tag}{n}" not in cancelled
             }, ("voice", cid)
-        assert len(ctx.states) <= 2, ("idle chat bound", len(ctx.states))
-        check("s62_mixed_chat_flood", True)
+        check("s62_mixed_chat_flood_idle_bound", len(ctx.states) <= 2, len(ctx.states))
 
 
 def test_s9_topic_reset_invalidates_replies() -> None:

@@ -5061,6 +5061,13 @@ class _MemorySequences(RuleBasedStateMachine):
         self.now = 1_800_000_000
         self.store.clock.set(lambda: self.now)
         self.hidden = {}
+        self.notes = {}
+        for chat in _MEMORY_CHATS:
+            for user in (101, 102):
+                self.store.profiles.touch(chat, user, f"Player{user}", "")
+                notes = (f"visible {chat} {user}", f"secret {chat} {user}")
+                self.store.profiles.set_note(chat, user, *notes)
+                self.notes[chat, user] = notes
         self.facts = {}
         self.serial = 0
         self.ranked = {chat: [] for chat in _MEMORY_CHATS}
@@ -5089,6 +5096,11 @@ class _MemorySequences(RuleBasedStateMachine):
         self.recall(left)
         self.forget(101)
         self.recall(left)  # The vector ranking was made before /forgetme.
+        self.return_to_chat(101, 600)
+        self.visible()
+        self.forget(102)
+        self.return_to_chat(102, 601)
+        self.visible()
 
     @rule(chat=_CHAT, author=st.sampled_from(tuple(_REPLACES)), opposite=st.booleans(), avoid=st.booleans(), day=st.booleans())
     def say(self, chat, author, opposite, avoid, day):
@@ -5117,6 +5129,8 @@ class _MemorySequences(RuleBasedStateMachine):
     def _expire(self, user):
         if self.now - self.hidden[user] > 600:
             self.facts = {i: f for i, f in self.facts.items() if f.author != user}
+            for chat in _MEMORY_CHATS:
+                self.notes[chat, user] = ("", "")
 
     @rule(user=_MEMBER, seconds=st.sampled_from((0, 599, 600, 601)))
     def return_to_chat(self, user, seconds):
@@ -5168,7 +5182,10 @@ class _MemorySequences(RuleBasedStateMachine):
         live = self._live(chat)
         rows = memories.recall_dated(chat, "piano concert on Sunday", 20, vector_rows=self.ranked[chat])
         assert len(rows) == len({r["content"] for r in rows}), ("duplicate recall", rows)
-        assert {r["id"]: r["content"] for r in rows} == {i: f.text for i, f in live.items() if not f.avoid}, ("recall", chat, rows)
+        public = {i: f.text for i, f in live.items() if not f.avoid}
+        assert {r["id"]: r["content"] for r in rows} == public, ("recall", chat, rows)
+        search = memories.search_global("piano", chat_id=chat, public_only=True)
+        assert {r["id"]: r["content"] for r in search} == public, ("public search", chat, search)
         self.ranked[chat] = [{"id": i, "content": text, "ts": ts} for i, text, ts, _ in memories.vectors(chat, 8).rows]
         assert all(r["id"] in live for r in self.ranked[chat]), ("vectors", chat)
         sample = memories.sample_of_member(chat, "piano", bot_id=900)
@@ -5176,6 +5193,10 @@ class _MemorySequences(RuleBasedStateMachine):
 
     @invariant()
     def visible(self):
+        for (chat, user), notes in self.notes.items():
+            row = self.store.profiles.get(chat, user)
+            expected = ("", "") if user in self.hidden else notes
+            assert (row["note"], row["hidden_note"]) == expected, ("profile undo", chat, user)
         for chat in _MEMORY_CHATS:
             live = self._live(chat)
             total, rows = self.store.memories.page(chat)
