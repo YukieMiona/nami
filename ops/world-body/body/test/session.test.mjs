@@ -244,6 +244,17 @@ test('dig refuses before the first hit', async () => {
   assert.deepEqual(held.said, ['refused', 'under_her'])
 })
 
+test('a refusal names no block that she cannot see or reach', async () => {
+  const cells = { '2,63,0': 'diamond_ore', '9,64,0': 'gold_ore' }
+  for (const [action, x, y, block, reason] of [['dig', 2, 63, 'dirt', 'not_in_sight'], ['dig', 2, 63, 'diamond_ore', 'not_in_sight'], ['dig', 9, 64, 'dirt', 'too_far'],
+    ['place', 2, 63, 'dirt', 'not_in_sight'], ['place', 9, 64, 'dirt', 'too_far']]) {
+    const got = await once(cells, {}, action, { x, y, z: 0, block })
+    assert.deepEqual([...got.said, got.answer.data], ['refused', reason, {}], `${action} ${x} ${block}`)
+  }
+  const seen = await once({ '2,64,0': 'dirt' }, {}, 'dig', { x: 2, y: 64, z: 0, block: 'stone' })
+  assert.deepEqual([...seen.said, seen.answer.data], ['refused', 'other_block', { now: 'dirt' }])
+})
+
 /** The items of the bag: slots 9 to 35, and 36 to 44 for the hand. */
 const bag = (name, count) => Object.fromEntries(Array.from({ length: 36 }, (_, i) => [i + 9, [name, count]]))
 const take = (drops, { cells = {}, ...more } = {}, server = {}) => once(cells, { drops, ...server }, 'collect', {}, more)
