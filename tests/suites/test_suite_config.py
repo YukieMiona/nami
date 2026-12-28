@@ -3538,7 +3538,8 @@ def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
             check("s17_an_event_tells_how_long_ago", all(e["ago"] and "minutes" not in e for e in body["events"]), body["events"])
             check("s17_the_cool_members_without_an_opted_out_member", [(m["user_id"], m["affinity"]) for m in body["cool"]] == [(lin, 30)],
                   body["cool"])
-            check("s17_the_counts_of_the_chat", set(body["counts"]) == {"messages", "memories_live", "stickers_sent", "stickers_reacted", "reactions"},
+            check("s17_the_counts_of_the_chat", set(body["counts"]) == {"messages", "memories_live", "stickers_sent", "stickers_reacted", "reactions",
+                                                                      "impressions"},
                   body["counts"])
             check("s17_a_chat_outside_the_list_gets_404", api.answer("GET", f"/api/chats/{outside}", head) == (404, {"error": "not_a_chat"})
                   and api.answer("GET", "/api/chats/x1", head) == (404, {"error": "not_a_chat"}), "")
@@ -3584,6 +3585,59 @@ def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+def test_s17_her_impressions_of_a_chat() -> None:
+    """`GET /api/chats/<ID>/impressions` gives an owner her impression of each member of a chat of the list. A member who used
+    /forgetme, an impression that names one, a muted name and her private notes stay out."""
+    import tempfile
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    eval_dir = str(Path(__file__).resolve().parent.parent / "eval")
+    if eval_dir not in sys.path:
+        sys.path.insert(0, eval_dir)
+    import nami_cli
+
+    from app import control_api
+    from app.config import Settings
+    from app.db import Store
+
+    owner, group, other_group = 111, -100123, -100456
+    with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"DATA_DIR": tmp, "TG_BOT_TOKEN": nami_cli.API_TOKEN}):
+        store = Store(str(Path(tmp) / "impressions.db"))
+        settings = dataclasses.replace(Settings.load(), owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({group, other_group}),
+                                       allow_any_chat=False, muted_names=("Hush",))
+        ctx = SimpleNamespace(settings=settings, store=store, llm=SimpleNamespace(max_tokens=0), proactive=None, follow_up=None)
+        api = control_api.Api(ctx, clock=time.time, ticks=lambda: 0.0)
+        for chat, uid, name, lines, note in (
+            (group, 501, "Lin", 1, "Plays badminton"), (group, 502, "Kai", 3, "Argues with Hush <b>often</b>"), (group, 503, "Gonzalo", 5, "Sings opera"),
+            (group, 504, "Mio", 4, "Sings with Gonzalo"), (group, 505, "Silent", 2, ""), (group, 506, "Hush Puppy", 6, "Likes shoes"), (group, 507, "Blank", 7, "\n\t"), (other_group, 505, "Silent", 9, "Climbs mountains"),
+        ):
+            for _ in range(lines):
+                store.profiles.touch(chat, uid, name, "")
+            store.profiles.set_note(chat, uid, note, hidden_note="synthetic private note")
+        store.forgetme.set(503, True)
+        # /forgetme empties the note. A job that started before it can write one again.
+        store.profiles.set_note(group, 503, "Paints houses")
+
+        def ask(chat: object, user: int = owner, method: str = "GET") -> tuple:
+            return api.answer(method, f"/api/chats/{chat}/impressions", f"tma {nami_cli.init_data(user, lang='en')}")
+
+        got = ask(group)
+        rows = [(row["name"], row["text"]) for row in got[1].get("impressions", [])]
+        check("s17_impressions_of_this_chat_the_most_active_first", got[0] == 200 and [name for name, _ in rows] == ["◯◯ Puppy", "Kai", "Lin"]
+              and rows[2][1] == "Plays badminton" and all(set(row) == {"name", "text"} for row in got[1]["impressions"]), got)
+        # Mio writes more than Kai, and her impression names a /forgetme member: it takes no place of the limit.
+        with patch.object(control_api, "IMPRESSIONS_MAX", 2):
+            check("s17_a_hidden_impression_takes_no_place", [row["name"] for row in ask(group)[1]["impressions"]] == ["◯◯ Puppy", "Kai"], ask(group))
+        check("s17_impressions_hide_a_muted_name", "Hush" not in repr(got) and "often" in repr(got), got)
+        check("s17_impressions_have_no_private_note", "private note" not in repr(got), got)
+        check("s17_impressions_only_for_an_owner_and_a_chat_of_the_list", ask(group, 222) == (401, {"error": "unauthorized"})
+              and ask(-100999) == (404, {"error": "not_a_chat"}) and ask(group, method="POST")[0] == 404, "")
+        count = api.answer("GET", f"/api/chats/{group}", f"tma {nami_cli.init_data(owner, lang='en')}")[1]["counts"]["impressions"]
+        check("s17_the_count_of_impressions_is_the_count_of_the_page", count == len(rows) == 3, count)
 
 
 def test_s17_the_memories_of_a_chat() -> None:
@@ -4308,6 +4362,7 @@ def main() -> int:
     test_s16_her_room_for_the_picture()
     test_s17_the_page_of_a_chat_has_her_feelings()
     test_s17_the_memories_of_a_chat()
+    test_s17_her_impressions_of_a_chat()
     test_s18_the_files_of_the_miuix_app()
     test_s18_which_page_opened_is_logged()
     test_s19_the_cli_state_command()
