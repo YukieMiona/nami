@@ -1,6 +1,6 @@
 # The body of her world: the host side
 
-`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs, picks up items, places blocks, crafts and leaves. **No part of the bot uses them now.** The tests of the supervisor use `tests/doubles/fake_world_body.py`.
+`supervisor.py` lets the bot in its container move one player through one process on the host. `body/` has that process: a Node program that enters a Minecraft server, looks, walks, digs, picks up items, places blocks, crafts and leaves. The client in the bot is `app/world_body.py`. **Nothing calls it now.** The tests of the supervisor and of the client use `tests/doubles/fake_world_body.py`.
 
 The supervisor needs Linux and Python 3.11, and no package. Start it as a user of its own: `python3 supervisor.py config.json`.
 

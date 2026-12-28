@@ -13,8 +13,8 @@ fake model: the parse of a bad Portal answer, the argv and the base64 text of `A
 after an action and at the start, the refusal of a tap on a blocked label, the pages of Settings, the checks of
 her arguments, the step limit, no screen text at INFO, and `nami_cli.py phone`. No `adb` and no phone.
 
-The stream to her body on the host (sections B1 to B5): the real program `ops/world-body/supervisor.py`, with a
-fake body as its child. No world, no Node and no network.
+The stream to her body on the host (sections B1 to B9): the real program `ops/world-body/supervisor.py`, with a
+fake body as its child, and the bot's end of it (`app/world_body.py`). No world, no Node and no network.
 
 The days of her own time (sections O1 to O4): `tests/eval/own_days.py`, which runs the loops of her visits, her pages,
 her diary and her first message on a simulated clock with a fake model.
@@ -58,6 +58,8 @@ if ROOT not in sys.path:
 
 from app import her_record, world_facts
 from app import world as engine
+from app import world_body as wb
+from app import world_body_data as wbd
 from app import world_gates as wg
 from app import world_note as wn
 from app import world_prompt as wp
@@ -4577,6 +4579,284 @@ def test_b5_start_and_stop() -> None:
     _error_then_signal()
 
 
+def _real_rows() -> list[dict]:
+    """The transcript of the Node body, with no `fly`: the client does not send that one."""
+    rows = [json.loads(line) for line in Path(f"{ROOT}/ops/world-body/body/test/transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    return [row for row in rows if row.get("action", {}).get("name") != "fly"]
+
+
+def _row(name: str, **change) -> dict:
+    """The first real row of this action (or of `open`), with a change."""
+    return {**next(row for row in _real_rows() if name in (row["op"], row.get("action", {}).get("name"))), **change}
+
+
+@contextlib.contextmanager
+def _scripted(*rows: dict, **config):
+    """The real supervisor, and a body that answers with these rows. It ends when a request is not the one of its row."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "rows.jsonl")
+        path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+        with _host(str(path), **config) as host:
+            yield host
+
+
+async def _got(call) -> wbd.Outcome:
+    """The outcome of a call. An exception is a wrong one, also when the call takes too long."""
+    try:
+        return await asyncio.wait_for(call, 12)
+    except Exception as error:
+        return wbd.Outcome("raised", type(error).__name__)
+
+
+async def _dig(body: wb.Body, seconds: float = 8.0) -> wbd.Outcome:
+    return await _got(body.act("dig", _row("dig")["action"]["args"], seconds))
+
+
+async def _until(test, seconds: float = 4.0) -> bool:
+    for _ in range(int(seconds / 0.05)):
+        if test():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def _plain(data: object) -> dict:
+    """The typed data as the body wrote it. A field with a default is not in each answer."""
+    got = json.loads(json.dumps(dataclasses.asdict(data))) if data else {}
+    return {key: value for key, value in got.items() if value is not None or key not in ("axis", "offered")}
+
+
+def test_b6_the_client_reads_the_real_body() -> None:
+    """Each line of the transcript goes through the real supervisor to the client, and each field of it is checked."""
+    rows = _real_rows()
+
+    async def visit(path: str) -> list:
+        body = wb.Body(path, "g1", "v1")
+        return [await (body.act(**row["action"]) if "action" in row else getattr(body, row["op"])()) for row in rows]
+
+    with _scripted(*rows) as host:
+        for row, got in zip(rows, asyncio.run(visit(host.path)), strict=True):
+            want, name = row["answer"], row.get("action", {}).get("name", row["op"])
+            check(f"b6_{name}", (got.status, got.reason, _plain(got.data)) == (want["status"], want["reason"], want["data"]), (got, want))
+        check("b6_each_action", set(host.ran()) == set(wbd.WANTS) and not host.alive(), host.rows())
+
+    kept = set()  # each value that a field can have in the place of the real one
+    for row in rows:
+        name, args, answer = row.get("action", {}).get("name", row["op"]), row.get("action", {}).get("args", {}), row["answer"]
+        for key in answer["data"]:
+            less = {other: value for other, value in answer["data"].items() if other != key}
+            check(f"b6_{name}_without_{key}", not less or not _reads(name, args, answer["status"], less))
+            for bad in (None, True, -1, 10**400, float("inf"), float("nan"), "", "Hello <b>", "a" * 65, [], {}, ["Hi you"], {"Hi you": 1},
+                        {"dirt": True}, {"dirt": 0}, {"dirt": 10000}, dict.fromkeys(map("a{}".format, range(41)), 1), ["dirt"] * 41, [0, 64], [0, 64, True]):
+                if _reads(name, args, answer["status"], {**less, key: bad}):
+                    kept.add((name, key, str(bad)))
+        check(f"b6_{name}_with_a_name_more", not _reads(name, args, answer["status"], {**answer["data"], "chat": "dirt"}))
+    places = {(name, key, value) for name in ("open", "look", "walk", "collect", "craft")
+              for key, value in (("time", "None"), ("hand", "None"), ("bag", "{}"))}
+    empty = {(name, key, "{}") for name in ("recipe", "craft") for key in ("needs", "missing")} | {("craft", "used", "{}")}
+    check("b6_values_that_fit", kept == places | empty | {("look", "blocks", "[]"), ("collect", "left", "[]"), ("craft", "lost", "[]")}, kept ^ places ^ empty)
+    _data_that_does_not_agree()
+
+
+def _reads(name: str, args: dict, status: str, data: dict) -> bool:
+    """False for a BadAnswer. Another exception is no answer to that question, so each check of False fails with it."""
+    try:
+        wbd.read_data(name, args, status, data)
+    except wbd.BadAnswer:
+        return False
+    except Exception as error:
+        print(f"  raised {type(error).__name__}")
+    return True
+
+
+def _data_that_does_not_agree() -> None:
+    """Each field has a correct form, but the answer is not the one to this request, or it contradicts its status."""
+    block = {"name": "stone", "at": [0, 63, 0], "count": 1, "sure": True}
+    for name, status, change in (
+            ("walk", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"was": "stone"}),
+            ("place", "ok", {"cell": [2, 64, 1]}), ("place", "ok", {"now": "stone"}), ("place", "ok", {"axis": "w"}),
+            ("collect", "ok", {"gained": {}}), ("collect", "ok", {"left": ["dirt"]}), ("collect", "refused", {}),
+            ("craft", "ok", {"gained": {"oak_planks": 3}}), ("craft", "ok", {"lost": ["dirt"]}),
+            ("craft", "refused", {"gained": {}, "used": {}, "lost": ["dirt"]}), ("craft", "refused", {"gained": {}}),
+            ("recipe", "ok", {"makes": 3}), ("recipe", "ok", {"table": "far"}), ("look", "partial", {}), ("open", "partial", {}),
+            ("look", "ok", {"blocks": [block] * 41}), ("collect", "partial", {"left": ["dirt"] * 41}),
+            *(("look", "ok", {"blocks": [{**block, **more}]}) for more in
+              ({"name": "Hi you"}, {"at": [0.5, 63, 0]}, {"count": 0}, {"sure": 1}, {"text": "dirt"}))):
+        row = _row(name)
+        data = {**row["answer"]["data"], **change}
+        check(f"b6_{name}_{status}_{'_'.join(change)}", not _reads(name, row.get("action", {}).get("args", {}), status, data), change)
+    for name, status, change in (("walk", "partial", {"cell": [2, 64, 1]}), ("collect", "partial", {"left": ["dirt"]}), ("place", "ok", {"axis": "y"}),
+                                 ("collect", "refused", {"gained": {}}), ("craft", "partial", {"offered": None, "lost": ["dirt"]})):
+        row = _row(name)
+        check(f"b6_{name}_{status}_reads", _reads(name, row["action"]["args"], status, {**row["answer"]["data"], **change}), change)
+    check("b6_no_data_only_with_a_refusal", _reads("dig", {}, "refused", {}) and not _reads("dig", {}, "ok", {}))
+
+
+def test_b7_no_bad_argument_goes_out() -> None:
+    cell = {"x": 2, "y": 64, "z": 0}
+    cases = [("unknown_action", name, {}) for name in ("fly", "open", None, ["look"], "look\n")]
+    cases += [("bad_args", name, args) for name, args in (("look", None), ("look", []), ("look", {"x": 1}), ("dig", cell), ("walk", {**cell, "more": 1}))]
+    cases += [("bad_x", "walk", {**cell, "x": bad}) for bad in (None, True, "2", 2.0, 1e999, 30_000_001, -30_000_001, 10**400)]
+    cases += [("bad_y", "walk", {**cell, "y": bad}) for bad in (2048, -2049)] + [("bad_z", "walk", {**cell, "z": 30_000_001})]
+    cases += [("bad_block", "dig", {**cell, "block": bad}) for bad in (None, 5, "", "Dirt", "dirt\n", "a" * 65, "minecraft:dirt")]
+    cases += [("bad_count", "craft", {"item": "oak_planks", "count": bad}) for bad in (None, True, "4", 4.0, 1e999, 0, 65)]
+    cases += [("bad_item", "recipe", {"item": {"a": 1}, "count": 4})]
+
+    async def visit(path: str) -> list:
+        body = wb.Body(path, "g1", "v1")
+        first = [await _got(call) for call in (body.act("look", {}), body.close(), body.open(), body.open())]
+        said = [await _got(body.act(name, args)) for _reason, name, args in cases]
+        return [first, said, *[await _got(call) for call in (body.act("look", {}), body.close(), body.act("look", {}))]]
+
+    with _scripted(_row("open"), _row("look"), _row("close")) as host:
+        first, said, look, close, after = asyncio.run(visit(host.path))
+        check("b7_order", [(got.status, got.reason) for got in first]
+              == [("refused", "not_open"), ("refused", "not_open"), ("ok", ""), ("refused", "not_open")], first)
+        for (reason, name, args), got in zip(cases, said, strict=True):
+            check(f"b7_{reason}", got == wbd.Outcome("refused", reason), (name, str(args)[:80], got))
+        check("b7_the_visit_goes_on", (look.status, close.status) == ("ok", "ok") and host.ran() == ["look"], (look, close, host.rows()))
+        check("b7_nothing_after_close", after == wbd.Outcome("refused", "closed"), after)
+
+
+def test_b8_a_failure_has_one_outcome() -> None:
+    """The real supervisor: what each end of the stream means for the action, and that no action runs two times."""
+    async def one(host: _Host, seconds: float = 8.0, pause: float = 0.0) -> tuple:
+        body = wb.Body(host.path, "g1", "v1")
+        opened = await body.open(100)  # a frame can ask for 60 seconds at most
+        await asyncio.sleep(pause)
+        begin = time.monotonic()
+        got = await _dig(body, seconds)
+        took, alive = time.monotonic() - begin, host.alive()
+        return opened.status, (got.status, got.reason), (await _dig(body)).reason, alive, took
+
+    for name, does, seconds, want in (("cut", "die", 8, ("unknown", "died")), ("too_late", "hang", 2.6, ("unknown", "deadline"))):
+        with _scripted(_row("open"), _row("dig", does=[does, {}])) as host:
+            got = asyncio.run(one(host, seconds))
+            check(f"b8_{name}", got[:4] == ("ok", want, "closed", False) and got[4] < seconds and host.ran() == ["dig"], (got, host.rows()))
+    answer = _row("place")["answer"]
+    row = _row("dig", answer={**answer, "data": {"cell": [2, 64, 0], "was": "dirt"}})
+    with _scripted(_row("open"), row, row) as host:
+        got = asyncio.run(one(host))
+        check("b8_a_field_is_missing", got[1:3] == (("unknown", "bad_answer"), "closed") and host.ran() == ["dig"], (got, host.rows()))
+    with _scripted(_row("open"), _row("dig")) as host:
+        got = asyncio.run(one(host, seconds=2.0))
+        check("b8_no_time_for_the_body", got[1] == ("refused", "deadline") and host.ran() == [], (got, host.rows()))
+    with _scripted(_row("open"), _row("dig"), life_seconds=1) as host:
+        got = asyncio.run(one(host, pause=1.6))
+        check("b8_ended_between_two_steps", got[1:3] == (("refused", "gone"), "closed") and host.ran() == [], (got, host.rows()))
+        path = host.path
+        busy = asyncio.run(_two_streams(path))
+        check("b8_second_stream", busy == wbd.Outcome("refused", "busy"), busy)
+    got = asyncio.run(_got(wb.Body(path, "g1", "v1").open()))
+    check("b8_no_host", got == wbd.Outcome("refused", "no_host"), got)
+    asyncio.run(_cancelled())
+
+
+async def _two_streams(path: str) -> wbd.Outcome:
+    first = wb.Body(path, "g1", "v1")
+    await first.open()
+    try:
+        return await wb.Body(path, "g1", "v2").open()
+    finally:
+        await first.close()
+
+
+async def _cancelled() -> None:
+    for name, second in (("cancel", False), ("two_at_a_time", True)):
+        with _scripted(_row("open"), _row("dig", does=["hang", {}])) as host:
+            body = wb.Body(host.path, "g1", "v1")
+            await body.open()
+            task = asyncio.create_task(_dig(body))
+            ran = await _until(lambda host=host: host.ran() == ["dig"])
+            if second:
+                got = [await _dig(body), await body.close()]
+                check("b8_one_at_a_time", got == [wbd.Outcome("refused", "one_at_a_time")] * 2 and host.alive(), got)
+            task.cancel()
+            result = (await asyncio.gather(task, return_exceptions=True))[0]
+            check(f"b8_{name}_goes_on", ran and isinstance(result, asyncio.CancelledError), result)
+            check(f"b8_{name}_leaves_no_body", await _until(lambda host=host: not host.alive()) and host.ran() == ["dig"]
+                  and (await _dig(body)).reason == "closed", host.rows())
+
+
+def test_b9_an_answer_that_is_not_for_this_request() -> None:
+    """A host that breaks the rules of the frames. The real one refuses these, so the client meets them only here."""
+    asyncio.run(_b9())
+
+
+async def _b9() -> None:
+    session, seen = "0" * 32, []
+
+    async def visit(old: str, new: str, *, at: str = "dig", late: str = "", seconds: float = 8.0, name: str = "v1") -> list[tuple]:
+        """`open` and two times `dig`, where the answer to `at` has `new` in the place of `old`."""
+        seen.clear()
+
+        async def host(reader, writer) -> None:
+            with contextlib.suppress(ConnectionResetError):  # the client went away and did not read all
+                await answers(reader, writer)
+            writer.close()
+
+        async def answers(reader, writer) -> None:
+            while line := await reader.readline():
+                frame = json.loads(line)
+                seen.append(frame["op"])
+                what = "open" if frame["op"] == "open" else "dig"
+                text = json.dumps({**_row(what)["answer"], "session": session, "seq": frame["seq"]}) + "\n"
+                if what == at:
+                    assert old in text
+                    text = text.replace(old, new, 1)
+                writer.write(text.encode("utf-8", "surrogateescape"))
+                if late and what == at:
+                    await asyncio.sleep(0.1)
+                    writer.write(late.encode())
+                if text and "\n" not in text:
+                    return
+
+        with tempfile.TemporaryDirectory() as folder:
+            async with await asyncio.start_unix_server(host, f"{folder}/s", limit=2**20):
+                body = wb.Body(f"{folder}/s", "g1", name)
+                got = [await _got(body.open(seconds)), await _dig(body, seconds)]
+                await asyncio.sleep(0.3 if late else 0)
+                got.append(await _dig(body))
+                asked = [*seen]
+                await _got(body.close())  # the server waits for the end of each stream
+                seen[:] = asked
+                return [(one.status, one.reason) for one in got]
+
+    good = await visit("ok", "ok")
+    check("b9_control", good == [("ok", "")] * 3 and seen == ["open", "act", "act"], good)
+    bad, end = ("unknown", "bad_answer"), ("refused", "closed")
+    whole = json.dumps({**_row("dig")["answer"], "session": session, "seq": 1}) + "\n"
+    # `too_deep` raises RecursionError with Python 3.12, and is only malformed JSON with 3.15.
+    for name, old, new in (
+            ("old_sequence", '"seq": 1', '"seq": 0'), ("old_session", session, "1" * 32), ("other_visit", '"v1"', '"v0"'),
+            ("other_generation", '"g1"', '"g0"'), ("other_version", '"v": 1', '"v": 2'), ("boolean", '"seq": 1', '"seq": true'),
+            ("field_more", '"v": 1', '"v": 1, "x": 1'), ("field_less", '"reason": "", ', ""), ("key_two_times", '"v": 1', '"v": 1, "v": 1'),
+            ("text_as_reason", '"ok", "reason": ""', '"unknown", "reason": "Hi you"'), ("ok_with_a_reason", '"reason": ""', '"reason": "x"'),
+            ("refused_with_no_reason", '"ok"', '"refused"'), ("no_such_status", '"ok", "reason": ""', '"done", "reason": "x"'),
+            ("two_answers", "\n", "\n{}\n"), ("too_long", "\n", " " * 16384 + "\n"), ("no_end", "\n", " " * 20000),
+            ("no_json", "{", "("), ("a_list", whole, "[]\n"), ("too_deep", "{", "[" * 16000), ("no_utf8", '"ok"', '"\udcff"')):
+        got = await visit(old, new)
+        check(f"b9_{name}", got == [("ok", ""), bad, end] and seen == ["open", "act"], (got, seen))
+    got = await visit("\n", "")
+    check("b9_cut_before_the_end_of_the_line", got == [("ok", ""), ("unknown", "gone"), end] and seen == ["open", "act"], (got, seen))
+    begin = time.monotonic()
+    got = await visit(whole, "", seconds=2.2)
+    check("b9_no_answer", got == [("ok", ""), ("unknown", "deadline"), end] and time.monotonic() - begin < 3.5 and seen == ["open", "act"], (got, seen))
+    got = await visit("ok", "ok", late=whole.replace('"seq": 1', '"seq": 2'))
+    check("b9_an_answer_that_nobody_asked_for", got == [("ok", ""), ("ok", ""), ("refused", "bad_answer")] and seen == ["open", "act"], (got, seen))
+    entered = json.dumps({**_row("open")["answer"], "session": session, "seq": 0})
+    busy = {"v": 1, "generation": "", "session": "", "visit": "", "seq": 0, "status": "refused", "reason": "busy", "data": {}}
+    for name, old, new, want in (
+            ("session_with_text", session, "Hi you", bad), ("no_session", session, "", bad),
+            ("unknown", '"ok", "reason": ""', '"unknown", "reason": "x"', ("unknown", "x")),
+            ("refused", entered, json.dumps(busy), ("refused", "busy")),
+            ("refused_with_a_session", entered, json.dumps({**busy, "session": session}), bad)):
+        got = await visit(old, new, at="open")
+        check(f"b9_open_{name}", got == [want, end, end] and seen == ["open"], (got, seen))
+    got = await visit("ok", "ok", name="v" * 4096)
+    check("b9_request_too_long", got == [("refused", "too_long"), end, end] and seen == [], (got, seen))
+
+
 def _error_then_signal() -> None:
     """The system gives no second connection (too many open files), and a signal comes while the program ends the body."""
     code = f"""
@@ -4695,6 +4975,10 @@ def main() -> int:
     test_b3_a_body_that_hangs()
     test_b4_a_stream_that_is_cut()
     test_b5_start_and_stop()
+    test_b6_the_client_reads_the_real_body()
+    test_b7_no_bad_argument_goes_out()
+    test_b8_a_failure_has_one_outcome()
+    test_b9_an_answer_that_is_not_for_this_request()
     test_o1_a_synthetic_day()
     test_o2_a_planted_fault_is_seen()
     test_o3_the_counts_of_a_made_day()

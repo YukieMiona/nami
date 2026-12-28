@@ -16,7 +16,8 @@ it does; each other name gives an `ok`:
 The process of `child` has a line of its own in LOG: `[pid, "child", seq, name]`.
 
 When WHAT_OPEN_DOES is the path of a `.jsonl` file, the answers come from it: the transcript of the real body
-(`ops/world-body/body/test/transcript.jsonl`), one line for each request, with the names of this visit.
+(`ops/world-body/body/test/transcript.jsonl`), one line for each request, with the names of this visit. A line with
+`does` (`["hang", {}]`) does that thing of the table instead.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ def recorded(rows: list[str], frame: dict) -> str:
     row = json.loads(rows[frame["seq"]])
     if (row["op"], row.get("action")) != (frame["op"], frame.get("action")):
         os._exit(4)
+    if "does" in row:
+        return act(frame, *row["does"])
     return json.dumps({**row["answer"], **{k: frame[k] for k in IDENTITY}}) + "\n"
 
 

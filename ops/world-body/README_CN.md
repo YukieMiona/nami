@@ -1,6 +1,6 @@
 # 她的世界的身体：主机一侧
 
-`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，执行动作，然后离开。动作有查看、行走、挖掘、捡物品、放置方块和合成物品。**bot 目前没有任何部分使用它们**。supervisor 的测试使用 `tests/doubles/fake_world_body.py`。
+`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，执行动作，然后离开。动作有查看、行走、挖掘、捡物品、放置方块和合成物品。bot 中的客户端是 `app/world_body.py`。**目前没有代码调用它**。supervisor 和客户端的测试使用 `tests/doubles/fake_world_body.py`。
 
 supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个专用的用户启动它：`python3 supervisor.py config.json`。
 

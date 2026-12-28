@@ -58,7 +58,8 @@ test('the transcript is what the body says', async () => {
   const steps = [['open'], ['act', 'look', {}], ['act', 'dig', { x: 2, y: 64, z: 0, block: 'dirt' }],
     ['act', 'dig', { x: 0, y: 64, z: 3, block: 'snow_block' }], ['act', 'walk', { x: 2, y: 64, z: 0 }],
     ['act', 'place', { x: 2, y: 64, z: 2, block: 'dirt' }], ['act', 'collect', {}],
-    ['act', 'recipe', { item: 'torch', count: 4 }], ['act', 'craft', { item: 'oak_planks', count: 4 }], ['act', 'fly', {}], ['close']]
+    ['act', 'recipe', { item: 'torch', count: 4 }], ['act', 'craft', { item: 'oak_planks', count: 4 }],
+    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'dirt' }], ['act', 'craft', { item: 'torch', count: 4 }], ['act', 'fly', {}], ['close']]
   const rows = []
   for (const [op, name, args] of steps) {
     const answer = name ? await visit.act(name, args) : await visit.ask(op)
