@@ -3538,7 +3538,8 @@ def test_s17_the_page_of_a_chat_has_her_feelings() -> None:
             check("s17_an_event_tells_how_long_ago", all(e["ago"] and "minutes" not in e for e in body["events"]), body["events"])
             check("s17_the_cool_members_without_an_opted_out_member", [(m["user_id"], m["affinity"]) for m in body["cool"]] == [(lin, 30)],
                   body["cool"])
-            check("s17_the_counts_of_the_chat", set(body["counts"]) == {"messages", "memories_live", "stickers_sent", "stickers_reacted", "reactions"},
+            check("s17_the_counts_of_the_chat", set(body["counts"]) == {"messages", "memories_live", "stickers_sent", "stickers_reacted", "reactions",
+                                                                      "impressions"},
                   body["counts"])
             check("s17_a_chat_outside_the_list_gets_404", api.answer("GET", f"/api/chats/{outside}", head) == (404, {"error": "not_a_chat"})
                   and api.answer("GET", "/api/chats/x1", head) == (404, {"error": "not_a_chat"}), "")
