@@ -143,7 +143,7 @@ async function main() {
     } else if (m.method === "Runtime.exceptionThrown") {
       const d = p.exceptionDetails || {};
       const text = (d.exception && d.exception.description) || d.text || "exception";
-      problems.push(`${where()}: script error: ${text.split("\n")[0]} (${d.url || ""}:${(d.lineNumber ?? -1) + 1})`);
+      problems.push(`${where()}: script error: ${text.slice(0, 1500)} (${d.url || ""}:${(d.lineNumber ?? -1) + 1})`);
     } else if (m.method === "Runtime.consoleAPICalled" && (p.type === "error" || p.type === "assert")) {
       const text = (p.args || []).map((arg) => arg.value ?? arg.description ?? "").join(" ");
       // The Kotlin/Wasm runtime of the miuix app writes this note as an error on each load; it is no fault.
