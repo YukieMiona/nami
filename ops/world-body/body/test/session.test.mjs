@@ -376,6 +376,7 @@ test('recipe tells what is missing, and moves nothing', async () => {
   const wall = fill('stone', [1, 1], [64, 67], [-9, 9]); const slabs = Object.fromEntries(['2,65,0', '1,64,0', '3,64,0', '2,64,1', '2,64,-1'].map(cell => [cell, 'oak_slab']))
   for (const [item, count, slots, want, cells] of [['oak_planks', 5, { 9: ['oak_log', 1] }, { needs: { oak_log: 2 }, missing: { oak_log: 1 }, makes: 8, table: 'none' }],
     ['crafting_table', 1, { 9: ['spruce_planks', 3], 10: ['birch_planks', 4] }, { needs: { spruce_planks: 4 }, missing: { spruce_planks: 1 }, makes: 1, table: 'none' }],
+    ['netherite_upgrade_smithing_template', 3, {}, { needs: { netherite_upgrade_smithing_template: 1, diamond: 14, netherrack: 2 }, missing: { netherite_upgrade_smithing_template: 1, diamond: 14, netherrack: 2 }, makes: 4, table: 'missing' }],
     ['torch', 4, { 9: ['coal', 1], 45: ['stick', 9] }, { needs: { coal: 1, stick: 1 }, missing: { stick: 1 }, makes: 4, table: 'none' }], // `craft` takes nothing from the other hand
     ...[[TABLE, 'near'], [{}, 'missing'], [{ '6,64,0': 'crafting_table' }, 'missing'], [{ ...wall, ...TABLE }, 'missing'], [{ ...TABLE, ...slabs }, 'missing']]
       .map(([cells, table]) => ['furnace', 1, { 9: ['cobblestone', 8] }, { needs: { cobblestone: 8 }, missing: {}, makes: 1, table }, cells])]) {

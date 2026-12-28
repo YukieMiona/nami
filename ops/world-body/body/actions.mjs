@@ -587,7 +587,9 @@ function plan (bot, { item, count }) {
     const rows = inShape ?? Array.from({ length: Math.ceil(ingredients.length / side) }, (_, y) => ingredients.slice(y * side, (y + 1) * side))
     const table = rows.length > 2 || rows.some(row => row.length > 2); const wide = table ? 3 : 2
     const cells = rows.flatMap((row, y) => row.map((id, x) => ({ name: items[id]?.name, slot: 1 + x + y * wide }))).filter(({ name }) => name)
-    const times = Math.ceil(count / result.count); const needs = counts(cells.map(({ name }) => ({ name, count: times })))
+    const times = Math.ceil(count / result.count)
+    // An item that is its own ingredient is necessary one time: the first copy serves for the next one.
+    const needs = counts(cells.map(({ name }) => ({ name, count: name === item ? 1 : times })))
     const missing = Object.fromEntries(Object.entries(needs).map(([name, n]) => [name, n - (bag[name] ?? 0)]).filter(([, n]) => n > 0))
     return { cells, table, needs, missing, makes: times * result.count, lacks: Object.values(missing).reduce((a, b) => a + b, 0) }
   }).filter(({ needs }) => !Object.keys(needs).some(name => SUBSTITUTES.has(name)))
