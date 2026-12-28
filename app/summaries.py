@@ -44,6 +44,8 @@ def _transcript(rows: list[dict]) -> str:
     The name is whole and in quotes: a name cannot hold a line of another one, and /forgetme finds a name in the note."""
     lines: list[str] = []
     for row in rows:
+        if row.get("kind") in ("voice_pending", "voice_unheard"):
+            continue
         text = " ".join(shared_text(row).split())
         if not text:
             continue

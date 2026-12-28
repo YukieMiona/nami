@@ -1759,14 +1759,16 @@ async def _handle_edit(ctx: AppContext, message: Message) -> None:
         return
     _note_newest(ctx.state(message.chat.id), message, edited=True)
     text = (message.text or message.caption or "").strip()
-    if not text or without_forgotten_forward(message, ctx.store.forgetme) is not message:
+    sound = getattr(message, "voice", None) or getattr(message, "audio", None)
+    if not (text or sound) or without_forgotten_forward(message, ctx.store.forgetme) is not message:
         return
     message_id = int(getattr(message, "message_id", 0) or 0)
     if not message_id:
         return
     # Through the same ordered worker as record_message, so an edit can never
     # overtake the insert of the message it corrects.
-    await ctx.store.run(ctx.store.messages.update_by_message_id, message.chat.id, message_id, text)
+    pending_kind = stored_kind(message, "media", ctx.bot_id) if text else "voice_unheard"
+    await ctx.store.run(ctx.store.messages.update_by_message_id, message.chat.id, message_id, text, pending_kind=pending_kind)
 
 
 # Tailscale hands out 100.64.0.0/10 addresses, which `is_private` does not cover.
@@ -1964,12 +1966,26 @@ async def _check_instant_interceptors(
     return False
 
 
+def _voice_permission(store: Store, message: Message, user_id: int) -> Callable[[], bool]:
+    """Check again after a wait. A member who already used /forgetme still gets replies in this chat."""
+    changes = store.forgetme.changes
+    was_out = store.forgetme.opted_out(user_id)
+
+    def allowed() -> bool:
+        if changes != store.forgetme.changes and not was_out and store.forgetme.opted_out(user_id):
+            return False
+        return without_forgotten_forward(message, store.forgetme) is message
+
+    return allowed
+
+
 async def _transcribe_voice_attachment(
     ctx: AppContext,
     bot: Bot,
     voice_obj: Any,
     chat_id: int,
     is_group: bool,
+    still_allowed: Callable[[], bool] | None = None,
 ) -> str | None:
     """Download and transcribe a voice/audio message with budget and bounds gating. At most 2 at a time, for all chats
     together: each download is in memory, and polling starts a task for each message. The others wait here.
@@ -1980,7 +1996,9 @@ async def _transcribe_voice_attachment(
     # Keep the state, not its lock alone: a state that nothing holds can leave the cache, and the next one has a free lock.
     state = ctx.state(chat_id)
     async with state.sound, _STT_SLOTS:
-        words = await _transcribe_in_slot(ctx, bot, voice_obj, chat_id, is_group)
+        if still_allowed and not still_allowed():
+            return None
+        words = await _transcribe_in_slot(ctx, bot, voice_obj, chat_id, is_group, still_allowed)
     if words and len(words) > _TRANSCRIPT_MAX_CHARS:
         log.info("Transcript cut chat=%s chars=%d limit=%d", chat_id, len(words), _TRANSCRIPT_MAX_CHARS)
         words = clip(words, _TRANSCRIPT_MAX_CHARS)
@@ -1999,6 +2017,7 @@ async def _transcribe_in_slot(
     voice_obj: Any,
     chat_id: int,
     is_group: bool,
+    still_allowed: Callable[[], bool] | None = None,
 ) -> str | None:
     """The budget check, the download, the check of the real size and length, and the transcript of one sound."""
     # Cost and admission gating for voice transcription
@@ -2056,6 +2075,7 @@ async def _transcribe_in_slot(
         t0 = time.monotonic()
         voice_transcription = await transcribe_voice(
             sound,
+            still_allowed=still_allowed,
             base_url=effective_primary_url,
             api_key=effective_primary_key,
             model=getattr(ctx.settings, "stt_model", "whisper-large-v3"),
@@ -2356,6 +2376,7 @@ async def _read_line(
     is_old: bool,
     sent_at: float,
     message_id: int,
+    still_allowed: Callable[[], bool] | None,
 ) -> LineRead | None:
     """The `record` step of `_handle`, part 1: read a photo, a GIF, a sticker, a video, a voice note,
     a text, a poll or another attachment as one line. None: nothing to record. An old line (`Backlog.OLD`) starts no
@@ -2415,7 +2436,7 @@ async def _read_line(
         # her memory. An old one from before the start can be a second delivery.
         if not is_old or not is_before(message, ctx.started_at):
             voice_transcription = await _transcribe_voice_attachment(
-                ctx, bot, voice_obj, chat_id, is_group
+                ctx, bot, voice_obj, chat_id, is_group, still_allowed
             )
         caption = (getattr(message, "caption", None) or "").strip()
         if voice_transcription:
@@ -2665,15 +2686,35 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         # Before the read, because the transcript of a voice message can cost money.
         _log_repeat(message, sent_at)
         return
+    sound = getattr(message, "voice", None) or getattr(message, "audio", None)
+    msg_kwargs: dict = {"message_id": message_id, "username": username, "profile": not is_anon, "once": bool(sound)}
+    if backlog is not Backlog.NONE:
+        # Do not give a row a future time when the host clock is behind Telegram.
+        msg_kwargs.update(ts=int(min(sent_at, time.time())), once=True)
     shown = without_forgotten_forward(message, store.forgetme)
+    voice_row = 0
     if shown is message:
+        still_allowed = None
+        if sound:
+            # Reserve the row before the first wait for sound. Keep captions, metadata and quotes out until the privacy check.
+            label = i18n_t("quote_audio" if getattr(message, "audio", None) else "quote_voice")
+            still_allowed = _voice_permission(store, message, user_id)
+            voice_row = await store.run(
+                store.messages.record, chat_id, user_id, display, label, kind="voice_pending", **msg_kwargs,
+            )
+            if not voice_row:
+                _log_repeat(message, sent_at)
+                return
         read = await _read_line(
             ctx, bot, message, text=text, chat_id=chat_id, is_group=is_group, is_old=backlog is Backlog.OLD,
-            sent_at=sent_at, message_id=message_id,
+            sent_at=sent_at, message_id=message_id, still_allowed=still_allowed,
         )
-        # The transcript of a voice message is a wait: the writer of the forward can use /forgetme in it.
-        shown = without_forgotten_forward(message, store.forgetme)
-    if shown is not message:
+        if still_allowed:
+            changes = store.forgetme.changes
+            if not still_allowed() or not read or not read.text:
+                log.info("Voice kept without words chat=%s message=%s reason=privacy_or_no_text", chat_id, message_id)
+                return
+    else:
         message, read = shown, LineRead("", i18n_t("tag_forward_hidden"), "media", "", None)
         log_event(log, "Forward stored without its content chat=%s message=%s reason=writer_used_forgetme", chat_id, message_id)
     if read is None:
@@ -2698,34 +2739,33 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
             "reply_to_text": quote.text,
         }
 
-    msg_kwargs: dict = {**reply_kwargs, "message_id": message_id}
     text, stored, kind = read.text, read.stored, read.kind
     voice_transcription = read.voice_transcription
+    saved_kind = stored_kind(message, kind, ctx.bot_id)
+    expired = False
+    if voice_row:
+        def finish() -> bool:
+            # A /forgetme between the quote read and this worker job can invalidate the quote too.
+            with store.transaction():
+                return changes == store.forgetme.changes and store.messages.finish_voice(
+                    chat_id, voice_row, stored, saved_kind, **reply_kwargs,
+                )
 
-    if backlog is not Backlog.NONE:
-        # With a host clock that is behind, the time of Telegram is in the future: such a row would be the newest for a day.
-        msg_kwargs["ts"] = int(min(sent_at, time.time()))
-        # After a crash Telegram can deliver the same update again. One worker
-        # call, so an edit in the same backlog cannot run before the insert.
-        msg_kwargs["once"] = True
-
-    # The one write every message makes runs off the event loop, so
-    # a slow fsync or a maintenance pass holding the store lock stalls this
-    # chat only, not every chat the bot serves.
-    row_id = await store.run(
-        store.messages.record,
-        chat_id,
-        user_id,
-        display,
-        stored,
-        username=username,
-        kind=stored_kind(message, kind, ctx.bot_id),
-        profile=not is_anon,
-        **msg_kwargs,
-    )
-    if backlog is not Backlog.NONE and not row_id:
-        _log_repeat(message, sent_at)
-        return
+        if not await store.run(finish):
+            log.info("Transcript discarded chat=%s message=%s reason=line_or_privacy_changed", chat_id, message_id)
+            return
+        row_id = voice_row
+        if backlog is not Backlog.OLD and backlog_of(message, ctx.started_at) is Backlog.OLD:
+            expired = True
+            backlog = Backlog.OLD
+            sent_at = message.date.timestamp()
+    else:
+        row_id = await store.run(
+            store.messages.record, chat_id, user_id, display, stored, kind=saved_kind, **reply_kwargs, **msg_kwargs,
+        )
+        if msg_kwargs["once"] and not row_id:
+            _log_repeat(message, sent_at)
+            return
 
     # Record newcomer identity into roster upon arrival.
     for member in getattr(message, "new_chat_members", None) or ():
@@ -2754,12 +2794,12 @@ async def _handle(ctx: AppContext, bot: Bot, message: Message) -> None:
         now = time.time()
         log_event(
             log, "Recorded catch-up message id=%s age=%ds without reply chat=%s reason=%s", message_id, now - sent_at,
-            chat_id, "old" if backlog is Backlog.OLD else "not_to_her",
+            chat_id, "transcript_wait" if expired else "old" if backlog is Backlog.OLD else "not_to_her",
         )
         if sent_at - now > BACKLOG_AGE_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
             ctx.late_warned_at = now
             log.warning("Host clock is behind, so the messages of the first minute get no reply behind_seconds=%d", sent_at - now)
-        elif now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
+        elif not expired and now - ctx.started_at > START_BACKLOG_SECONDS and not 0 <= now - ctx.late_warned_at < 3600:
             # With a clock that is ahead, each message is late and she answers nobody: the owner must see the reason.
             ctx.late_warned_at = now
             log.warning("Messages come late and get no reply age_seconds=%d reason=network_outage_or_host_clock_ahead", now - sent_at)

@@ -709,6 +709,20 @@ class Messages(TableGroup):
             )
             self._commit()
 
+    def finish_voice(
+        self, chat_id: int, row_id: int, text: str, kind: str, *,
+        reply_to_id: int = 0, reply_to_name: str = "", reply_to_text: str = "",
+    ) -> bool:
+        """Fill the original line once. An edit changes its kind and pruning removes it."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE messages SET text = ?, kind = ?, reply_to_id = ?, reply_to_name = ?, reply_to_text = ?"
+                " WHERE id = ? AND chat_id = ? AND kind = 'voice_pending'",
+                (text[:2000], kind, reply_to_id, reply_to_name[:64], reply_to_text[:200], row_id, chat_id),
+            )
+            self._commit()
+            return cur.rowcount == 1
+
     def mark_spoken(self, chat_id: int, message_id: int) -> None:
         """She said the words of her text `message_id` aloud too: the voice message came after the text. The row then has the
         kind of a voice message, and her prompt tells it. A second row would have the same words two times."""
@@ -719,7 +733,7 @@ class Messages(TableGroup):
             self._commit()
 
     def update_by_message_id(
-        self, chat_id: int, message_id: int, text: str
+        self, chat_id: int, message_id: int, text: str, *, pending_kind: str = "media"
     ) -> int:
         """Update an ingested message with edited text, returning affected row count.
 
@@ -727,12 +741,15 @@ class Messages(TableGroup):
         Locates specifically by (chat_id, message_id). Returns 0 if never stored or past retention window.
         """
         clean = (text or "").strip()[:2000]
-        if not chat_id or not message_id or not clean:
+        if not chat_id or not message_id or (not clean and pending_kind != "voice_unheard"):
             return 0
         with self._lock:
+            # A removed caption keeps only the neutral label. It also stops the old transcript.
             cur = self._conn.execute(
-                "UPDATE messages SET text = ? WHERE chat_id = ? AND message_id = ?",
-                (clean, int(chat_id), int(message_id)),
+                "UPDATE messages SET text = COALESCE(NULLIF(?, ''), text),"
+                " kind = CASE WHEN kind IN ('voice_pending', 'voice_unheard') THEN ? ELSE kind END"
+                " WHERE chat_id = ? AND message_id = ? AND (? != '' OR kind = 'voice_pending')",
+                (clean, pending_kind, int(chat_id), int(message_id), clean),
             )
             changed = int(cur.rowcount or 0)
             self._commit()

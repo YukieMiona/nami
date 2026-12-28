@@ -81,6 +81,7 @@ async def transcribe_voice(
     prompt: str | None = None,
     connect_timeout: float = 3.0,
     timeout: float = 15.0,
+    still_allowed: Callable[[], bool] | None = None,
 ) -> str | None:
     """Transcribe Ogg Opus bytes to text using standard /v1/audio/transcriptions endpoint. The bot encoded them itself
     (`clip_frames.own_sound`, `watch.listen`): no file, name or type of a member goes to a speech service.
@@ -108,6 +109,9 @@ async def transcribe_voice(
 
     answered = False
     for target_url, key, target_model in endpoints:
+        # A member can use /forgetme during the download or the first request.
+        if still_allowed and not still_allowed():
+            return None
         if target_url.endswith("/audio/transcriptions"):
             api_url = target_url
         elif target_url.endswith("/v1"):

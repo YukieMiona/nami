@@ -1085,7 +1085,7 @@ def test_say_refuses_muted_names_before_speech() -> None:
 
 
 @contextlib.contextmanager
-def _voice_chat(*, answer: bool = False):
+def _voice_chat(*, answer: bool = False, path: str = ":memory:", retention: int = 400):
     """(ctx, a function that sends one voice message through the real `_handle`). The reply step is off without `answer`."""
     import time
     from types import SimpleNamespace
@@ -1096,7 +1096,7 @@ def _voice_chat(*, answer: bool = False):
     from app.handlers import core
 
     ctx = core.AppContext(
-        store=Store(":memory:"), llm=kit.FakeLLM(), memory=AsyncMock(), bot_id=kit.BOT_ID, bot_username="NamiBot",
+        store=Store(path, retention=retention), llm=kit.FakeLLM(), memory=AsyncMock(), bot_id=kit.BOT_ID, bot_username="NamiBot",
         settings=kit.settings(owner_ids=frozenset({111}), stt_base_url="http://127.0.0.1:8000", stt_api_key="",
                               allowed_chat_ids=frozenset({-100321, -100322, -100323})),
         started_at=time.time() - 100.0,
@@ -1118,6 +1118,154 @@ def _voice_chat(*, answer: bool = False):
             ctx.store.close()
 
 
+def test_voice_survives_a_restart() -> None:
+    """Stop one handler during download and a second in the queue. Reopen the database."""
+    from tests.doubles import replykit as kit
+
+    from app import summaries
+    from app.db import Store
+    from app.memory import _samples
+
+    async def stop(path: str) -> None:
+        started, wait = asyncio.Event(), asyncio.Event()
+
+        async def download(_voice, destination):
+            started.set()
+            await wait.wait()
+
+        bot = kit.FakeBot()
+        bot.download = download
+        with _voice_chat(path=path, answer=True) as (ctx, send):
+            first = asyncio.create_task(send(bot, 111, 501))
+            await asyncio.wait_for(started.wait(), 5)
+            second = asyncio.create_task(send(bot, 111, 502))
+            # A worker job after both inserts. The second download cannot start.
+            await asyncio.sleep(0)
+            await ctx.store.run(ctx.store.messages.count, 111)
+            for task in (first, second):
+                task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+            assert first.cancelled() and second.cancelled()
+            check("voice_wait_no_answer", not bot.sends and not ctx.llm.prompts)
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = str(Path(folder) / "restart.db")
+        asyncio.run(stop(path))
+        with contextlib.closing(Store(path)) as store:
+            rows = store.messages.recent(111, 10)
+            check("voice_restart_keeps_both", [r["message_id"] for r in rows] == [501, 502], rows)
+            check("voice_restart_has_labels", len(rows) == 2 and all(r["text"] and not r["reply_to_text"] for r in rows), rows)
+            check("voice_restart_no_fact", not _samples(rows, events=True) and not summaries._transcript(rows), rows)
+
+
+def test_voice_opt_out_before_upload() -> None:
+    """The download or the wait for a slot can last until after /forgetme."""
+    from tests.doubles import replykit as kit
+
+    from app.handlers import core
+
+    async def run(stage: str) -> None:
+        with _voice_chat() as (ctx, send):
+            async def download(_voice, destination):
+                if stage == "download":
+                    ctx.store.forgetme.set(111, True)
+                destination.write(b"synthetic")
+
+            async def empty():
+                ctx.store.forgetme.set(111, True)
+                return {"text": ""}
+
+            bot = kit.FakeBot()
+            bot.download = AsyncMock(side_effect=download)
+            ctx.settings = kit.settings(stt_base_url="http://primary", stt_fallback_base_url="http://fallback")
+            with patch.object(core, "own_sound", return_value=(b"audio", 1)), patch("aiohttp.ClientSession") as session:
+                post = session.return_value.__aenter__.return_value.post = MagicMock()
+                resp = post.return_value.__aenter__.return_value
+                resp.status, resp.json = 200, empty
+                async with ctx.state(111).sound:
+                    job = asyncio.create_task(send(bot, 111, 551))
+                    await asyncio.sleep(0)
+                    if stage == "queue":
+                        ctx.store.forgetme.set(111, True)
+                await job
+                check(f"voice_opt_out_download_{stage}", bot.download.await_count == int(stage != "queue"))
+                check(f"voice_opt_out_upload_{stage}", post.call_count == int(stage == "primary"), post.call_count)
+
+    for stage in ("queue", "download", "primary"):
+        asyncio.run(run(stage))
+
+
+def test_voice_while_waiting() -> None:
+    """A late transcript fills only its original row. A caption edit, removal or opt-out stops the reply."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from tests.doubles import replykit as kit
+
+    from app import summaries
+    from app.handlers import core
+    from app.memory import _samples
+
+    async def run(case: str) -> None:
+        bot = kit.FakeBot()
+        with _voice_chat(answer=True, retention=1 if case == "delete" else 400) as (ctx, send):
+            store = ctx.store
+            message = kit.fake_message(None, kit.chat(111), message_id=521, voice=SimpleNamespace(duration=2, file_id="v"),
+                                       video=None, video_note=None, quote=None, external_reply=None, forward_origin=None)
+            if case == "remove":
+                message.caption = "original"
+            before = []
+            worker = store.run
+
+            async def run_job(fn, *args, **kwargs):
+                if case == "forget_at_write" and before:
+                    store.forgetme.set(111, True)
+                return await worker(fn, *args, **kwargs)
+
+            async def heard(*_args):
+                before.extend(store.messages.recent(111, 5))
+                if case in ("edit", "remove"):
+                    caption = "corrected" if case == "edit" else None
+                    await core.on_edited(kit.fake_message(None, message.chat, message_id=521, caption=caption, voice=message.voice), ctx)
+                elif case == "forget":
+                    store.forgetme.set(111, True)
+                elif case in ("slow", "delete"):
+                    with patch.object(core, "_decide_reply", AsyncMock()):
+                        await send(bot, 111, 522, text="later")
+                    if case == "delete":
+                        store.messages.prune(111)
+                elif case == "old":
+                    message.date -= timedelta(hours=2)
+                return None if case == "empty" else "synthetic lunch"
+
+            with patch.object(core, "_transcribe_voice_attachment", side_effect=heard) as stt, patch.object(store, "run", run_job):
+                await core._handle(ctx, bot, message)
+                if case == "slow":
+                    await core._handle(ctx, bot, message)
+            rows = store.messages.recent(111, 10)
+            check(f"voice_{case}_recorded_first", [r["message_id"] for r in before] == [521], before)
+            if case == "slow":
+                check("voice_slow_order", [r["message_id"] for r in rows] == [521, 522, 9001], rows)
+                check("voice_slow_in_place", bool(before) and rows[0]["id"] == before[0]["id"] and rows[0]["kind"] == "text"
+                      and "synthetic lunch" in rows[0]["text"], rows)
+                check("voice_slow_one_answer", stt.await_count == len(bot.sends) == len(ctx.llm.prompts) == 1)
+                return
+            check(f"voice_{case}_silent", not bot.sends and not ctx.llm.prompts, bot.sends)
+            if case == "edit":
+                check("voice_edit_kept", [r["text"] for r in rows] == ["corrected"], rows)
+            elif case == "delete":
+                check("voice_deleted_stays_out", [r["message_id"] for r in rows] == [522], rows)
+            elif case in ("forget", "forget_at_write"):
+                check(f"voice_{case}_no_late_words", rows == before and not store.messages.visible(111, 5, read="test"), rows)
+            elif case in ("empty", "remove"):
+                check(f"voice_{case}_no_fact", len(rows) == 1 and not _samples(rows, events=True) and not summaries._transcript(rows), rows)
+            elif case == "old":
+                check("voice_old_words_stay_in_history", len(rows) == 1 and "synthetic lunch" in rows[0]["text"], rows)
+
+    for case in ("empty", "slow", "edit", "remove", "delete", "forget", "forget_at_write", "old"):
+        asyncio.run(run(case))
+
+
 def test_many_voice_messages_wait_for_a_slot() -> None:
     """20 voice messages of one chat at once: 1 of them is in memory, and 2 of all chats. The voice of another chat does not
     wait for the 20, a text does not wait at all, and each voice message is stored with its words, in the order of the chat."""
@@ -1130,7 +1278,7 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
     live: list[int] = []
     most = [0, 0]
 
-    async def run() -> tuple[list[int], list[str], list[str]]:
+    async def run() -> tuple[list[int], list[tuple[int, str]], list[bool]]:
         go = {flood: asyncio.Event(), other: asyncio.Event(), third: asyncio.Event()}
         chat_of = {5: flood, 6: other, 7: third}
 
@@ -1164,7 +1312,7 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
             await until(lambda: len(live) >= 2)
             started = sorted(live)
             await asyncio.wait_for(send(bot, other, 6001, text="a line with no voice"), timeout=20)
-            text = [r["text"] for r in ctx.store.messages.recent(other, 5)]
+            text = [(r["message_id"], r["text"]) for r in ctx.store.messages.recent(other, 5)]
             jobs.append(asyncio.create_task(send(bot, flood, 5020)))
             # The 20 still wait. The other two chats end one after the other.
             go[other].set(), go[third].set()
@@ -1179,7 +1327,7 @@ def test_many_voice_messages_wait_for_a_slot() -> None:
         rows = [r["text"] for r in ctx.store.messages.recent(flood, 50)]
         check("voice_flood_two_at_a_time", started == [5000, 6000] and most[0] == 2, (started, most))
         check("voice_flood_one_of_a_chat", most[1] == 1, most)
-        check("voice_flood_text_does_not_wait", text == ["a line with no voice"], text)
+        check("voice_flood_text_does_not_wait", [mid for mid, _ in text] == [6000, 6001] and text[1][1] == "a line with no voice", text)
         check("voice_flood_voice_of_other_chats_does_not_wait", passed == [True, True], passed)
         check("voice_flood_loses_no_line_and_no_order", [row.split()[-1][:4] for row in rows] == [str(5000 + n) for n in range(21)], rows)
 
@@ -1382,6 +1530,9 @@ def main() -> int:
     test_stt_telemetry_failure_keeps_transcript()
     test_speech_exception_narrowing_and_boundary_resilience()
     test_say_refuses_muted_names_before_speech()
+    test_voice_survives_a_restart()
+    test_voice_opt_out_before_upload()
+    test_voice_while_waiting()
     test_many_voice_messages_wait_for_a_slot()
     test_voice_length_is_measured()
     test_the_speech_service_gets_a_sound_of_the_bot()
