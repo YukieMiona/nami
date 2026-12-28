@@ -5290,7 +5290,7 @@ async def _b14() -> None:
         check(f"b14_{name}", (visit.end, visit.error, visit.note.did, visit.note.reason, gone) == ("time", "", *want, True) and len(llm.note_calls) == (clock < 240), (visit, llm.note_calls))
     mono[0] = 0.0
     visit, _, _, gone = await _whole([], llm := ScriptLLM([at(178, error=LLMError("late"))]), mono=mono)
-    check("b14_no_note_of_no_time", (visit.end, llm.note_calls, gone) == ("time", [], True), visit)
+    check("b14_no_note_of_no_time", (visit.end, llm.note_calls, visit.note.reason, gone) == ("time", [], "time", True), visit)
     visit, ran, _, gone = await _whole([_row("dig")], llm := ScriptLLM([dig, LLMError("down")]))
     check("b14_error", (visit.end, visit.error, ran, gone, llm.note_calls) == ("error", "LLMError", ["open", "look", "dig", "close"], True, [])
           and visit.effects.dug == {"dirt": 1}, (visit, ran))
@@ -5360,20 +5360,24 @@ def _words_of_the_real_game() -> None:
             ("craft", wbd.Crafted(**here, gained={}, used={"egg": 1}, lost=("cake",), offered="iron_sword"), {"torch", "stick", "egg", "cake"}),
             ("recipe", wbd.Recipe({"coal": 1, "stick": 2}, {"coal": 1}, 4, "near"), {"stick", "crafting_table"}),
             ("recipe_with_no_table", wbd.Recipe({"coal": 1}, {"coal": 1}, 4, "missing"), set()),
-            ("dig", wbd.Changed((0, 0, 0), "dirt", "air"), {"dirt", "air"}), ("refused", wbd.Found("water"), {"water"}), ("nothing", None, set())):
+            ("dig", wbd.Changed((0, 0, 0), "dirt", "air"), {"dirt", "air"}), ("refused", wbd.Found("water"), set()), ("nothing", None, set())):
         check(f"b15_confirmed_{name}", wbt._confirmed(data) == want, wbt._confirmed(data))
     land = {"coal_ore", "crafting_table", "oak_planks", "stick", "stone"}
     for text in ("手气好牛，看到了煤矿。", "砍得一片狼藉。", "我有点小马虎。", "草像狗尾巴一样。", "我猫着腰看煤矿。", "牛乳みたいに白い雲。", "草原でねころんだ。", "ダイヤルを回す。",
                  "There was no sign of anything else.", "附近没有钻石。", "没看到熔炉，倒是有煤矿。", "ダイヤは見つからなかった。", "工作臺和合成臺旁邊。", "I saw a crafting_table and coal ore.",
-                 "作業台のそばで板材を見た。", "我马上就回来了。"):
+                 "作業台のそばで板材を見た。", "我马上就回来了。", "一路上没遇到怪物。", "钻石一颗都没找到。", "附近没看到一只羊。", "I haven't seen any sheep yet.",
+                 "I didn't run into any zombies.", "村人はいなかった。", "羊は一匹もいなかった。", "ダイヤは一つも見つからなかった。", "石炭鉱石を掘った。", "馬鹿みたいに回った。", "好牛ヾ(≧▽≦)ノ"):
         check("b15_a_true_note", wn.unconfirmed_things(text, land) == [], (text, wn.unconfirmed_things(text, land)))
     for text, names, want in (
             ("我看到一张书桌。", land, "desk"), ("我手里有煤了。", land, "coal"), ("我收了一些小麦。", {"wheat_seeds"}, "wheat"), ("我看到了南瓜。", {"pumpkin_seeds"}, "pumpkin"),
             ("我拿到了铁锭。", {"iron_ore"}, "iron"), ("我看到了玻璃。", {"glass_pane"}, "glass"), ("我有钻石。", {"diamond_pickaxe"}, "diamond"), ("还挖到了金子。", land, "gold"),
-            ("我捡到了黄金。", land, "gold"), ("金塊を見つけた。", land, "gold"), ("看到一匹馬和一隻雞。", land, "animal"), ("有匹马在看我。", land, "animal"), ("馬とにわとりを見た。", land, "animal"),
-            ("看到一只鸭子。", land, "animal"), ("I saw wolves.", land, "animal"), ("没想到有钻石。", land, "diamond"), ("There was no wind, only diamonds.", land, "diamond")):
+            ("我捡到了黄金。", land, "gold"), ("金塊を見つけた。", land, "gold"), ("看到一匹馬和一隻雞。", land, "animal"), ("看到一隻雞。", land, "chicken"), ("にわとりを見た。", land, "chicken"), ("有匹马在看我。", land, "animal"), ("馬とにわとりを見た。", land, "animal"),
+            ("看到一只鸭子。", land, "animal"), ("I saw wolves.", land, "animal"), ("没想到有钻石。", land, "diamond"), ("There was no wind, only diamonds.", land, "diamond"),
+            ("我挖到了钻石ヾ(≧▽≦)ノ", land, "diamond"), ("挖到钻石了の！", land, "diamond"), ("看到砖了、すごい。", land, "brick"), ("我挖到了一个钻石块。", land, "diamond"), ("我看到了鑽石塊。", land, "diamond"),
+            ("我戴上了钻石头盔。", land, "diamond"), ("脚下有砾石块。", land, "gravel"), ("我差点没看到钻石。", land, "diamond"), ("差一点就没发现钻石。", land, "diamond"),
+            ("羊がないていた。", land, "animal"), ("我看到了羊。", {"cooked_chicken"}, "animal"), ("I saw a chicken.", land, "chicken")):
         check("b15_a_false_note", want in wn.unconfirmed_things(text, names), (text, wn.unconfirmed_things(text, names)))
-    for name, word in (("deepslate_coal_ore", "煤矿"), ("raw_gold", "金子"), ("gold_ingot", "金锭"), ("white_carpet", "地毯"), ("stone_bricks", "石砖"), ("oak_fence", "栅栏"), ("carrots", "作物")):
+    for name, word in (("deepslate_coal_ore", "煤矿"), ("raw_gold", "金子"), ("gold_ingot", "金锭"), ("white_carpet", "地毯"), ("stone_bricks", "石砖"), ("oak_fence", "栅栏"), ("carrots", "作物"), ("wheat_seeds", "小麦种子"), ("pumpkin_seeds", "南瓜種子"), ("wheat_seeds", "小麦の種子"), ("pumpkin_seeds", "pumpkin seeds")):
         check("b15_a_name_of_the_game", wn.unconfirmed_things(f"我看到了{word}。", {name}) == [], (name, word))
     check("b15_beside_a_table_is_no_craft", wn.clean_note({"did": "我在合成臺旁邊看了看。"}, "", done=set(), confirmed=land).reason == "")
 

@@ -265,12 +265,11 @@ class BodyVisit:
 
 def _confirmed(data: Data | None) -> set[str]:
     """The names of what she saw, had or changed. Not a block that only looks like its name, what a recipe needs and she
-    lacks, or what the world offered in place of the thing that she wanted."""
+    lacks, what the world offered in place of the thing that she wanted, or what a refusal tells of a place (`Found`): the
+    body tells it before it knows that she can see the place."""
     names: set[str | None] = set()
     if isinstance(data, Changed):
         names |= {data.was, data.now}
-    elif isinstance(data, Found):
-        names.add(data.now)
     elif isinstance(data, Recipe):
         names |= {thing for thing, count in data.needs.items() if count > data.missing.get(thing, 0)}
         names |= {"crafting_table"} if data.table == "near" else set()

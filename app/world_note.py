@@ -88,30 +88,35 @@ def unseen_things(text: str, record: str, names: Any = ()) -> list[str]:
 # (`coal_ore`) that the body confirmed. So a thing that a sentence only mentions is no evidence.
 # Words that hold a word of a thing and are not that thing, more than in NOT_THINGS.
 GAME_NOT_THINGS = (*NOT_THINGS, "狼藉", "狼狈", "狼狽", "狗尾巴", "狗尾草", "蜘蛛网", "蜘蛛網", "猫着腰", "貓著腰", "鸟瞰", "鳥瞰",
-                   "牛乳", "ダイヤル", "ねころ", "パンチ", "パンプス", "兎に角")
+                   "牛乳", "ダイヤル", "ねころ", "パンチ", "パンプス", "兎に角", "馬鹿")
 # The names of a crafting table have a word of `craft`, and to stand beside one is not to craft.
 TABLE_NAMES = ("crafting table", "crafting_table", "合成台", "合成臺", "クラフト台")
-_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
+# Two together: one alone can be a part of a face ("ヾ(≧▽≦)ノ") or の in a Chinese text.
+_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc]{2}")
 # She can tell that a thing was not there: the words directly before it, and in Japanese those after it.
-_NONE_BEFORE = re.compile(r"(?:没有?|沒有?)(?:看到|看见|看見|见到|見到|找到|发现|發現)?(?:什么|什麼|任何|一[个個把块塊座])?$"
-                          r"|(?<![a-z])(?:no|without|(?:did not|didn't|could not|couldn't) (?:see|find))(?: an?| any)? $")
-_NONE_AFTER = re.compile(r"(?:が|は|も)?(?:な(?:い|かった)|見つから|見当たら)")
+# "差点没看到" tells that she did see it, and "ないて" is a cry.
+_NOT_MET = r"(?:没|沒)(?:有|看到|看见|看見|见到|見到|找到|发现|發現|挖到|遇到|碰到)?"
+_NONE_BEFORE = re.compile(r"(?<!差点)(?<!差點)(?<!差一点)(?<!差一點)(?<!差点就)(?<!差點就)(?<!差一点就)(?<!差一點就)" + _NOT_MET
+                          + r"(?:什么|什麼|任何|一[个個把块塊座只隻头頭颗顆])?$"
+                          r"|(?<![a-z])(?:no|without|(?:did not|didn't|could not|couldn't|have not|haven't) (?:see|seen|find|found|run into))(?: an?| any)? $")
+_NONE_AFTER = re.compile(r"(?:が|は|も)?(?:一[つ匹人個頭]も)?(?:い?な(?:い(?!て|た)|かった)|見つから|見当たら)"
+                         r"|一[个個把块塊座只隻头頭颗顆](?:都|也)(?:没|沒)(?:有|看到|看见|看見|见到|見到|找到|发现|發現|挖到|遇到|碰到)")
 # `iron_block` is iron, but `wheat_seeds` is no wheat, `glass_pane` no glass and `diamond_pickaxe` no diamond.
 _FORMS = ("ore", "ingot", "block", "nugget")
 
 
 def _index(words_of: Callable[[Any], tuple[str, ...]], pattern: Callable[[str], re.Pattern[str]]) -> list[tuple[re.Pattern[str], frozenset[str]]]:
-    """Each word with the things that it names, the longest word first. A thing that is not checked is left out of them."""
+    """Each word with the things that it names. A thing that is not checked is left out of them."""
     found: dict[str, set[str]] = {}
     for term, names in {**ALL_THINGS, **GAME_THINGS}.items():
         for word in words_of(names):
             found.setdefault(word, set()).update({term} if names.check else ())
-    return [(pattern(word), frozenset(found[word])) for word in sorted(found, key=lambda word: (-len(word), word))]
+    return [(pattern(word), frozenset(found[word])) for word in sorted(found)]
 
 
 _GAME_EN = _index(lambda names: names.en, _english)
 _GAME_ZH = _index(lambda names: (*names.zh, *names.zh_tw), lambda word: re.compile(re.escape(word)))
-_GAME_JA = _index(lambda names: names.ja, lambda word: re.compile(re.escape(word)))
+_GAME_JA = _index(lambda names: (*names.zh, *names.zh_tw, *names.ja), lambda word: re.compile(re.escape(word)))
 
 
 def _named(name: str) -> frozenset[str]:
@@ -128,18 +133,18 @@ def unconfirmed_things(text: str, confirmed: Collection[str]) -> list[str]:
     """The things that `text` names and that no name of the game in `confirmed` is."""
     have = frozenset().union(*map(_named, confirmed))
     missing: set[str] = set()
-    # A Japanese word can be a part of a Chinese one (牛), so each language has its own words.
+    # A Japanese word can be a part of a Chinese one (牛), so only a text with kana has the Japanese words too.
     tables = (_GAME_JA if _KANA.search(text) else _GAME_ZH, _GAME_EN)
     for part in _PARTS.split(text.casefold().replace("_", " ")):
         for word in GAME_NOT_THINGS:
             part = part.replace(word, " ")
-        for pattern, things in (row for table in tables for row in table):
-            if not (found := list(pattern.finditer(part))):
+        found = [(*one.span(), things) for table in tables for pattern, things in table for one in pattern.finditer(part)]
+        for start, end, things in found:
+            # A word inside a longer one is not that thing (煤 in 煤矿). Two words that share a sign both count (钻石块).
+            inside = any(low <= start and end <= high and high - low > end - start for low, high, _ in found)
+            if inside or not things or things & have or _NONE_BEFORE.search(part[:start]) or _NONE_AFTER.match(part[end:]):
                 continue
-            told = any(not _NONE_BEFORE.search(part[:one.start()]) and not _NONE_AFTER.match(part[one.end():]) for one in found)
-            if told and things and not things & have:
-                missing |= things
-            part = pattern.sub(lambda one: "\0" * len(one[0]), part)
+            missing |= things
     return sorted(missing)
 
 

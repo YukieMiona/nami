@@ -4,10 +4,10 @@ name: World body
 # and the supervisor with the body on a real server that lives for one run (job `server`, `try.mjs`).
 on:
   push:
-    paths: [ ops/world-body/**, app/world_*.py, app/world/names.py, prompts/en/world_body_visit.txt, tests/eval/nami_cli.py, .github/workflows/world-body.yml ]
+    paths: [ ops/world-body/**, app/world_*.py, app/world/names.py, prompts/en/world_body_visit.txt, prompts/en/world_note.txt, tests/eval/nami_cli.py, .github/workflows/world-body.yml ]
   pull_request:
     branches: [ main ]
-    paths: [ ops/world-body/**, app/world_*.py, app/world/names.py, prompts/en/world_body_visit.txt, tests/eval/nami_cli.py, .github/workflows/world-body.yml ]
+    paths: [ ops/world-body/**, app/world_*.py, app/world/names.py, prompts/en/world_body_visit.txt, prompts/en/world_note.txt, tests/eval/nami_cli.py, .github/workflows/world-body.yml ]
   workflow_dispatch:
 
 permissions:

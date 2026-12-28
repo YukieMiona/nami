@@ -136,6 +136,8 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
     if visit.end != "error" and (visit.steps or visit.end != "time"):
         await _note(llm, visit, before, "\n\n".join(record), trip.confirmed, left=lambda: left() + wt.NOTE_SECONDS)
         visit.seconds = monotonic() - started
+    elif visit.end == "time":  # she did nothing, so there is nothing to tell
+        visit.note = Note(reason="time")
     return visit
 
 
