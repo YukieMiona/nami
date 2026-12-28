@@ -654,6 +654,14 @@ def close_interrupted(settings: Any, *, now: float) -> World:
         return world
 
 
+def save_record(settings: Any, world: World) -> None:
+    """Save her history only, after a visit to a real game: the file of the terrain stays as it is."""
+    with _FILES:
+        _need(read_record(Path(world_dir(settings))).map_history.seed == world.seed, "different map")
+        _commit_record(settings, world)
+        world.revision = 0
+
+
 def _commit_record(settings: Any, world: World) -> None:
     """Replace the record only. The terrain is encoded too: a world that cannot be saved starts no visit."""
     folder = Path(world_dir(settings))

@@ -7,6 +7,7 @@
 - `map_png(world, now, tz_offset)` and `view_png(world, now, tz_offset)` are the two pictures.
 - `note_visit`, `last_visit`, `note_told`, `add_wish` and `wish_times` keep the times of her visits
   and her wishes in the file, for the worker of her own time (app/world_time.py).
+- `save_record` saves her history (her goal, wishes and times) and no block; `put_goal` changes her goal.
 - `reserve_visit` charges a visit before it does anything, and `close_interrupted` closes one whose process stopped.
 - `load`, `save`, `open_world` and `world_dir` use the visit record and terrain in WORLD_DIR
   (default `<DATA_DIR>/world`). A file that cannot be read raises WorldUnreadable and is kept.
@@ -17,7 +18,7 @@ The engine reads no clock and no random source. The same seed gives the same lan
 
 from __future__ import annotations
 
-from .actions import ACTIONS, act
+from .actions import ACTIONS, act, put_goal
 from .common import NOT_DONE
 from .describe import look_text, what_changed
 from .house import project_text
@@ -39,13 +40,14 @@ from .state import (
     open_world,
     reserve_visit,
     save,
+    save_record,
     wish_times,
     world_dir,
 )
 
 __all__ = [
     "ACTIONS", "FROM_BAG", "NOT_DONE", "RecordCommitted", "World", "WorldUnreadable", "act", "add_wish", "close_interrupted", "file_error", "last_visit", "load", "look_here",
-    "look_text", "map_png", "new_world", "note_acts", "note_told", "note_visit", "open_world", "project_text", "reserve_visit", "room_count_text",
-    "room_fact", "save", "view_png", "what_changed", "window_of", "window_text",
+    "look_text", "map_png", "new_world", "note_acts", "note_told", "note_visit", "open_world", "project_text", "put_goal", "reserve_visit", "room_count_text",
+    "room_fact", "save", "save_record", "view_png", "what_changed", "window_of", "window_text",
     "wish_times", "world_dir",
 ]

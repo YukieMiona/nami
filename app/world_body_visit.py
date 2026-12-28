@@ -10,15 +10,16 @@ are those of a visit to her other world (`WorldWorker.rounds`, `app/world_time.p
 - The evidence of the note is what the body confirmed: `BodyVisit.confirmed` for the things, `Effects` for what she did.
   The texts that she read are no evidence: a recipe names what she lacks, and she chooses the recipe.
 
-No job of the bot calls this module, and it writes nothing: no visit is charged, and the note goes only to the caller.
-`tests/eval/nami_cli.py visit --body` with `--model` or `--real` does.
+This module writes nothing. The caller charges the visit and keeps its result: `WorldWorker` (`app/world_time.py`) for her own
+visits. `tests/eval/nami_cli.py visit --body` with `--model` or `--real` keeps nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,7 +33,7 @@ from .trace import text as trace_text
 from .trace import trace
 from .world_body import SPARE_SECONDS, Body
 from .world_body_data import WANTS
-from .world_body_tool import TOOL_NAME, BodyVisit, Effects, body_tool
+from .world_body_tool import GOAL, TOOL_NAME, BodyVisit, Effects, body_tool
 from .world_note import Note, clean_note
 from .world_prompt import body_visit_prompt, note_prompt
 
@@ -58,12 +59,15 @@ class Before:
     now: float = 0.0
     locale: str = "en"
     muted: tuple[str, ...] = ()
+    can_tell: bool = False  # the note can have a line for the owner
+    # Changes her goal and gives what she reads: with it, the tool has `set_goal`.
+    set_goal: Callable[[Any], str] | None = None
 
 
 @dataclass
 class RealVisit(wt.Visit):
-    """What one visit did. No charge, goal or wish of `Visit` is used yet. `end` can also be `closed` (she did not come in,
-    or saw nothing) and `over` (the visit of the body ended)."""
+    """What one visit did. `end` can also be `closed` (she did not come in, or saw nothing), `not_charged` (the caller gave no
+    `Before`) and `over` (the visit of the body ended)."""
 
     entered: str = ""  # what she read when she came
     system: str = ""
@@ -79,15 +83,23 @@ def _done_kinds(effects: Effects) -> set[str]:
     return {kind for kind, done in (("dig", effects.dug), ("place", effects.placed), ("craft", effects.crafted)) if done}
 
 
-async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
-                     monotonic: Callable[[], float] = time.monotonic) -> RealVisit:
-    """One visit with a new `body`, which is closed after it in each case. `steps` is the most actions."""
+def effect_kinds(effects: Effects) -> list[str]:
+    """The kinds of action that the body confirmed, for `note_acts`, with the names of her other world."""
+    return [*["move"] * len(effects.walked), *["dig"] * sum(effects.dug.values()), *["collect"] * bool(effects.gained),
+            *["place"] * sum(effects.placed.values()), *["craft"] * len(effects.crafted)]
+
+
+async def visit_body(llm: Any, body: Body, before: Before | Callable[[], Awaitable[Before | None]], *, steps: int,
+                     monotonic: Callable[[], float] = time.monotonic, visit: RealVisit | None = None) -> RealVisit:
+    """One visit with a new `body`, which is closed after it in each case. `steps` is the most actions.
+
+    `before` can be a function: it runs when she came in and looked, before the first model request. It charges the visit
+    and gives what she brings, or None: then the visit ends. `visit` gets what she did, also when an error goes on.
+    """
     started = monotonic()
-    visit, trip = RealVisit(started=before.now), BodyVisit(body)
+    visit, trip = visit or RealVisit(started=0.0), BodyVisit(body)
+    visit.effects = trip.effects
     record: list[str] = []
-    wished = [*before.wished, *[0.0] * len(before.wishes)]
-    kept = [(wish, when) for wish, when in zip(before.wishes, wished, strict=False) if not mentions_muted(wish, before.muted)]
-    visit.wishes = [wish for wish, _ in kept]
 
     def left() -> float:
         return wt.VISIT_SECONDS - wt.NOTE_SECONDS - (monotonic() - started)
@@ -100,13 +112,21 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
             return NO_TIME, False
         given = call.arguments if isinstance(call.arguments, dict) else {}
         action, args = given.get("action"), given.get("args")
-        name = action if isinstance(action, str) and action in WANTS else "unknown"
+        name = action if isinstance(action, str) and action in actions else "unknown"
+        was = copy.deepcopy(trip.effects)
         if call.name != TOOL_NAME:
             result = f"{engine.NOT_DONE}: the only tool here is `{TOOL_NAME}`."
+        elif name == GOAL:
+            result = before.set_goal(args.get("goal") if isinstance(args, dict) else None)
+            if not result.startswith(engine.NOT_DONE):
+                result, visit.changed = f"Done. {result}", visit.changed + 1
+        elif name == "unknown" and before.set_goal:
+            result = f"{engine.NOT_DONE}: there is no such action. The actions are {', '.join(actions)}."
         elif (seconds := min(ACTION_SECONDS, left())) < _least(name):
             result = NO_TIME
         else:
             result = await trip.act(given, seconds)
+            visit.changed += trip.effects != was
         if result.startswith(engine.NOT_DONE) and visit.refuse(name, args):
             result = f"{result} {wt.STUCK_LINE}"
         if trip.over:
@@ -123,16 +143,26 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
         if trip.last.status != "ok":
             visit.end, visit.error = "closed", f"{trip.last.status} {trip.last.reason}"
             return visit
+        if not isinstance(before, Before):
+            before = await before()
+            if before is None:
+                visit.end = "not_charged"
+                return visit
+        visit.started = before.now
+        actions = (*WANTS, *([GOAL] if before.set_goal else []))
+        wished = [*before.wished, *[0.0] * len(before.wishes)]
+        kept = [(wish, when) for wish, when in zip(before.wishes, wished, strict=False) if not mentions_muted(wish, before.muted)]
+        visit.wishes = [wish for wish, _ in kept]
         record.append(f"When you came:\n{visit.entered}")
         visit.system = body_visit_prompt(
             name=before.name, look=visit.entered.removeprefix("Done. "), wishes=visit.wishes, wished=[when for _, when in kept],
             goal="" if mentions_muted(before.goal, before.muted) else before.goal, steps=steps, locale=before.locale,
-            notes=[line for line in before.notes if not mentions_muted(line, before.muted)], now=before.now, own=before.own,
+            notes=[line for line in before.notes if not mentions_muted(line, before.muted)], now=before.now, own=before.own, actions=actions,
         )
-        await wt.WorldWorker.rounds(llm, visit, one, system=visit.system, tool=body_tool(), limit=steps, left=left, skipped_text=SKIPPED)
+        await wt.WorldWorker.rounds(llm, visit, one, system=visit.system, tool=body_tool(goal=GOAL in actions), limit=steps, left=left, skipped_text=SKIPPED)
     finally:
         await body.close()
-        visit.effects, visit.seconds = trip.effects, monotonic() - started
+        visit.seconds = monotonic() - started
     if visit.end != "error" and (visit.steps or visit.end != "time"):
         await _note(llm, visit, before, "\n\n".join(record), trip.confirmed, left=lambda: left() + wt.NOTE_SECONDS)
         visit.seconds = monotonic() - started
@@ -144,7 +174,7 @@ async def visit_body(llm: Any, body: Body, before: Before, *, steps: int,
 async def _note(llm: Any, visit: RealVisit, before: Before, record: str, confirmed: set[str], *, left: Callable[[], float]) -> None:
     if not visit.steps:
         record += "\n\nYou did no action."
-    system = note_prompt(name=before.name, can_tell=False, locale=before.locale, wishes=visit.wishes, own=before.own)
+    system = note_prompt(name=before.name, can_tell=before.can_tell, locale=before.locale, wishes=visit.wishes, own=before.own)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": record[-wt.RECORD_CHARS:]}]
     seconds = left()
     try:

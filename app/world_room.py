@@ -36,7 +36,7 @@ from .refusal import Refusal
 from .world.common import refuse
 from .world.gen import MAX_SEED
 from .world.state import FILE_NAME, MAX_FILE_BYTES, RECORD_FILE, TERRAIN_FILE, read_record
-from .world_facts import TIME_LIMIT
+from .world_facts import TIME_LIMIT, real_world
 
 log = logging.getLogger(__name__)
 
@@ -157,12 +157,12 @@ def _read_clock(path: str) -> tuple[int, float]:
 
 
 def window_line(settings: Any, now: float) -> str:
-    """The window of her room in a reply: the hour and the weather of her world ("" with no world).
+    """The window of her room in a reply: the hour and the weather of her world ("" with no world, or with a real one).
 
     Reads only the seed and the time of making, once for each version of the file. A file that cannot be
     read gives one WARN line, and no line again until the file changes.
     """
-    if not getattr(settings, "world_enabled", False):
+    if not getattr(settings, "world_enabled", False) or real_world(settings):
         return ""
     folder = engine.world_dir(settings)
     path = os.path.join(folder, RECORD_FILE)
