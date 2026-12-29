@@ -7620,6 +7620,7 @@ def _s42c_run(group: str) -> None:
             "missing": ({**five, "fails": ["a limit of 5", "no empty name"]}, "did not fail: no empty name"),
             "extra": (tiny("", "if False:", "check('a limit of 5', False)\ncheck('no empty name', False)\nif False:", "a limit of 5", **script), "another assertion failed: no empty name"),
             "crash": (tiny("", "if False:", "check('a limit of 5', False)\nif True:", "a limit of 5", **script), "crash"),
+            "no_report": (tiny("", "if False:", "check('a limit of 5', False)\nimport os; os._exit(1)\nif False:", "a limit of 5", **script), "crash"),
             "timeout": (tiny("", "if False:", "check('a limit of 5', False)\nimport time; time.sleep(8)\nif False:", "a limit of 5", **script), "timeout"),
             "signal": (tiny("", "if False:", "check('a limit of 5', False)\nimport os; os.kill(os.getpid(), 9)\nif False:", "a limit of 5", **script), "signal"),
             "skip": (tiny("", "if False:", "check('a limit of 5', False)\nprint('[SKIP] other')\nif False:", "a limit of 5", **script), "skip"),
@@ -7640,7 +7641,7 @@ def _s42c_run(group: str) -> None:
             "noop_patch": ({**patched, "patch": patch_text.replace("+    return True", "+    return bool(text)")}, "changes nothing"),
             "before": ({**five, "suite": "test_tiny_more"}, "unchanged"),
         }
-        groups = {"reports": "untested wrong colon missing extra empty status absent before", "stops": "crash timeout signal skip",
+        groups = {"reports": "untested wrong colon missing extra empty status absent before", "stops": "crash no_report timeout signal skip",
                   "paths": "file_link absolute three old_patch noop_patch", "node": "node_crash node_hang node_skip node_colon node_link package extension"}
         red = {key: red[key] for key in groups[group].split()}
         code, out = run(_s42c_list(node if group == "node" else five, *({**c, "name": name} for name, (c, _) in red.items())))
