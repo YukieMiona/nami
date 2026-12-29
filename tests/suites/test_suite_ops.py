@@ -7518,13 +7518,13 @@ def test_s42c_control_lists() -> None:
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as said:
             path = Path(tmp) / "bad.toml"
             path.write_text(text, encoding="utf-8")
-            with patch.object(controls, "attempt", return_value=(0, {"a limit of 5"}, set(), "")):
+            with patch.object(controls, "attempt", side_effect=AssertionError("worker started")):
                 try:
                     code = controls.main([str(path)])
-                except (TypeError, ValueError, AttributeError):
+                except (AssertionError, TypeError, ValueError, AttributeError):
                     code = -1
             out = said.getvalue()
-        check(f"s42c_list_{name}", code == 1 and out.startswith("RED") and "unchanged" not in out
+        check(f"s42c_list_{name}", code == 1 and out.startswith("RED")
               and (name in ("empty", "array", "table", "not_toml", "top") or name in out), (code, out[:400]))
 
 
