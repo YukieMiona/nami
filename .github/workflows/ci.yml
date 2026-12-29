@@ -44,6 +44,13 @@ jobs:
       - name: Ruff
         run: ruff check .
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Real Node control reporter
+        run: PYTHONPATH=.:tests/suites python -c 'from tests.suites.test_suite_ops import test_s42d_real_node_reporter as run; run()'
+
       - name: Suites
         env:
           TEST_RUNNER_TIMEOUT: "300"   # seconds for one suite; a hosted runner is slow

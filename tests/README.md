@@ -8,6 +8,7 @@ This directory holds the test suites, the runner, and the offline guard.
 |---|---|
 | `manifest.py` | Gives the 25 suites in `SUITES`. Each entry gives the script, the timeout, the modules that are necessary for the suite, and if it is a critical suite. |
 | `run_all.py` | The runner. It runs each suite in a different process and sandbox, without pytest. |
+| `controls.py` | The control runs: it removes one guard at a time and proves that the named assertions fail. |
 | `test_suites.py` | A pytest driver for the same suites, with the same rules as the runner. |
 | `runner_policy.py` | Rules for the two drivers: how to read suite output, when a suite can skip, and how to make and remove sandboxes. |
 | `offline_guard.py` | The offline guard. It stops network access, the `.env` file with your secrets, and production databases. |
@@ -41,6 +42,35 @@ On a machine with a small memory, add `-j 1` to the runner.
 The workflow `.github/workflows/ci.yml` runs ruff and all suites for each PR and for `main`.
 
 You can also run one suite directly: `python tests/suites/test_suite_ops.py`. A suite that reads a locale catalog sets `BOT_LOCALE` itself, so a direct run and a run through the runner use the same locale.
+
+## Control runs
+
+A control run removes one guard, to prove that a test catches it. Make a branch `try/<name>` from the branch that has the guard and the test. Do not change the code there. Add only the list `tests/controls.toml`:
+
+```toml
+[[control]]
+name = "a build has one layer"
+suite = "ops/world-body/body/test/session.test.mjs"   # or a name of manifest.py, such as "test_suite_db"
+file = "ops/world-body/body/actions.mjs"
+old = '''if (![a, b, c].includes(1)) return'''            # must be in the file one time
+new = '''if (false) return'''
+fails = ["build refuses more than 16 cells, a thick shape and a block that place does not take"]
+```
+
+- Use nonempty text for each field, except `new = ""` to delete a guard. In `fails`, list each full name once, including colons but excluding failure details.
+- For Python, use the names of `check` calls. For Node, select one `*.test.mjs` file with distinct test names. Include failed parent tests in `fails`.
+- Each listed check must run and pass on the unchanged code. Run every baseline check again after the edit. Only a Python suite that stops at its first failed `check` can stop early.
+- In place of `file`, `old` and `new`, use `patch` for the text of a `git diff`. To show that a test fails on the code before a change, use the diff that goes back: `git diff HEAD origin/main -- app/`.
+- The push starts the workflow `.github/workflows/controls.yml`. To run the list on this computer, use `python tests/controls.py`.
+- A second push that does not change the list starts no run. Use `gh workflow run controls.yml --ref try/<name>`.
+- The run is green (exit code 0) when each control is `caught`: the suite passes on the unchanged code, and then exactly the assertions of `fails` fail.
+- The run is red in these cases, and a line that starts with `RED` gives the control and the reason:
+  - nothing fails, or an assertion of `fails` does not fail;
+  - another assertion fails;
+  - the suite runs no checks, skips a check, crashes or times out, even after a failed assertion;
+  - the change does not apply, changes nothing or points outside the copy;
+  - the suite does not pass on the unchanged code.
+- Delete the branch after you have the result. Do not put a list on `main`.
 
 ## The test image
 
