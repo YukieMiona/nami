@@ -2066,6 +2066,8 @@ def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
         ("her_advice_in_brackets", "（注意：带伞\n还有水）", ["（注意：带伞", "还有水）"]),
         ("a_list_after_a_bracket", "清单（按顺序）：\n1. 洗菜\n2. 切菜", ["清单（按顺序）", "1. 洗菜", "2. 切菜"]),
         ("her_open_bracket", "好耶（\n明天去吗", ["好耶（", "明天去吗"]),
+        ("action_before_link", "（她低头\n没说话）看[这里](https://www.example.org/\npath)好",
+         ["看[这里](https://www.example.org/", "path)好"]),
     ):
         got = sent(raw)
         check(f"n84_{name}", got == want, got)
@@ -2086,6 +2088,11 @@ def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
         shown = {read(raw[:end]) for end in range(len(raw) + 1)}
         shown.add(read(raw + "|||"))
         check(f"n84_preview_{name}", shown == {"", want}, shown)
+
+    for name, words in (("laugh", "她笑了（草"), ("sad", "今天好累:(")):
+        raw = f"（她低头\n没说话）{words}\n周末见"
+        got = sent(raw), stream_text(raw)
+        check(f"n84_after_action_{name}", got == ([words, "周末见"], words), got)
 
     got = sent("[心理活动：开心]\n今天好开心。我们去玩吧。走啦。", max_sentences=1, whole_first=True)
     check("n84_the_first_bubble_stays_whole_after_a_note", got == ["今天好开心。我们去玩吧。走啦。"], got)
