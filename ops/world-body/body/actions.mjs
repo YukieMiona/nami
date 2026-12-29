@@ -249,6 +249,9 @@ async function confirmed (bot, signal) {
   } finally { bot._client.removeListener('statistics', on) }
 }
 
+/** True for a cell in the list `keep` of the config: a block there is a part of a building. */
+const keeps = (bot, cell) => bot.kept.has(cell.join())
+
 function look (bot) {
   const view = new View(bot); const [x, y, z] = feet(bot); const cells = []; const kinds = new Map()
   const { side, down, up } = VIEW
@@ -257,8 +260,9 @@ function look (bot) {
   for (const at of cells.sort((a, b) => away(a) - away(b))) {
     const name = view.block(...at)?.name
     if (!name || AIR.has(name) || !view.bare(at) || !view.sees(at)) continue
-    if (kinds.has(name)) kinds.get(name).count++
-    else kinds.set(name, { name, at, count: 1, sure: !SUBSTITUTES.has(name) })
+    const had = kinds.get(name)
+    // A block of a building is no use to her when she can dig another one of its kind, so that one takes its place.
+    if (!had || (keeps(bot, had.at) && !keeps(bot, at))) { kinds.delete(name); kinds.set(name, { name, at, count: 1 + (had?.count ?? 0), sure: !SUBSTITUTES.has(name) }) } else had.count++
   }
   return ['ok', '', { ...state(bot), blocks: [...kinds.values()].slice(0, VIEW.kinds), more: Math.max(0, kinds.size - VIEW.kinds) }]
 }
@@ -353,6 +357,7 @@ async function dig (bot, { x, y, z, block: name }, signal, left) {
   if (near(view.eye, cell) > REACH) return ['refused', 'too_far', {}]
   if (!view.sees(cell)) return ['refused', 'not_in_sight', {}]
   if (block.name !== name) return ['refused', 'other_block', { now: block.name }]
+  if (keeps(bot, cell)) return ['refused', 'kept', {}]
   if (!block.diggable || WET.has(name)) return ['refused', 'cannot_dig', {}]
   const danger = () => {
     const now = new View(bot); const under = y - feet(bot)[1]

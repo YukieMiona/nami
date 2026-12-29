@@ -38,16 +38,16 @@ Each frame is one line of JSON: at most 4096 bytes to the body, and at most 1638
 
 ## The body
 
-It needs Node 22. Install its one package, [mineflayer](https://github.com/PrismarineJS/mineflayer), from the lock file: `cd body && npm ci --ignore-scripts`. The folder then has 547 MB, 510 MB of it the data of all game versions. Then `command` is `["/usr/bin/node", "<path>/body/body.mjs", "<path>/body.json"]`, and `body.json` is `{"host": "127.0.0.1", "port": 25565, "username": "<player>"}`. The default of `host` is 127.0.0.1. There is no password: the server must have `online-mode=false`, so do not make it reachable from the internet.
+It needs Node 22. Install its one package, [mineflayer](https://github.com/PrismarineJS/mineflayer), from the lock file: `cd body && npm ci --ignore-scripts`. The folder then has 547 MB, 510 MB of it the data of all game versions. Then `command` is `["/usr/bin/node", "<path>/body/body.mjs", "<path>/body.json"]`, and `body.json` is `{"host": "127.0.0.1", "port": 25565, "username": "<player>"}`. The default of `host` is 127.0.0.1. With `"keep": "<path>/keep.json"`, she cannot dig the blocks of the buildings: the file is a JSON list of cells, `[[x, y, z], ...]`. List the cells that have a block, not the air in a room: she can place a thing in an empty place and take it away again. A wrong file starts nothing. There is no password: the server must have `online-mode=false`, so do not make it reachable from the internet.
 
 It speaks the version 26.1. A newer server needs the plugins ViaVersion and ViaBackwards.
 
 | Request | `data` of an `ok`, and the reasons of a `refused` |
 |---|---|
 | `open` | `at`, `cell` (of her feet), `health`, `food`, `time` (0 to 23999), `hand` and `bag`. `no_server`, `no_answer`, `no_chunks`, `full`, `not_allowed`, `version`, `twice`, `too_soon`, `kicked`, `connection`. |
-| `look` `{}` | The same, and `blocks`: at most 40 kinds in sight, each with its nearest cell, a count and `sure`. `more` is the number of other kinds. |
+| `look` `{}` | The same, and `blocks`: at most 40 kinds in sight, each with its nearest cell, a count and `sure`. If the nearest one is in `keep`, the cell is the nearest one that is not, if she sees one. `more` is the number of other kinds. |
 | `walk` `{"x","y","z"}` | The same as `open`. The cell is the one of her feet, in sight and at most 32 blocks away. She breaks and places nothing, and the way goes up 1 block and down 3 at most. `too_far`, `not_loaded`, `not_in_sight`, `no_floor`, `not_safe`, `no_start`, `no_way`. |
-| `dig` `{"x","y","z","block"}` | `cell`, `was`, `now`. `block` is the name that the cell must have. `ambiguous`, `not_loaded`, `too_far`, `not_in_sight`, `other_block`, `cannot_dig`, `under_her`, `not_safe`, `too_slow`, `not_broken`. |
+| `dig` `{"x","y","z","block"}` | `cell`, `was`, `now`. `block` is the name that the cell must have. `ambiguous`, `not_loaded`, `too_far`, `not_in_sight`, `other_block`, `kept`, `cannot_dig`, `under_her`, `not_safe`, `too_slow`, `not_broken`. |
 | `collect` `{}` | The same as `open`, `gained`: names with counts, `left`: at most 40 names, and `more`: the number of other names. She walks to each item in sight that lies 8 blocks away at most, and digs and places nothing. `nothing_near`, `not_reached`, `gone`, `full_bag`, `limit`, `no_confirmation`, or a reason that stopped a walk. |
 | `place` `{"x","y","z","block"}` | `cell`, `was`, `now`, and `axis` for a block that has one. `block` is the name of a block in her bag. `ambiguous`, `cannot_place`, `not_in_bag`, `not_loaded`, `too_far`, `not_in_sight`, `not_free`, `covered`, `not_safe`, `window_open`, `no_neighbour`, `too_slow`, `not_in_hand`, `not_placed`. |
 | `recipe` `{"item","count"}` | `needs` and `missing`: names with counts, `makes`: the number of items, `table`: `none` (she needs no table), `near` or `missing`. She does nothing. `bad_args`, `ambiguous`, `no_recipe`. |
