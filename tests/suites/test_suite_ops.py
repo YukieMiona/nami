@@ -7479,20 +7479,11 @@ sys.exit(int(FAIL > 0))
     # The test image has no Node. Supply the result of the reporter for each case.
     "bin/node": '''#!/bin/sh
 for file; do :; done
-case "$*" in *--test-reporter=tap*)
-    case $(cat "$file") in
-    'guard on'|skip) echo 'ok 1 - a'; exit 0;;
-    'guard off') echo 'not ok 1 - a \\# b'; echo 'not ok 2 - inner: one';;
-    hang) echo 'not ok 1 - a \\# b'; exec sleep 3;;
-    *) echo 'not ok 1 - a \\# b'; echo "not ok 2 - $file";;
-    esac
-    exit 1;;
-esac
 case $(cat "$file") in
 'guard on') echo '{"end":"normal","ran":["a # b","inner: one"],"failed":[],"skipped":[]}'; exit 0;;
 'guard off') echo '{"end":"normal","ran":["a # b","inner: one"],"failed":["a # b","inner: one"],"skipped":[]}';;
 skip) echo '{"end":"normal","ran":["a # b"],"failed":[],"skipped":["inner: one"]}'; exit 0;;
-hang) echo 'not ok 1 - a # b'; exec sleep 3;;
+hang) exec sleep 3;;
 *) echo '{"end":"crash","ran":["a # b"],"failed":["a # b"],"skipped":[]}';;
 esac
 exit 1
@@ -7538,6 +7529,7 @@ def test_s42c_control_failures() -> None:
 
 def test_s42c_control_stops() -> None:
     _s42c_run("stops")
+    _s42c_run("complete")
 
 
 def test_s42c_control_paths() -> None:
@@ -7594,6 +7586,26 @@ def _s42c_run(group: str) -> None:
             check("s42c_full_report", code == 1 and "another assertion failed: case_42" in out, out[:400])
             target.write_text(original, encoding="utf-8")
             return
+        if group == "complete":
+            first = "check('a limit of 5', False)"
+            line = "check('a limit of 5', not few(6), 'the detail')"
+            def edit(name: str, change: str) -> dict:
+                return tiny(name, line, change, "a limit of 5", **script)
+
+            cases = [edit("exit", first + "\nraise SystemExit(1)"),
+                     edit("return", "def run():\n    " + first + "\n    return 1\nsys.exit(run())"),
+                     edit("thread", first + "\nimport threading\nt = threading.Thread(target=lambda: 1/0)\nt.start()\nt.join()"),
+                     edit("trace", first + "\nprint('Traceback (most recent call last):')"),
+                     edit("first", "check('a limit of 5', False, raise_on_fail=True)"),
+                     tiny("delete", " <= 5", "", "a limit of 5")]
+            code, out = run(_s42c_list(*cases[:-1]))
+            for name, reason in (("exit", "incomplete"), ("return", "incomplete"), ("thread", "crash"), ("trace", "crash")):
+                actual = next((x for x in out.splitlines() if f" {name}: " in x), "")
+                check(f"s42c_reject_{name}", actual.startswith("RED") and reason in actual, actual or out[:400])
+            check("s42c_first_check_can_stop", "caught  first:" in out, out[:400])
+            code, out = run(_s42c_list(cases[-1]))
+            check("s42c_delete_guard", "caught  delete:" in out and code == 0, out[:400])
+            return
         outside = Path(tmp) / "outside"
         outside.write_text("unchanged", encoding="utf-8")
         (root / "link").symlink_to(outside)
@@ -7638,6 +7650,41 @@ def _s42c_run(group: str) -> None:
         check(f"s42c_one_red_{group}", code == 1 and f"CONTROLS caught=1 red={len(red)}" in out, (code, out[-300:]))
         check(f"s42c_tree_{group}", (root / "app/limits.py").read_text(encoding="utf-8") == _S42C_FILES["app/limits.py"])
         check(f"s42c_outside_{group}", outside.read_text(encoding="utf-8") == "unchanged")
+
+
+def test_s42d_real_node_reporter() -> None:
+    """The real Node process must deliver every named result and finish the report."""
+    from tests import controls
+
+    if not shutil.which("node"):
+        print("S42d: Node unavailable")
+        check("s42d_node_required_in_ci", not os.getenv("GITHUB_ACTIONS"))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp).resolve()
+        (tree / "package.json").write_text("{}", encoding="utf-8")
+        target = tree / "real.test.mjs"
+        start = "import {test, describe} from 'node:test'; import assert from 'node:assert/strict';\n"
+        failure = "test('first: test', () => assert.fail('expected'))\n"
+
+        def run(source: str) -> tuple[int, dict]:
+            target.write_text(start + source, encoding="utf-8")
+            try:
+                return controls.run(tree, target.name)
+            except ValueError as exc:
+                return 1, {"end": str(exc)}
+
+        code, result = run("test('first: test', () => {})")
+        check("s42d_real_node_pass", code == 0 and result == {"end": "normal", "ran": ["first: test"], "failed": [], "skipped": []}, result)
+        code, result = run(failure)
+        check("s42d_real_node_failure", code == 1 and result["end"] == "normal" and result["failed"] == ["first: test"], result)
+        code, result = run("test.skip('absent', () => {})")
+        check("s42d_real_node_skip", code == 0 and result["skipped"] == ["absent"], result)
+        code, result = run(failure + "test('last', async () => { await new Promise(r => setTimeout(r, 50)); process.exit(1) })")
+        check("s42d_real_node_exit", code == 1 and "crash" in result["end"], result)
+        code, result = run("for (const group of ['left','right']) describe(group, () => test('same', () => {}))")
+        check("s42d_real_node_duplicate", "duplicate" in result["end"], result)
+        print("S42d: real Node reporter ran")
 
 
 def test_s43_one_owner_for_each_setting_row() -> None:
@@ -11698,6 +11745,7 @@ def main() -> int:
     test_s42c_control_stops()
     test_s42c_control_paths()
     test_s42c_control_node()
+    test_s42d_real_node_reporter()
     test_s43_one_owner_for_each_setting_row()
     test_s44_missing_usage_is_not_reported_zero()
     test_s44_each_format_has_one_interface()
