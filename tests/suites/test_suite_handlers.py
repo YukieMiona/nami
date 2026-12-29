@@ -17808,6 +17808,9 @@ def test_quote_at_delivery() -> None:
     short = kit.Row(333, "Ren", "哈哈", message_id=720, ago=1)
     later = kit.Row(444, "Lin", "吃饭啦", message_id=730, ago=0)
     prefix = f"（回复 Mio：{old.text}）"
+    private_old = dataclasses.replace(old, user_id=333, name="Ren")
+    food = kit.Row(333, "Ren", "有人知道火锅店几点关门吗", message_id=718, ago=12)
+    copied = f"（回复 Ren：{old.text}）火锅店一般十点关门，坐地铁到南门再往东走就能看到，记得早点去排队，晚了就没座位啦。"
     for i, (case, rows, answer, errors, shown, stored) in enumerate((
         ("private", [now], "还没呢", [], [0], [0]),
         ("group", [old, now], "还没呢", [], [0], [720]),
@@ -17827,7 +17830,9 @@ def test_quote_at_delivery() -> None:
         ("her_batch", follow, trail, [], [710], [710]),
         ("her_batch_later", [*follow, later], trail, [], [710], [710]),
         ("her_batch_two", follow, trail + "|||记得带水", [], [710, 0], [710, 0]),
-        ("her_batch_second_mark", follow, trail + "|||[[reply:#720]] 你呢", [], [710, 720], [710, 720]),
+        ("her_batch_second_mark", follow, trail + "|||[[reply:#720]] 你呢 [[react:👍]]", [], [710, 720], [710, 720]),
+        ("private_prefix", [private_old, food, now], copied, [], [710], [710]),
+        ("private_expired", [dataclasses.replace(private_old, ago=2000), food, now], copied, [], [0], [0]),
         ("her_prefix", follow, prefix + trail, [], [710], [710]),
         ("her_prefix_stream", follow, prefix + trail, [], [710], [710]),
         ("her_line", follow, "[[reply:1]] " + trail, [], [0], [720]),
@@ -17848,7 +17853,7 @@ def test_quote_at_delivery() -> None:
         ("edited", [old, now], "[[reply:#720]] 好的|||[[reply:#710]] 去西山吧", [None, "quote text invalid"], [0, 710], [720, 710]),
         ("deleted", [old, now], "[[reply:#710]] 去西山吧", ["reply not found"] * 2, [0], [710]),
     )):
-        chat = 333 if case == "private" else -100804 - i
+        chat = 333 if case.startswith("private") else -100804 - i
         origin = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710) if case.startswith("followup") else None
         if case.startswith("her"):
             origin = kit.fake_message(hers.text, kit.chat(chat), 999, "Nami", message_id=715)
@@ -17894,9 +17899,9 @@ def test_quote_at_delivery() -> None:
             moved = [line for line in got.out.log if line.startswith("Stream anchor moved")]
             check("quote_stream_source", "source=first_bubble " in got.sent and moved == [
                 f"Stream anchor moved chat={chat} anchor=710 default=720"], (got.sent, moved))
-        if case.startswith("reaction"):
+        if case.startswith("reaction") or case == "her_batch_second_mark":
             ids = [r["message_id"] for r in bot.reactions]
-            check(f"quote_{case}_on_request", ids == [720 if stream else 710], ids)
+            check(f"quote_{case}_on_request", ids == [710 if case == "reaction" else 720], ids)
         check(f"quote_{case}", (got.shown, got.stored) == (shown, stored), (got.shown, got.stored, got.sent))
         if stream:
             check(f"quote_{case}_started", " streamed=True " in got.sent, got.sent)

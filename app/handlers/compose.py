@@ -317,14 +317,18 @@ def _best_text_match(
     return best_mid
 
 
-def _prefix_match(cand_msgs: list[dict], seg: str, p_author: str, p_snippet: str) -> int:
-    """The message that a copied `(Replying to Author: snippet)` prefix names, 0 when none scores 30."""
+def _prefix_match(cand_msgs: list[dict], seg: str, p_author: str, p_snippet: str, *, private: bool) -> int:
+    """Prefer the copied words. A name alone cannot identify a line in a private chat."""
     matched_mid = 0
     best_p_score = -1.0
     for m in reversed(cand_msgs):
         mid = int(m.get("message_id") or 0)
         author = str(m.get("name") or "").strip()
         mtext = str(m.get("text") or "").strip()
+        if p_snippet and p_snippet in mtext and p_author == author:
+            return mid
+        if private:
+            continue
         p_score = 0.0
         if p_author and author and (p_author in author or author in p_author):
             p_score += 50.0
@@ -461,7 +465,7 @@ def resolve_segment_anchors(
         if reply_prefixes and idx < len(reply_prefixes):
             p_author, p_snippet = reply_prefixes[idx]
             if p_author or p_snippet:
-                matched_mid = _prefix_match(cand_msgs, seg, p_author, p_snippet)
+                matched_mid = _prefix_match(cand_msgs, seg, p_author, p_snippet, private=private)
                 if matched_mid > 0:
                     anchors.append(matched_mid)
                     active_uid = mid_to_uid.get(matched_mid, active_uid)
@@ -1742,9 +1746,6 @@ def _parse_answer(
         resolved_seg_qids.append(mid)
     quote_ref = _resolve_quote(raw, line_count, by_mid, by_index, batch_mids,
                                bot_id=int(getattr(ctx, "bot_id", 0) or 0), chat_id=chat_id)
-    # A mark on a later bubble does not name the first bubble's target.
-    if bubbles and not bubbles[0].quote_id and any(resolved_seg_qids):
-        quote_ref = None
     return Parsed(
         tuple(segments),
         emotion,

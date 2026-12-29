@@ -1579,9 +1579,11 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
         delay = compute_segment_delay(segments[0], settings.segment_delay_min, settings.segment_delay_max)
         await _type_for(bot, run.primary.message, chat_id, delay, site="answer")
 
+    # A later mark can name the reaction target, but it does not address bubble 1.
+    later_mark = answer.quote_ref and any(answer.quote_ids) and not answer.quote_ids[0]
     pick = choose_anchor(
         ctx.store, ctx.bot_id, run.primary.message, streamer.sent_anchor or run.start,
-        turns=turns, segments=segments, quote_ref=answer.quote_ref, direct=direct,
+        turns=turns, segments=segments, quote_ref=None if later_mark else answer.quote_ref, direct=direct,
         streamed=bool(streamer.message_id),
     )
 
@@ -1589,6 +1591,12 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
     # pick onto that set instead of eating a TelegramBadRequest.
     reaction = normalize_reaction(answer.reaction, ctx.settings.reaction_emoji)
     reaction_mid = run.start.message_id if streamer.message_id else pick.message_id
+    if later_mark and not streamer.message_id:
+        kind, number, _ = answer.quote_ref
+        if kind == "history":
+            reaction_mid = number
+        elif 1 <= number <= len(turns):
+            reaction_mid = turns[number - 1].message.message_id
     reacted = bool(reaction) and await _react(bot, chat_id, reaction_mid, reaction, big=answer.react_big)
 
     # The `guards` stage, part 3: an answer with no bubble and no emotion. It runs after the
