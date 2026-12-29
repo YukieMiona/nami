@@ -54,6 +54,7 @@ from ..messages import (
     is_anonymous_sender,
     is_statement,
     page_author,
+    topic_of,
 )
 from ..names import mask_muted, mentions_muted
 from ..near_text import alike, repeats_topic
@@ -94,7 +95,7 @@ from ..trace import text as trace_text
 from ..trace import trace, tracing
 from ..voice import VoiceBox, VoiceNote, for_first_bubble, voice_box
 from .bg import spawn_summary
-from .quoting import QUOTE_LIMIT, clean_quote_snippet, quote_text
+from .quoting import QUOTE_LIMIT, clean_quote_snippet, quote_history, quote_text
 from .reply_trace import Decision, mood
 from .reply_trace import note as note_decision
 
@@ -403,6 +404,7 @@ def resolve_segment_anchors(
     batch_ids: set[int] | None = None,
     prompt_marks: bool = False,
     request_id: int = 0,
+    topic_id: int = 0,
 ) -> list[int]:
     """Choose each bubble's target in this order for a stream, a complete answer and a batch:
 
@@ -415,7 +417,7 @@ def resolve_segment_anchors(
     if not segments:
         return []
 
-    recent_msgs = store.messages.recent(chat_id, 25)
+    recent_msgs = quote_history(store, chat_id, 25, topic_id)
     private = is_private_chat(chat_id)
     batch = batch_ids or set()
     ref_ts = int(recent_msgs[-1].get("ts") or 0) if recent_msgs else 0
@@ -1624,26 +1626,44 @@ def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
     }
 
 
+def _off_topic_marks(prompt: Built, turns: Sequence[PendingTurn], topic_id: int) -> frozenset[int]:
+    """Check resolved marks, not their spelling: an ID can also be a history index or a batch line.
+
+    A positive number is a Telegram ID and -n is the original batch line n. Keep both maps and
+    the entire transcript intact so an excluded mark cannot fall through to a different row.
+    """
+    excluded = {mid for mid, row in prompt.by_mid.items() if row.get("topic_id", 0) != topic_id}
+    for index, turn in enumerate(turns, 1):
+        if topic_of(turn.message) != topic_id:
+            excluded.update((-index, turn.message.message_id))
+    return frozenset(excluded)
+
+
 def _bubble_id(
     qid: int, line_mark: bool, prompt: Built, batch_mids: dict[int, int] | None, line_count: int, bot_id: int,
+    excluded: frozenset[int],
 ) -> int:
     """A member message in the prompt, a batch line (-n), or 0. A bare number cannot name a history index."""
     if not qid:
         return 0
     if batch_mids and qid in batch_mids:
-        return qid
-    row = prompt.by_mid.get(qid)
-    if not row and not line_mark:
-        row = prompt.by_index.get(qid)
-    if row:
-        return 0 if _is_own_row(row, bot_id) else int(row.get("message_id") or 0)
-    return -qid if 1 <= qid <= (line_count or len(batch_mids or {})) else 0
+        mid = qid
+    else:
+        row = prompt.by_mid.get(qid)
+        if not row and not line_mark:
+            row = prompt.by_index.get(qid)
+        if row:
+            mid = 0 if _is_own_row(row, bot_id) else int(row.get("message_id") or 0)
+        else:
+            mid = -qid if 1 <= qid <= (line_count or len(batch_mids or {})) else 0
+    return 0 if mid in excluded else mid
 
 
 def _stream_sink(
     on_text: Callable[[str, int, tuple[str, str]], Awaitable[None]], *, on_screen: Callable[[], bool],
     bot_name: str, options: dict[str, Any], prompt: Built, batch_mids: dict[int, int] | None,
     asleep: bool, bot_id: int, links: tuple[tuple[str, str], ...] = (),
+    excluded: frozenset[int] = frozenset(),
 ) -> OnText:
     """The `on_text` of the model call: the streamer gets the text of `stream_reader` for the answer so far, the
     start of the first bubble that the reply sends. In her sleep time the streamer gets nothing: a `[[pass]]` anywhere in the answer
@@ -1656,7 +1676,7 @@ def _stream_sink(
         bubble = None if asleep else read(raw)
         # The selection can follow a written activity URL. Leave that bubble for the final send or edit.
         if bubble and not any(url in bubble.text and has_page(bubble.text, url) for _, url in links):
-            mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, 1, bot_id)
+            mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, 1, bot_id, excluded)
             await on_text(bubble.text, mid, bubble.prefix)
         return on_screen()
 
@@ -1675,6 +1695,7 @@ def _parse_answer(
     options: dict[str, Any],
     link_id: str,
     one_member: bool = False,
+    excluded: frozenset[int] = frozenset(),
 ) -> Parsed:
     """The `parse` stage: the bubbles of the answer, with their quote IDs and prefixes, and the emotion.
 
@@ -1719,12 +1740,16 @@ def _parse_answer(
     bot_id = int(getattr(ctx, "bot_id", 0) or 0)
     resolved_seg_qids: list[int] = []
     for bubble in bubbles:
-        mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, line_count, bot_id)
+        mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, line_count, bot_id, excluded)
         if bubble.quote_id and not mid:
             note_decision(Decision("anchor", "change", "bubble_quote_missing", "Bubble quote ignored"), chat_id=chat_id)
         resolved_seg_qids.append(mid)
     quote_ref = _resolve_quote(raw, line_count, by_mid, by_index, batch_mids,
                                bot_id=bot_id, chat_id=chat_id)
+    if quote_ref:
+        kind, number, _ = quote_ref
+        if (-number if kind == "line" else number) in excluded:
+            quote_ref = None
     return Parsed(
         tuple(segments),
         emotion,
@@ -1829,8 +1854,9 @@ async def compose_reply(
         took["model_start"] = time.time()
     hour = datetime.now(local_zone(ctx.settings)).hour
     options = _parse_options(ctx, prompt, hour)
+    excluded = _off_topic_marks(prompt, turns, topic_of(message))
     if on_text is not None:
-        on_text = _stream_sink(on_text, on_screen=on_screen, bot_name=bot_name, options=options,
+        on_text = _stream_sink(on_text, on_screen=on_screen, bot_name=bot_name, options=options, excluded=excluded,
                                asleep=known.asleep, links=known.state.her.links, prompt=prompt, batch_mids=batch_mids,
                                bot_id=int(getattr(ctx, "bot_id", 0) or 0))
     try:
@@ -1852,7 +1878,7 @@ async def compose_reply(
     link_id = chosen_link(raw, links, topic="reply", chat_id=chat_id) if links else ""
     parsed = _parse_answer(
         ctx, message, raw, prompt, direct=direct, line_count=line_count, batch_mids=batch_mids, options=options, link_id=link_id,
-        one_member=one_member,
+        one_member=one_member, excluded=excluded,
     )
     note = voice.note_for(parsed.segments, **options) if voice is not None else None
     own: list[tuple[int, str]] = []

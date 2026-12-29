@@ -17,9 +17,10 @@ from typing import TYPE_CHECKING, Any
 from ..access import is_group_chat
 from ..events import log_event
 from ..i18n import calculate_text_relevance
+from ..messages import topic_of
 from ..reply_parse import Fitted, fit_bubbles
 from .compose import best_anchor_turn, quote_snippet, resolve_segment_anchors
-from .quoting import QUOTE_LIMIT, clean_quote_snippet
+from .quoting import QUOTE_LIMIT, clean_quote_snippet, quote_history
 from .reply_trace import Decision
 from .reply_trace import note as note_decision
 
@@ -102,7 +103,7 @@ def default_anchor(ctx: AppContext, chat_id: int, turns: list[PendingTurn], *, n
         fallback_id, _ = ctx.store.messages.last_text(
             chat_id,
             exclude_ids=tuple(t.row_id for t in turns),
-            exclude_user_id=ctx.bot_id,
+            exclude_user_id=ctx.bot_id, topic_id=topic_of(primary.message),
         )
         if fallback_id:
             note_decision(Decision("anchor", "change", "media_fallback", "anchor: before the model", {
@@ -158,6 +159,7 @@ def choose_anchor(
       `Anchor kept on the streamed first bubble`.
     """
     chat_id = message.chat.id
+    topic_id = topic_of(message)
     history_block = None
     history = None
     batch_match = 0
@@ -198,7 +200,7 @@ def choose_anchor(
         age: int | str = "not_read"
         if not direct:
             # For the event log only (the 2-day read counts these joins); it decides nothing.
-            recent_check = store.messages.recent(chat_id, 15)
+            recent_check = quote_history(store, chat_id, 15, topic_id)
             ref_latest = int(recent_check[-1].get("ts") or 0) if recent_check else 0
             target_row = next(
                 (r for r in recent_check if int(r.get("message_id") or 0) == hist_target_mid),
@@ -229,6 +231,8 @@ def choose_anchor(
         primary_origin_id = int(getattr(origin, "message_id", 0) or 0)
         primary_origin_uid = int(getattr(getattr(origin, "from_user", None), "id", 0) or 0)
         history_block = None if primary_origin_uid and primary_origin_uid == bot_id else primary_origin_id
+        # Resolve marks against the original line numbers. Only guesses use the shorter batch.
+        turns = [t for t in turns if topic_of(t.message) == topic_id]
         if len(turns) > 1:
             best_t = best_anchor_turn(turns, reply_first)
             if best_t != turns[-1]:
@@ -249,7 +253,7 @@ def choose_anchor(
 
         # A private chat has one other person: the newest message is the
         # one she answers, so no re-anchoring to an older one (11-08).
-        hist_msgs = store.messages.recent(chat_id, 15) if is_group_chat(chat_id) else []
+        hist_msgs = quote_history(store, chat_id, 15, topic_id) if is_group_chat(chat_id) else []
         best_hist_mid = 0
         best_hist_score = cur_score
         now_cal_ts = int(time.time())
@@ -362,6 +366,7 @@ def bubble_anchors(
         explicit_qids = explicit_qids[1:]
         prefixes = prefixes[1:]
     max_age = 1800 if direct else 180
+    topic_id = topic_of(turns[-1].message)
     seg_anchors = resolve_segment_anchors(
         chat_id,
         ctx.store,
@@ -372,7 +377,8 @@ def bubble_anchors(
         prompt_marks=True,
         request_id=turns[-1].message.message_id if not first_done else anchor,
         history_block=0 if first_done else main.history_block,
-        batch_ids={turn.message.message_id for turn in turns},
+        topic_id=topic_id,
+        batch_ids={turn.message.message_id for turn in turns if topic_of(turn.message) == topic_id},
         reply_prefixes=prefixes,
         # Unprompted, she answers only the last 3 minutes, as the anchor guard does.
         max_age=max_age,

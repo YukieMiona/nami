@@ -136,11 +136,17 @@ def quote_text(quote: object) -> str:
     return str(getattr(quote, "text", "") or "")
 
 
+def quote_history(store: Store, chat_id: int, limit: int, topic_id: int) -> list[dict]:
+    """Keep the chat window and its order. Only quotes, not the prompt, stay in one topic."""
+    return [row for row in store.messages.recent(chat_id, limit) if row.get("topic_id", 0) == topic_id]
+
+
 def reply_target(
     store: Store,
     chat_id: int,
     anchor: int,
     *,
+    topic_id: int = 0,
     first: bool = True,
     segment: int | None = None,
     seen: set[int] | None = None,
@@ -150,7 +156,7 @@ def reply_target(
     """Read the newest message at send time and record a hidden quote in Activity."""
     newest = 0
     try:
-        for row in reversed(store.messages.recent(chat_id, 20) or ()):
+        for row in reversed(quote_history(store, chat_id, 20, topic_id)):
             newest = int(row.get("message_id") or 0)
             if newest > 0:
                 break
