@@ -6480,8 +6480,8 @@ def test_s32_the_batch_writes_its_decision() -> None:
           f"pending={pending} sends={len(bot.sends)}")
 
 
-def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest_id=950, sticker_chat=0):
-    """One direct reply in `chat_id` whose send attempts follow `script` (see `FakeBot`).
+def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest_id=950, sticker_chat=0, direct=True):
+    """One reply in `chat_id` whose send attempts follow `script` (see `FakeBot`).
 
     The store has one sticker for 开心, seen in the chat `sticker_chat` (0 = every chat), so a
     `[[sticker:开心]]` answer can send it when that chat is `chat_id` or 0. The wait
@@ -6509,7 +6509,7 @@ def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest
     stream.SEND_RETRY_WAIT, stream.STICKER_PICK_SECONDS = 0.0, (0.0, 0.0)
     try:
         out = kit.reply_once(
-            settings, kit.chat(chat_id, title), [kit.turn("下班了吗", 111, "Mio", message_id=newest_id)],
+            settings, kit.chat(chat_id, title), [kit.turn("下班了吗", 111, "Mio", message_id=newest_id, direct=direct)],
             earlier=[*earlier, kit.Row(111, "Mio", "下班了吗", message_id=newest_id, ago=1)],
             llm=kit.FakeLLM(answer), bot=bot, bot_id=bot_id, store=store,
         )
@@ -17793,6 +17793,7 @@ def test_quote_at_delivery() -> None:
     from unittest.mock import patch
 
     from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+    from app.handlers import stream as sending
     from tests.doubles import replykit as kit
 
     old = kit.Row(222, "Mio", "周末去哪里爬山比较好", message_id=710, ago=60)
@@ -17819,8 +17820,9 @@ def test_quote_at_delivery() -> None:
     )):
         chat = 333 if case == "private" else -100804 - i
         origin = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710) if case.startswith("followup") else None
+        topic = {"message_thread_id": 8, "is_topic_message": True} if case in ("edited", "deleted") else {}
         turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case != "joined",
-                          message_thread_id=8, is_topic_message=True, reply_to_message=origin)
+                          reply_to_message=origin, **topic)
                  for row in (rows if case in ("batch", "joined") else [now])]
         bot = kit.FakeBot(bot_id=999, script=[TelegramBadRequest(method=None, message=e) if isinstance(e, str) else e for e in errors])
         stream = case.endswith("_stream")
@@ -17842,7 +17844,21 @@ def test_quote_at_delivery() -> None:
     with patch.object(kit.FakeBot, "send_sticker", sticker):
         for text in ("", "好呀"):
             _send_with_script(-100123, text + "[[sticker:开心]]", [], title="Game Hall")
-    check("quote_only_a_sticker_on_its_own", stickers == [950, None], stickers)
+        join, _ = _send_with_script(-100123, "[[sticker:开心]]", [], title="Game Hall", direct=False)
+    check("quote_only_a_sticker_on_its_own", stickers[:2] == [950, None], stickers)
+    check("quote_plain_join_keeps_no_target", stickers[2:] == [None] and any(
+        "anchor=0 source=interjection_plain" in line for line in join.log), (stickers, join.log))
+
+    pick = sending.choose_sticker
+
+    async def animation(*args, **kwargs):
+        return {**await pick(*args, **kwargs), "kind": "animation"}
+
+    stickers.clear()
+    with patch.object(sending, "choose_sticker", animation), patch.object(kit.FakeBot, "send_animation", sticker):
+        for text in ("", "好呀"):
+            _send_with_script(-100123, text + "[[sticker:开心]]", [], title="Game Hall")
+    check("quote_only_an_animation_on_its_own", stickers == [950, None], stickers)
 
     use = _late_voices()
     try:

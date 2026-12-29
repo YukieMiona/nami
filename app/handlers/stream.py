@@ -701,7 +701,7 @@ async def send_segments(
     bot_name: str,
     segments: list[str],
     emotion: str | None,
-    anchor: int = 0,
+    anchor: int | None = None,
     quote: str = "",
     first_done: bool = False,
     max_messages: int = 0,
@@ -723,7 +723,9 @@ async def send_segments(
     """
     chat_id = message.chat.id
     sent_any = first_done
-    anchor = anchor or message.message_id
+    # An explicit 0 is a plain join, also when the only bubble is a sticker.
+    if anchor is None:
+        anchor = message.message_id
     thread_id = getattr(message, "message_thread_id", None)
 
     cap = max_messages if max_messages > 0 else settings.reply_segments_hard_max
