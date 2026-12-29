@@ -156,10 +156,11 @@ _NOT_DONE_EN = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(w) for w in NOT_
 
 
 # More words for `place` in a visit to the real game, where a wall can be there before she comes.
-GAME_BUILT = ("建造", "造好", "砌好", "搭好", "盖好", "蓋好", "建好")
+# "砌好的墙" only describes a wall, and 建造物 is a building.
+GAME_BUILT = re.compile(r"(?:建造(?!物)|[造砌搭盖蓋建]好)(?!的)")
 
 
-def said_done(text: str, names: Any = (), built: tuple[str, ...] = ()) -> set[str]:
+def said_done(text: str, names: Any = (), built: re.Pattern[str] | None = None) -> set[str]:
     """The kinds of action (VERBS) that `text` says that she did. A part with a negation, a wish, a try or an
     earlier time (NOT_DONE_WORDS) says nothing. Her names of places and animals are taken out first."""
     kinds: set[str] = set()
@@ -167,7 +168,7 @@ def said_done(text: str, names: Any = (), built: tuple[str, ...] = ()) -> set[st
         if not part.strip() or any(w in part for w in NOT_DONE_WORDS) or _NOT_DONE_EN.search(part):
             continue
         kinds.update(kind for kind, verb in VERBS.items() if any(w in part for w in verb.cjk) or _VERB_EN[kind].search(part))
-        kinds.update({"place"} if any(w in part for w in built) else ())
+        kinds.update({"place"} if built and built.search(part) else ())
     return kinds
 
 

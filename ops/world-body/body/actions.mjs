@@ -598,8 +598,9 @@ async function build (bot, { x, y, z, to_x: toX, to_y: toY, to_z: toZ, block }, 
   let placed = 0; let had = 0; let why = ''
   while (!why) {
     const view = new View(bot); const count = rest.length
-    // Only a block that `look` can show her: a count of the others tells what is in the ground, or far away.
-    rest = rest.filter(cell => view.block(...cell)?.name !== block || !inView(bot, cell) || !view.sees(cell)); had += count - rest.length
+    // Only a block that `look` can show her, or in reach: a count of the others tells what is in the ground, or far away.
+    const known = cell => (inView(bot, cell) || near(eye, cell) <= REACH) && view.sees(cell)
+    rest = rest.filter(cell => view.block(...cell)?.name !== block || !known(cell)); had += count - rest.length
     let next = null; let skipped = ''
     for (const cell of rest) {
       const { refusal } = spot(bot, cell)

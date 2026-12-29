@@ -528,6 +528,7 @@ test('the same build again goes on with the rest, and a done one costs nothing',
   const count = visit.bot.did.length; assert.deepEqual(await again(), ['ok', '', sum(0, 4, 0)]); assert.equal(visit.bot.did.length, count)
   visit.input.end(); assert.ok(await visit.over())
   const far = fill('dirt', [4, 6], [64, 64], [2, 2]); assert.deepEqual((await build(far, [3, 64, 2], [6, 64, 2])).answer.data, sum(1, 3, 0)) // she sees them, and they need no hand
+  assert.deepEqual((await build({ '0,70,0': 'dirt' }, [0, 70, 0], [0, 70, 0])).answer.data, sum(0, 1, 0)) // in reach, and above what `look` reads
   const taken = bot => setTimeout(() => bot.cells.set('2,64,2', 'dirt'), 150) // another player puts the block that she is about to put
   const got = await build({}, [-1, 64, 2], [2, 64, 2], { slow: 300 }, { during: taken }); assert.deepEqual([...got.said, got.answer.data], ['ok', '', sum(3, 1, 0)])
 })

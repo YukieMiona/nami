@@ -5405,6 +5405,8 @@ def _words_of_the_real_game() -> None:
     for text in ("我用泥土建造了一面墙。", "我造好了一面泥土墙。", "我把泥土墙砌好了。", "我把泥土牆蓋好了。"):
         got = [wn.clean_note({"did": text}, "", done=done, confirmed={"dirt"}).reason for done in (set(), {"place"})]
         check("b15_a_wall_that_was_there", got == ["not_done", ""] and wn.clean_note({"did": text}, "dirt", done=set()).reason == "", (text, got))
+    for text in ("我看到一面砌好的泥土墙。", "我在建造物旁边看到了泥土。", "古い建造物の土を見た。"):
+        check("b15_a_wall_that_she_saw", wn.clean_note({"did": text}, "", done=set(), confirmed={"dirt"}).reason == "", text)
     check("b15_beside_a_table_is_no_craft", wn.clean_note({"did": "我在合成臺旁邊看了看。"}, "", done=set(), confirmed=land).reason == "")
 
 
