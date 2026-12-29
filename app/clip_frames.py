@@ -148,9 +148,10 @@ def own_sound(data: bytes, most: int) -> tuple[bytes, float]:
     """
     out = ("-map", "0:a:0", *_PCM, "-fs", str(most * _PCM_SECOND), "pipe:1")
     try:
-        with tempfile.NamedTemporaryFile(prefix="sound-") as handle:
+        # Closed before ffmpeg reads it: on Windows, no other process can open a temporary file that is open here.
+        with tempfile.NamedTemporaryFile(prefix="sound-", delete_on_close=False) as handle:
             handle.write(data)
-            handle.flush()
+            handle.close()
             samples = _output(media_command((SOUND_FILE, handle.name), then=out))
         seconds = len(samples) / _PCM_SECOND
         encode = media_command((PCM_PIPE, *_PCM, "pipe:0"), then=(*SPEECH_OGG, "-f", "ogg", "pipe:1"))

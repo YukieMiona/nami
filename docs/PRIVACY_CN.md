@@ -34,6 +34,7 @@
 | 视频（`WATCH_LINKS_ENABLED`） | Bilibili，然后是 AI 模型和语音服务 | 读取视频的请求，然后是视频的画面和声音 |
 | 控制面板应用（`PANEL_URL`） | 你的隧道服务商 | 应用显示的内容：她的聊天、记忆和设置，以及成员的名字和她对他们的印象 |
 | 错误报告（`ERROR_ISSUES_REPO`） | 你在 GitHub 上的仓库 | 每类错误，以及她用自己的话写的缺陷报告 |
+| 她在 Minecraft 里的身体（启用 `WORLD_ENABLED` 并填写 `WORLD_BODY_SOCKET` 后） | 你选的 Minecraft 服务器 | 你电脑的 IP 地址、她的玩家名、她在里面做的事。没有聊天内容。 |
 | Jev 的检查（`JEV_API_KEY`） | TypeSafe | 见下一节 |
 
 ### Jev
