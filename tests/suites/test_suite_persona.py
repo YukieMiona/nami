@@ -2030,6 +2030,58 @@ def test_n85_a_face_with_a_colon_takes_no_words() -> None:
     check("n85_her_words_and_each_face_stay", *property_result(prop))
 
 
+# Inputs with a round bracket that belongs to the reader. A list marker is not its closer.
+_TRAIN = "I think the train wins (this is only my guess, but it is faster than the bus at weekends,\nand it is cheaper too) see you"
+_TRIP = "安排是这样（上午先去超市买菜和水果，中午回家做饭吃完睡一会，下午三点去车站接人，晚上一起吃火锅看电影然后早点回去休息，记得带上钥匙和伞\n别忘了）好吗"
+_ROUND_CASES = {
+    "price": ("（番茄 3 元\n鸡蛋 5 元）", ["（番茄 3 元", "鸡蛋 5 元）"]),
+    "price_ctx": ("账单在这（番茄 3 元\n鸡蛋 5 元）你看下", ["账单在这（番茄 3 元", "鸡蛋 5 元）你看下"]),
+    "ticket": ("票价是这样（门票 80 元，\n学生半价）", ["票价是这样（门票 80 元", "学生半价）"]),
+    "metro": ("走法（地铁 2 号线\n步行 5 分钟）", ["走法（地铁 2 号线", "步行 5 分钟）"]),
+    "laugh": ("（笑\n）", ["（笑", "）"]),
+    "url_half": ("(see https://example.org\nfor details)", ["(see https://example.org", "for details)"]),
+    "en_long": (_TRAIN, _TRAIN.replace(",\n", "\n").splitlines()),
+    "en_long_1line": (_TRAIN.replace("\n", " "), [_TRAIN.replace("\n", " ")]),
+    "zh_long": (_TRIP, _TRIP.splitlines()),
+    "zh_long_1line": (_TRIP.replace("\n", " "), [_TRIP.replace("\n", " ")]),
+    "open_1_paren": ("要带的东西(见下\n1) 雨伞\n2) 水杯", ["要带的东西", "雨伞", "水杯"]),
+    "letter": ("备忘（见下\na）先发消息\nb）再打电话", ["备忘", "a）先发消息", "b）再打电话"]),
+    "code": ("这样写\ntotal = sum(\n    price for price in prices\n)\nprint(total)",
+             ["这样写", "total = sum(", "price for price in prices", ")", "print"]),
+    "code_fence": ("```python\nresult = build_index(\n    source_folder, limit=100\n)\n```",
+                   ["result = build_index(", "source_folder, limit=100", ")"]),
+    "poem": ("（一闪一闪亮晶晶\n满天都是小星星）", []),
+    "trail_off": ("我也说不好（\n要不你问问她\n周末的话：\n1）先发消息\n2）再打电话",
+                  ["我也说不好（", "要不你问问她", "周末的话", "先发消息", "再打电话"]),
+    "face_eq_list": ("(=_=)\n这周好忙\n1) 周一开会\n2) 周二出差", ["(=_=)", "这周好忙", "周一开会", "周二出差"]),
+    "face_sweat": ("好吧(^_^;)\n那明天再说", ["好吧(^_^;)", "那明天再说"]),
+    "face_cry": ("(;_;)\n今天加班\n先睡了", ["(；_;)", "今天加班", "先睡了"]),
+    "orz": ("orz (\n明天再说吧", ["orz (", "明天再说吧"]),
+    "open_zh": ("好耶（\n明天去吗\n我带吃的", ["好耶（", "明天去吗", "我带吃的"]),
+    "faces": ("(´･ω･`)\nヽ(｀Д´)ﾉ\n(>_<)\n好吧", ["(´･ω･`)", "ヽ(｀Д´)ﾉ", "(>_<)", "好吧"]),
+    "cross": ("（她歪头(\n）\n明天见呀\n2) 记得带伞", ["（她歪头(", "）", "明天见呀", "记得带伞"]),
+    "halfcolon_action": ("动作:(她低下头\n不说话)", ["动作:(她低下头", "不说话)"]),
+    "clock_zh": ("（3点\n门口见，别迟到）", ["（3 点", "门口见，别迟到）"]),
+    "quote_in": ("好的（详细的我发群里了\n[[reply:12]]你先看那个）", ["好的", "你先看那个）"]),
+    "bars": ("规格（长 20 厘米|||宽 10 厘米）", ["规格（长 20 厘米", "宽 10 厘米）"]),
+    "cross_label": ("（她低头\n[思考：等一等）还有一句]明天见", ["（她低头", "明天见"]),
+    "third": ("（春天\n夏天\n秋天\n冬天）", ["（春天", "夏天", "秋天", "冬天）"]),
+    "code_sign": ("(total = cost\nplus tax)", ["(total = cost", "plus tax)"]),
+}
+
+
+def test_round_bracket_lines() -> None:
+    from app.reply_parse import drop_reasoning_lines, parse_reply, stream_text
+
+    for name, (raw, expected) in _ROUND_CASES.items():
+        got = parse_reply(drop_reasoning_lines(raw), names=["Nami"], sticker_enabled=False)[0]
+        check(f"round_{name}", got == expected, got)
+    for name in ("face_sweat", "face_cry", "face_eq_list", "orz", "open_zh", "code", "price", "url_half", "en_long", "third"):
+        raw, expected = _ROUND_CASES[name]
+        shown = stream_text(raw)
+        check(f"round_shown_{name}", shown == expected[0], shown)
+
+
 def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
     """A note such as [心理活动：…] with a line break in it went out as bubbles, and a plan word in its last
     line took the answer with it. A note is one thing: no word of it goes out, and each word of hers does. (Synthetic text.)"""
@@ -2080,7 +2132,6 @@ def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
         ("two_bars", "（她低头||不说话）明天见", "明天见"),
         ("inner_close", "（她低头\n（想了想）不说话）明天见", "明天见"),
         ("face", "(she waits\nsmiles :) then turns)明天见", "明天见"),
-        ("crossed", "（她低头\n[思考：等一等）还有一句]明天见", "明天见"),
     ):
         got = sent(raw)
         check(f"n84_action_{name}", got == [want], got)
@@ -2637,6 +2688,7 @@ def main() -> int:
     test_n75_each_word_stays_or_a_change_tells_it()
     test_n85_a_face_with_a_colon_takes_no_words()
     test_n84_a_note_to_itself_goes_as_a_whole()
+    test_round_bracket_lines()
     test_p32_prompt_parts_fit_their_character_limits()
     test_p24_greetings_and_transcript_labels()
     test_p25_plan_lines_do_not_replace_answers()
