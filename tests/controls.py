@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                 red += 1
             else:
                 ready.append(item)
-        for item, (code, ran, failed, why) in zip(ready, pool.map(attempt, ready), strict=True):
+        for item, (code, _, failed, why) in zip(ready, pool.map(attempt, ready), strict=True):
             why = why or judge(failed, set(item["fails"]))
             print(f"{'RED' if why else 'caught':<7} {item['name']}: {item['suite']} exit={code}, "
                   f"{why or 'failed: ' + ', '.join(sorted(failed))}", flush=True)
