@@ -15,7 +15,7 @@ class Visit {
   constructor (cells, server, at) {
     this.input = new PassThrough(); this.output = new PassThrough(); this.lines = []; this.seq = 0; this.code = null; this.log = []
     this.output.on('data', data => this.lines.push(...data.toString().trim().split('\n')))
-    const connect = () => { this.bot = new FakeBot(cells, server, at); return this.bot }
+    const connect = () => { this.bot = Object.assign(new FakeBot(cells, server, at), { kept: new Set(server.kept) }); return this.bot }
     this.session = new Session({ input: this.input, output: this.output, connect, exit: code => { this.code = code } })
     this.session.start()
   }
@@ -253,6 +253,18 @@ test('a refusal names no block that she cannot see or reach', async () => {
   }
   const seen = await once({ '2,64,0': 'dirt' }, {}, 'dig', { x: 2, y: 64, z: 0, block: 'stone' })
   assert.deepEqual([...seen.said, seen.answer.data], ['refused', 'other_block', { now: 'dirt' }])
+})
+
+test('a part of a building stays, and look gives the block that she can dig', async () => {
+  const cells = { '2,64,0': 'oak_log', '4,64,0': 'oak_log', '0,64,3': 'bricks', '2,62,0': 'gold_ore' }; const server = { kept: ['2,64,0', '0,64,3', '2,62,0', '-2,64,0'] }
+  for (const [x, y, block, want] of [[2, 64, 'oak_log', ['refused', 'kept']], [2, 64, 'dirt', ['refused', 'other_block']], [2, 62, 'gold_ore', ['refused', 'not_in_sight']], [4, 64, 'oak_log', ['ok', '']]]) {
+    const got = await once(y === 64 && x === 4 ? { '4,64,0': 'oak_log' } : cells, server, 'dig', { x, y, z: 0, block })
+    assert.deepEqual(got.said, want, `${x},${y} ${block}`); assert.equal(got.did.includes('dig'), want[0] === 'ok')
+  }
+  const { answer } = await once(cells, server, 'look', {}); const seen = Object.fromEntries(answer.data.blocks.map(b => [b.name, b]))
+  assert.deepEqual([seen.oak_log.at, seen.oak_log.count, seen.bricks.at], [[4, 64, 0], 2, [0, 64, 3]])
+  const names = answer.data.blocks.map(b => b.name); assert.ok(names.indexOf('bricks') < names.indexOf('oak_log'), names.join())
+  assert.deepEqual((await put({}, [-2, 64, 0], server)).said, ['ok', '']) // an empty place in a building is hers
 })
 
 /** The items of the bag: slots 9 to 35, and 36 to 44 for the hand. */
