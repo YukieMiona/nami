@@ -48,7 +48,8 @@ class Anchor:
     message_id: int
     quote: str
     source: str
-    keep_first: bool = False  # A follow-up answers the original line. Do not guess that line again.
+    keep_first: bool = False
+    followup_to: int = 0  # The longer bubble window can find the parent of a question.
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,7 @@ def choose_anchor(
     """
     chat_id = message.chat.id
     keep_first = False
+    primary_origin_id = 0
     anchor = start.message_id
     anchor_source = start.source
     # Align reference anchor targeting batch turn index or historical message ID.
@@ -314,7 +316,7 @@ def choose_anchor(
         anchor = start.message_id
         anchor_quote = start.quote
         anchor_source += "+streamed"
-    return Anchor(anchor, anchor_quote, anchor_source, keep_first)
+    return Anchor(anchor, anchor_quote, anchor_source, keep_first, primary_origin_id)
 
 
 def bubble_anchors(
@@ -362,6 +364,7 @@ def bubble_anchors(
         bot_id=ctx.bot_id,
         explicit_ids=explicit_qids,
         keep_first=main.keep_first and not first_done,
+        followup_to=0 if first_done else main.followup_to,
         reply_prefixes=prefixes,
         # Unprompted, she answers only the last 3 minutes, as the anchor guard does.
         max_age=max_age,

@@ -196,7 +196,8 @@ class Streamer:
             )
             # A direct answer can still match an older line in the per-bubble window.
             ids = resolve_segment_anchors(
-                self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id, keep_first=pick.keep_first,
+                self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id,
+                keep_first=pick.keep_first, followup_to=pick.followup_to,
             )
             pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
             target = reply_target(self._store, self._chat_id, pick.message_id, streaming=True)

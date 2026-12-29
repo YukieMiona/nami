@@ -17812,6 +17812,8 @@ def test_quote_at_delivery() -> None:
         ("joined", [old, now], "[[reply:1]] 去西山吧", [], [710], [710]),
         ("followup", [old, now], trail, [], [0], [720]),
         ("followup_stream", [old, now], trail, [], [0], [720]),
+        ("followup_older", follow, trail, [], [0], [720]),
+        ("followup_older_stream", follow, trail, [], [0], [720]),
         ("late", late, trail, [], [710], [710]),
         ("late_stream", late, trail, [], [710], [710]),
         ("older", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),

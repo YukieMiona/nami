@@ -416,6 +416,7 @@ def resolve_segment_anchors(
     reply_prefixes: list[tuple[str, str]] | None = None,
     max_age: int = 1800,
     keep_first: bool = False,
+    followup_to: int = 0,
 ) -> list[int]:
     """Resolve individual reply target message_id for each segment in multi-segment replies.
 
@@ -561,7 +562,7 @@ def resolve_segment_anchors(
                 best_s0_mid = _best_text_match(
                     cand_msgs[-10:], seg, default_anchor, start=seg0_vs_def, at_least=18.0,
                 )
-                if best_s0_mid > 0:
+                if best_s0_mid > 0 and best_s0_mid != followup_to:
                     anchors.append(best_s0_mid)
                     active_uid = mid_to_uid.get(best_s0_mid, active_uid)
                     continue
