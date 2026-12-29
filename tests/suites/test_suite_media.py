@@ -2878,6 +2878,16 @@ def test_s25_a_file_does_not_decide_the_memory() -> None:
 
         sound, seconds = clip_frames.own_sound(mp3(40), 5)
         check("s25_the_decoder_stops_after_the_limit", sound == b"" and 5 <= seconds < 6, (len(sound), seconds))
+        files, run_ffmpeg = [], clip_frames._output
+        def reads(cmd: list[str], data: bytes = b"") -> bytes:
+            for name in (word for word in cmd if os.path.basename(word).startswith("sound-")):
+                ours = [os.path.realpath(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd")]
+                files.append((name, os.path.getsize(name), os.path.realpath(name) in ours))
+            return run_ffmpeg(cmd, data)
+        with patch.object(clip_frames, "_output", reads):
+            clip_frames.own_sound(mp3(1), 5)
+        check("s25_ffmpeg_reads_a_closed_file", [held for _, size, held in files if size] == [False], files)
+        check("s25_the_sound_file_is_removed", len(files) == 1 and not os.path.exists(files[0][0]), files)
 
         # ffmpeg is the first process that the kernel stops when the container has no memory left. If not, it is the bot.
         stand_in = os.path.join(work, "ffmpeg")
