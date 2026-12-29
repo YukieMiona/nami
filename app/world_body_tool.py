@@ -64,7 +64,7 @@ ABOUT = {
              "plant, sand or gravel.",
     "build": "put one kind of block in each empty place between two corners: a row, a wall or a floor, one block thick, 16 places at "
              "most. You do not move, and each block has the rules of `place`. You must see the top of a block to put the next one on it, so "
-             "from the ground a wall gets 2 high. A place that has the block is done: the same call again goes on with the rest. A row of 3: "
+             "from the ground a wall that stands free gets 2 high. A place where you see the block already is done: the same call again goes on with the rest. A row of 3: "
              '{"x": 4, "y": 64, "z": 7, "to_x": 6, "to_y": 64, "to_z": 7, "block": "dirt"}.',
     "recipe": "what one recipe needs to make a thing, and what you lack. Nothing is made.",
     "craft": "make this many of a thing, or some more, from your bag. For some things you must be near a crafting table.",
@@ -360,7 +360,7 @@ def _facts(name: str, data: Data | None) -> list[str]:
     if isinstance(data, Built):
         placed = [f"You placed {data.placed} {data.block}."] if data.placed else []
         had = [f"Places that had {data.block} before: {data.had}."] if data.had else []
-        return [*placed, *had, *([f"Places that are not done: {data.undone}."] if data.undone else [])]
+        return [*placed, *had, *([f"Places that are not done, or that you cannot see: {data.undone}."] if data.undone else [])]
     if isinstance(data, Found):
         return [f"That place shows {data.now}."]
     if isinstance(data, Recipe):

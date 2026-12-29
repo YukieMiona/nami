@@ -253,6 +253,12 @@ async function confirmed (bot, signal) {
 /** True for a cell in the list `keep` of the config: a block there is a part of a building. */
 const keeps = (bot, cell) => bot.kept.has(cell.join())
 
+/** True for a cell in the part of the world that `look` reads. */
+const inView = (bot, cell) => {
+  const [dx, dy, dz] = cell.map((n, i) => n - feet(bot)[i])
+  return Math.max(Math.abs(dx), Math.abs(dz)) <= VIEW.side && -dy <= VIEW.down && dy <= VIEW.up
+}
+
 function look (bot) {
   const view = new View(bot); const [x, y, z] = feet(bot); const cells = []; const kinds = new Map()
   const { side, down, up } = VIEW
@@ -592,8 +598,8 @@ async function build (bot, { x, y, z, to_x: toX, to_y: toY, to_z: toZ, block }, 
   let placed = 0; let had = 0; let why = ''
   while (!why) {
     const view = new View(bot); const count = rest.length
-    // Only a block that she sees: a count of hidden ones tells what is in the ground.
-    rest = rest.filter(cell => view.block(...cell)?.name !== block || !view.sees(cell)); had += count - rest.length
+    // Only a block that `look` can show her: a count of the others tells what is in the ground, or far away.
+    rest = rest.filter(cell => view.block(...cell)?.name !== block || !inView(bot, cell) || !view.sees(cell)); had += count - rest.length
     let next = null; let skipped = ''
     for (const cell of rest) {
       const { refusal } = spot(bot, cell)

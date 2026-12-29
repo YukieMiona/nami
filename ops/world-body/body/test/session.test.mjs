@@ -539,6 +539,7 @@ test('build skips a cell that cannot take a block, and never digs', async () => 
     [{}, [[2, 64, 2], [5, 64, 2]], 'too_far', [3, 0, 1]], [{}, [[-8, 64, 2], [7, 64, 2]], 'too_far', [9, 0, 7]], [{}, [[40, 64, 2], [41, 64, 2]], 'not_loaded', [0, 0, 2]],
     [{ ...wall, '0,64,2': 'dirt' }, row, 'not_in_sight', [0, 0, 4]], // no count of a block that something hides
     [fill('dirt', [0, 0], [65, 65], [2, 3]), [[0, 65, 2], [0, 65, 3]], 'not_in_sight', [0, 1, 1]],
+    [fill('dirt', [9, 12], [64, 64], [2, 2]), [[9, 64, 2], [12, 64, 2]], 'too_far', [0, 2, 2]], // she knows no more than `look` tells
     [{ '-1,63,2': 'farmland' }, row, 'not_safe', [3, 0, 1]], [{}, [[-1, 66, 2], [2, 66, 2]], 'no_neighbour', [0, 0, 4]], [{}, [[0, 64, 2], [0, 66, 2]], 'no_neighbour', [2, 0, 1]],
     [{}, row, 'window_open', [0, 0, 4], { window: {} }], [{}, row, 'not_in_bag', [0, 0, 4], { bag: {} }], [{}, row, 'not_in_hand', [0, 0, 4], { keepsHand: true, bag: { 40: ['dirt', 9] } }],
     [{}, row, 'too_slow', [0, 0, 4], {}, { deadline_ms: 10500 }], [{}, row, 'not_placed', [2, 0, 2], { at: { '1,64,2': 'refuse' } }]]) {

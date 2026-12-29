@@ -4983,8 +4983,8 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
         (_row("build"), "Done. You placed 2 dirt. Places that had dirt before: 1."),
         (_answered("build", three, "ok", "", placed=0, had=3), "Done. Places that had dirt before: 3."),
         (_answered("build", {**three, "to_x": 5}, "partial", "not_free", placed=1, had=2, undone=1),
-         f"Not all of it was done: {wbt.WHY['build']['not_free']} You placed 1 dirt. Places that had dirt before: 2. Places that are not done: 1."),
-        (_answered("build", three, "refused", "too_far", placed=0, had=0, undone=3), f"Not done: {wbt.WHY['build']['too_far']} Places that are not done: 3."),
+         f"Not all of it was done: {wbt.WHY['build']['not_free']} You placed 1 dirt. Places that had dirt before: 2. Places that are not done, or that you cannot see: 1."),
+        (_answered("build", three, "refused", "too_far", placed=0, had=0, undone=3), f"Not done: {wbt.WHY['build']['too_far']} Places that are not done, or that you cannot see: 3."),
         (_row("collect"), "Done. New in your bag: 2 oak_log. You are at -2 64 2 at midday."),
         (_answered("collect", {}, "partial", "gone", gained={}, left=["coal"], more=2, time=13000),
          f"Not done: {wbt.WHY['collect']['gone']} New in your bag: nothing. Still on the ground: coal; and 2 more. You are at -2 64 2 at night."),
@@ -5402,6 +5402,9 @@ def _words_of_the_real_game() -> None:
         check("b15_a_false_note", want in wn.unconfirmed_things(text, names), (text, wn.unconfirmed_things(text, names)))
     for name, word in (("deepslate_coal_ore", "煤矿"), ("raw_gold", "金子"), ("gold_ingot", "金锭"), ("white_carpet", "地毯"), ("stone_bricks", "石砖"), ("oak_fence", "栅栏"), ("carrots", "作物"), ("wheat_seeds", "小麦种子"), ("pumpkin_seeds", "南瓜種子"), ("pumpkin_seeds", "pumpkin seeds")):
         check("b15_a_name_of_the_game", wn.unconfirmed_things(f"我看到了{word}。", {name}) == [], (name, word))
+    for text in ("我用泥土建造了一面墙。", "我造好了一面泥土墙。", "我把泥土墙砌好了。", "我把泥土牆蓋好了。"):
+        got = [wn.clean_note({"did": text}, "", done=done, confirmed={"dirt"}).reason for done in (set(), {"place"})]
+        check("b15_a_wall_that_was_there", got == ["not_done", ""] and wn.clean_note({"did": text}, "dirt", done=set()).reason == "", (text, got))
     check("b15_beside_a_table_is_no_craft", wn.clean_note({"did": "我在合成臺旁邊看了看。"}, "", done=set(), confirmed=land).reason == "")
 
 
