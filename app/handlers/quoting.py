@@ -7,13 +7,12 @@ from __future__ import annotations
 
 import functools
 import sqlite3
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiogram.types import ReplyParameters
 
-from ..access import is_group_chat
 from ..i18n import MEDIA_TAG_KEYS, bare_media_tags, media_tag_prefixes, template_variants
+from ..quotes import ReplyTarget, quote_target
 from .reply_trace import Decision
 from .reply_trace import note as note_decision
 
@@ -137,47 +136,29 @@ def quote_text(quote: object) -> str:
     return str(getattr(quote, "text", "") or "")
 
 
-def _answers_newest(store: Store, chat_id: int, target_mid: int | None) -> bool:
-    """True when a bubble would quote the newest message in the chat.
-
-    That quote says nothing: her bubble comes right below the message. She quotes only
-    when it is needed (2026-11-10): an older message, or a message that is no
-    longer the newest because someone, or she herself, wrote after it. A private chat
-    has worked this way since 11-08; groups do now too.
-    """
-    if not target_mid:
-        return False
+def reply_target(
+    store: Store,
+    chat_id: int,
+    anchor: int,
+    *,
+    first: bool = True,
+    segment: int | None = None,
+    seen: set[int] | None = None,
+    interrupted: bool = False,
+) -> ReplyTarget:
+    """Read the newest message at send time and record a hidden quote in Activity."""
+    newest = 0
     try:
-        for r in reversed(store.messages.recent(chat_id, 20) or ()):
-            mid = int(r.get("message_id") or 0)
-            if mid > 0:
-                return mid == int(target_mid)
+        for row in reversed(store.messages.recent(chat_id, 20) or ()):
+            newest = int(row.get("message_id") or 0)
+            if newest > 0:
+                break
     except _STORE_READ_ERRORS as exc:
         note_decision(Decision("anchor", "go", "quote_read_error", "Quote kept", {"error": type(exc).__name__}), chat_id=chat_id)
-    return False
-
-
-@dataclass(frozen=True)
-class ReplyTarget:
-    """The message that one bubble answers.
-
-    `shown` is the message that the bubble replies to on the screen (0: no reply).
-    `stored` is the target that her row records. They differ when the target is
-    the newest message: the bubble shows no reply, and a group row still records
-    whom she answered (a private chat has one other person, so its row records 0).
-    """
-
-    shown: int
-    stored: int
-
-
-def reply_target(store: Store, chat_id: int, target: int | None) -> ReplyTarget:
-    """Choose the shown and the stored target of one bubble."""
-    target = int(target or 0)
-    if _answers_newest(store, chat_id, target):
-        note_decision(Decision("anchor", "change", "newest_unquoted", "Newest quote hidden", {"mid": target}), chat_id=chat_id)
-        return ReplyTarget(shown=0, stored=target if is_group_chat(chat_id) else 0)
-    return ReplyTarget(shown=target, stored=target)
+    target = quote_target(chat_id, anchor, first=first, segment=segment, seen=seen, interrupted=interrupted, newest=newest)
+    if target.answered and not target.shown:
+        note_decision(Decision("anchor", "change", "newest_unquoted", "Newest quote hidden", {"mid": target.answered}), chat_id=chat_id)
+    return target
 
 
 def reply_kwargs(shown: int | None, quote: str | None, **extra: Any) -> dict[str, Any]:

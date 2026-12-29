@@ -12,10 +12,46 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import i18n
+from .access import is_group_chat
 
 MAX_DEPTH = 2
 SNIPPET_LIMIT = 100
 FALLBACK_BODY = "[Unreadable message content]"
+
+
+@dataclass(frozen=True)
+class ReplyTarget:
+    """The message answered, the quote on screen and the link in history (0 means none)."""
+
+    answered: int
+    shown: int
+    stored: int
+
+
+def quote_target(
+    chat_id: int,
+    anchor: int,
+    *,
+    first: bool = True,
+    segment: int | None = None,
+    seen: set[int] | None = None,
+    interrupted: bool = False,
+    newest: int = 0,
+    newest_in: int = 0,
+) -> ReplyTarget:
+    """Choose once per send. A segment ID of 0 requests a plain bubble; None means no plan.
+
+    A sticker on its own points at the anchor even without a gap. Text and late voice supply
+    the newest message to hide adjacent quotes. A command can arrive without a history row.
+    """
+    target = segment if segment is not None else (anchor if first else 0)
+    if not target and not first and interrupted:
+        target = anchor
+    if not target or (seen and target in seen and not interrupted):
+        return ReplyTarget(0, 0, 0)
+    if target == newest and newest_in <= target:
+        return ReplyTarget(target, 0, target if is_group_chat(chat_id) else 0)
+    return ReplyTarget(target, target, target)
 
 
 @dataclass(slots=True)

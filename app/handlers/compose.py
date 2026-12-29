@@ -415,6 +415,7 @@ def resolve_segment_anchors(
     explicit_ids: list[int] | None = None,
     reply_prefixes: list[tuple[str, str]] | None = None,
     max_age: int = 1800,
+    keep_first: bool = False,
 ) -> list[int]:
     """Resolve individual reply target message_id for each segment in multi-segment replies.
 
@@ -551,7 +552,7 @@ def resolve_segment_anchors(
         if idx == 0:
             # Leading segment semantic audit: re-anchors to earlier turn if unrelated to default anchor but strongly matches history.
             seg0_vs_def = calculate_text_relevance(seg, default_text) if default_text else 0.0
-            if seg0_vs_def <= 4.0:
+            if not keep_first and seg0_vs_def <= 4.0:
                 best_s0_mid = _best_text_match(
                     cand_msgs[-10:], seg, default_anchor, start=seg0_vs_def, at_least=18.0,
                 )

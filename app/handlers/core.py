@@ -1580,15 +1580,15 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
         await _type_for(bot, run.primary.message, chat_id, delay, site="answer")
 
     pick = choose_anchor(
-        ctx, chat_id, run.start, turns, segments=segments, quote_ref=answer.quote_ref, direct=direct,
+        ctx.store, ctx.bot_id, run.primary.message, streamer.sent_anchor or run.start,
+        turns=turns, segments=segments, quote_ref=answer.quote_ref, direct=direct,
         streamed=bool(streamer.message_id),
     )
-    anchor, anchor_quote, anchor_source = pick.message_id, pick.quote, pick.source
 
     # The group only offers a fixed set of reactions, so bend the model's
     # pick onto that set instead of eating a TelegramBadRequest.
     reaction = normalize_reaction(answer.reaction, ctx.settings.reaction_emoji)
-    reacted = bool(reaction) and await _react(bot, chat_id, anchor, reaction, big=answer.react_big)
+    reacted = bool(reaction) and await _react(bot, chat_id, pick.message_id, reaction, big=answer.react_big)
 
     # The `guards` stage, part 3: an answer with no bubble and no emotion. It runs after the
     # reaction, because a reaction that landed is the answer.
@@ -1616,7 +1616,7 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
         sending.Reply(
             turns=turns, primary=run.primary, direct=direct, segments=segments, quote_ids=answer.quote_ids,
             reply_prefixes=answer.reply_prefixes, emotion=emotion,
-            anchor=Anchor(anchor, anchor_quote, anchor_source), reacted=reacted, reply_cap=run.reply_cap,
+            anchor=pick, reacted=reacted, reply_cap=run.reply_cap,
             answered_by=answer.answered_by, by_fallback=answer.by_fallback, taken_at=run.taken_at, took=run.took,
             early_read=run.read is not None, voice=answer.voice,
             page=run.composed.page if run.composed is not None else None,

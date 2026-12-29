@@ -876,7 +876,7 @@ def test_focused_sticker_quote_and_frozen_anchor() -> None:
                                 text="你还记得吗", stored="你还记得吗", at=now)
         start = Anchor(8202, "你还记得吗", "this_turn")
         picked = choose_anchor(
-            ctx, chat, start, [turn], segments=["周末爬山的话去西山比较好"],
+            ctx.store, ctx.bot_id, message, start, turns=[turn], segments=["周末爬山的话去西山比较好"],
             quote_ref=("history", 8200, "周末去哪里爬山比较好"), direct=True, streamed=True,
         )
         check("focused_streamed_first_bubble_keeps_anchor", picked.message_id == 8202, str(picked))

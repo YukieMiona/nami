@@ -35,6 +35,7 @@ from .jev import VOICE_MIN, voice_score
 from .llm_types import LLMError
 from .names import FoldedMutedNames
 from .prompt_files import with_output_language
+from .quotes import quote_target
 from .refusal import Refusal
 from .reply_parse import bubble_spans, mend_directives, parse_reply
 from .speech import chinese_part, is_japanese, spoken_text, synthesize_ja
@@ -655,8 +656,9 @@ async def late_voice(
         if reason:
             log_event(log, "Late voice message not sent chat=%s reason=%s tries=%d after_ms=%d", chat_id, reason, tries, after_ms)
             return
-        more = state.newest_in.get(topic, 0) > waking.text_id or any(row["message_id"] != waking.text_id for row in newest)
-        reply = {"reply_to_message_id": waking.text_id, "allow_sending_without_reply": True} if more else {}
+        target = quote_target(chat_id, waking.text_id, newest=newest[-1]["message_id"] if newest else waking.text_id,
+                              newest_in=state.newest_in.get(topic, 0))
+        reply = {"reply_to_message_id": target.shown, "allow_sending_without_reply": True} if target.shown else {}
         if sent := await _send_sound(bot, chat_id, note, message_thread_id=thread_id, disable_notification=True, **reply):
             # An answer or a reaction to the voice message is about these words.
             state.spoken[int(sent.message_id)] = waking.text_id

@@ -88,7 +88,7 @@ async def send_reply(
     turns, primary, direct = reply.turns, reply.primary, reply.direct
     segments, seg_quote_ids, seg_reply_prefixes = reply.segments, reply.quote_ids, reply.reply_prefixes
     emotion, reacted, reply_cap = reply.emotion, reply.reacted, reply.reply_cap
-    anchor, anchor_quote, anchor_source = reply.anchor.message_id, reply.anchor.quote, reply.anchor.source
+    anchor, anchor_source = reply.anchor.message_id, reply.anchor.source
     answered_by, by_fallback = reply.answered_by, reply.by_fallback
     taken_at, took = reply.taken_at, reply.took
     # Past this point a cancel must not requeue the turns: some of the reply
@@ -176,7 +176,7 @@ async def send_reply(
                 if fit_before is not None:
                     # All bubbles merged into the streamed one: the line of the limit stage.
                     limit_bubbles(
-                        ctx, chat_id, [], [], cap=reply_cap, anchor=Anchor(anchor, anchor_quote, anchor_source),
+                        ctx, chat_id, [], [], cap=reply_cap, anchor=reply.anchor,
                         planned=planned_bubbles, first_done=True, before=fit_before,
                     )
                 record.record_reply(state, chat_id, record.ReplyExit.STREAMED_ONLY, direct=direct, planned=planned_bubbles,
@@ -185,11 +185,11 @@ async def send_reply(
                 return
 
     seg_anchors = list(bubble_anchors(
-        ctx, chat_id, turns, segments, anchor, quote_ids=seg_quote_ids,
+        ctx, chat_id, turns, segments, reply.anchor, quote_ids=seg_quote_ids,
         reply_prefixes=seg_reply_prefixes, direct=direct, first_done=first_done,
     ).ids)
     limited = limit_bubbles(
-        ctx, chat_id, segments, seg_anchors, cap=reply_cap, anchor=Anchor(anchor, anchor_quote, anchor_source),
+        ctx, chat_id, segments, seg_anchors, cap=reply_cap, anchor=reply.anchor,
         planned=planned_bubbles, first_done=first_done, before=fit_before, link_index=link_index,
     )
     segments, seg_anchors, reply_cap, kept = list(limited.segments), list(limited.anchors), limited.cap, limited.kept
@@ -199,7 +199,7 @@ async def send_reply(
         added = segments[limited.link_index]
         if voice is not None:
             voice.line = segments[0]
-    pick = anchor_after_limit(ctx, chat_id, limited.anchor, seg_anchors, first_done=first_done)
+    pick = anchor_after_limit(ctx.store, chat_id, limited.anchor, seg_anchors, first_done=first_done)
     anchor, anchor_quote = pick.message_id, pick.quote
     cur_arousal = (
         state.arousal_tracker.current(time.time())

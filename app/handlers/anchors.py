@@ -1,6 +1,6 @@
 """The `anchor` stage of a reply: the message that each bubble answers, and its quote.
 
-`_flush` calls it three times: `default_anchor` and `choose_anchor` before the model,
+`_flush` calls `default_anchor` before the model, `choose_anchor` at the first send,
 `bubble_anchors` after the answer, and `limit_bubbles` with `anchor_after_limit` when
 the bubble limit merges or cuts bubbles. `fit_before_stream` limits the streamed first
 bubble. How a bubble shows its target (the newest message is not quoted) is in
@@ -24,6 +24,9 @@ from .reply_trace import Decision
 from .reply_trace import note as note_decision
 
 if TYPE_CHECKING:
+    from aiogram.types import Message
+
+    from ..db import Store
     from . import AppContext, PendingTurn
 
 log = logging.getLogger(__name__)
@@ -45,6 +48,7 @@ class Anchor:
     message_id: int
     quote: str
     source: str
+    keep_first: bool = False  # A follow-up answers the original line. Do not guess that line again.
 
 
 @dataclass(frozen=True)
@@ -103,17 +107,18 @@ def default_anchor(ctx: AppContext, chat_id: int, turns: list[PendingTurn], *, n
 
 
 def choose_anchor(
-    ctx: AppContext,
-    chat_id: int,
+    store: Store,
+    bot_id: int,
+    message: Message,
     start: Anchor,
-    turns: list[PendingTurn],
     *,
+    turns: list[PendingTurn],
     segments: list[str],
     quote_ref: tuple[str, int, str] | None,
     direct: bool,
     streamed: bool,
 ) -> Anchor:
-    """The `anchor` stage, after the model: the main anchor of the reply.
+    """The main anchor, for a stream with no batch or for the complete answer.
 
     `start` is the result of `default_anchor`. The quote mark of the model (`quote_ref`)
     comes first. With no mark, the turn of the batch that bubble 1 answers best is the
@@ -142,12 +147,12 @@ def choose_anchor(
       with another anchor: that anchor stays. Also the INFO line
       `Anchor kept on the streamed first bubble`.
     """
-    primary = turns[-1]
-    anchor_turn = primary
+    chat_id = message.chat.id
+    keep_first = False
     anchor = start.message_id
     anchor_source = start.source
     # Align reference anchor targeting batch turn index or historical message ID.
-    anchor_quote = quote_snippet(anchor_turn)
+    anchor_quote = start.quote
     if quote_ref and quote_ref[0] == "line" and quote_ref[1] <= len(turns):
         anchor_turn = turns[quote_ref[1] - 1]
         anchor = anchor_turn.message.message_id
@@ -168,7 +173,7 @@ def choose_anchor(
         age: int | str = "not_read"
         if not direct:
             # For the event log only (the 2-day read counts these joins); it decides nothing.
-            recent_check = ctx.store.messages.recent(chat_id, 15)
+            recent_check = store.messages.recent(chat_id, 15)
             ref_latest = int(recent_check[-1].get("ts") or 0) if recent_check else 0
             target_row = next(
                 (r for r in recent_check if int(r.get("message_id") or 0) == hist_target_mid),
@@ -207,7 +212,7 @@ def choose_anchor(
         reply_first = segments[0] if segments else ""
         if len(turns) > 1:
             best_t = best_anchor_turn(turns, reply_first)
-            if best_t != anchor_turn:
+            if best_t != turns[-1]:
                 anchor_turn = best_t
                 anchor = anchor_turn.message.message_id
                 anchor_quote = quote_snippet(anchor_turn)
@@ -217,13 +222,13 @@ def choose_anchor(
                     "message_id": anchor, "default": start.message_id, "turns": len(turns),
                 }), chat_id=chat_id)
 
-        cur_labels = ctx.store.messages.anchor_labels(chat_id, anchor)
+        cur_labels = store.messages.anchor_labels(chat_id, anchor)
         cur_text = cur_labels[1] if cur_labels else ""
         cur_score = calculate_text_relevance(reply_first, cur_text)
 
         # A private chat has one other person: the newest message is the
         # one she answers, so no re-anchoring to an older one (11-08).
-        hist_msgs = ctx.store.messages.recent(chat_id, 15) if is_group_chat(chat_id) else []
+        hist_msgs = store.messages.recent(chat_id, 15) if is_group_chat(chat_id) else []
         best_hist_mid = 0
         best_hist_score = cur_score
         now_cal_ts = int(time.time())
@@ -232,7 +237,7 @@ def choose_anchor(
             if hts > 0 and now_cal_ts - hts > 180:
                 continue
             hmid = int(hm.get("message_id") or 0)
-            if hmid <= 0 or hmid == anchor or int(hm.get("user_id") or 0) == ctx.bot_id:
+            if hmid <= 0 or hmid == anchor or int(hm.get("user_id") or 0) == bot_id:
                 continue
             htext = str(hm.get("text") or "").strip()
             if not htext:
@@ -247,14 +252,11 @@ def choose_anchor(
         if best_hist_mid:
             # Conversational turn continuity: reply directly to latest follow-up question,
             # strictly anchoring to the active questioning context.
-            primary_origin_id = int(
-                getattr(primary.message.reply_to_message, "message_id", 0) or 0
-            )
-            primary_origin_uid = int(
-                getattr(getattr(primary.message.reply_to_message, "from_user", None), "id", 0)
-                or 0
-            )
-            if primary_origin_id == best_hist_mid or (primary_origin_uid and primary_origin_uid == ctx.bot_id):
+            origin = getattr(message, "reply_to_message", None)
+            primary_origin_id = int(getattr(origin, "message_id", 0) or 0)
+            primary_origin_uid = int(getattr(getattr(origin, "from_user", None), "id", 0) or 0)
+            if primary_origin_id == best_hist_mid or (primary_origin_uid and primary_origin_uid == bot_id):
+                keep_first = True
                 log.info(
                     "Anchor kept on the newest message reply_to=%s reply_to_user=%s anchor=%s skipped=%s",
                     primary_origin_id,
@@ -269,13 +271,13 @@ def choose_anchor(
             else:
                 replaced = anchor
                 anchor = best_hist_mid
-                _, h_raw_text = ctx.store.messages.anchor_labels(chat_id, anchor)
+                _, h_raw_text = store.messages.anchor_labels(chat_id, anchor)
                 anchor_quote = clean_quote_snippet(h_raw_text, QUOTE_LIMIT)
                 anchor_source = f"history_match:{best_hist_score:.1f}>{cur_score:.1f}"
                 log.info(
                     "Anchor moved to an older message anchor=%s default=%s",
                     anchor,
-                    primary.message.message_id,
+                    message.message_id,
                 )
                 note_decision(Decision("anchor", "change", "history_match", "anchor: bubble 1", {
                     "message_id": anchor, "default": replaced,
@@ -312,7 +314,7 @@ def choose_anchor(
         anchor = start.message_id
         anchor_quote = start.quote
         anchor_source += "+streamed"
-    return Anchor(anchor, anchor_quote, anchor_source)
+    return Anchor(anchor, anchor_quote, anchor_source, keep_first)
 
 
 def bubble_anchors(
@@ -320,7 +322,7 @@ def bubble_anchors(
     chat_id: int,
     turns: list[PendingTurn],
     segments: list[str],
-    anchor: int,
+    main: Anchor,
     *,
     quote_ids: list[int],
     reply_prefixes: list[Any],
@@ -342,6 +344,7 @@ def bubble_anchors(
     Exits, each with one debug `Decision` of the stage `anchor`:
     - `go`, rule `bubble_targets`: the ID and the source of each bubble.
     """
+    anchor = main.message_id
     explicit_qids = [
         turns[(-q) - 1].message.message_id if (q < 0 and (-q) <= len(turns)) else (max(0, q))
         for q in quote_ids
@@ -358,6 +361,7 @@ def bubble_anchors(
         anchor,
         bot_id=ctx.bot_id,
         explicit_ids=explicit_qids,
+        keep_first=main.keep_first and not first_done,
         reply_prefixes=prefixes,
         # Unprompted, she answers only the last 3 minutes, as the anchor guard does.
         max_age=max_age,
@@ -524,7 +528,7 @@ def fit_before_stream(
 
 
 def anchor_after_limit(
-    ctx: AppContext,
+    store: Store,
     chat_id: int,
     current: Anchor,
     seg_anchors: list[int],
@@ -543,7 +547,7 @@ def anchor_after_limit(
     """
     if seg_anchors and seg_anchors[0] > 0 and seg_anchors[0] != current.message_id and not first_done:
         anchor = seg_anchors[0]
-        _, s0_raw_text = ctx.store.messages.anchor_labels(chat_id, anchor)
+        _, s0_raw_text = store.messages.anchor_labels(chat_id, anchor)
         note_decision(Decision("anchor", "change", "first_bubble", "anchor: after the limit", {
             "message_id": anchor, "before": current.message_id,
         }), chat_id=chat_id)

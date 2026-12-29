@@ -7326,7 +7326,7 @@ def test_s35_a_merge_gives_bubble_1_no_new_target() -> None:
     limited = limit_bubbles(ctx, hall, ["嗯", "十点关门"], [0, 722], cap=1, anchor=main, planned=2, first_done=False)
     check("s35_merge_one_bubble_no_new_target",
           (limited.segments, limited.anchors, limited.rule) == (("嗯，十点关门",), (0,), "merged"), str(limited))
-    pick = anchor_after_limit(ctx, hall, limited.anchor, list(limited.anchors), first_done=False)
+    pick = anchor_after_limit(ctx.store, hall, limited.anchor, list(limited.anchors), first_done=False)
     check("s35_merge_main_anchor_kept", pick.message_id == 721, str(pick))
 
 
@@ -17788,7 +17788,76 @@ def test_silent_decisions() -> None:
                    llm=kit.FakeLLM("[[pass]]"))
 
 
+def test_quote_at_delivery() -> None:
+    """Compare Telegram targets with the rows of the bubbles that arrived, through `_flush`."""
+    from unittest.mock import patch
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+    from tests.doubles import replykit as kit
+
+    old = kit.Row(222, "Mio", "周末去哪里爬山比较好", message_id=710, ago=60)
+    now = kit.Row(333, "Ren", "你怎么看呢", message_id=720, ago=1)
+    trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+    late = [old, *(kit.Row(444, "Lin", f"下班 {i}", message_id=i, ago=730 - i) for i in range(711, 720)), now]
+    same = "[[reply:#710]] 我去问问|||[[reply:#710]] 明早告诉你"
+    for i, (case, rows, answer, errors, shown, stored) in enumerate((
+        ("private", [now], "还没呢", [], [0], [0]),
+        ("group", [old, now], "还没呢", [], [0], [720]),
+        ("batch", [old, now], "[[reply:1]] 去西山吧|||[[reply:2]] 还没呢", [], [710, 720], [710, 720]),
+        ("joined", [old, now], "[[reply:1]] 去西山吧", [], [710], [710]),
+        ("followup", [old, now], trail, [], [0], [720]),
+        ("followup_stream", [old, now], trail, [], [0], [720]),
+        ("late", late, trail, [], [710], [710]),
+        ("late_stream", late, trail, [], [710], [710]),
+        ("older", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),
+        ("older_stream", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),
+        ("moved_stream", [old, now], trail + "|||[[reply:#710]] 记得带水", [], [710, 0], [710, 0]),
+        ("repeat", [old, now], same, [], [710, 0], [710, 0]),
+        ("dropped", [old, now], same, [TelegramForbiddenError(method=None, message="forbidden")], [710], [710]),
+        ("edited", [old, now], "[[reply:#720]] 好的|||[[reply:#710]] 去西山吧", [None, "quote text invalid"], [0, 710], [720, 710]),
+        ("deleted", [old, now], "[[reply:#710]] 去西山吧", ["reply not found"] * 2, [0], [710]),
+    )):
+        chat = 333 if case == "private" else -100804 - i
+        origin = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710) if case.startswith("followup") else None
+        turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case != "joined",
+                          message_thread_id=8, is_topic_message=True, reply_to_message=origin)
+                 for row in (rows if case in ("batch", "joined") else [now])]
+        bot = kit.FakeBot(bot_id=999, script=[TelegramBadRequest(method=None, message=e) if isinstance(e, str) else e for e in errors])
+        stream = case.endswith("_stream")
+        got = _anchor_reply(chat, turns, answer, earlier=rows, stream=stream, bot=bot,
+                            llm=_s37_streams(trail, answer) if stream else None)
+        check(f"quote_{case}", (got.shown, got.stored) == (shown, stored), (got.shown, got.stored, got.sent))
+        if stream:
+            check(f"quote_{case}_started", " streamed=True " in got.sent, got.sent)
+        if case in ("edited", "deleted"):
+            check(f"quote_{case}_topic", [s.kwargs.get("message_thread_id") for s in bot.tried] == [8] * (1 + len(errors)), bot.tried)
+
+    send_sticker = kit.FakeBot.send_sticker
+    stickers = []
+
+    async def sticker(bot, chat_id, file_id, **kwargs):
+        stickers.append(kwargs.get("reply_to_message_id"))
+        return await send_sticker(bot, chat_id, file_id, **kwargs)
+
+    with patch.object(kit.FakeBot, "send_sticker", sticker):
+        for text in ("", "好呀"):
+            _send_with_script(-100123, text + "[[sticker:开心]]", [], title="Game Hall")
+    check("quote_only_a_sticker_on_its_own", stickers == [950, None], stickers)
+
+    use = _late_voices()
+    try:
+        for name, send, extra, want in (("own", use.own, "", 0), ("adjacent", use.reply, "", 0), ("later", use.reply, "晚点再聊", 9001)):
+            out = send(content=extra)
+            check(f"quote_voice_{name}", [v.kwargs.get("reply_to_message_id", 0) for v in out.bot.voices] == [want], out.bot.voices)
+            if name == "own":
+                check("quote_own_text", [(s.kwargs.get("reply_to_message_id"), s.kwargs.get("reply_parameters"))
+                                         for s in out.bot.sends] == [(None, None)], out.bot.sends)
+    finally:
+        _late_reset()
+
+
 def _check_focused_replies() -> None:
+    test_quote_at_delivery()
     test_one_reply_for_restarted_timers()
     test_silent_decisions()
     test_outbound_requests()
