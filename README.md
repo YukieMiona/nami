@@ -47,7 +47,7 @@ Docker is the program that runs her. Open the part for your computer.
 <details>
 <summary><b>Windows</b></summary>
 
-1. Download [Docker Desktop for Windows](https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe), and open the file. For a computer with an Arm processor, use [this page](https://docs.docker.com/desktop/setup/install/windows-install/).
+1. Download [Docker Desktop for Windows](https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe), and open the file. Most computers need this one. If **Settings**, **System**, **About** says `ARM-based processor`, use [this page](https://docs.docker.com/desktop/setup/install/windows-install/).
 2. Press **Yes** when Windows asks, and keep the choices of the installer. If it asks for a restart, restart the computer and come back to this page.
 3. Press the Windows key, type `docker`, and open **Docker Desktop**. Press **Accept**. You can skip the sign-in.
 4. Wait until the window says that the engine runs. If it tells you that WSL is missing or old, do what it says, or see [the page of Microsoft](https://learn.microsoft.com/windows/wsl/install).
