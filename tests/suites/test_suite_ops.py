@@ -7471,7 +7471,7 @@ sys.exit(int(FAIL > 0))
 """,
     "tests/suites/test_empty.py": "pass\n",
     "tests/suites/test_missing.py": "from tests.suites._fixtures import check\ncheck('other', True)\n",
-    "tests/suites/test_tiny_more.py": "print('[FAIL] neighbour: always')\nraise SystemExit(1)\n",
+    "tests/suites/test_tiny_more.py": "from tests.suites._fixtures import check\ncheck('a limit of 5', False)\nraise SystemExit(1)\n",
     "body/package.json": "{}",
     "body/test/x.test.mjs": "guard on\n",
     "body/test/skip.test.mjs": "skip\n",
@@ -7509,7 +7509,7 @@ def test_s42c_control_lists() -> None:
     from tests import controls
 
     good = dict(name="works", file="app/limits.py", old="count <= 5", new="True", suite="test_tiny", fails=["a limit of 5"])
-    cases = {"empty": "", "not_toml": "[[control", "top": _s42c_list(good) + "[[controls]]\nname='omitted'"}
+    cases = {"empty": "", "array": "control = []", "table": "control = [1]", "not_toml": "[[control", "top": _s42c_list(good) + "[[controls]]\nname='omitted'"}
     for name, change in {"no_names": {"fails": []}, "wrong_key": {"nwe": ""}, "type": {"suite": 1},
                          "space": {"old": "  "}, "name_type": {"fails": [2]}, "blank": {"fails": [""]},
                          "duplicate": {"fails": ["a", "a"]}, "same": {"new": good["old"]}}.items():
@@ -7518,14 +7518,14 @@ def test_s42c_control_lists() -> None:
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as said:
             path = Path(tmp) / "bad.toml"
             path.write_text(text, encoding="utf-8")
-            with patch.object(controls, "attempt", return_value=(0, [], "", "")):
+            with patch.object(controls, "attempt", return_value=(0, {"a limit of 5"}, set(), "")):
                 try:
                     code = controls.main([str(path)])
                 except (TypeError, ValueError, AttributeError):
                     code = -1
             out = said.getvalue()
         check(f"s42c_list_{name}", code == 1 and out.startswith("RED") and "unchanged" not in out
-              and (name in ("empty", "not_toml", "top") or name in out), (code, out[:400]))
+              and (name in ("empty", "array", "table", "not_toml", "top") or name in out), (code, out[:400]))
 
 
 def test_s42c_control_runs() -> None:
@@ -7574,7 +7574,7 @@ def _s42c_run(group: str) -> None:
                      "tests/guard_bootstrap.py", "tests/sitecustomize.py", "ops/__init__.py", "ops/sandbox_paths.py", "tests/suites/_fixtures.py"):
             shutil.copy(Path(ROOT) / name, root / name)
         env = {key: value for key, value in os.environ.items() if key not in ("TEST_TMPDIR", "BOT_TEST_TMP_ROOT")}
-        env.update(BOT_ROOT=str(root), PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}", TEST_RUNNER_TIMEOUT="1" if group == "node" else "12" if group == "stops" else "30")
+        env.update(BOT_ROOT=str(root), PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}", TEST_RUNNER_TIMEOUT="1" if group == "node" else "3" if group == "stops" else "30")
 
         def run(text: str) -> tuple[int, str]:
             (root / "tests" / "controls.toml").write_text(text, encoding="utf-8")
@@ -7608,10 +7608,11 @@ def _s42c_run(group: str) -> None:
             "missing": ({**five, "fails": ["a limit of 5", "no empty name"]}, "did not fail: no empty name"),
             "extra": (tiny("", "if False:", "check('a limit of 5', False)\ncheck('no empty name', False)\nif False:", "a limit of 5", **script), "another assertion failed: no empty name"),
             "crash": (tiny("", "if False:", "check('a limit of 5', False)\nif True:", "a limit of 5", **script), "crash"),
-            "timeout": (tiny("", "if False:", "check('a limit of 5', False)\nimport time; time.sleep(18)\nif False:", "a limit of 5", **script), "timeout"),
+            "timeout": (tiny("", "if False:", "check('a limit of 5', False)\nimport time; time.sleep(8)\nif False:", "a limit of 5", **script), "timeout"),
             "signal": (tiny("", "if False:", "check('a limit of 5', False)\nimport os; os.kill(os.getpid(), 9)\nif False:", "a limit of 5", **script), "signal"),
             "skip": (tiny("", "if False:", "check('a limit of 5', False)\nprint('[SKIP] other')\nif False:", "a limit of 5", **script), "skip"),
-            "empty": ({**five, "suite": "test_empty"}, "unchanged"),
+            "empty": ({**five, "suite": "test_empty"}, "no checks ran"),
+            "status": (tiny("", "sys.exit(int(FAIL > 0))", "check('a limit of 5', False)", "a limit of 5", **script), "disagree"),
             "absent": ({**five, "suite": "test_missing"}, "unchanged"),
             "node_crash": ({**node, "new": "broken", "fails": ["a # b"]}, "crash"),
             "node_hang": ({**node, "new": "hang", "fails": ["a # b"]}, "timeout"),
@@ -7621,19 +7622,19 @@ def _s42c_run(group: str) -> None:
             "package": ({**node, "suite": "bad/x.test.mjs"}, "outside"),
             "extension": ({**node, "suite": "body/test/other.mjs"}, ".test.mjs"),
             "file_link": (tiny("", "unchanged", "changed", "a limit of 5", file="link"), "outside"),
-            "absolute": (tiny("", "unchanged", "changed", "a limit of 5", file=str(outside)), "outside"),
+            "absolute": (tiny("", "unchanged", "changed", "a limit of 5", file=str(outside)), "outside the copy"),
             "three": (tiny("", "return", "pass", "a limit of 5"), "3 times"),
             "old_patch": ({**patched, "patch": patch_text.replace("bool(text)", "gone")}, "patch does not apply"),
             "noop_patch": ({**patched, "patch": patch_text.replace("+    return True", "+    return bool(text)")}, "changes nothing"),
             "before": ({**five, "suite": "test_tiny_more"}, "unchanged"),
         }
-        groups = {"reports": "untested wrong colon missing extra empty absent before", "stops": "crash timeout signal skip",
+        groups = {"reports": "untested wrong colon missing extra empty status absent before", "stops": "crash timeout signal skip",
                   "paths": "file_link absolute three old_patch noop_patch", "node": "node_crash node_hang node_skip node_colon node_link package extension"}
         red = {key: red[key] for key in groups[group].split()}
         code, out = run(_s42c_list(node if group == "node" else five, *({**c, "name": name} for name, (c, _) in red.items())))
         for name, (_, reason) in red.items():
             line = next((x for x in out.splitlines() if x.startswith(f"RED     {name}: ")), "")
-            check(f"s42c_red_{name}", reason in line, line or next((x for x in out.splitlines() if f" {name}:" in x), out[:400]))
+            check(f"s42c_red_{name}", reason in line.partition(": ")[2], line or next((x for x in out.splitlines() if f" {name}:" in x), out[:400]))
         check(f"s42c_one_red_{group}", code == 1 and f"CONTROLS caught=1 red={len(red)}" in out, (code, out[-300:]))
         check(f"s42c_tree_{group}", (root / "app/limits.py").read_text(encoding="utf-8") == _S42C_FILES["app/limits.py"])
         check(f"s42c_outside_{group}", outside.read_text(encoding="utf-8") == "unchanged")
