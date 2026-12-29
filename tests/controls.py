@@ -1,31 +1,15 @@
 #!/usr/bin/env python3
-"""Control runs: remove one guard at a time, and prove that the named assertions fail.
+"""Run the controls in tests/controls.toml (see tests/README.md, Control runs).
 
-    python tests/controls.py                 # the controls of tests/controls.toml
-    python tests/controls.py FILE -j 2       # another list, 2 runs at the same time
-
-A branch `try/**` carries the list, and `.github/workflows/controls.yml` runs it. Do not put a list on `main`. One entry:
-
-    [[control]]
-    name = "a row has 16 cells at most"
-    suite = "test_suite_world_time"          # a name of tests/manifest.py, or the path of a Node test (*.test.mjs)
-    file = "app/world_body_tool.py"
-    old = '''count > 16'''                   # must be in the file one time
-    new = '''False'''
-    fails = ["b6_build_too_many"]            # each assertion that fails, with no detail; for Node, each test
-
-In place of `file`, `old` and `new`, an entry can have `patch`: the text of a `git diff`, for example the way back to the
-code before a change.
-
-Each control runs in its own copy of the tree. The suite must pass on the unchanged copy first. A control is caught when
-the assertions of `fails` fail, and no other one. Exit code 0: each control is caught. Standard library only.
+Each suite runs on the unchanged code first. Each control then gets a fresh copy.
+Only a completed run with exactly the listed failures counts as caught.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -37,124 +21,154 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPLACEMENT = {"name", "suite", "fails", "file", "old", "new"}
 PATCH = {"name", "suite", "fails", "patch"}
-# `run_all.py -k` also takes a suite whose name only contains the text.
-ONE_SUITE = ("import sys; from tests import run_all as r; r.SUITES = [s for s in r.SUITES if s['name'] == sys.argv[1]]; "
-             "sys.exit(r.main(['-j', '1']))")
 
 
 def read(path: Path) -> list[dict]:
-    """Give the controls of a list. Raise ValueError for a list that cannot prove anything."""
-    controls = tomllib.loads(path.read_text(encoding="utf-8")).get("control") or []
-    if not controls:
-        raise ValueError("the list has no [[control]]")
-    for number, control in enumerate(controls, 1):
-        if set(control) not in (REPLACEMENT, PATCH):
-            raise ValueError(f"control {number} needs the keys {sorted(REPLACEMENT)} or {sorted(PATCH)}, "
-                             f"and has {sorted(control)}")
-        if not control["fails"] or not isinstance(control["fails"], list):
-            raise ValueError(f"control {number} needs a list of names in `fails`")
+    """Validate the whole list before starting any worker."""
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    controls = data.get("control")
+    if set(data) != {"control"} or not isinstance(controls, list) or not controls:
+        raise ValueError(f"expected only [[control]] entries, got {sorted(data)}")
+    for number, item in enumerate(controls, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"control {number} is not a table")
+        label = f"control {number} ({item.get('name')!r})"
+        if set(item) not in (REPLACEMENT, PATCH):
+            raise ValueError(f"{label}: expected name, suite, fails and either patch or file, old, new")
+        fails = item["fails"]
+        if not isinstance(fails, list) or not fails:
+            raise ValueError(f"{label}: fails needs a list of names")
+        for value in [*(item[k] for k in item if k != "fails"), *fails]:
+            if not isinstance(value, str) or not value.strip() or "\0" in value:
+                raise ValueError(f"{label}: each value must be nonempty text")
+        if len(set(fails)) != len(fails):
+            raise ValueError(f"{label}: duplicate assertion name")
+        if "old" in item and item["old"] == item["new"]:
+            raise ValueError(f"{label}: replacement changes nothing")
     return controls
 
 
-def change(tree: Path, control: dict) -> str:
-    """Remove the guard in a copy of the tree. Give the reason when that is not possible."""
-    if "patch" in control:
-        done = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=tree, input=control["patch"], text=True,
-                              capture_output=True, encoding="utf-8",
+def inside(tree: Path, name: str) -> Path:
+    path = (tree / name).resolve()
+    if not path.is_relative_to(tree):
+        raise ValueError(f"outside the copy: {name}")
+    return path
+
+
+def change(tree: Path, item: dict) -> None:
+    if "patch" in item:
+        # Git checks paths before applying the patch. Compare the resulting files, not hunk counts.
+        done = subprocess.run(["git", "apply", "--apply", "--numstat", "-z", "--whitespace=nowarn", "-"],
+                              cwd=tree, input=item["patch"], capture_output=True, encoding="utf-8",
                               env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)})
-        return f"the patch does not apply: {done.stderr.strip()}" if done.returncode else ""
-    path = tree / control["file"]
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if (count := text.count(control["old"])) != 1:
-        return f"the change does not apply: `old` is {count} times in {control['file']}"
-    path.write_text(text.replace(control["old"], control["new"]), encoding="utf-8")
-    return ""
+        if done.returncode:
+            raise ValueError(f"the patch does not apply: {done.stderr.strip()}")
+        for line in done.stdout.split("\0"):
+            if line:
+                name = line.split("\t", 2)[2]
+                before, after = inside(ROOT, name), inside(tree, name)
+                if not before.exists() or not after.exists() or before.read_bytes() != after.read_bytes():
+                    return
+        raise ValueError("the patch changes nothing")
+    path = inside(tree, item["file"])
+    text = path.read_text(encoding="utf-8")
+    if (count := text.count(item["old"])) != 1:
+        raise ValueError(f"`old` is {count} times in {item['file']}")
+    path.write_text(text.replace(item["old"], item["new"]), encoding="utf-8")
 
 
-def run(tree: Path, suite: str) -> tuple[int | str, list[str], str]:
-    """Run one suite in a tree. Give the exit code, the assertions that failed, and the output."""
-    folder, command, limit = tree, [sys.executable, "-c", ONE_SUITE, suite], None  # The runner has its own time limit.
+def run(tree: Path, suite: str) -> tuple[int, dict]:
+    folder = tree
+    command = [sys.executable, str(inside(tree, "tests/run_all.py")), "--control", suite]
+    limit = None  # The Python runner has its own time limit.
     if suite.endswith(".mjs"):
-        folder = next((p for p in (tree / suite).parents if (p / "package.json").is_file()), tree)
-        (folder / "node_modules").symlink_to(ROOT / folder.relative_to(tree) / "node_modules")
-        suite = os.path.relpath(tree / suite, folder)
-        command = ["node", "--test", "--test-force-exit", "--test-reporter=tap", suite]
+        test = inside(tree, suite)
+        if not test.name.endswith(".test.mjs") or not test.is_file() or any(c in suite for c in "*?[]{}"):
+            raise ValueError("expected one .test.mjs file")
+        folder = test.parent
+        while folder != tree and not (folder / "package.json").exists():
+            folder = folder.parent
+        if not inside(tree, str(folder / "package.json")).is_file():
+            raise ValueError("missing package.json")
+        deps = inside(ROOT, str(folder.relative_to(tree) / "node_modules"))
+        if deps.is_dir():
+            shutil.copytree(deps, folder / "node_modules", symlinks=True)
+        command = ["node", "--test", "--test-force-exit", f"--test-reporter={ROOT / 'tests/control_report.mjs'}", str(test)]
         limit = int(os.environ.get("TEST_RUNNER_TIMEOUT", "300"))
+    done = subprocess.run(command, cwd=folder, capture_output=True, timeout=limit,
+                          env={**os.environ, "BOT_ROOT": str(tree)})
+    if done.returncode < 0:
+        raise ValueError(f"signal {-done.returncode}")
     try:
-        done = subprocess.run(command, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit,
-                              env={**os.environ, "BOT_ROOT": str(tree)})
-        code, raw = done.returncode, done.stdout
-    except subprocess.TimeoutExpired as late:
-        code, raw = "timeout", late.stdout or b""
-    out = raw.decode("utf-8", errors="replace")
-    if command[0] == "node":
-        names = [re.sub(r"\\(.)", r"\1", n) for n in re.findall(r"^ *not ok \d+ - (.*?)(?: # .*)?$", out, re.M)]
-        return code, [n for n in names if n != suite], out  # A file that crashes has a line with its own path.
-    report = out.partition("FAILED SUITES DIRECT REPORT:")[2]
-    return code, re.findall(r"^    \[FAIL\] (.*)$", report, re.M), out
+        result = json.loads(done.stdout)
+    except ValueError as exc:
+        raise ValueError(f"crash: no result (exit={done.returncode}): {done.stderr[-500:]!r}") from exc
+    return done.returncode, result
 
 
-def attempt(control: dict) -> tuple[int | str, list[str], str, str]:
-    """Run the suite of one control in a fresh copy: `run`, and the reason when the change does not apply."""
-    with tempfile.TemporaryDirectory(prefix="control-") as tmp:
-        tree = Path(tmp) / "tree"
-        shutil.copytree(ROOT, tree, symlinks=True, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__"))
-        why = change(tree, control) if "fails" in control else ""
-        return ("not run", [], "", why) if why else (*run(tree, control["suite"]), "")
+def attempt(item: dict) -> tuple[str, set[str], set[str], str]:
+    """Give the exit status, names run and failed, and any reason to reject the run."""
+    code = "not run"
+    try:
+        with tempfile.TemporaryDirectory(prefix="control-") as tmp:
+            tree = Path(tmp).resolve() / "tree"
+            shutil.copytree(ROOT, tree, symlinks=True, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__"))
+            if "fails" in item:
+                change(tree, item)
+            status, result = run(tree, item["suite"])
+            code = str(status)
+            if result["end"] != "normal":
+                raise ValueError(result["end"])
+            if result["skipped"]:
+                raise ValueError(f"skipped: {result['skipped']}")
+            ran, failed = set(result["ran"]), set(result["failed"])
+            if not ran:
+                raise ValueError("no checks ran")
+            if status != int(bool(failed)) or not failed <= ran:
+                raise ValueError("exit or names disagree with the result")
+            return code, ran, failed, ""
+    except subprocess.TimeoutExpired:
+        return "timeout", set(), set(), "timeout"
+    except (OSError, ValueError) as exc:
+        return code, set(), set(), str(exc)
 
 
-def judge(code: int | str, failed: list[str], fails: list[str]) -> str:
-    """Give the reason why a control is not caught, or an empty text."""
-    if code == 0:
-        return "nothing failed: no test catches this"
+def judge(failed: set[str], expected: set[str]) -> str:
     if not failed:
-        return "it stopped with no name of an assertion"
-
-    def covers(name: str, item: str) -> bool:
-        return item == name or item.startswith(name + ": ")
-
-    missing = [n for n in fails if not any(covers(n, item) for item in failed)]
-    others = [item for item in failed if not any(covers(n, item) for n in fails)]
-    return "; ".join([f"did not fail: {n}" for n in missing] + [f"another assertion failed: {item}" for item in others])
-
-
-def show(out: str) -> None:
-    for line in out.rstrip().splitlines()[-40:]:
-        print("    | " + line[:300])
+        return "nothing failed: no test catches this"
+    return "; ".join([f"did not fail: {n}" for n in sorted(expected - failed)] +
+                     [f"another assertion failed: {n}" for n in sorted(failed - expected)])
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Remove one guard at a time, and prove that the named assertions fail.")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("list", nargs="?", type=Path, default=ROOT / "tests" / "controls.toml")
-    parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1, help="runs at the same time")
+    parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
     args = parser.parse_args(argv)
     try:
         controls = read(args.list)
-    except (OSError, ValueError) as problem:  # tomllib.TOMLDecodeError is a ValueError.
+    except (OSError, ValueError) as problem:
         print(f"RED     {args.list.name}: {problem}")
         return 1
     red = 0
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:
         suites = list(dict.fromkeys(c["suite"] for c in controls))
-        sound = set()
-        for suite, (code, _, out, _) in zip(suites, pool.map(attempt, [{"suite": s} for s in suites]), strict=True):
-            print(f"{'ok' if code == 0 else 'RED':<7} unchanged code: {suite} exit={code}", flush=True)
-            if code == 0:
-                sound.add(suite)
+        baseline = dict(zip(suites, pool.map(attempt, ({"suite": s} for s in suites)), strict=True))
+        ready = []
+        for item in controls:
+            code, ran, failed, why = baseline[item["suite"]]
+            missing = set(item["fails"]) - ran
+            if why or failed or missing:
+                reason = why or f"failed={sorted(failed)}, not run={sorted(missing)}"
+                print(f"RED     {item['name']}: unchanged {item['suite']} exit={code}, {reason}", flush=True)
+                red += 1
             else:
-                show(out)
-        ready = [c for c in controls if c["suite"] in sound]
-        for control in controls:
-            if control not in ready:
-                red += 1
-                print(f"RED     {control['name']}: not run, because {control['suite']} does not pass on the unchanged code")
-        for control, (code, failed, out, why) in zip(ready, pool.map(attempt, ready), strict=True):
-            why = why or judge(code, failed, control["fails"])
-            print(f"{'RED' if why else 'caught':<7} {control['name']}: {control['suite']} exit={code}, "
-                  f"{why or 'failed: ' + ', '.join(control['fails'])}", flush=True)
-            if why:
-                red += 1
-                show(out)
+                ready.append(item)
+        for item, (code, ran, failed, why) in zip(ready, pool.map(attempt, ready), strict=True):
+            why = why or judge(failed, set(item["fails"]))
+            print(f"{'RED' if why else 'caught':<7} {item['name']}: {item['suite']} exit={code}, "
+                  f"{why or 'failed: ' + ', '.join(sorted(failed))}", flush=True)
+            red += bool(why)
     print(f"CONTROLS caught={len(controls) - red} red={red}")
     return 1 if red else 0
 

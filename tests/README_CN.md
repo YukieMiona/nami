@@ -57,7 +57,9 @@ new = '''if (false) return'''
 fails = ["build refuses more than 16 cells, a thick shape and a block that place does not take"]
 ```
 
-- `fails` 写明每个会失败的断言的名字，不写详情。对于 Node 测试，写明每个会失败的测试的名字，父测试也要写。
+- 每个字段都要填写非空文本。`fails` 列出完整名称，保留名称中的冒号，不写失败详情。每个名称只写一次。
+- Python 测试使用 `check` 的断言名称。Node 测试选择一个 `*.test.mjs` 文件。`fails` 也要列出失败的父测试。
+- 在未改动的代码上，清单中的每个断言都必须运行并通过。运行器读取记录的名称，不从摘要提取名称。
 - 可以用 `patch`（`git diff` 的文本）代替 `file`、`old` 和 `new`。要证明测试在改动前的代码上失败，使用退回的差异：`git diff HEAD origin/main -- app/`。
 - 推送会启动工作流 `.github/workflows/controls.yml`。要在本机运行清单，使用 `python tests/controls.py`。
 - 如果再次推送时没有修改清单，工作流不会启动。这时使用 `gh workflow run controls.yml --ref try/<名称>`。
@@ -65,8 +67,8 @@ fails = ["build refuses more than 16 cells, a thick shape and a block that place
 - 出现以下情况时，运行为红色。以 `RED` 开头的行写明是哪个对照和原因：
   - 没有断言失败，或 `fails` 里的某个断言没有失败；
   - 其他断言失败；
-  - 套件停止时没有给出断言的名字，例如遇到语法错误；
-  - 改动无法应用；
+  - 套件没有运行断言、跳过断言、崩溃或超时，即使此前已有断言失败；
+  - 改动无法应用、没有改变文件内容，或指向副本外的文件；
   - 套件在未改动的代码上不通过。
 - 得到结果后删除该分支。不要把清单放到 `main`。
 

@@ -57,7 +57,9 @@ new = '''if (false) return'''
 fails = ["build refuses more than 16 cells, a thick shape and a block that place does not take"]
 ```
 
-- `fails` has the name of each assertion that fails, with no detail. For a Node test, it has the name of each test that fails, also of a parent test.
+- Use nonempty text for each field. In `fails`, list each full name once, including colons but not failure details.
+- For Python, use the names of `check` calls. For Node, select one `*.test.mjs` file. Include failed parent tests in `fails`.
+- Each listed name must run and pass on the unchanged code. The runner uses the recorded names, not the printed summary.
 - In place of `file`, `old` and `new`, use `patch` for the text of a `git diff`. To show that a test fails on the code before a change, use the diff that goes back: `git diff HEAD origin/main -- app/`.
 - The push starts the workflow `.github/workflows/controls.yml`. To run the list on this computer, use `python tests/controls.py`.
 - A second push that does not change the list starts no run. Use `gh workflow run controls.yml --ref try/<name>`.
@@ -65,8 +67,8 @@ fails = ["build refuses more than 16 cells, a thick shape and a block that place
 - The run is red in these cases, and a line that starts with `RED` gives the control and the reason:
   - nothing fails, or an assertion of `fails` does not fail;
   - another assertion fails;
-  - the suite stops with no name of an assertion, for example at a syntax error;
-  - the change does not apply;
+  - the suite runs no checks, skips a check, crashes or times out, even after a failed assertion;
+  - the change does not apply, changes nothing or points outside the copy;
   - the suite does not pass on the unchanged code.
 - Delete the branch after you have the result. Do not put a list on `main`.
 

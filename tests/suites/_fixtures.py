@@ -68,6 +68,35 @@ PASS = 0
 FAIL = 0
 FAILURES: list[str] = []
 
+# The opt-in control runner records names before a detail is added. No subprocess inherits this list.
+_control: list[tuple[str, bool]] | None = None
+
+
+class _CheckFailed(AssertionError):
+    """A suite that stops on its first check ends here, unlike a crash in the tested code."""
+
+
+def measure() -> None:
+    import json
+    import runpy
+    from pathlib import Path
+
+    global _control
+    _control = []
+    _, script, report = sys.argv
+    sys.argv = [script]
+    sys.path.insert(0, str(Path(script).parent))
+    try:
+        runpy.run_path(script, run_name="__main__")
+    except _CheckFailed:
+        code = 1
+    except SystemExit as stop:
+        code = stop.code
+    else:
+        code = 0
+    Path(report).write_text(json.dumps(_control), encoding="utf-8")
+    raise SystemExit(code)
+
 
 def reset_counters() -> None:
     """Reset global PASS and FAIL counters."""
@@ -91,6 +120,8 @@ def check(name: str, cond: bool, detail: object = "", *, raise_on_fail: bool | N
             "Did you pass check(name, actual, expected) instead of check(name, actual == expected)?"
         )
 
+    if _control is not None:
+        _control.append((name, cond))
     caller = sys._getframe(1).f_globals
     caller_locals = sys._getframe(1).f_locals
     should_raise = raise_on_fail if raise_on_fail is not None else caller.get("_CHECK_RAISE_ON_FAIL", False)
@@ -140,6 +171,8 @@ def check(name: str, cond: bool, detail: object = "", *, raise_on_fail: bool | N
         print(f"  [FAIL] {msg}")
 
         if should_raise:
+            if _control is not None:
+                raise _CheckFailed(msg)
             raise AssertionError(msg)
 
 
