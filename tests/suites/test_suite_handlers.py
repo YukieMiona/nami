@@ -11133,11 +11133,11 @@ def test_s48_notes_on_her_persona_are_not_sent() -> None:
                              llm=Types(f"{note}\n明天见"))
         tried = [s.text for s in out.bot.tried]
         check(f"s48_action_{mid}", out.bubbles == ["明天见"] and tried == ["明天见"], (out.bubbles, tried))
-    for mid, (raw, want) in enumerate((
+    for mid, (reader_text, want) in enumerate((
         ("账单在这（番茄 3 元\n鸡蛋 5 元）你看下", ["账单在这（番茄 3 元", "鸡蛋 5 元）你看下"]),
         ("(=_=)\n这周好忙\n1) 周一开会\n2) 周二出差", ["(=_=)", "这周好忙", "周一开会", "周二出差"]),
     ), 909):
-        out = kit.reply_once(settings, kit.chat(mid), [kit.turn("怎么啦", mid, "Mio", message_id=mid)], llm=Types(raw))
+        out = kit.reply_once(settings, kit.chat(mid), [kit.turn("怎么啦", mid, "Mio", message_id=mid)], llm=Types(reader_text))
         check(f"s48_reader_{mid}", out.bubbles == want, out.bubbles)
 
     hall = -100147
