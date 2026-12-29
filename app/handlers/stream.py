@@ -152,7 +152,7 @@ class Streamer:
         """The text of the streamed bubble on the screen, or "" when no bubble was sent."""
         return self._shown if self.message_id else ""
 
-    async def on_text(self, text: str) -> None:
+    async def on_text(self, text: str, mid: int = 0, prefix: tuple[str, str] = ("", "")) -> None:
         """Show `text`, the start of the first bubble that the reply sends (`reply_parse.stream_reader`, from
         `compose._stream_sink`): send it as a new message, or edit the message to it.
 
@@ -177,7 +177,7 @@ class Streamer:
             return
         if not self.message_id:
             self.started = True
-        ok = await (self._edit(text) if self.message_id else self._create(text))
+        ok = await (self._edit(text) if self.message_id else self._create(text, mid, prefix))
         if not ok:
             # A first bubble that failed is not on screen (a late line can then stop the answer).
             self.started = bool(self.message_id)
@@ -186,8 +186,8 @@ class Streamer:
         self._shown = text
         self._sent_at = now
 
-    async def _create(self, text: str) -> bool:
-        # Only a single direct turn streams. There is no model mark yet.
+    async def _create(self, text: str, mid: int = 0, prefix: tuple[str, str] = ("", "")) -> bool:
+        # Only a single direct turn streams, so line 1 names this message.
         start = Anchor(self._anchor, self._quote, "this_turn")
         try:
             pick = choose_anchor(
@@ -197,7 +197,8 @@ class Streamer:
             # A direct answer can still match an older line in the per-bubble window.
             ids = resolve_segment_anchors(
                 self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id,
-                keep_first=pick.keep_first, followup_to=pick.followup_to,
+                explicit_ids=[self._message.message_id if mid == -1 else mid], reply_prefixes=[prefix],
+                history_block=pick.history_block, batch_ids={self._message.message_id},
             )
             pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
             target = reply_target(self._store, self._chat_id, pick.message_id, streaming=True)

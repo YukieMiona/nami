@@ -8897,11 +8897,12 @@ def test_stream_work_per_answer_is_bounded_by_bubbles() -> None:
 
     shown: list[str] = []
 
-    async def on_text(text: str) -> None:
+    async def on_text(text: str, mid: int, prefix: tuple[str, str]) -> None:
         shown.append(text)
 
     async def feed() -> None:
-        sink = compose._stream_sink(on_text, on_screen=lambda: bool(shown), bot_name="Nami", options=options, asleep=False)
+        sink = compose._stream_sink(on_text, on_screen=lambda: bool(shown), bot_name="Nami", options=options, asleep=False,
+                                    prompt=SimpleNamespace(by_mid={}, by_index={}), batch_mids={})
         for start in starts:
             await sink(start)
 
@@ -11027,7 +11028,7 @@ def test_s46_a_failed_first_bubble_is_not_started() -> None:
         message = kit.fake_message("在吗 s46", kit.chat(_S41_OWNER, None), _S41_OWNER, "Mio", message_id=900)
         streamer = Streamer(kit.FakeBot(), message, store=None, bot_name="Nami", anchor=900)
 
-        async def fail(_text):
+        async def fail(_text, _mid, _prefix):
             return False
 
         streamer._create = fail
@@ -17805,6 +17806,8 @@ def test_quote_at_delivery() -> None:
     hers = kit.Row(999, "Nami", "我也想去", message_id=715, ago=40)
     follow = [dataclasses.replace(old, ago=600), hers, now]
     short = kit.Row(333, "Ren", "哈哈", message_id=720, ago=1)
+    later = kit.Row(444, "Lin", "吃饭啦", message_id=730, ago=0)
+    prefix = f"（回复 Mio：{old.text}）"
     for i, (case, rows, answer, errors, shown, stored) in enumerate((
         ("private", [now], "还没呢", [], [0], [0]),
         ("group", [old, now], "还没呢", [], [0], [720]),
@@ -17821,8 +17824,19 @@ def test_quote_at_delivery() -> None:
         ("moved_stream", [old, now], trail + "|||[[reply:#710]] 记得带水", [], [710, 0], [710, 0]),
         ("her", follow, trail, [], [0], [720]),
         ("her_stream", follow, trail, [], [0], [720]),
-        ("her_batch", follow, trail, [], [0], [720]),
+        ("her_batch", follow, trail, [], [710], [710]),
+        ("her_batch_later", [*follow, later], trail, [], [710], [710]),
+        ("her_batch_two", follow, trail + "|||记得带水", [], [710, 0], [710, 0]),
+        ("her_batch_second_mark", follow, trail + "|||[[reply:#720]] 你呢", [], [710, 720], [710, 720]),
+        ("her_prefix", follow, prefix + trail, [], [710], [710]),
+        ("her_prefix_stream", follow, prefix + trail, [], [710], [710]),
+        ("her_line", follow, "[[reply:1]] " + trail, [], [0], [720]),
+        ("her_outside", follow, "[[reply:7]] " + trail, [], [0], [720]),
+        ("her_batch_asker", follow, "[[reply:2]] " + trail, [], [0], [720]),
+        ("her_batch_outside", follow, "[[reply:7]] " + trail, [], [710], [710]),
         ("her_mark", follow, "[[reply:#710]] " + trail, [], [710], [710]),
+        ("her_mark_stream", follow, "[[reply:#710]] " + trail, [], [710], [710]),
+        ("asker_stream", [old, now], "[[reply:1]] " + trail, [], [0], [720]),
         ("reaction", [old, now], trail + " [[react:👍]]", [], [710], [710]),
         ("reaction_stream", [old, now], trail + " [[react:👍]]", [], [710], [710]),
         ("interrupt", [short], "西山的风景不错|||记得带水", [], [0, 720], [0, 720]),
@@ -17839,12 +17853,12 @@ def test_quote_at_delivery() -> None:
         if case.startswith("her"):
             origin = kit.fake_message(hers.text, kit.chat(chat), 999, "Nami", message_id=715)
         topic = {"message_thread_id": 8, "is_topic_message": True} if case in ("edited", "deleted") else {}
-        batch = rows if case in ("batch", "joined") else ([rows[0], now] if case == "her_batch" else rows[-1:])
+        batch = rows if case in ("batch", "joined") else ([rows[0], now] if case.startswith("her_batch") else rows[-1:])
         turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case not in ("joined", "interrupt"),
                           reply_to_message=origin if row == now else None, **topic) for row in batch]
         bot = kit.FakeBot(bot_id=999, script=[TelegramBadRequest(method=None, message=e) if isinstance(e, str) else e for e in errors])
         stream = case.endswith("_stream")
-        llm = _s37_streams(trail, answer) if stream else None
+        llm = _s37_streams(answer.split("|||")[0], answer) if stream else None
         with contextlib.closing(Store(":memory:")) as store:
             if case == "interrupt":
                 async def interrupt(*args, **kwargs):

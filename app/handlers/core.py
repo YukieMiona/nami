@@ -1117,7 +1117,7 @@ class ReplyRun:
     pictures: Callable[[], Any] | None = None
     # The sticker that the words of the batch can be about (the tool `remember_sticker`).
     sticker: StickerNow | None = None
-    on_text: Callable[[str], Awaitable[None]] | None = None
+    on_text: Callable[[str, int, tuple[str, str]], Awaitable[None]] | None = None
     title_notice: str = ""
     user_line: str = field(init=False)
     note_owner: int = field(init=False)

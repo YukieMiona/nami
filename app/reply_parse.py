@@ -348,12 +348,11 @@ def _stream_cut(raw: str) -> int:
     return 0
 
 
-def stream_reader(
+def stream_bubble_reader(
     *, bot_name: str = "", max_segments: int = 5, max_sentences: int = 0, hour: int = -1, names: Iterable[str] = (),
-) -> Callable[[str], str]:
-    """A reader of one streamed answer. Give it the answer so far after each chunk; it returns the text that the
-    stream shows: the first bubble that the reply sends of the bubbles that are complete, or "" when no bubble is
-    complete. When later bubbles go over `max_segments`, the limit can join the next bubble to the first one. The text
+) -> Callable[[str], _Bubble | None]:
+    """Read the first complete bubble, with its quote and prefix, or None until it is complete.
+    When later bubbles go over `max_segments`, the limit can join the next bubble to the first one. The text
     on screen is then the start of the sent bubble, and the last edit adds the rest.
 
     A bubble is complete when a separator follows it (`_stream_cut`). The guard and the parse of the full
@@ -367,9 +366,10 @@ def stream_reader(
     each chunk.
     """
     names = tuple(names)
-    done = shown = ""
+    done = ""
+    shown = None
 
-    def read(raw: str) -> str:
+    def read(raw: str) -> _Bubble | None:
         nonlocal done, shown
         raw = raw or ""
         complete = raw[:_stream_cut(raw)] if max_segments > 1 else ""
@@ -378,10 +378,16 @@ def stream_reader(
                 drop_reasoning_lines(mend_directives(complete), bot_name), max_segments=max_segments, sticker_enabled=False,
                 max_sentences=max_sentences, hour=hour, names=names,
             )
-            done, shown = complete, bubbles[0].text if bubbles else ""
+            done, shown = complete, bubbles[0] if bubbles else None
         return shown
 
     return read
+
+
+def stream_reader(**options: Any) -> Callable[[str], str]:
+    """The visible text for callers that do not send the bubble."""
+    read = stream_bubble_reader(**options)
+    return lambda raw: bubble.text if (bubble := read(raw)) else ""
 
 
 def stream_text(raw: str, **options: Any) -> str:
@@ -1392,6 +1398,7 @@ class _Bubble:
     quote_id: int = 0
     prefix: tuple[str, str] = ("", "")
     linked: bool = False
+    line_mark: bool = False  # A bare [[reply:n]] names a batch line, not a history index.
 
 
 def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int]], int | None]:
@@ -1410,7 +1417,8 @@ def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int
         out += before, " "
         size += len(before)
         if quote := _QUOTE_DIRECTIVE_RE.fullmatch(found.group()):
-            marks.append((size, int(quote.group(2))))
+            mid = int(quote.group(2))
+            marks.append((size, mid if quote.group(1) else -mid))
         elif link_id and link_at is None and (link := LINK_DIRECTIVE_RE.fullmatch(found.group())) and link[1].strip().lower() == link_id:
             link_at = size
         last = found.end()
@@ -1585,6 +1593,7 @@ def _fit_bubbles(
                     first.quote_id or second.quote_id,
                     first.prefix if any(first.prefix) else second.prefix,
                 )
+            joined.line_mark = first.line_mark if first.quote_id else second.line_mark
             joined.linked = first.linked or second.linked
             bubbles[i : i + 2] = [joined]
             merged += 1
@@ -1701,7 +1710,7 @@ def _parse_bubbles(
     chunk_ids: list[int] = [0] * len(spans)
     for pos, quote_id in marks:
         index = _chunk_of_mark(text, spans, pos)
-        if index is not None and quote_id > 0 and not chunk_ids[index]:
+        if index is not None and quote_id and not chunk_ids[index]:
             chunk_ids[index] = quote_id
 
     seen: _SeenPieces | None = None
@@ -1750,7 +1759,8 @@ def _parse_bubbles(
                     changes.append("repeat")
                 repeated = True
                 continue
-            bubbles.append(_Bubble(piece, quote_id if first else 0, prefix if first else ("", "")))
+            bubbles.append(_Bubble(piece, abs(quote_id) if first else 0, prefix if first else ("", ""),
+                                   line_mark=first and quote_id < 0))
             first = False
         if index == linked_chunk and bubbles:
             # A marker alone on the next line belongs to the preceding bubble.

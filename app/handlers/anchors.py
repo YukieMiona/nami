@@ -40,7 +40,7 @@ class Anchor:
     messages). `quote` is the text from it that the first bubble quotes ("": the whole
     message). `source` is the key of the rule that chose it, as the INFO line
     `Reply sent … source=` shows it: `this_turn`, `batch_tail`, `media_fallback`,
-    `model_line_<n>`, `model_history`, `batch_match`, `history_match:<score>><score>`
+    `model_line_<n>`, `model_history`, `batch_match`, `first_bubble`, `history_match:<score>><score>`
     or `interjection_plain`, with `+streamed` when the streamed first bubble kept its anchor.
     The send stage can still show no quote for the newest message of the chat (`stream.py`).
     """
@@ -48,8 +48,7 @@ class Anchor:
     message_id: int
     quote: str
     source: str
-    keep_first: bool = False
-    followup_to: int = 0  # The longer bubble window can find the parent of a question.
+    history_block: int | None = 0  # None blocks all history guesses, a positive ID blocks that parent only.
 
 
 @dataclass(frozen=True)
@@ -132,7 +131,7 @@ def choose_anchor(
     - `change`, rule `model_line`: the mark names line n of the batch.
     - `change`, rule `model_history`: the mark names an older message. Not direct and
       older than 180 seconds: also the INFO line `Join answers an older message`.
-    - `go`, rule `out_of_range`: any other mark; the start anchor stays. Also the INFO
+    - `go`, rule `out_of_range`: ignore a line outside the batch. Also the INFO
       line `Quote target out of range`.
     - `change`, rule `batch_match`: no mark, more than one turn, and another turn
       answers bubble 1 best.
@@ -149,13 +148,23 @@ def choose_anchor(
       `Anchor kept on the streamed first bubble`.
     """
     chat_id = message.chat.id
-    keep_first = False
-    primary_origin_id = 0
+    history_block = None
     anchor = start.message_id
     anchor_source = start.source
     # Align reference anchor targeting batch turn index or historical message ID.
     anchor_quote = start.quote
-    if quote_ref and quote_ref[0] == "line" and quote_ref[1] <= len(turns):
+    if quote_ref and quote_ref[0] == "line" and not 1 <= quote_ref[1] <= len(turns):
+        log.info(
+            "Quote target out of range chat=%s ref_len=%d turns=%d; the mark is ignored",
+            chat_id,
+            len(str(quote_ref)),
+            len(turns),
+        )
+        note_decision(Decision("anchor", "go", "out_of_range", "anchor: the quote mark", {
+            "message_id": anchor, "kind": str(quote_ref[0]), "target": quote_ref[1], "turns": len(turns),
+        }), chat_id=chat_id)
+        quote_ref = None
+    if quote_ref and quote_ref[0] == "line":
         anchor_turn = turns[quote_ref[1] - 1]
         anchor = anchor_turn.message.message_id
         anchor_quote = quote_snippet(anchor_turn)
@@ -197,16 +206,6 @@ def choose_anchor(
         note_decision(Decision("anchor", "change", "model_history", "anchor: the quote mark", {
             "message_id": anchor, "default": start.message_id, "direct": direct, "age": age,
         }), chat_id=chat_id)
-    elif quote_ref:
-        log.info(
-            "Quote target out of range chat=%s ref_len=%d turns=%d; the default anchor is used",
-            chat_id,
-            len(str(quote_ref)),
-            len(turns),
-        )
-        note_decision(Decision("anchor", "go", "out_of_range", "anchor: the quote mark", {
-            "message_id": anchor, "kind": str(quote_ref[0]), "target": quote_ref[1], "turns": len(turns),
-        }), chat_id=chat_id)
     else:
         changed = False
         # Align reference anchor using leading segment as baseline when directive is omitted,
@@ -215,9 +214,8 @@ def choose_anchor(
         origin = getattr(message, "reply_to_message", None)
         primary_origin_id = int(getattr(origin, "message_id", 0) or 0)
         primary_origin_uid = int(getattr(getattr(origin, "from_user", None), "id", 0) or 0)
-        # A reply to her asks her, even if no line matches in the short history window.
-        keep_first = bool(primary_origin_uid and primary_origin_uid == bot_id)
-        if len(turns) > 1 and not keep_first:
+        history_block = None if primary_origin_uid and primary_origin_uid == bot_id else primary_origin_id
+        if len(turns) > 1:
             best_t = best_anchor_turn(turns, reply_first)
             if best_t != turns[-1]:
                 anchor_turn = best_t
@@ -257,8 +255,7 @@ def choose_anchor(
                 best_hist_mid = hmid
 
         if best_hist_mid:
-            if primary_origin_id == best_hist_mid or keep_first:
-                keep_first = True
+            if history_block is None or history_block == best_hist_mid:
                 log.info(
                     "Anchor kept on the newest message reply_to=%s reply_to_user=%s anchor=%s skipped=%s",
                     primary_origin_id,
@@ -286,7 +283,7 @@ def choose_anchor(
                     "score": round(best_hist_score, 1), "current_score": round(cur_score, 1),
                 }), chat_id=chat_id)
             changed = True
-        elif not direct and not keep_first and cur_score == 0.0 and 0 < len(cur_text.strip()) <= 4:
+        elif not direct and history_block is not None and cur_score == 0.0 and 0 < len(cur_text.strip()) <= 4:
             # Downgrade interjection to plain unquoted text when latest turn is short exclamation and uncorrelated.
             note_decision(Decision("anchor", "change", "interjection_plain", "anchor: bubble 1", {
                 "message_id": 0, "default": anchor, "current_chars": len(cur_text.strip()),
@@ -316,7 +313,7 @@ def choose_anchor(
         anchor = start.message_id
         anchor_quote = start.quote
         anchor_source += "+streamed"
-    return Anchor(anchor, anchor_quote, anchor_source, keep_first, primary_origin_id)
+    return Anchor(anchor, anchor_quote, anchor_source, history_block)
 
 
 def bubble_anchors(
@@ -335,10 +332,8 @@ def bubble_anchors(
 
     `segments` are the bubbles that are left to send. `quote_ids` and `reply_prefixes`
     are those of the parse, for all bubbles: with `first_done`, the first one is skipped.
-    A quote ID -n is line n of the batch. `resolve_segment_anchors` chooses: in a private
-    chat only the quote mark of the model, else the main anchor for bubble 1 and none
-    after; in a group also the reply prefix, the hand-over between bubbles and the text
-    match. Unprompted, only a message of the last 180 seconds (else 1800 seconds).
+    A quote ID -n is line n of the batch. `resolve_segment_anchors` applies the order of
+    targets. Unprompted, she searches the last 180 seconds (else 1800 seconds).
 
     The bubble limit (the `limit` stage, `limit_bubbles`) merges or cuts after this, and
     `anchor_after_limit` runs after it.
@@ -363,8 +358,8 @@ def bubble_anchors(
         anchor,
         bot_id=ctx.bot_id,
         explicit_ids=explicit_qids,
-        keep_first=main.keep_first and not first_done,
-        followup_to=0 if first_done else main.followup_to,
+        history_block=0 if first_done else main.history_block,
+        batch_ids={turn.message.message_id for turn in turns},
         reply_prefixes=prefixes,
         # Unprompted, she answers only the last 3 minutes, as the anchor guard does.
         max_age=max_age,

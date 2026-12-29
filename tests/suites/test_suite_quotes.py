@@ -787,8 +787,8 @@ def _focused_reply(chat_id, turns, answer="好的", *, earlier=(), stream=False,
 
 
 def test_focused_segment_anchor_handover() -> None:
-    """A misplaced segment-0 tag moves to the segment that matches it, and segment 0 re-anchors."""
-    print("\n--- Focused: segment anchor handover ---")
+    """A stronger text match on a later bubble cannot take a valid mark from the first."""
+    print("\n--- Focused: an explicit target stays on its bubble ---")
     import time
 
     store = Store(":memory:")
@@ -803,8 +803,7 @@ def test_focused_segment_anchor_handover() -> None:
             segments=["周末爬山的话去西山比较好", "火锅店一般十点关门"],
             default_anchor=7003, bot_id=999, explicit_ids=[7002, 0],
         )
-        check("focused_seg0_handed_to_earlier_message", anchors[0] == 7001, repr(anchors))
-        check("focused_later_seg_receives_claimed_target", anchors[1] == 7002, repr(anchors))
+        check("focused_mark_stays_on_first_bubble", anchors == [7002, 0], repr(anchors))
     finally:
         store.close()
 
