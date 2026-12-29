@@ -17,6 +17,7 @@ export default async function * report (source) {
       result.failed.push(data.name)
     }
     // With no test declarations, Node reports the file itself as a pass.
+    if (result.ran.includes(data.name)) result.end = `duplicate test name: ${data.name}`
     if (data.name !== data.file) result.ran.push(data.name)
   }
   yield JSON.stringify(result)

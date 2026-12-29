@@ -86,15 +86,19 @@ def measure() -> None:
     _, script, report = sys.argv
     sys.argv = [script]
     sys.path.insert(0, str(Path(script).parent))
+    first_failure = False
     try:
         runpy.run_path(script, run_name="__main__")
     except _CheckFailed:
+        first_failure = True
         code = 1
     except SystemExit as stop:
+        if stop.code not in (None, 0, 1):
+            raise
         code = stop.code
     else:
         code = 0
-    Path(report).write_text(json.dumps(_control), encoding="utf-8")
+    Path(report).write_text(json.dumps({"checks": _control, "first_failure": first_failure}), encoding="utf-8")
     raise SystemExit(code)
 
 

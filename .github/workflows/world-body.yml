@@ -5,6 +5,7 @@ name: World body
 on:
   push:
     branches-ignore: [ 'try/**' ]  # controls.yml runs there; start this one by hand if a trial needs the server
+    tags: [ '**' ]
     paths: [ ops/world-body/**, app/world_*.py, app/world/names.py, prompts/en/world_body_visit.txt, prompts/en/world_note.txt, tests/eval/nami_cli.py, .github/workflows/world-body.yml ]
   pull_request:
     branches: [ main ]

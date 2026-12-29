@@ -57,9 +57,9 @@ new = '''if (false) return'''
 fails = ["build refuses more than 16 cells, a thick shape and a block that place does not take"]
 ```
 
-- 每个字段都要填写非空文本。`fails` 列出完整名称，保留名称中的冒号，不写失败详情。每个名称只写一次。
-- Python 测试使用 `check` 的检查名称。Node 测试选择一个 `*.test.mjs` 文件。`fails` 也要列出失败的父测试。
-- 在未改动的代码上，清单中的每项检查都必须运行并通过。运行器直接读取记录的名称。
+- 如果要删除保护条件，填写 `new = ""`。其余字段都要填写非空文本。`fails` 列出完整名称，保留名称中的冒号，不写失败详情。每个名称只写一次。
+- Python 测试使用 `check` 的检查名称。Node 测试选择一个 `*.test.mjs` 文件。文件中的测试名称不能重复。`fails` 也要列出失败的父测试。
+- 在未改动的代码上，清单中的每项检查都必须运行并通过。改动后必须重跑基线中的每项检查。只有在首次 `check` 失败时按设计停止的 Python 测试集例外。
 - 可以用 `patch`（`git diff` 的文本）代替 `file`、`old` 和 `new`。要证明测试在改动前的代码上失败，使用退回的差异：`git diff HEAD origin/main -- app/`。
 - 推送会启动工作流 `.github/workflows/controls.yml`。要在本机运行清单，使用 `python tests/controls.py`。
 - 如果再次推送时没有修改清单，工作流不会启动。这时使用 `gh workflow run controls.yml --ref try/<名称>`。

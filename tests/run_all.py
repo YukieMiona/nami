@@ -38,6 +38,7 @@ if BOT_DIR not in sys.path:
 
 from tests.manifest import BOT_DIR, SUITES
 from tests.runner_policy import (
+    UNHANDLED_EXC_PATTERN,
     check_suite_dependencies,
     clean_suite_sandbox,
     create_suite_sandbox,
@@ -219,12 +220,17 @@ def _run_one_suite(
                 return {"end": f"signal {-res.returncode}"}
             if not report.is_file():
                 return {"end": f"crash (exit={res.returncode}): {res.stderr[-400:]}"}
-            checks = json.loads(report.read_text(encoding="utf-8"))
+            output = res.stdout + "\n" + res.stderr
+            if UNHANDLED_EXC_PATTERN.search(output) or "Exception in thread " in output:
+                return {"end": "crash: exception in suite output"}
+            report_data = json.loads(report.read_text(encoding="utf-8"))
+            checks = report_data["checks"]
             failed = [name for name, ok in checks if not ok]
             if not passed and not failed:
                 return {"end": reason_str}
             return {"end": "normal", "ran": [name for name, _ in checks], "failed": failed,
-                    "skipped": find_skip_markers(res.stdout + "\n" + res.stderr), "exit": res.returncode}
+                    "skipped": find_skip_markers(output), "exit": res.returncode,
+                    "first_failure": report_data["first_failure"]}
         if passed:
             if reason_str.startswith("skip (permitted)"):
                 return {

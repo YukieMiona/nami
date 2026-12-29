@@ -38,7 +38,7 @@ def read(path: Path) -> list[dict]:
         fails = item["fails"]
         if not isinstance(fails, list) or not fails:
             raise ValueError(f"{label}: fails needs a list of names")
-        for value in [*(item[k] for k in item if k != "fails"), *fails]:
+        for value in [*(v for k, v in item.items() if k != "fails" and (k != "new" or v != "")), *fails]:
             if not isinstance(value, str) or not value.strip() or "\0" in value:
                 raise ValueError(f"{label}: each value must be nonempty text")
         if len(set(fails)) != len(fails):
@@ -80,7 +80,6 @@ def change(tree: Path, item: dict) -> None:
 def run(tree: Path, suite: str) -> tuple[int, dict]:
     folder = tree
     command = [sys.executable, str(inside(tree, "tests/run_all.py")), "--control", suite]
-    limit = None  # The Python runner has its own time limit.
     if suite.endswith(".mjs"):
         test = inside(tree, suite)
         if not test.name.endswith(".test.mjs") or not test.is_file() or any(c in suite for c in "*?[]{}"):
@@ -94,13 +93,14 @@ def run(tree: Path, suite: str) -> tuple[int, dict]:
         if deps.is_dir():
             shutil.copytree(deps, folder / "node_modules", symlinks=True)
         limit = int(os.environ.get("TEST_RUNNER_TIMEOUT", "300"))
-        command = ["timeout", "-k", "2", str(limit), "node", "--test", f"--test-timeout={limit * 1000}",
-                   "--test-force-exit", f"--test-reporter={ROOT / 'tests/control_report.mjs'}", str(test)]
-        limit += 5  # Let timeout stop the entire process group first.
-    done = subprocess.run(command, cwd=folder, capture_output=True, timeout=limit,
+        # With one file, a separate Node worker can hide a crash after a failed subtest.
+        command = ["timeout", "-k", "5", str(min(limit, 300)), "node", "--test", "--test-timeout=60000",
+                   "--experimental-test-isolation=none", "--test-force-exit",
+                   f"--test-reporter={ROOT / 'tests/control_report.mjs'}", str(test)]
+    done = subprocess.run(command, cwd=folder, capture_output=True,
                           env={**os.environ, "BOT_ROOT": str(tree)})
     if done.returncode == 124:
-        raise subprocess.TimeoutExpired(command, limit)
+        raise ValueError("timeout")
     if done.returncode < 0:
         raise ValueError(f"signal {-done.returncode}")
     try:
@@ -110,7 +110,7 @@ def run(tree: Path, suite: str) -> tuple[int, dict]:
     return done.returncode, result
 
 
-def attempt(item: dict) -> tuple[str, set[str], set[str], str]:
+def attempt(item: dict, baseline: set[str] | None = None) -> tuple[str, set[str], set[str], str]:
     """Give the exit status, names run and failed, and any reason to reject the run."""
     code = "not run"
     try:
@@ -130,9 +130,9 @@ def attempt(item: dict) -> tuple[str, set[str], set[str], str]:
                 raise ValueError("no checks ran")
             if status != int(bool(failed)) or not failed <= ran:
                 raise ValueError("exit or names disagree with the result")
+            if baseline and not result.get("first_failure") and (missing := baseline - ran):
+                raise ValueError(f"incomplete: did not run {sorted(missing)}")
             return code, ran, failed, ""
-    except subprocess.TimeoutExpired:
-        return "timeout", set(), set(), "timeout"
     except (OSError, ValueError) as exc:
         return code, set(), set(), str(exc)
 
@@ -168,7 +168,8 @@ def main(argv: list[str] | None = None) -> int:
                 red += 1
             else:
                 ready.append(item)
-        for item, (code, _, failed, why) in zip(ready, pool.map(attempt, ready), strict=True):
+        results = pool.map(attempt, ready, (baseline[c["suite"]][1] for c in ready))
+        for item, (code, _, failed, why) in zip(ready, results, strict=True):
             why = why or judge(failed, set(item["fails"]))
             print(f"{'RED' if why else 'caught':<7} {item['name']}: {item['suite']} exit={code}, "
                   f"{why or 'failed: ' + ', '.join(sorted(failed))}", flush=True)
