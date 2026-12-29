@@ -28,6 +28,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
   - The second model (`REPLY_MODEL_ORDER=second`) gets the reply only when the first fails; the `reply model fallbacks` count tells how often.
   - A bracket goes, because the model writes its plans in one. A price, a date or a time right after a word stays (`_DETAIL_RE` in `app/reply_parse.py`): the whole inside has a known form. Do not turn this around: with a list of what must go, each plan that the list does not know is sent.
   - Find a construct that can hold a separator (a directive, a note in brackets) before the split, with one function for the sent text, the stream and the plan filter. Count nested brackets: a pattern cannot find the pair.
+  - For a round pair across bubbles without a label, mask faces and list markers before pairing. Only remove what the one-line parser removes. Keep the old split for digits, code marks, URLs, more than 50 characters or more than 2 separators. Count short comments that look like actions separately in the comparison.
   - Split a text with her words and her directives one time, before any clean-up. A clean-up of the whole text changes the directives too.
   - Check a name or a word in the text that the parse sends, and not only in the text that the model wrote.
   - A rule that compares characters names the forms that it does not fit, for example the rows of a table.

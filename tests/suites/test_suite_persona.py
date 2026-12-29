@@ -2067,6 +2067,10 @@ _ROUND_CASES = {
     "cross_label": ("（她低头\n[思考：等一等）还有一句]明天见", ["（她低头", "明天见"]),
     "third": ("（春天\n夏天\n秋天\n冬天）", ["（春天", "夏天", "秋天", "冬天）"]),
     "code_sign": ("(total = cost\nplus tax)", ["(total = cost", "plus tax)"]),
+    "date": ("好的（next\nMonday）见", ["好的（next", "Monday）见"]),
+    "face_colon": ("(T_T:)\n周末见", ["(T_T:)", "周末见"]),
+    # On one line the words after the smile survive. Do not remove the whole pair across lines.
+    "inner_smile": ("(she waits\nsmiles :) then turns)明天见", ["(she waits", "smiles :) then turns)明天见"]),
 }
 
 
@@ -2076,10 +2080,15 @@ def test_round_bracket_lines() -> None:
     for name, (raw, expected) in _ROUND_CASES.items():
         got = parse_reply(drop_reasoning_lines(raw), names=["Nami"], sticker_enabled=False)[0]
         check(f"round_{name}", got == expected, got)
-    for name in ("face_sweat", "face_cry", "face_eq_list", "orz", "open_zh", "code", "price", "url_half", "en_long", "third"):
+    for name in ("face_sweat", "face_cry", "face_eq_list", "face_colon", "orz", "open_zh", "code", "price", "url_half", "en_long", "third"):
         raw, expected = _ROUND_CASES[name]
         shown = stream_text(raw)
         check(f"round_shown_{name}", shown == expected[0], shown)
+    for reason, tail in (("size", "风" * 48), ("count", "夏\n秋\n冬"), ("number", "3"), ("url", "https://example.org"), ("code", "=")):
+        raw = "（春天\n" + tail
+        shown = stream_text(raw)
+        check(f"round_release_{reason}", shown == "（春天", shown)
+    check("round_before_pair", stream_text("先听我说|||（她低头\n没说话") == "先听我说")
 
 
 def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
@@ -2131,7 +2140,6 @@ def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
         ("plan", "晚安（她低头\n用户想要休息）明天见", "晚安明天见"),
         ("two_bars", "（她低头||不说话）明天见", "明天见"),
         ("inner_close", "（她低头\n（想了想）不说话）明天见", "明天见"),
-        ("face", "(she waits\nsmiles :) then turns)明天见", "明天见"),
     ):
         got = sent(raw)
         check(f"n84_action_{name}", got == [want], got)
