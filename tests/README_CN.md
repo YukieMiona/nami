@@ -8,6 +8,7 @@
 |---|---|
 | `manifest.py` | 在 `SUITES` 中登记 25 个套件。每一项写明脚本、超时时间、套件需要的模块，以及是否为关键套件。 |
 | `run_all.py` | 测试运行器。每个套件在自己的进程和沙盒里运行，不依赖 pytest。 |
+| `controls.py` | 对照运行：每次去掉一个保护，证明指定的断言会失败。 |
 | `test_suites.py` | 运行同一批套件的 pytest 驱动，规则和运行器相同。 |
 | `runner_policy.py` | 两个驱动共用的规则：怎样读取套件输出、什么时候允许跳过、怎样创建和删除沙盒。 |
 | `offline_guard.py` | 离线守卫。它阻止网络访问、真实的 `.env` 文件和生产数据库。 |
@@ -41,6 +42,33 @@ python -m pytest tests/test_suites.py -k no_such_suite --allow-empty
 每个 PR 和 `main` 都由工作流 `.github/workflows/ci.yml` 运行 ruff 和全部套件。
 
 也可以直接运行一个套件：`python tests/suites/test_suite_ops.py`。读取语言目录的套件自己设置 `BOT_LOCALE`，所以直接运行和通过运行器运行使用同一个语言。
+
+## 对照运行
+
+对照运行去掉一个保护，用来证明有测试能发现它。从包含该保护和测试的分支建立分支 `try/<名称>`。不要在这个分支上修改代码，只添加清单 `tests/controls.toml`：
+
+```toml
+[[control]]
+name = "a build has one layer"
+suite = "ops/world-body/body/test/session.test.mjs"   # 或 manifest.py 里的名字，例如 "test_suite_db"
+file = "ops/world-body/body/actions.mjs"
+old = '''if (![a, b, c].includes(1)) return'''            # 在文件里必须只出现一次
+new = '''if (false) return'''
+fails = ["build refuses more than 16 cells, a thick shape and a block that place does not take"]
+```
+
+- `fails` 写明每个会失败的断言的名字，不写详情。对于 Node 测试，写明每个会失败的测试的名字，父测试也要写。
+- 可以用 `patch`（`git diff` 的文本）代替 `file`、`old` 和 `new`。要证明测试在改动前的代码上失败，使用退回的差异：`git diff HEAD origin/main -- app/`。
+- 推送会启动工作流 `.github/workflows/controls.yml`。要在本机运行清单，使用 `python tests/controls.py`。
+- 如果再次推送时没有修改清单，工作流不会启动。这时使用 `gh workflow run controls.yml --ref try/<名称>`。
+- 每个对照都是 `caught` 时，运行为绿色（退出码 0）：套件在未改动的代码上通过，然后失败的断言和 `fails` 完全一致。
+- 出现以下情况时，运行为红色。以 `RED` 开头的行写明是哪个对照和原因：
+  - 没有断言失败，或 `fails` 里的某个断言没有失败；
+  - 其他断言失败；
+  - 套件停止时没有给出断言的名字，例如遇到语法错误；
+  - 改动无法应用；
+  - 套件在未改动的代码上不通过。
+- 得到结果后删除该分支。不要把清单放到 `main`。
 
 ## 测试镜像
 

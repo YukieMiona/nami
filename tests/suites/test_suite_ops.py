@@ -20,9 +20,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -7447,6 +7449,108 @@ def test_s42b_each_suite_test_is_called() -> None:
     check("s42b_a_named_test_is_not_found", named == [], named)
 
 
+# A small tree for tests/controls.py. The suite `test_tiny_more` fails always, so it must not run for `test_tiny`.
+_S42C_FILES = {
+    "app/__init__.py": "",
+    "app/db/__init__.py": "",
+    "app/limits.py": "def few(count):\n    return count <= 5\n\n\ndef named(text):\n    return bool(text)\n\n\n"
+                     "def untested(count):\n    return count > 0\n",
+    "tests/manifest.py": "import os\nBOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n"
+                         "SUITES = [{'name': n, 'script': f'{BOT_DIR}/tests/suites/{n}.py', 'note': 'synthetic'} "
+                         "for n in ('test_tiny', 'test_tiny_more')]\n",
+    "tests/suites/test_tiny.py": "import sys\nfrom app.limits import few, named\nbad = 0\n"
+                                 "for name, ok in {'a limit of 5': not few(6), 'no empty name': not named('')}.items():\n"
+                                 "    print(f'[OK] {name}' if ok else f'[FAIL] {name}: the detail')\n    bad += not ok\n"
+                                 "sys.exit(bad > 0)\n",
+    "tests/suites/test_tiny_more.py": "print('[FAIL] neighbour: always')\nraise SystemExit(1)\n",
+    "body/package.json": "{}",
+    "body/test/x.test.mjs": "guard on\n",
+    # In place of Node: the lines that `node --test` prints for this file.
+    "bin/node": "#!/bin/sh\nfor file; do :; done\ncase $(cat $file) in\n'guard on') echo 'ok 1 - a # b'; exit 0;;\n"
+                "'guard off') echo 'not ok 1 - a \\# b'; echo '    not ok 1 - inner'; exit 1;;\n"
+                "hang) exec sleep 60;;\n*) echo \"not ok 1 - $file\"; exit 1;;\nesac\n",
+}
+
+
+def _s42c_list(*controls: dict) -> str:
+    return "".join("[[control]]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in control.items())
+                   for control in controls)
+
+
+def test_s42c_control_runs() -> None:
+    """A control run is green only when each removed guard makes its named assertions fail (`tests/controls.py`)."""
+    print("\n--- S42c: the control runs ---")
+    from tests import controls
+
+    def tiny(name: str, old: str, new: str, *fails: str, **other) -> dict:
+        return {"name": name, "suite": "test_tiny", "file": "app/limits.py", "old": old, "new": new, "fails": fails, **other}
+
+    five, empty = ("count <= 5", "True"), ("bool(text)", "True")
+    body = {"suite": "body/test/x.test.mjs", "file": "body/test/x.test.mjs"}
+    patch_text = ("--- a/app/limits.py\n+++ b/app/limits.py\n@@ -5,5 +5,5 @@\n def named(text):\n"
+                  "-    return bool(text)\n+    return True\n \n \n def untested(count):\n")
+    caught = [
+        tiny("five", *five, "a limit of 5"),
+        {"name": "patched", "suite": "test_tiny", "patch": patch_text, "fails": ["no empty name"]},
+        tiny("node", "guard on", "guard off", "a # b", "inner", **body),
+    ]
+    red = {
+        "nothing failed: no test catches this": tiny("untested", "count > 0", "True", "a limit of 5"),
+        "did not fail: a limit; another assertion failed: a limit of 5: the detail\n": tiny("wrong name", *five, "a limit"),
+        "it stopped with no name of an assertion\n": tiny("crash", "def few(count)", "def few(count", "a limit of 5"),
+        "exit=1, it stopped with no name of an assertion\n":
+            tiny("node crash", "guard on", "broken", "test/x.test.mjs", **body),
+        "the change does not apply: `old` is 3 times in app/limits.py\n": tiny("three times", "return", "", "a limit of 5"),
+        "the patch does not apply: ": {**caught[1], "name": "old patch", "patch": patch_text.replace("bool(text)", "gone")},
+        "not run, because test_tiny_more does not pass on the unchanged code\n":
+            tiny("red before", *five, "neighbour", suite="test_tiny_more"),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "repo"
+        for name, text in _S42C_FILES.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        (root / "bin" / "node").chmod(0o755)
+        (root / "ops").mkdir()
+        for name in ("tests/__init__.py", "tests/controls.py", "tests/run_all.py", "tests/runner_policy.py", "tests/offline_guard.py",
+                     "tests/guard_bootstrap.py", "tests/sitecustomize.py", "ops/__init__.py", "ops/sandbox_paths.py"):
+            shutil.copy(Path(ROOT) / name, root / name)
+        env = {key: value for key, value in os.environ.items() if key not in ("TEST_TMPDIR", "BOT_TEST_TMP_ROOT")}
+        env.update(BOT_ROOT=str(root), PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}")
+
+        def run(text: str) -> tuple[int, str]:
+            (root / "tests" / "controls.toml").write_text(text, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(root / "tests" / "controls.py"), "-j", "2"], env=env, text=True,
+                                  capture_output=True, encoding="utf-8")
+            return done.returncode, done.stdout + done.stderr
+
+        code, out = run(_s42c_list(*caught))
+        check("s42c_caught_guards_are_green", code == 0 and "CONTROLS caught=3 red=0" in out, out[-1500:])
+        code, out = run(_s42c_list(caught[0], *red.values()))
+        for reason, control in red.items():
+            line = next((x + "\n" for x in out.splitlines() if x.startswith(f"RED     {control['name']}: ")), "")
+            check(f"s42c_red_{control['name'].replace(' ', '_')}", reason in line, line or out[-1500:])
+        check("s42c_one_red_control_makes_the_run_red", code == 1 and f"CONTROLS caught=1 red={len(red)}" in out, (code, out[-300:]))
+        check("s42c_the_tree_is_not_changed", (root / "app/limits.py").read_text(encoding="utf-8") == _S42C_FILES["app/limits.py"])
+        for name, text in {"empty": "", "no_names": _s42c_list(tiny("x", *five)), "wrong_key": _s42c_list(tiny("x", *five, "a", nwe="")),
+                           "not_toml": "[[control"}.items():
+            (root / "tests" / "bad.toml").write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                code = controls.main([str(root / "tests" / "bad.toml")])
+            out = said.getvalue()
+            check(f"s42c_a_list_that_proves_nothing_is_red_{name}", code == 1 and out.startswith("RED     bad.toml: "), out)
+        both = ["a limit of 5: the detail", "no empty name: the detail"]
+        said = [controls.judge(1, both, ["a limit of 5", "no empty name"]), controls.judge(1, both, ["a limit of 5"]),
+                controls.judge(1, both[:1], ["a limit of 5", "no empty name"])]
+        check("s42c_all_named_assertions_and_no_other_must_fail",
+              said == ["", "another assertion failed: no empty name: the detail", "did not fail: no empty name"], said)
+        (root / body["file"]).write_text("hang", encoding="utf-8")
+        shutil.copytree(root, Path(tmp) / "tree")
+        with patch.dict(os.environ, {"TEST_RUNNER_TIMEOUT": "1", "PATH": env["PATH"]}), patch.object(controls, "ROOT", root):
+            late = controls.run(Path(tmp) / "tree", body["suite"])
+        check("s42c_a_node_test_that_hangs_is_stopped", late == ("timeout", [], ""), late)
+
+
 def test_s43_one_owner_for_each_setting_row() -> None:
     """A module that is not the owner of a kind of setting row fails `ops/row_owners.py` when it
     writes the row, or reads it with no entry in READERS; the code of `app/` passes."""
@@ -11499,6 +11603,7 @@ def main() -> int:
     test_s41_the_import_layers()
     test_s42_suite_functions_stay_short()
     test_s42b_each_suite_test_is_called()
+    test_s42c_control_runs()
     test_s43_one_owner_for_each_setting_row()
     test_s44_missing_usage_is_not_reported_zero()
     test_s44_each_format_has_one_interface()
