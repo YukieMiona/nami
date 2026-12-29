@@ -33,7 +33,7 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 
 它需要 Node 22 和一个软件包：mineflayer。用锁文件安装它：`cd body && npm ci --ignore-scripts`。安装后，文件夹占 547 MB。
 
-然后把 `command` 设为 `["/usr/bin/node", "<路径>/body/body.mjs", "<路径>/body.json"]`。`body.json` 的内容是 `{"host": "127.0.0.1", "port": 25565, "username": "<玩家>"}`，`host` 默认为 127.0.0.1。身体不使用密码，服务器必须设置 `online-mode=false`。因此，不要让互联网能访问这个服务器。
+然后把 `command` 设为 `["/usr/bin/node", "<路径>/body/body.mjs", "<路径>/body.json"]`。`body.json` 的内容是 `{"host": "127.0.0.1", "port": 25565, "username": "<玩家>"}`，`host` 默认为 127.0.0.1。如果加上 `"keep": "<路径>/keep.json"`，她不能挖掉建筑的方块。这个文件是格子的 JSON 列表：`[[x, y, z], ...]`。列出有方块的格子，以及支撑门、灯笼或梯子的地面：如果挖掉这些地面，它们会掉落。不要列出房间里的空格子：她可以在空格子里放东西，也可以再拿走。如果文件有错误，身体不会启动。身体不使用密码，服务器必须设置 `online-mode=false`。因此，不要让互联网能访问这个服务器。
 
 它使用 26.1 版协议。更新的服务器需要 ViaVersion 和 ViaBackwards 插件。
 

@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -78,8 +78,15 @@ test('an error in the library ends the visit with no word of the server', async 
 })
 
 test('a wrong config starts nothing', async () => {
-  for (const [port, more] of [['25565', undefined], [25565, {}], [25565, { username: 12345 }]]) {
-    const got = await run(port, OPEN, undefined, more)
-    assert.notEqual(got.code, 0); assert.equal(got.out, '')
-  }
+  const folder = mkdtempSync(join(tmpdir(), 'keep-')); const username = 'NamiTest'; const keep = join(folder, 'keep.json')
+  try {
+    for (const [port, more, cells] of [['25565', undefined], [25565, {}], [25565, { username: 12345 }], [25565, { username, keep: relative(process.cwd(), keep) }, '[]'], [25565, { username, keep: null }], [25565, { username, keep: '' }], [25565, { username, keep: join(folder, 'none') }],
+      ...['{}', '[[1, 2]]', '[[1, 2, 3.5]]', '[["1", 2, 3]]', '[1]', 'x'].map(cells => [25565, { username, keep }, cells])]) {
+      if (cells) writeFileSync(keep, cells)
+      const got = await run(port, OPEN, undefined, more)
+      assert.notEqual(got.code, 0, cells); assert.equal(got.out, '', cells)
+    }
+    const server = net.createServer(); const port = await listen(server); server.close(); await once(server, 'close')
+    writeFileSync(keep, '[[1, -2, 3]]'); assert.deepEqual(said((await run(port, OPEN, undefined, { username, keep })).out), ['refused', 'no_server'])
+  } finally { rmSync(folder, { recursive: true }) }
 })

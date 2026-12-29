@@ -23,7 +23,8 @@ const say = (...words) => console.log(((performance.now() - t0) / 1000).toFixed(
 const mark = (name, ok, more = '') => { results[name] = !!ok; say(ok ? '[OK]' : '[BAD]', name, more) }
 
 const temp = mkdtempSync(join(tmpdir(), 'world-body-')); const here = import.meta.dirname
-writeFileSync(join(temp, 'body.json'), JSON.stringify({ port: PORT, username: NAME }))
+writeFileSync(join(temp, 'body.json'), JSON.stringify({ port: PORT, username: NAME, keep: join(temp, 'keep.json') }))
+writeFileSync(join(temp, 'keep.json'), '[[2, 101, 0]]') // the oak fence
 writeFileSync(join(temp, 'config.json'), JSON.stringify({
   socket: join(temp, 'body.sock'), lock: join(temp, 'player.lock'), peer_uid: process.getuid(), generation: 'trial',
   memory_mb: Number(process.env.MEMORY_MB ?? 256),
@@ -243,6 +244,7 @@ async function main () {
   await expect('dig', visit.dig(0, 101, -2, 'dirt'), 'ok', () => isBlock([0, 101, -2], 'air'))
   await expect('dig_a_substitute', visit.dig(1, 101, -2, 'snow_block'), 'refused ambiguous', () => isBlock([1, 101, -2], 'snow_bricks'))
   await expect('dig_another_block', visit.dig(2, 101, 0, 'dirt'), 'refused other_block')
+  await expect('dig_a_part_of_a_building', visit.dig(2, 101, 0, 'oak_fence'), 'refused kept', () => isBlock([2, 101, 0], 'oak_fence'))
   await expect('dig_what_she_cannot_see', visit.dig(2, 99, 0, 'dirt'), 'refused not_in_sight', data => !data.now)
   await expect('walk_around_a_fence', visit.walk(4, 101, 0), 'ok', stands([4, 101, 0]))
   await expect('walk_up_1', visit.walk(-4, 102, 2), 'ok', stands([-4, 102, 2]))

@@ -129,6 +129,7 @@ WHY: dict[str, dict[str, str]] = {
         "not_loaded": _NOT_LOADED,
         "other_block": "that block is not there. Look, then use the name and the place that you see.",
         "ambiguous": _NO_NAME,
+        "kept": "it is a part of a building that stays as it is. Choose another block.",
         "cannot_dig": "you cannot break this. Choose another block.",
         "too_far": _REACH,
         "not_in_sight": "something hides it. Walk to a place from which you see it, or dig what is before it.",
