@@ -472,11 +472,18 @@ def test_s4_media_tags_recognised_in_every_locale() -> None:
     ):
         got = parse_reply(raw + "|||好")[0], stream_text(raw + "|||")
         check(f"s4_framed_words_{name}", got == ([want, "好"], want), got, raise_on_fail=False)
+    for name, raw in (("unit", "（笑）记得带水（大瓶）（500毫升）"), ("sum", "（笑）(1234+1)（逃）")):
+        check(f"s4_framed_kept_{name}", parse_reply(raw)[0] == parse_reply("好|||" + raw)[0][1:] != [], parse_reply(raw)[0], raise_on_fail=False)
     for name, raw in (
         ("long", "（笑）早" + monologue.removesuffix("嗯（笑）") + "走啦（逃）"),
         ("open", "（笑）早（她想了想走啦（逃）"),
         ("no_words", "（笑）（她慢慢地低下了头）（逃）"),
         ("not_hers", "（她慢慢地低下了头）早（她走了出去呀）"),
+        ("aside_in_long", "（笑）早（" + "她想先试探对方的态度再决定如何回答".ljust(48, "啊") + "（笑））走啦（逃）"),
+        ("split", "（笑）" + "早" * 185 + "（她看了消息。偷偷决定不说实话）走啦（逃）"),
+        ("no_face", "（笑）早(Do not say!)走啦（逃）"),
+        ("face_only", "（笑）(Do not say!)（逃）"),
+        ("plan", "(^_^)Plan: 1. Ask for details. 2. Keep it short.(T_T)"),
     ):
         got = parse_reply("好|||" + raw)[0], stream_text(raw + "|||")
         check(f"s4_framed_block_{name}", got == (["好"], ""), got, raise_on_fail=False)
