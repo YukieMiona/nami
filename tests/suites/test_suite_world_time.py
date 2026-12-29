@@ -4384,7 +4384,7 @@ def _the_transcript_of_the_real_body() -> None:
             check(f"b1_transcript_{seq}", got == want, (got, want))
             seen.append((action["name"], got.get("status")))
         check("b1_transcript_has_each_action", {name for name, status in seen if status == "ok"}
-              == {"", "look", "walk", "dig", "collect", "place", "recipe", "craft"} and ("dig", "refused") in seen and not host.alive(), seen)
+              == {"", "look", "walk", "dig", "collect", "place", "build", "recipe", "craft"} and ("dig", "refused") in seen and not host.alive(), seen)
 
 
 def test_b2_no_action_without_the_right() -> None:
@@ -5411,7 +5411,7 @@ def test_b16_the_prompt_and_the_whole_visit_command() -> None:
     own = [line for line in old.splitlines() if line.startswith(("You are Nami.", "This is your own time."))]
     check("b16_her_own_lines_are_the_same", len(own) == 2 and all(line in text.splitlines() for line in own), text)
     check("b16_her_own_words", all(words in text for words in ("now:\nLOOK\n", "Your goal: a wall", "1. dig sand (2 hours ago)\n3. rest\n", "- I walked.", "at most 7 actions")), text)
-    there = [word for word in ("cat", "home", "room", "meadow", "lake", "grow", "plant", "sit", "sign", "build", "map", "set_goal") if re.search(rf"\b{word}", text)]
+    there = [word for word in ("cat", "home", "room", "meadow", "lake", "grow", "plant", "sit", "sign", "build", "map", "set_goal") if re.search(rf"\b{word}", text.replace("place, build, recipe", ""))]
     check("b16_no_promise_of_the_other_world", not there, there)
 
     sys.path.insert(0, f"{ROOT}/tests/eval")
@@ -5550,7 +5550,7 @@ def _b17_goal_rules() -> None:
     bad = [{"goal": 5}, {"goal": "a house for Zed"}, [1], {}, {"goal": "x" * 400}]
     with tempfile.TemporaryDirectory() as folder, contextlib.closing(Store(":memory:")) as store, _scripted(_row("open"), _row("look"), _row("close")) as host:
         s = _own_real(folder, host.path, muted_names=("Zed",), proactive_owner_dm=False)
-        llm = ScriptLLM([*(("", [call("set_goal", args)]) for args in bad), ("", [call("build", {})])], note("我看了看四周。", tell="今天很安静。"))
+        llm = ScriptLLM([*(("", [call("set_goal", args)]) for args in bad), ("", [call("fish", {})])], note("我看了看四周。", tell="今天很安静。"))
         GRAB.lines.clear()
         with contextlib.suppress(AttributeError):  # of `[1]`: then the checks below fail
             tick(worker(store, llm, s, [AFTERNOON]))
@@ -5559,7 +5559,7 @@ def _b17_goal_rules() -> None:
         texts = [x["content"] for x in llm.tool_rounds[-1] if x["role"] == "tool"]
         check("b17_goal_refused", [x[:9] for x in texts] == ["Not done:"] * 4 + ["Done. You", "Not done:"] and "a name in these words" in texts[1], texts)
         check("b17_goal_is_cut", _visits_file(s)["map_history"]["goal"] == "x" * world_facts.GOAL_CHARS)
-        check("b17_unknown_action", texts[5].endswith("The actions are look, walk, dig, collect, place, recipe, craft, set_goal."), texts[5])
+        check("b17_unknown_action", texts[5].endswith("The actions are look, walk, dig, collect, place, build, recipe, craft, set_goal."), texts[5])
         check("b17_goal_steps", host.ran() == ["look"] and "steps=6 changed=1 refused=5" in str(lines("INFO")), (host.rows(), lines("INFO")))
 
 
