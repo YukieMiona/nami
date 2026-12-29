@@ -18140,6 +18140,20 @@ def test_topic_quotes() -> None:
     now = kit.Row(333, "Ren", "你怎么看呢", message_id=720, ago=1)
     trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
     plain = "记得带伞，东门那边正在施工，我们就在入口碰面，先把东西放在长椅上，再去对面的茶馆。"
+    topic = dict(is_topic_message=True, message_thread_id=8)
+    media = _anchor_reply(-101480, [kit.turn("", 333, "Ren", message_id=0, **topic)], earlier=[
+        dataclasses.replace(old, message_id=705, topic_id=8), old,
+        kit.Row(999, "Nami", "On my way", message_id=715, topic_id=8),
+    ])
+    check("topic_media_fallback", (media.shown, media.stored) == ([705], [705]), (media.shown, media.stored))
+    # An invalid mark leaves the best same-topic text match available on both paths.
+    for stream in (False, True):
+        answer = "[[reply:#710]] " + trail
+        got = _anchor_reply(-101481 - int(stream), [kit.turn(now.text, now.user_id, now.name, message_id=720, **topic)],
+                            answer, stream=stream, llm=_s37_streams(answer, answer) if stream else None,
+                            earlier=[old, dataclasses.replace(old, message_id=711, topic_id=8), dataclasses.replace(now, topic_id=8)])
+        check(f"topic_ignore_mark_{stream}", (got.shown, got.stored) == ([711], [711]), (got.shown, got.stored))
+
     for i, (case, answer) in enumerate((
         ("text", trail), ("prefix", f"（回复 Mio：{old.text}）" + plain),
         ("mark", "[[reply:#710]] " + plain), ("position", "[[reply:#1]] " + plain),
