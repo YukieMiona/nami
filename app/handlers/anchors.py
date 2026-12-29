@@ -49,6 +49,7 @@ class Anchor:
     quote: str
     source: str
     history_block: int | None = 0  # None blocks all history guesses, a positive ID blocks that parent only.
+    batch_match: int = 0  # Keep the turn even when the reaction goes to a stronger match outside the batch.
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,7 @@ def choose_anchor(
     """
     chat_id = message.chat.id
     history_block = None
+    batch_match = 0
     anchor = start.message_id
     anchor_source = start.source
     # Align reference anchor targeting batch turn index or historical message ID.
@@ -230,6 +232,8 @@ def choose_anchor(
         cur_labels = store.messages.anchor_labels(chat_id, anchor)
         cur_text = cur_labels[1] if cur_labels else ""
         cur_score = calculate_text_relevance(reply_first, cur_text)
+        if len(turns) > 1 and (changed or cur_score > 0):
+            batch_match = anchor
 
         # A private chat has one other person: the newest message is the
         # one she answers, so no re-anchoring to an older one (11-08).
@@ -313,7 +317,7 @@ def choose_anchor(
         anchor = start.message_id
         anchor_quote = start.quote
         anchor_source += "+streamed"
-    return Anchor(anchor, anchor_quote, anchor_source, history_block)
+    return Anchor(anchor, anchor_quote, anchor_source, history_block, batch_match)
 
 
 def bubble_anchors(
@@ -355,7 +359,7 @@ def bubble_anchors(
         chat_id,
         ctx.store,
         segments,
-        anchor,
+        main.batch_match or anchor,
         bot_id=ctx.bot_id,
         explicit_ids=explicit_qids,
         history_block=0 if first_done else main.history_block,

@@ -7086,10 +7086,9 @@ def test_s34_the_anchor_from_bubble_1() -> None:
     check("s34_newest_kept_to_her_row_answers_the_newest", " anchor=571 source=this_turn " in got.sent
           and got.stored == [571], f"{got.sent} stored={got.stored}")
 
-    # A batch: bubble 1 matches turn 620 best (batch_match), then the older message 619 better
-    # still (history_match). The decision names the anchor that it replaces: 620, not the newest turn 621.
+    # The reaction can match history (619). The bubble answers the turn in this batch (620).
     got = _anchor_reply(
-        hall, [kit.turn("周末呢", 222, "Mio", message_id=620), kit.turn("哈哈哈哈", 333, "Ren", message_id=621)], answer,
+        hall, [kit.turn("周末呢", 222, "Mio", message_id=620), kit.turn("哈哈哈哈", 333, "Ren", message_id=621)], answer + " [[react:👍]]",
         earlier=[kit.Row(707, "Ren", "周末去哪里爬山比较好", message_id=619, ago=60),
                  kit.Row(222, "Mio", "周末呢", message_id=620, ago=2), kit.Row(333, "Ren", "哈哈哈哈", message_id=621, ago=1)],
     )
@@ -7097,7 +7096,8 @@ def test_s34_the_anchor_from_bubble_1() -> None:
           str(got.anchor))
     check("s34_batch_then_history_names_the_replaced_anchor",
           _has_decision(got.anchor, "change", "history_match", "message_id=619 default=620 "), str(got.anchor))
-    check("s34_batch_then_history_bubble_quotes_it", got.shown == [619], str(got.shown))
+    check("s34_batch_before_history", got.shown == [620] and got.stored == [620], (got.shown, got.stored))
+    check("s34_batch_reaction_unchanged", [r["message_id"] for r in got.out.bot.reactions] == [619], got.out.bot.reactions)
 
     got = _anchor_reply(hall, [kit.turn("哈哈", 222, "Mio", message_id=580, direct=False)], "西山的风景很不错",
                         earlier=[kit.Row(222, "Mio", "哈哈", message_id=580, ago=1)])
