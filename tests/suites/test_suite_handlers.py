@@ -17946,7 +17946,70 @@ def test_quote_at_delivery() -> None:
         _late_reset()
 
 
+def test_quote_gaps() -> None:
+    """Compare the quote on screen, its row and the final anchor in the log."""
+    from tests.doubles import replykit as kit
+
+    trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+    food = "火锅店一般十点关门"
+    # In replykit the turn ID doubles as its row ID. Row 3 is the request, not part of history.
+    earlier = [kit.Row(222, "Mio", "明天去逛街吗", message_id=1, ago=4000),
+               kit.Row(444, "Kai", "从哪个门出发", message_id=2, ago=2000),
+               kit.Row(333, "Ren", "有什么建议", message_id=3, ago=1)]
+    for i, (case, answer, want) in enumerate((
+        ("complete", "[[reply:#2]] " + trail, [2]),
+        ("stream", "[[reply:#2]] " + trail, [2]),
+        ("expired_stream", "[[reply:#1]] " + trail, [0]),
+        ("later", "稍等一下|||[[reply:#2]] " + trail, [0, 2]),
+    )):
+        stream = case.endswith("stream")
+        got = _anchor_reply(-100951 - i, [kit.turn(earlier[-1].text, 333, "Ren", message_id=3)], answer,
+                            earlier=earlier, stream=stream, llm=_s37_streams(answer, answer) if stream else None)
+        check(f"quote_offered_{case}", got.shown == want and got.stored == [mid or 3 for mid in want]
+              and (" streamed=True " in got.sent) == stream, (got.shown, got.stored, got.sent))
+
+    old = kit.Row(222, "Mio", "明天去逛街吗", message_id=710, ago=700)
+    other = kit.Row(444, "Kai", "周末去哪里爬山比较好", message_id=718, ago=600)
+    now = kit.Row(333, "Ren", "有人知道火锅店几点关门吗", message_id=720, ago=1)
+    for i, (case, first, want) in enumerate((
+        ("followup", trail, [718, 720]),
+        ("interrupted", trail, [718, 720]),
+        ("batch", "稍等一下", [0, 720]),
+        ("parent", "明天去逛街的话可以从北门进去", [0, 720]),
+    )):
+        chat = -100961 - i
+        parent = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710)
+        batch = case == "batch"
+        turns = [kit.turn(now.text, now.user_id, now.name, message_id=720, reply_to_message=None if batch else parent)]
+        if batch:
+            turns.insert(0, kit.turn(old.text, old.user_id, old.name, message_id=710))
+        bot = kit.FakeBot(bot_id=999)
+        with contextlib.closing(Store(":memory:")) as store:
+            async def interrupt(*args, **kwargs):
+                if len(bot.sends) == 1:
+                    store.messages._add(chat, 555, "Lin", "出发吧", message_id=730)
+
+            if case == "interrupted":
+                bot.send_chat_action = interrupt
+            got = _anchor_reply(chat, turns, first + "|||" + food, earlier=[old, other, now], bot=bot,
+                                store=store, delay=0.001 if case == "interrupted" else 0)
+        check(f"quote_claim_{case}", got.shown == want and got.stored == want, (got.shown, got.stored))
+
+    recent = dataclasses.replace(other, ago=60)
+    for i, (case, mark) in enumerate((("mark_stream", "[[reply:1]] "), ("prefix", f"（回复 Ren：{now.text}）"),
+                                      ("prefix_stream", f"（回复 Ren：{now.text}）"))):
+        stream = case.endswith("stream")
+        answer = mark + trail
+        got = _anchor_reply(-100971 - i, [kit.turn(now.text, now.user_id, now.name, message_id=720)], answer,
+                            earlier=[recent, now], stream=stream, llm=_s37_streams(answer, answer) if stream else None)
+        moves = [line for line in got.out.log if line.startswith(("Anchor moved", "Stream anchor moved"))]
+        check(f"quote_log_{case}", got.stored == [720] and not moves and " anchor=720 " in got.sent
+              and "history_match" not in got.sent and not _has_decision(got.anchor, "change", "history_match")
+              and (" streamed=True " in got.sent) == stream, (got.stored, moves, got.sent))
+
+
 def _check_focused_replies() -> None:
+    test_quote_gaps()
     test_quote_at_delivery()
     test_one_reply_for_restarted_timers()
     test_silent_decisions()
