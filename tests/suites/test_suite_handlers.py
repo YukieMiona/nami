@@ -6480,7 +6480,7 @@ def test_s32_the_batch_writes_its_decision() -> None:
           f"pending={pending} sends={len(bot.sends)}")
 
 
-def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest_id=950, sticker_chat=0, direct=True):
+def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest_id=950, sticker_chat=0, direct=True, **fields):
     """One reply in `chat_id` whose send attempts follow `script` (see `FakeBot`).
 
     The store has one sticker for 开心, seen in the chat `sticker_chat` (0 = every chat), so a
@@ -6509,7 +6509,7 @@ def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest
     stream.SEND_RETRY_WAIT, stream.STICKER_PICK_SECONDS = 0.0, (0.0, 0.0)
     try:
         out = kit.reply_once(
-            settings, kit.chat(chat_id, title), [kit.turn("下班了吗", 111, "Mio", message_id=newest_id, direct=direct)],
+            settings, kit.chat(chat_id, title), [kit.turn("下班了吗", 111, "Mio", message_id=newest_id, direct=direct, **fields)],
             earlier=[*earlier, kit.Row(111, "Mio", "下班了吗", message_id=newest_id, ago=1)],
             llm=kit.FakeLLM(answer), bot=bot, bot_id=bot_id, store=store,
         )
@@ -18069,7 +18069,105 @@ def test_later_quote_scope() -> None:
             "Anchor moved to an older message anchor=718 default=720"], (got.shown, moves))
 
 
+def test_topic_writers() -> None:
+    """Read the actual chat log after each path that stores a Telegram message."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.handlers import core, stream
+    from app.proactive import ProactiveWorker
+    from tests.doubles import replykit as kit
+
+    topic = dict(is_topic_message=True, message_thread_id=8)
+    k = _forward_kit(forgotten=False)
+    try:
+        k.handle(k.message(710, NORMAL, "At the gate", **topic),
+                 k.message(711, NORMAL, "On the road", message_thread_id=710))
+        ids = [k.row(i).get("topic_id") for i in (710, 711)]
+        check("topic_record", ids == [8, 0], ids)
+    finally:
+        k.close()
+
+    class Bot(kit.FakeBot):
+        def _sent(self):
+            return SimpleNamespace(**vars(super()._sent()), **topic)
+
+    async def write(store, chat, case):
+        bot = Bot(bot_id=999)
+        message = kit.fake_message("Hello", kit.chat(chat), message_id=820, **topic)
+        settings = kit.settings(welcome_enabled=True)
+        ctx = core.AppContext(settings, store, kit.FakeLLM(), None, bot_id=999)
+        if case == "welcome":
+            message.new_chat_members = [message.from_user]
+            await core._welcome_newcomers(ctx, bot, message, chat)
+        elif case == "echo":
+            with patch.object(core.game_transport, "handle_instant_game_move", AsyncMock(return_value=False)):
+                for uid in (201, 202):
+                    await _instant(ctx, bot, ctx.state(chat), chat, uid, "冲冲冲", **topic)
+        elif case == "other_chat":
+            await core._say_elsewhere(ctx, bot)(chat, "See you there")
+        elif case == "own":
+            worker = ProactiveWorker(store=store, ctx=ctx, bot=bot, settings=settings, llm=ctx.llm)
+            await worker._send(chat, ["One more thing"])
+        else:
+            sender = stream.Streamer(bot, message, store=store, bot_name="Nami", anchor=820)
+            await sender.on_text("I'll meet you at the garden gate.")
+            if case == "partial":
+                sender.record_partial()
+            elif case == "missing":
+                await sender._send_missing(" Bring water.")
+            else:
+                await sender.finish(sender.shown)
+
+    for i, case in enumerate(("welcome", "echo", "other_chat", "own", "partial", "missing", "stream")):
+        chat = -101400 - i
+        with contextlib.closing(Store(":memory:")) as store, patch.object(asyncio, "sleep", AsyncMock()):
+            asyncio.run(write(store, chat, case))
+            ids = [r.get("topic_id") for r in store.messages.recent(chat, 5)]
+            check(f"topic_write_{case}", ids == [8], ids)
+    _, mine = _send_with_script(-100123, "好呀[[sticker:开心]]", [], title="Game Hall", **topic)
+    for kind in ("text", "sticker"):
+        ids = [r.get("topic_id") for r in mine if r["kind"] == kind]
+        check(f"topic_write_{kind}", ids == [8], ids)
+
+
+def test_topic_quotes() -> None:
+    """The prompt still has the other topic. No quote or stored target can point into it."""
+    from tests.doubles import replykit as kit
+
+    old = kit.Row(222, "Mio", "周末去哪里爬山比较好", message_id=710, ago=60)
+    now = kit.Row(333, "Ren", "你怎么看呢", message_id=720, ago=1)
+    trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+    plain = "记得带伞，东门那边正在施工，我们就在入口碰面，先把东西放在长椅上，再去对面的茶馆。"
+    for i, (case, answer) in enumerate((
+        ("text", trail), ("prefix", f"（回复 Mio：{old.text}）" + plain),
+        ("mark", "[[reply:#710]] " + plain), ("position", "[[reply:#1]] " + plain),
+        ("late", "等我一下|||[[reply:#710]] " + plain), ("batch_text", trail),
+        ("batch_id", "[[reply:#710]] " + plain), ("batch_line", "[[reply:1]] " + plain),
+        ("newest", plain), ("thread", "[[reply:#710]] " + plain),
+    )):
+        for stream in (False, True) if not case.startswith("batch") else (False,):
+            chat = -101500 - 2 * i - int(stream)
+            fields = dict(message_thread_id=8, is_topic_message=case != "thread")
+            turns = [kit.turn(now.text, now.user_id, now.name, message_id=720, **fields)]
+            if case.startswith("batch"):
+                turns.insert(0, kit.turn(old.text, old.user_id, old.name, message_id=710))
+            rows = [old, now]
+            if case == "newest":
+                rows.append(kit.Row(444, "Ash", "At home", message_id=730, ago=0))
+            llm = _s37_streams(answer.split("|||")[0], answer) if stream else None
+            got = _anchor_reply(chat, turns, answer, earlier=rows, stream=stream, llm=llm)
+            want = ([710], [710]) if case == "thread" else (([0, 0], [720, 0]) if case == "late" else ([0], [720]))
+            name = f"topic_{case}_{'stream' if stream else 'complete'}"
+            check(name, (got.shown, got.stored) == want, (got.shown, got.stored))
+            if stream:
+                check(name + "_started", " streamed=True " in got.sent, got.sent)
+            if case == "mark":
+                check(name + "_prompt", old.text in str(got.out.llm.prompts))
+
+
 def _check_focused_replies() -> None:
+    test_topic_writers()
+    test_topic_quotes()
     test_later_quote_scope()
     test_quote_gaps()
     test_quote_at_delivery()
