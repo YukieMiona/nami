@@ -50,6 +50,7 @@ class Anchor:
     source: str
     history_block: int | None = 0  # None blocks all history guesses, a positive ID blocks that parent only.
     batch_match: int = 0  # Keep the turn even when the reaction goes to a stronger match outside the batch.
+    history: Decision | None = None  # Report a guess only if the first bubble keeps it.
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,7 @@ def choose_anchor(
     """
     chat_id = message.chat.id
     history_block = None
+    history = None
     batch_match = 0
     anchor = start.message_id
     anchor_source = start.source
@@ -166,6 +168,8 @@ def choose_anchor(
             "message_id": anchor, "kind": str(quote_ref[0]), "target": quote_ref[1], "turns": len(turns),
         }), chat_id=chat_id)
         quote_ref = None
+    if streamed and start.message_id and not quote_ref:
+        return start  # The stream already chose this target. Do not guess again from the full text.
     if quote_ref and quote_ref[0] == "line":
         anchor_turn = turns[quote_ref[1] - 1]
         anchor = anchor_turn.message.message_id
@@ -277,15 +281,10 @@ def choose_anchor(
                 _, h_raw_text = store.messages.anchor_labels(chat_id, anchor)
                 anchor_quote = clean_quote_snippet(h_raw_text, QUOTE_LIMIT)
                 anchor_source = f"history_match:{best_hist_score:.1f}>{cur_score:.1f}"
-                log.info(
-                    "Anchor moved to an older message anchor=%s default=%s",
-                    anchor,
-                    message.message_id,
-                )
-                note_decision(Decision("anchor", "change", "history_match", "anchor: bubble 1", {
+                history = Decision("anchor", "change", "history_match", "anchor: bubble 1", {
                     "message_id": anchor, "default": replaced,
                     "score": round(best_hist_score, 1), "current_score": round(cur_score, 1),
-                }), chat_id=chat_id)
+                })
             changed = True
         elif not direct and history_block is not None and cur_score == 0.0 and 0 < len(cur_text.strip()) <= 4:
             # Downgrade interjection to plain unquoted text when latest turn is short exclamation and uncorrelated.
@@ -317,7 +316,7 @@ def choose_anchor(
         anchor = start.message_id
         anchor_quote = start.quote
         anchor_source += "+streamed"
-    return Anchor(anchor, anchor_quote, anchor_source, history_block, batch_match)
+    return Anchor(anchor, anchor_quote, anchor_source, history_block, batch_match, history)
 
 
 def bubble_anchors(
@@ -362,6 +361,8 @@ def bubble_anchors(
         main.batch_match or anchor,
         bot_id=ctx.bot_id,
         explicit_ids=explicit_qids,
+        prompt_marks=True,
+        batch_match=main.batch_match,
         history_block=0 if first_done else main.history_block,
         batch_ids={turn.message.message_id for turn in turns},
         reply_prefixes=prefixes,

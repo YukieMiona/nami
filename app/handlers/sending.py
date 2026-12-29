@@ -29,6 +29,7 @@ from .anchors import (
     limit_bubbles,
 )
 from .bg import keep_task
+from .reply_trace import note as note_decision
 from .stream import Streamer, send_segments
 
 if TYPE_CHECKING:
@@ -72,6 +73,46 @@ class Reply:
     sources: PageSources | None = field(default=None, repr=False)
 
 
+def _log_reply(ctx: AppContext, chat_id: int, reply: Reply, pick: Anchor, *, streamed: bool) -> None:
+    """Report the final target with the bubble count before the limit."""
+    turns, direct, segments = reply.turns, reply.direct, reply.segments
+    if pick.history:
+        log.info("Anchor moved to an older message anchor=%s default=%s", pick.message_id, reply.primary.message.message_id)
+        note_decision(pick.history, chat_id=chat_id)
+    answered_by, by_fallback = reply.answered_by, reply.by_fallback
+    taken_at, took = reply.taken_at, reply.took
+    if not answered_by:
+        # No model answer recorded the provider (for example the fallback line after a
+        # model error): the route of the client, as before.
+        route = ctx.llm.provider_status() if hasattr(ctx.llm, "provider_status") else {}
+        if not isinstance(route, dict):
+            route = {}
+        answered_by, by_fallback = route.get("active_model", ""), bool(route.get("primary_in_cooldown"))
+    log_event(
+        log,
+        "Reply sent chat=%s %s turns=%d anchor=%s source=%s streamed=%s bubbles=%d chars=%d"
+        " model=%s fallback=%s after=%ds queued=%.1fs ready=%.1fs context=%.1fs early=%s model_took=%.1fs",
+        chat_id,
+        "direct" if direct else "joined",
+        len(turns),
+        pick.message_id,
+        pick.source,
+        streamed,
+        len(segments),
+        len(" ／ ".join(segments)),
+        answered_by,
+        by_fallback,
+        int(time.time() - min(float(t.at or time.time()) for t in turns)),
+        # queued: the oldest turn waited this long before the batch was taken; ready: from the
+        # take to the model call; context: the reads (in the pause when early=yes); model_took: the call.
+        max(0.0, taken_at - min(float(t.at or taken_at) for t in turns)),
+        max(0.0, took.get("model_start", taken_at) - taken_at),
+        took.get("context", 0.0),
+        "yes" if reply.early_read else "no",
+        took.get("model", 0.0),
+    )
+
+
 async def send_reply(
     ctx: AppContext,
     bot: Bot,
@@ -88,43 +129,10 @@ async def send_reply(
     turns, primary, direct = reply.turns, reply.primary, reply.direct
     segments, seg_quote_ids, seg_reply_prefixes = reply.segments, reply.quote_ids, reply.reply_prefixes
     emotion, reacted, reply_cap = reply.emotion, reply.reacted, reply.reply_cap
-    anchor, anchor_source = reply.anchor.message_id, reply.anchor.source
-    answered_by, by_fallback = reply.answered_by, reply.by_fallback
-    taken_at, took = reply.taken_at, reply.took
     # Past this point a cancel must not requeue the turns: some of the reply
     # may already be on screen. Pacing state is booked only once Telegram
     # has accepted something, so a failed send does not cost a reply slot.
     sent_marker["sent"] = True
-    if not answered_by:
-        # No model answer recorded the provider (for example the fallback line after a
-        # model error): the route of the client, as before.
-        route = ctx.llm.provider_status() if hasattr(ctx.llm, "provider_status") else {}
-        if not isinstance(route, dict):
-            route = {}
-        answered_by, by_fallback = route.get("active_model", ""), bool(route.get("primary_in_cooldown"))
-    log_event(
-        log,
-        "Reply sent chat=%s %s turns=%d anchor=%s source=%s streamed=%s bubbles=%d chars=%d"
-        " model=%s fallback=%s after=%ds queued=%.1fs ready=%.1fs context=%.1fs early=%s model_took=%.1fs",
-        chat_id,
-        "direct" if direct else "joined",
-        len(turns),
-        anchor,
-        anchor_source,
-        bool(streamer.message_id),
-        len(segments),
-        len(" ／ ".join(segments)),
-        answered_by,
-        by_fallback,
-        int(time.time() - min(float(t.at or time.time()) for t in turns)),
-        # queued: the oldest turn waited this long before the batch was taken; ready: from the
-        # take to the model call; context: the reads (in the pause when early=yes); model_took: the call.
-        max(0.0, taken_at - min(float(t.at or taken_at) for t in turns)),
-        max(0.0, took.get("model_start", taken_at) - taken_at),
-        took.get("context", 0.0),
-        "yes" if reply.early_read else "no",
-        took.get("model", 0.0),
-    )
     page = reply.page
     link_index = page.index if page else -1
     added = ""
@@ -148,8 +156,9 @@ async def send_reply(
     first_done = False
     fit_before: Fitted | None = None
     if streamer.message_id:
+        _log_reply(ctx, chat_id, reply, reply.anchor, streamed=True)
         fit_before = fit_before_stream(
-            ctx, turns, segments, seg_quote_ids, seg_reply_prefixes, cap=reply_cap, anchor=anchor, link_index=link_index,
+            ctx, turns, segments, seg_quote_ids, seg_reply_prefixes, cap=reply_cap, anchor=reply.anchor.message_id, link_index=link_index,
         )
         if fit_before is not None:
             segments, seg_quote_ids = list(fit_before.texts), list(fit_before.quote_ids)
@@ -200,6 +209,8 @@ async def send_reply(
         if voice is not None:
             voice.line = segments[0]
     pick = anchor_after_limit(ctx.store, chat_id, limited.anchor, seg_anchors, first_done=first_done)
+    if not streamer.message_id:
+        _log_reply(ctx, chat_id, reply, pick, streamed=False)
     anchor, anchor_quote = pick.message_id, pick.quote
     cur_arousal = (
         state.arousal_tracker.current(time.time())

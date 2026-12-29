@@ -7094,8 +7094,9 @@ def test_s34_the_anchor_from_bubble_1() -> None:
     )
     check("s34_batch_then_history_batch_match", _has_decision(got.anchor, "change", "batch_match", "message_id=620 default=621"),
           str(got.anchor))
-    check("s34_batch_then_history_names_the_replaced_anchor",
-          _has_decision(got.anchor, "change", "history_match", "message_id=619 default=620 "), str(got.anchor))
+    check("s34_batch_log_keeps_the_target_not_the_reaction",
+          not _has_decision(got.anchor, "change", "history_match") and " anchor=620 " in got.sent,
+          (got.anchor, got.sent))
     check("s34_batch_before_history", got.shown == [620] and got.stored == [620], (got.shown, got.stored))
     check("s34_batch_reaction_unchanged", [r["message_id"] for r in got.out.bot.reactions] == [619], got.out.bot.reactions)
 
@@ -7175,7 +7176,7 @@ def test_s34_each_bubble_and_the_anchor_after_the_limit() -> None:
           str(got.anchor))
     check("s34_first_bubble_decision", _has_decision(got.anchor, "change", "first_bubble", "message_id=610 before=611"),
           str(got.anchor))
-    check("s34_first_bubble_reply_sent_line_is_before_it", " anchor=611 source=this_turn " in got.sent, got.sent)
+    check("s34_first_bubble_reply_sent_line_has_final_target", " anchor=610 source=first_bubble " in got.sent, got.sent)
     check("s34_first_bubble_quotes_the_older_message", got.shown == [610] and got.stored == [610],
           f"shown={got.shown} stored={got.stored}")
 
@@ -8902,7 +8903,7 @@ def test_stream_work_per_answer_is_bounded_by_bubbles() -> None:
 
     async def feed() -> None:
         sink = compose._stream_sink(on_text, on_screen=lambda: bool(shown), bot_name="Nami", options=options, asleep=False,
-                                    prompt=SimpleNamespace(by_mid={}, by_index={}), batch_mids={})
+                                    prompt=SimpleNamespace(by_mid={}, by_index={}), batch_mids={}, bot_id=999)
         for start in starts:
             await sink(start)
 
@@ -17960,11 +17961,15 @@ def test_quote_gaps() -> None:
         ("complete", "[[reply:#2]] " + trail, [2]),
         ("stream", "[[reply:#2]] " + trail, [2]),
         ("expired_stream", "[[reply:#1]] " + trail, [0]),
+        ("own_stream", "[[reply:#2]] " + trail, [0]),
         ("later", "稍等一下|||[[reply:#2]] " + trail, [0, 2]),
     )):
         stream = case.endswith("stream")
+        rows = list(earlier)
+        if case == "own_stream":
+            rows[1] = dataclasses.replace(rows[1], user_id=999, name="Nami")
         got = _anchor_reply(-100951 - i, [kit.turn(earlier[-1].text, 333, "Ren", message_id=3)], answer,
-                            earlier=earlier, stream=stream, llm=_s37_streams(answer, answer) if stream else None)
+                            earlier=rows, stream=stream, llm=_s37_streams(answer, answer) if stream else None)
         check(f"quote_offered_{case}", got.shown == want and got.stored == [mid or 3 for mid in want]
               and (" streamed=True " in got.sent) == stream, (got.shown, got.stored, got.sent))
 
