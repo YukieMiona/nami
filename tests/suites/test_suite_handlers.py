@@ -18026,7 +18026,9 @@ def test_later_quote_scope() -> None:
     request = kit.turn(last.text, last.user_id, last.name, message_id=720)
     for i, (case, text, suffix, want) in enumerate((
         ("batch_outsider", "周末再说吧", "", [0, 720]),
-        ("single_weak", "周末再说吧", "", [0, 720]),
+        ("batch_old_outsider", "周末再说吧", "", [0, 720]),
+        ("single_weak", "check pc", "", [0, 720]),
+        ("single_far", "周末爬山记得带水", "", [0, 720]),
         ("batch_weak", "稍等我看看店", "", [0, 720]),
         ("own_parent", "稍等一下", "", [0, 720]),
         ("third_mark", "周末爬山记得带水", "|||[[reply:#720]] 可以先打电话问问", [718, 0, 720]),
@@ -18038,8 +18040,13 @@ def test_later_quote_scope() -> None:
         if case == "own_parent":
             parent = kit.fake_message("现在出门吗", kit.chat(chat), 999, "Nami", message_id=719)
             turns = [kit.turn(last.text, last.user_id, last.name, message_id=720, reply_to_message=parent)]
-        if case.startswith("third"):
-            rows = [dataclasses.replace(other, ago=600), last]
+        if case.startswith("third") or case == "batch_old_outsider":
+            rows = [dataclasses.replace(other, ago=600), old, last]
+        if case == "single_weak":
+            rows = [dataclasses.replace(other, text="周末爬山 pc", ago=600), last]
+        if case == "single_far":
+            rows = [dataclasses.replace(other, message_id=709, ago=600),
+                    *(kit.Row(555, "Lin", "谢谢", message_id=mid, ago=20) for mid in range(710, 719)), last]
         got = _anchor_reply(chat, turns, text + "|||" + second + suffix, earlier=rows)
         check(f"claim_scope_{case}", got.shown == want and got.stored == want, (got.shown, got.stored))
 
