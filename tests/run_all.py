@@ -21,10 +21,12 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib.util
+import json
 import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -36,10 +38,12 @@ if BOT_DIR not in sys.path:
 
 from tests.manifest import BOT_DIR, SUITES
 from tests.runner_policy import (
+    UNHANDLED_EXC_PATTERN,
     check_suite_dependencies,
     clean_suite_sandbox,
     create_suite_sandbox,
     evaluate_suite_result,
+    find_skip_markers,
     generate_run_id,
     get_suite_timeout,
     quarantine_systemdrive,
@@ -126,6 +130,8 @@ def _run_one_suite(
     base_env: dict[str, str],
     strict: bool,
     allow_skips: bool,
+    *,
+    control: bool = False,
 ) -> dict[str, Any]:
     """Run a single test suite in an isolated temporary sandbox and return structured result."""
     name = suite["name"]
@@ -185,8 +191,12 @@ def _run_one_suite(
             py_exec = venv_py
 
     try:
+        command = [py_exec, "-u", script_path]  # Preserve printed checks on timeout.
+        if control:
+            report = Path(sandbox["root"]) / "checks.json"
+            command = [py_exec, "-u", "-c", "from tests.suites._fixtures import measure; measure()", script_path, str(report)]
         res = subprocess.run(
-            [py_exec, "-u", script_path],  # Preserve printed checks when a timeout stops the suite.
+            command,
             cwd=BOT_DIR,
             env=suite_env,
             capture_output=True,
@@ -205,6 +215,22 @@ def _run_one_suite(
             is_critical=is_critical,
         )
 
+        if control:
+            if res.returncode < 0:
+                return {"end": f"signal {-res.returncode}"}
+            if not report.is_file():
+                return {"end": f"crash (exit={res.returncode}): {res.stderr[-400:]}"}
+            output = res.stdout + "\n" + res.stderr
+            if UNHANDLED_EXC_PATTERN.search(output) or "Exception in thread " in output:
+                return {"end": "crash: exception in suite output"}
+            report_data = json.loads(report.read_text(encoding="utf-8"))
+            checks = report_data["checks"]
+            failed = [name for name, ok in checks if not ok]
+            if not passed and not failed:
+                return {"end": reason_str}
+            return {"end": "normal", "ran": [name for name, _ in checks], "failed": failed,
+                    "skipped": find_skip_markers(output), "exit": res.returncode,
+                    "first_failure": report_data["first_failure"]}
         if passed:
             if reason_str.startswith("skip (permitted)"):
                 return {
@@ -231,6 +257,8 @@ def _run_one_suite(
             },
         }
     except subprocess.TimeoutExpired as exc:
+        if control:
+            return {"end": f"timeout > {timeout}s"}
         stdout = exc.stdout or ""
         stderr = exc.stderr or ""
         if isinstance(stdout, bytes):
@@ -298,7 +326,20 @@ def main(argv: list[str] | None = None) -> int:
         default=False,
         help="Allow non-critical suites to report real SKIP on missing dependencies (default strict fails on skips)",
     )
+    parser.add_argument("--control", metavar="NAME", help="one exact suite, with a JSON result for controls.py")
     args = parser.parse_args(argv)
+    if args.control is not None:
+        matches = [s for s in SUITES if s["name"] == args.control]
+        if len(matches) != 1:
+            parser.error("expected one exact suite name")
+        suite = matches[0]
+        if not Path(suite["script"]).resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+            parser.error("suite outside the copy")
+        result = _run_one_suite(suite, generate_run_id(), dict(os.environ), True, False, control=True)
+        if "end" not in result:  # Missing dependencies, a missing file or a runner error.
+            result = {"end": result["report"]["reason"]}
+        print(json.dumps(result))
+        return result.get("exit", 1)
     strict = not args.lenient
     jobs = max(1, args.jobs)
     run_id = generate_run_id()
