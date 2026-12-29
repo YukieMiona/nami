@@ -460,6 +460,26 @@ def test_s4_media_tags_recognised_in_every_locale() -> None:
     }
     shown = {k: (parse_reply("好|||" + v)[0], stream_text(v + "|||")) for k, v in leaks.items()}
     check("s4_framed_leaks_dropped", all(v == (["好"], "") for v in shown.values()), str(shown))
+    # Her asides or faces are the frame: a short bracket or a note between them goes, and her words stay.
+    for name, raw, want in (
+        ("action", "（笑）今天好开心（她低头没说话）明天见（逃）", "（笑）今天好开心明天见（逃）"),
+        ("price", "（笑）今天好开心（番茄 3 元）明天见（逃）", "（笑）今天好开心明天见（逃）"),
+        ("faces", "(^_^)今天好开心(T_T)", "(^_^)今天好开心(T_T)"),
+        ("face_action", "(^_^)今天好开心（她低头没说话）明天见(^_^)", "(^_^)今天好开心明天见(^_^)"),
+        ("half", "(笑)早(she rubs her eyes)走啦(逃)", "（笑）早走啦（逃）"),
+        ("two", "（笑）早（她揉了揉眼睛）走啦（挥了挥小手）拜拜（逃）", "（笑）早走啦拜拜（逃）"),
+        ("note", "（笑）早[思考：分析一下]走啦（逃）", "（笑）早走啦（逃）"),
+    ):
+        got = parse_reply(raw + "|||好")[0], stream_text(raw + "|||")
+        check(f"s4_framed_words_{name}", got == ([want, "好"], want), got)
+    for name, raw in (
+        ("long", "（笑）早" + monologue.removesuffix("嗯（笑）") + "走啦（逃）"),
+        ("open", "（笑）早（她想了想走啦（逃）"),
+        ("no_words", "（笑）（她慢慢地低下了头）（逃）"),
+        ("not_hers", "（她慢慢地低下了头）早（她走了出去呀）"),
+    ):
+        got = parse_reply("好|||" + raw)[0], stream_text(raw + "|||")
+        check(f"s4_framed_block_{name}", got == (["好"], ""), got)
     check("s4_action_aside_stripped", _clean_segment("（翻了个白眼）好的") == "好的")
     check("s4_laugh_aside_kept", _clean_segment("（笑）行吧") == "（笑）行吧")
     bubbles = parse_reply("你才是 bot ！|||（气鼓鼓）")[0]

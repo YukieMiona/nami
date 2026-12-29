@@ -277,6 +277,10 @@ def _strip_notes(text: str, slot: str = "", *, open_too: bool = False, link_id: 
     return "".join(kept) + text[last:]
 
 
+# In the place of an aside, a face or a detail of hers. A detail can follow it, as the end of an aside slot (`_DETAIL_RE`).
+_HERS = "\ue001"
+
+
 def _is_standalone_bracket_block(chunk: str) -> bool:
     """True if chunk is entirely wrapped in brackets as a thinking, action, or reasoning block."""
     stripped = chunk.strip()
@@ -300,9 +304,17 @@ def _is_standalone_bracket_block(chunk: str) -> bool:
     ):
         # Asides around plain words, as in （笑）好（逃） or （笑）一共 120（每人 40）, do not make the bubble a block.
         # Any other bracket, such as a monologue or an unclosed note, keeps it a block, and so does a note between them.
-        rest = _put_for_details(_ASIDE_RE.sub("", full), lambda _: "")
-        had_aside = rest != full
-        return not had_aside or bool(_ANY_BRACKET_RE.search(rest)) or _NOTE_SLOT in rest
+        asides = _ASIDE_RE.sub(_HERS, _full_width_asides(_FACE_RE.sub(_HERS, stripped)))
+        rest = _put_for_details(asides, lambda _: _HERS)
+        if rest != asides and not _letters(rest):
+            return True  # A detail needs a word before it: （笑）（每人 40） has none.
+        if rest[0] == rest[-1] == _HERS:
+            # Her asides or faces are the frame, so the words between them are hers too: （笑）早（她揉揉眼睛）走啦（逃）.
+            # `_clean_segment` removes a short bracket. A long or an open one stays here, and the bubble is a block.
+            plain = _BRACKET_ACTION_RE.sub("", rest.replace(_NOTE_SLOT, ""))
+            if plain == rest or _letters(plain):
+                rest = plain
+        return _HERS not in rest or bool(_ANY_BRACKET_RE.search(rest)) or _NOTE_SLOT in rest
     if (stripped.startswith("[") and stripped.endswith("]")) or (
         stripped.startswith("【") and stripped.endswith("】")
     ):
