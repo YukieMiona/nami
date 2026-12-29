@@ -18110,7 +18110,7 @@ def test_topic_writers() -> None:
             await worker._send(chat, ["One more thing"])
         else:
             sender = stream.Streamer(bot, message, store=store, bot_name="Nami", anchor=820)
-            await sender.on_text("I'll meet you at the garden gate.")
+            await sender.on_text("明天我在公园的东门等你，一起从湖边的小路上去，到山顶之前我们可以先坐下来喝口水。")
             if case == "partial":
                 sender.record_partial()
             elif case == "missing":
@@ -18141,7 +18141,7 @@ def test_topic_quotes() -> None:
     for i, (case, answer) in enumerate((
         ("text", trail), ("prefix", f"（回复 Mio：{old.text}）" + plain),
         ("mark", "[[reply:#710]] " + plain), ("position", "[[reply:#1]] " + plain),
-        ("late", "等我一下|||[[reply:#710]] " + plain), ("batch_text", trail),
+        ("late", plain + "|||[[reply:#710]] 等我一下"), ("batch_text", trail),
         ("batch_id", "[[reply:#710]] " + plain), ("batch_line", "[[reply:1]] " + plain),
         ("newest", plain), ("thread", "[[reply:#710]] " + plain),
     )):
