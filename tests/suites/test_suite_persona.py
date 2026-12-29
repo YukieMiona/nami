@@ -2069,6 +2069,23 @@ def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
     ):
         got = sent(raw)
         check(f"n84_{name}", got == want, got)
+    # The same action on two lines is still a note. No prefix of a stream can show even the first line.
+    for name, raw, want in (
+        ("lines", "（她低下头\n不说话）\n明天见", "明天见"),
+        ("nested", "（她低头（想了想）|||不说话）明天见", "明天见"),
+        ("half", "(she waits\nlooks away)\n明天见", "明天见"),
+        ("plan", "晚安（她低头\n用户想要休息）明天见", "晚安明天见"),
+        ("two_bars", "（她低头||不说话）明天见", "明天见"),
+        ("inner_close", "（她低头\n（想了想）不说话）明天见", "明天见"),
+        ("face", "(she waits\nsmiles :) then turns)明天见", "明天见"),
+    ):
+        got = sent(raw)
+        check(f"n84_action_{name}", got == [want], got)
+        read = stream_reader(names=["Nami"])
+        shown = {read(raw[:end]) for end in range(len(raw) + 1)}
+        shown.add(read(raw + "|||"))
+        check(f"n84_preview_{name}", shown == {"", want}, shown)
+
     got = sent("[心理活动：开心]\n今天好开心。我们去玩吧。走啦。", max_sentences=1, whole_first=True)
     check("n84_the_first_bubble_stays_whole_after_a_note", got == ["今天好开心。我们去玩吧。走啦。"], got)
 

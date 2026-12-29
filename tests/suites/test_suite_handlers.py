@@ -11127,6 +11127,13 @@ def test_s48_notes_on_her_persona_are_not_sent() -> None:
     tried = [s.text for s in out.bot.tried]
     check("s48_typed_note_clause_removed", not any("注意身份" in t for t in tried) and answer in out.bubbles, tried)
 
+    # A break inside an action must not send it, even while the outer bracket is still open.
+    for mid, note in enumerate(("（她低下头\n不说话）", "（她低头（想了想）|||不说话）", "(she waits\nlooks away)"), 906):
+        out = kit.reply_once(settings, kit.chat(mid), [kit.turn("今天去哪", mid, "Mio", message_id=mid)],
+                             llm=Types(f"{note}\n明天见"))
+        tried = [s.text for s in out.bot.tried]
+        check(f"s48_action_{mid}", out.bubbles == ["明天见"] and tried == ["明天见"], (out.bubbles, tried))
+
     hall = -100147
     settings = kit.settings(owner_ids=frozenset({owner}), allowed_chat_ids=frozenset({hall}), allow_any_chat=False,
                             segment_delay_min=0.0, segment_delay_max=0.0, sticker_enabled=False, stream_enabled=False)
