@@ -275,11 +275,12 @@ def _round_actions(text: str) -> dict[int, int | None]:
         body = text[start + 1:stop]
         if _ACTION_KEEP.search(body) or _LIST_END.search(body) or re.match(_SOFT_LAUGH, body):
             continue
-        flat, count = _SEGMENT_SPLIT_RE.subn(" ", body)
-        if not 1 <= count <= 2 or not flat.strip() or flat[0].isspace():
+        # Keep both edges: a break can need the next character to count as a separator.
+        flat, count = _SEGMENT_SPLIT_RE.subn(" ", text[start:stop + 1])
+        if not 1 <= count <= 2 or flat[1].isspace() or (end and flat[-2].isspace()):
             continue
         # A word before the pair lets the one-line parser recognize a date, a unit or a function.
-        if end and _clean_segment("word" + text[start] + flat + text[stop]) != "word":
+        if end and _clean_segment("word" + flat) != "word":
             continue
         actions[start] = end
     return actions
