@@ -93,10 +93,14 @@ def run(tree: Path, suite: str) -> tuple[int, dict]:
         deps = inside(ROOT, str(folder.relative_to(tree) / "node_modules"))
         if deps.is_dir():
             shutil.copytree(deps, folder / "node_modules", symlinks=True)
-        command = ["node", "--test", "--test-force-exit", f"--test-reporter={ROOT / 'tests/control_report.mjs'}", str(test)]
         limit = int(os.environ.get("TEST_RUNNER_TIMEOUT", "300"))
+        command = ["timeout", "-k", "2", str(limit), "node", "--test", f"--test-timeout={limit * 1000}",
+                   "--test-force-exit", f"--test-reporter={ROOT / 'tests/control_report.mjs'}", str(test)]
+        limit += 5  # Let timeout stop the entire process group first.
     done = subprocess.run(command, cwd=folder, capture_output=True, timeout=limit,
                           env={**os.environ, "BOT_ROOT": str(tree)})
+    if done.returncode == 124:
+        raise subprocess.TimeoutExpired(command, limit)
     if done.returncode < 0:
         raise ValueError(f"signal {-done.returncode}")
     try:
