@@ -1,6 +1,6 @@
 # 她的世界的身体：主机一侧
 
-`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，执行动作，然后离开。动作有查看、行走、挖掘、捡物品、放置方块和合成物品。bot 中的客户端是 `app/world_body.py`。`app/world_body_tool.py` 定义给模型的工具，并写出每个结果的文字。`app/world_body_visit.py` 用它完成模型的一次完整访问。设置 bot 的 `WORLD_BODY_SOCKET` 和 `WORLD_BODY_GENERATION` 后，她自己的访问使用它（见 `.env.example`）。**这两项默认为空**。supervisor 和客户端的测试使用 `tests/doubles/fake_world_body.py`。
+`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，执行动作，然后离开。动作有查看、行走、挖掘、捡物品、放置方块、建造和合成物品。bot 中的客户端是 `app/world_body.py`。`app/world_body_tool.py` 定义给模型的工具，并写出每个结果的文字。`app/world_body_visit.py` 用它完成模型的一次完整访问。设置 bot 的 `WORLD_BODY_SOCKET` 和 `WORLD_BODY_GENERATION` 后，她自己的访问使用它（见 `.env.example`）。**这两项默认为空**。supervisor 和客户端的测试使用 `tests/doubles/fake_world_body.py`。
 
 supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个专用的用户启动它：`python3 supervisor.py config.json`。
 
@@ -54,7 +54,7 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 - `place` 可以把物品移到手持栏，状态为 `refused` 时也可能如此。下一次 `look` 给出新的 `hand`。
 - `build` 用一种方块填满两个角之间的格子（包括两个角）：一排、一面墙或一层地板。三个长度中必须有一个是 1，否则原因是 `not_flat`。最多 16 格，否则原因是 `too_many`。她不走动，也不挖掘。每个方块是一次 `place`，遵守它的所有规则。服务器确认一个方块后，她才放下一个。她先放最低的格子，同一高度先放最远的格子。这样，新方块不会挡住空格子。
 - 如果格子已有该方块，并且她看得见，这一格算作完成（`had`）。因此，在 `partial` 之后，用相同的参数再次 `build` 会继续剩下的部分，在以后的访问中也可以。如果格子被挡住，原因是 `not_in_sight`，即使该格已有方块。她必须看见一个方块的顶面，才能在上面放下一个。因此，她站在地面时，墙最多 2 格高。她站在 1 格高的方块上时，墙最多 3 格高。
-- `build` 跳过不能放置的格子，并完成其他格子。如果一次已经开始的 `place` 被拒绝（例如 `not_placed`、`not_in_bag` 或 `too_slow`），`build` 结束。`placed` 是放下的个数，`undone` 是没有完成的格数。如果没有剩下格子，状态是 `ok`。如果放下了方块但有格子剩下，状态是 `partial`。如果没有放下方块，状态是 `refused`。`reason` 是结束的原因，或第一个被跳过的格子的原因。如果剩余时间少于 10.1 秒，她不放下一个方块。
+- `build` 跳过不能放置的格子，并完成其他格子。如果一次已经开始的 `place` 被拒绝（例如 `not_placed`、`not_in_bag` 或 `too_slow`），`build` 结束。`placed` 是放下的个数，`undone` 是没有完成的格数。如果没有剩下格子，状态是 `ok`。如果放下了方块但有格子剩下，状态是 `partial`。如果没有放下方块，状态是 `refused`。`reason` 是结束的原因，或第一个被跳过的格子的原因。如果剩余时间少于 10.1 秒，她不放下一个方块。在同一台主机的服务器上，一次测试中 16 个方块用了 0.8 秒。
 - 如果服务器没有确认其中一个方块，状态是 `unknown`，回答不含个数，因为 `supervisor.py` 不传递它的数据。下一次访问可以用相同的参数再次 `build`，已有的方块算作 `had`。
 - `recipe` 只查询，不执行动作。`needs` 是需要的物品，`missing` 是缺少的物品，`makes` 是得到的个数。`table` 说明工作台：`none` 是不需要，`near` 是可以使用，`missing` 是需要但附近没有。如果有多个配方，它给出缺少物品最少的一个。如果物品也是自己的原料（锻造模板），只需要 1 个。
 - `craft` 只执行一个一步的配方，按 `count`（1 至 64）重复。例如，要 5 块木板时，她合成两次，每次 4 块。它使用背包的 2x2 合成栏。如果配方更大，它使用看得见的工作台，距离最多 4.5 格。它不使用副手的物品，也不混用不同的木板。
