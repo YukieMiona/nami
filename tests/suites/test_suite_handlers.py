@@ -17790,6 +17790,7 @@ def test_silent_decisions() -> None:
 
 def test_quote_at_delivery() -> None:
     """Compare Telegram targets with the rows of the bubbles that arrived, through `_flush`."""
+    import sqlite3
     from unittest.mock import patch
 
     from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
@@ -17801,6 +17802,9 @@ def test_quote_at_delivery() -> None:
     trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
     late = [old, *(kit.Row(444, "Lin", f"下班 {i}", message_id=i, ago=730 - i) for i in range(711, 720)), now]
     same = "[[reply:#710]] 我去问问|||[[reply:#710]] 明早告诉你"
+    hers = kit.Row(999, "Nami", "我也想去", message_id=715, ago=40)
+    follow = [dataclasses.replace(old, ago=600), hers, now]
+    short = kit.Row(333, "Ren", "哈哈", message_id=720, ago=1)
     for i, (case, rows, answer, errors, shown, stored) in enumerate((
         ("private", [now], "还没呢", [], [0], [0]),
         ("group", [old, now], "还没呢", [], [0], [720]),
@@ -17813,6 +17817,16 @@ def test_quote_at_delivery() -> None:
         ("older", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),
         ("older_stream", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),
         ("moved_stream", [old, now], trail + "|||[[reply:#710]] 记得带水", [], [710, 0], [710, 0]),
+        ("her", follow, trail, [], [0], [720]),
+        ("her_stream", follow, trail, [], [0], [720]),
+        ("her_batch", follow, trail, [], [0], [720]),
+        ("her_mark", follow, "[[reply:#710]] " + trail, [], [710], [710]),
+        ("reaction", [old, now], trail + " [[react:👍]]", [], [710], [710]),
+        ("reaction_stream", [old, now], trail + " [[react:👍]]", [], [710], [710]),
+        ("interrupt", [short], "西山的风景不错|||记得带水", [], [0, 720], [0, 720]),
+        ("labels_stream", [old, now], trail, [], [0], [720]),
+        ("history_stream", [old, now], trail, [], [0], [720]),
+        ("newest_stream", [old, now], trail, [], [0], [720]),
         ("repeat", [old, now], same, [], [710, 0], [710, 0]),
         ("dropped", [old, now], same, [TelegramForbiddenError(method=None, message="forbidden")], [710], [710]),
         ("edited", [old, now], "[[reply:#720]] 好的|||[[reply:#710]] 去西山吧", [None, "quote text invalid"], [0, 710], [720, 710]),
@@ -17820,14 +17834,53 @@ def test_quote_at_delivery() -> None:
     )):
         chat = 333 if case == "private" else -100804 - i
         origin = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710) if case.startswith("followup") else None
+        if case.startswith("her"):
+            origin = kit.fake_message(hers.text, kit.chat(chat), 999, "Nami", message_id=715)
         topic = {"message_thread_id": 8, "is_topic_message": True} if case in ("edited", "deleted") else {}
-        turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case != "joined",
-                          reply_to_message=origin, **topic)
-                 for row in (rows if case in ("batch", "joined") else [now])]
+        batch = rows if case in ("batch", "joined") else ([rows[0], now] if case == "her_batch" else rows[-1:])
+        turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case not in ("joined", "interrupt"),
+                          reply_to_message=origin if row == now else None, **topic) for row in batch]
         bot = kit.FakeBot(bot_id=999, script=[TelegramBadRequest(method=None, message=e) if isinstance(e, str) else e for e in errors])
         stream = case.endswith("_stream")
-        got = _anchor_reply(chat, turns, answer, earlier=rows, stream=stream, bot=bot,
-                            llm=_s37_streams(trail, answer) if stream else None)
+        llm = _s37_streams(trail, answer) if stream else None
+        with contextlib.closing(Store(":memory:")) as store:
+            if case == "interrupt":
+                async def interrupt(*args, **kwargs):
+                    if len(bot.sends) == 1:
+                        store.messages._add(chat, 444, "Lin", "走吧", message_id=730)
+                bot.send_chat_action = interrupt
+            if case in ("labels_stream", "history_stream", "newest_stream"):
+                read = "anchor_labels" if case == "labels_stream" else "recent"
+                stream_answer = llm.stream
+
+                async def interrupted_read(*args, **kwargs):
+                    original = getattr(store.messages, read)
+
+                    def fail_once(*args, **kwargs):
+                        if case == "newest_stream" and args[1] != 20:
+                            return original(*args, **kwargs)
+                        setattr(store.messages, read, original)
+                        raise sqlite3.OperationalError("synthetic read failure")
+
+                    with patch.object(store.messages, read, fail_once):
+                        return await stream_answer(*args, **kwargs)
+                llm.stream = interrupted_read
+            try:
+                got = _anchor_reply(chat, turns, answer, earlier=rows, stream=stream, bot=bot, llm=llm,
+                                    store=store, delay=0.001 if case == "interrupt" else 0)
+            except sqlite3.OperationalError as exc:
+                check(f"quote_{case}", False, type(exc).__name__)
+                continue
+        if case in ("labels_stream", "history_stream", "newest_stream"):
+            warnings = [line for line in got.out.log if line.startswith("Stream anchor read failed")]
+            check(f"quote_{case}_warning", warnings == [f"Stream anchor read failed chat={chat} error=OperationalError"], warnings)
+        if case == "older_stream":
+            moved = [line for line in got.out.log if line.startswith("Stream anchor moved")]
+            check("quote_stream_source", "source=first_bubble " in got.sent and moved == [
+                f"Stream anchor moved chat={chat} anchor=710 default=720"], (got.sent, moved))
+        if case.startswith("reaction"):
+            ids = [r["message_id"] for r in bot.reactions]
+            check(f"quote_{case}_on_request", ids == [720 if stream else 710], ids)
         check(f"quote_{case}", (got.shown, got.stored) == (shown, stored), (got.shown, got.stored, got.sent))
         if stream:
             check(f"quote_{case}_started", " streamed=True " in got.sent, got.sent)

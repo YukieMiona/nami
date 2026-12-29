@@ -1588,7 +1588,8 @@ async def _deliver(run: ReplyRun, answer: Answer) -> None:
     # The group only offers a fixed set of reactions, so bend the model's
     # pick onto that set instead of eating a TelegramBadRequest.
     reaction = normalize_reaction(answer.reaction, ctx.settings.reaction_emoji)
-    reacted = bool(reaction) and await _react(bot, chat_id, pick.message_id, reaction, big=answer.react_big)
+    reaction_mid = run.start.message_id if streamer.message_id else pick.message_id
+    reacted = bool(reaction) and await _react(bot, chat_id, reaction_mid, reaction, big=answer.react_big)
 
     # The `guards` stage, part 3: an answer with no bubble and no emotion. It runs after the
     # reaction, because a reaction that landed is the answer.

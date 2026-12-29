@@ -145,6 +145,7 @@ def reply_target(
     segment: int | None = None,
     seen: set[int] | None = None,
     interrupted: bool = False,
+    streaming: bool = False,
 ) -> ReplyTarget:
     """Read the newest message at send time and record a hidden quote in Activity."""
     newest = 0
@@ -154,6 +155,8 @@ def reply_target(
             if newest > 0:
                 break
     except _STORE_READ_ERRORS as exc:
+        if streaming:
+            raise  # The stream must discard the guessed target on any read error.
         note_decision(Decision("anchor", "go", "quote_read_error", "Quote kept", {"error": type(exc).__name__}), chat_id=chat_id)
     target = quote_target(chat_id, anchor, first=first, segment=segment, seen=seen, interrupted=interrupted, newest=newest)
     if target.answered and not target.shown:

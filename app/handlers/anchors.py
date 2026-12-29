@@ -210,7 +210,12 @@ def choose_anchor(
         # Align reference anchor using leading segment as baseline when directive is omitted,
         # preventing later segments from skewing leading turn alignment.
         reply_first = segments[0] if segments else ""
-        if len(turns) > 1:
+        origin = getattr(message, "reply_to_message", None)
+        primary_origin_id = int(getattr(origin, "message_id", 0) or 0)
+        primary_origin_uid = int(getattr(getattr(origin, "from_user", None), "id", 0) or 0)
+        # A reply to her asks her, even if no line matches in the short history window.
+        keep_first = bool(primary_origin_uid and primary_origin_uid == bot_id)
+        if len(turns) > 1 and not keep_first:
             best_t = best_anchor_turn(turns, reply_first)
             if best_t != turns[-1]:
                 anchor_turn = best_t
@@ -250,12 +255,7 @@ def choose_anchor(
                 best_hist_mid = hmid
 
         if best_hist_mid:
-            # Conversational turn continuity: reply directly to latest follow-up question,
-            # strictly anchoring to the active questioning context.
-            origin = getattr(message, "reply_to_message", None)
-            primary_origin_id = int(getattr(origin, "message_id", 0) or 0)
-            primary_origin_uid = int(getattr(getattr(origin, "from_user", None), "id", 0) or 0)
-            if primary_origin_id == best_hist_mid or (primary_origin_uid and primary_origin_uid == bot_id):
+            if primary_origin_id == best_hist_mid or keep_first:
                 keep_first = True
                 log.info(
                     "Anchor kept on the newest message reply_to=%s reply_to_user=%s anchor=%s skipped=%s",
@@ -284,7 +284,7 @@ def choose_anchor(
                     "score": round(best_hist_score, 1), "current_score": round(cur_score, 1),
                 }), chat_id=chat_id)
             changed = True
-        elif not direct and cur_score == 0.0 and 0 < len(cur_text.strip()) <= 4:
+        elif not direct and not keep_first and cur_score == 0.0 and 0 < len(cur_text.strip()) <= 4:
             # Downgrade interjection to plain unquoted text when latest turn is short exclamation and uncorrelated.
             note_decision(Decision("anchor", "change", "interjection_plain", "anchor: bubble 1", {
                 "message_id": 0, "default": anchor, "current_chars": len(cur_text.strip()),
@@ -539,7 +539,7 @@ def anchor_after_limit(
 
     It runs after the `limit` stage (`limit_bubbles`), because a merge there can give bubble 1
     the target of another bubble. The main anchor is also the quote target of bubble 1 at the
-    send. The source key stays: the INFO line `Reply sent` is written before this.
+    send. The stream can report this move before `Reply sent` is written.
 
     Exits, each with one debug `Decision` of the stage `anchor`:
     - `change`, rule `first_bubble`: not streamed, and bubble 1 has another target.
@@ -551,7 +551,7 @@ def anchor_after_limit(
         note_decision(Decision("anchor", "change", "first_bubble", "anchor: after the limit", {
             "message_id": anchor, "before": current.message_id,
         }), chat_id=chat_id)
-        return Anchor(anchor, clean_quote_snippet(s0_raw_text, QUOTE_LIMIT), current.source)
+        return Anchor(anchor, clean_quote_snippet(s0_raw_text, QUOTE_LIMIT), "first_bubble")
     note_decision(Decision("anchor", "go", "main_kept", "anchor: after the limit", {
         "message_id": current.message_id, "first_done": first_done,
     }), chat_id=chat_id)

@@ -188,16 +188,24 @@ class Streamer:
 
     async def _create(self, text: str) -> bool:
         # Only a single direct turn streams. There is no model mark yet.
-        pick = choose_anchor(
-            self._store, self._bot.id, self._message, Anchor(self._anchor, self._quote, "this_turn"),
-            turns=[], segments=[text], quote_ref=None, direct=True, streamed=False,
-        )
-        # A direct answer can still match an older line in the per-bubble window.
-        ids = resolve_segment_anchors(
-            self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id, keep_first=pick.keep_first,
-        )
-        pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
-        target = reply_target(self._store, self._chat_id, pick.message_id)
+        start = Anchor(self._anchor, self._quote, "this_turn")
+        try:
+            pick = choose_anchor(
+                self._store, self._bot.id, self._message, start,
+                turns=[], segments=[text], quote_ref=None, direct=True, streamed=False,
+            )
+            # A direct answer can still match an older line in the per-bubble window.
+            ids = resolve_segment_anchors(
+                self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id, keep_first=pick.keep_first,
+            )
+            pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
+            target = reply_target(self._store, self._chat_id, pick.message_id, streaming=True)
+        except _STORE_READ_ERRORS as exc:
+            log.warning("Stream anchor read failed chat=%s error=%s", self._chat_id, type(exc).__name__)
+            pick = start
+            target = reply_target(self._store, self._chat_id, start.message_id)
+        if pick.source == "first_bubble":
+            log.info("Stream anchor moved chat=%s anchor=%s default=%s", self._chat_id, pick.message_id, start.message_id)
         self._anchor = target.stored
         self._quote = pick.quote if target.shown else ""
         quote = None
@@ -771,8 +779,9 @@ async def send_segments(
         interrupted = index > 0 and was_interrupted_by_human(store, chat_id, bot_uid, entry_human_mid)
         if interrupted:
             entry_human_mid = latest_human_mid(store, chat_id, bot_uid)
+        # After an interruption a plain join resumes at the turn, not at the new member's line.
         target = reply_target(
-            store, chat_id, anchor, first=index == 0,
+            store, chat_id, anchor or message.message_id, first=index == 0,
             segment=anchors[seg_pos] if anchors and seg_pos < len(anchors) else None,
             seen=seen_reply_targets, interrupted=interrupted,
         )

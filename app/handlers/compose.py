@@ -517,6 +517,11 @@ def resolve_segment_anchors(
                 active_uid = mid_to_uid[eid]
             continue
 
+        if idx == 0 and keep_first:
+            # Only an explicit quote can take the first bubble away from a follow-up.
+            anchors.append(default_anchor)
+            continue
+
         # Priority 2: Verbatim transcript quotation prefix copied by model at segment start.
         if reply_prefixes and idx < len(reply_prefixes):
             p_author, p_snippet = reply_prefixes[idx]
@@ -552,7 +557,7 @@ def resolve_segment_anchors(
         if idx == 0:
             # Leading segment semantic audit: re-anchors to earlier turn if unrelated to default anchor but strongly matches history.
             seg0_vs_def = calculate_text_relevance(seg, default_text) if default_text else 0.0
-            if not keep_first and seg0_vs_def <= 4.0:
+            if seg0_vs_def <= 4.0:
                 best_s0_mid = _best_text_match(
                     cand_msgs[-10:], seg, default_anchor, start=seg0_vs_def, at_least=18.0,
                 )
