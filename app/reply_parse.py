@@ -218,13 +218,10 @@ _BRACKET_ACTION_RE = re.compile(
     rf"[【\[]{_NOTE_LABEL}[^】\]]*?[】\]](?!\()"
 )
 
-# A time or advice in round brackets can be her words. A face like :( or :) does not pair across bubbles.
-_NOT_FACE = r"(?<![:;=])(?<![:;=][-'])"
-_PAIR_RE = re.compile(rf"{_NOT_FACE}[()]|[（）\[\]【】]")
-_NOTE_RE = re.compile(
-    rf"(?<!\[)[\[【](?={_NOTE_LABEL})|（(?=[^\S\n]*(?:{_NOTE_WORDS})[:：])|"
-    rf"(?P<action>（|{_NOT_FACE}\()(?!\s*(?:\d{{1,2}}[:：]\d{{2}}|注意[:：]))"
-)
+# Where a note can start. In （） a label has a colon, and a time or 注意： is no label: it can be a plan or advice of hers.
+# Half-width round brackets are not here, because `:(` and `:)` have them too.
+_NOTE_RE = re.compile(rf"(?<!\[)[\[【](?={_NOTE_LABEL})|（(?=[^\S\n]*(?:{_NOTE_WORDS})[:：])")
+_NOTE_CLOSERS = {k: v for k, v in _BRACKETS.items() if k != "("}
 _LINK_TARGET_RE = re.compile(r"\(https?://", re.IGNORECASE)
 # In the place of a note until the split: the separators next to it keep their meaning.
 _NOTE_SLOT = "\ue002"
@@ -232,49 +229,78 @@ _LINK_NOTE_SLOT = "\ue004"
 
 
 def _bracket_ends(text: str) -> dict[int, int]:
-    """The end of each closed pair, by the position where the pair starts."""
+    """The end of each closed pair of `_NOTE_CLOSERS`, by the position where the pair starts."""
     ends: dict[int, int] = {}
-    waiting: dict[str, list[int]] = {closer: [] for closer in _BRACKETS.values()}
-    for found in _PAIR_RE.finditer(text):
+    waiting: dict[str, list[int]] = {closer: [] for closer in _NOTE_CLOSERS.values()}
+    for found in _ANY_BRACKET_RE.finditer(text):
         mark = found.group()
-        if mark in _BRACKETS:
-            waiting[_BRACKETS[mark]].append(found.start())
+        if mark in _NOTE_CLOSERS:
+            waiting[_NOTE_CLOSERS[mark]].append(found.start())
         elif waiting.get(mark):
             ends[waiting[mark].pop()] = found.end()
     return ends
 
 
-def _note_spans(text: str) -> list[tuple[int, int, bool]]:
+_LIST_END = re.compile(r"^[^\S\n]*(?:\d+|[a-zA-Z])[)）]", re.MULTILINE)
+_ACTION_KEEP = re.compile(r"[\d={};`\[\]【】]|https?://|^\s*注意[:：]", re.IGNORECASE)
+
+
+def _round_actions(text: str) -> dict[int, int | None]:
+    """Short actions across breaks. An open pair holds only the preview, never the final text."""
+    if not ("\n" in text or "||" in text) or not ("（" in text or "(" in text):
+        return {}
+
+    def mask(m: re.Match) -> str:
+        return " " * len(m[0])
+
+    # Keep offsets. Neither the end of a face nor the number of a list closes an action.
+    scan = _FACE_RE.sub(mask, text)
+    scan = _HALF_BRACKET_RE.sub(lambda m: mask(m) if m[1] else m[0], scan)
+    scan = _LIST_END.sub(mask, scan)
+    waiting: list[int] = []
+    pairs: dict[int, int | None] = {}
+    for found in re.finditer(r"[()（）]", scan):
+        if found[0] in "(（":
+            waiting.append(found.start())
+        elif waiting and _BRACKETS[scan[waiting[-1]]] == found[0]:
+            pairs[waiting.pop()] = found.end()
+        else:
+            waiting.clear()
+    pairs.update(dict.fromkeys(waiting))
+    actions: dict[int, int | None] = {}
+    for start, end in pairs.items():
+        stop = end - 1 if end else len(text)
+        if stop - start > 51 or _NOTE_RE.search(text, start, stop):
+            continue
+        body = text[start + 1:stop]
+        if _ACTION_KEEP.search(body) or _LIST_END.search(body) or re.match(_SOFT_LAUGH, body):
+            continue
+        flat, count = _SEGMENT_SPLIT_RE.subn(" ", body)
+        if not 1 <= count <= 2 or not flat.strip() or flat[0].isspace():
+            continue
+        # A word before the pair lets the one-line parser recognize a date, a unit or a function.
+        if end and _clean_segment("word" + text[start] + flat + text[stop]) != "word":
+            continue
+        actions[start] = end
+    return actions
+
+
+def _note_spans(text: str, *, actions: bool = True) -> list[tuple[int, int, bool]]:
     """(start, end, closed) of each note of the model to itself in brackets, with its line breaks and bubble marks.
 
     They are part of the note: a split there sent the later lines of the note as bubbles. An open note goes
     to the end of the text, and a closed note in it has its own span. The text of a link is no note.
     """
-    starts = list(_NOTE_RE.finditer(text))
-    if not starts:
-        return []
-    ends = _bracket_ends(text)
-    breaks = (m.start() for m in _SEGMENT_SPLIT_RE.finditer(text))
-    boundary = next(breaks, len(text))
+    starts = [found.start() for found in _NOTE_RE.finditer(text)]
+    ends: dict[int, int | None] = dict(_bracket_ends(text)) if starts else {}
+    if actions and (extra := _round_actions(text)):
+        starts = sorted([*starts, *extra])
+        ends.update(extra)
     spans: list[tuple[int, int, bool]] = []
     after = 0
-    for found in starts:
-        start = found.start()
+    for start in starts:
         end = ends.get(start)
-        if end and text[start] == "[" and _LINK_TARGET_RE.match(text, end):
-            continue
-        if found["action"]:
-            # Leave single-bubble brackets to the rules for details, faces and asides. Hold an unfinished
-            # action in the stream, but never delete an open round bracket from the final answer here.
-            while boundary < start:
-                boundary = next(breaks, len(text))
-            if boundary >= (end or len(text)) or _LINK_TARGET_RE.match(text, start) or _LAUGH_RE.match(text, start + 1):
-                continue
-        if start < after:
-            # If two notes cross, the closer of the first must not expose the tail of the second.
-            if end and end > after:
-                spans[-1] = (spans[-1][0], end, True)
-                after = end
+        if start < after or (end and text[start] == "[" and _LINK_TARGET_RE.match(text, end)):
             continue
         spans.append((start, end or len(text), end is not None))
         after = end or after
@@ -560,7 +586,6 @@ _DANGLING_DIRECTIVE_RE = re.compile(
 # text: it stays at the end of a bubble and before a mark or a space (`（草，后来呢`), also as `（草草`
 # before words. A single 草 in `（草莓` starts a word.
 _SOFT_LAUGH = r"(?:草{2,}|草(?:$|[^\w（()）]))"
-_LAUGH_RE = re.compile(_SOFT_LAUGH)
 _DANGLING_BRACKET_RE = re.compile(
     rf"(?:[\[【]|[（(](?!{_SOFT_LAUGH}))[^{_OPEN}{_CLOSE}\nA-Za-z0-9{_SAD_BRACKET}]{{1,24}}$"
 )
@@ -1453,10 +1478,10 @@ def _take_bubble_tags(text: str, link_id: str) -> tuple[str, list[tuple[int, int
     return text.replace(_LINK_NOTE_SLOT, _NOTE_SLOT), marks, link_at
 
 
-def bubble_spans(text: str) -> list[tuple[int, int]]:
+def bubble_spans(text: str, *, actions: bool = True) -> list[tuple[int, int]]:
     """The (start, end) of each chunk between the separators (`_SEGMENT_SPLIT_RE`): the bubbles as she wrote them. A
     separator inside a closed note of the model to itself does not count (`_note_spans`)."""
-    notes = [(start, end) for start, end, closed in reversed(_note_spans(text)) if closed]
+    notes = [(start, end) for start, end, closed in reversed(_note_spans(text, actions=actions)) if closed]
     spans: list[tuple[int, int]] = []
     start = 0
     for left, right in _separators(text):
@@ -1727,7 +1752,8 @@ def _parse_bubbles(
         changes.append(f"note:{lost}")
     text, marks, link_at = _take_bubble_tags(text, link_id)
 
-    spans = bubble_spans(text)
+    # The quote tags are now spaces. Do not reconsider a pair that contained a quote number.
+    spans = bubble_spans(text, actions=False)
     linked_chunk = _chunk_of_mark(text, spans, link_at, page=True) if link_at is not None else None
     chunk_ids: list[int] = [0] * len(spans)
     for pos, quote_id in marks:
