@@ -25,20 +25,22 @@ from aiogram.exceptions import (
 )
 from aiogram.types import Message
 
-from ..access import is_group_chat
 from ..config import Settings
 from ..decide import effective_sticker_chance
-from ..i18n import calculate_text_relevance, current_locale
+from ..i18n import current_locale
 from ..llm import LLMClient
 from ..media import choose_sticker, sticker_line
 from ..messages import actor_id
 from ..outbound import prepare_text
+from ..quotes import quote_target
 from ..reply_parse import pick_auto_emotion, reply_units
 from ..tg_errors import TELEGRAM_ERRORS
 from ..tools import PageSources
 from ..trace import text as trace_text
 from ..trace import trace
 from ..voice import VoiceNote
+from .anchors import Anchor, anchor_after_limit, choose_anchor
+from .compose import resolve_segment_anchors
 from .quoting import (
     QUOTE_LIMIT,
     clean_quote_snippet,
@@ -125,6 +127,7 @@ class Streamer:
         self._store = store
         self._bot_name = bot_name
         self._anchor = anchor
+        self.sent_anchor: Anchor | None = None
         self._quote = quote
         self._interval = max(0.2, interval)
         self._chat_id = message.chat.id
@@ -149,7 +152,7 @@ class Streamer:
         """The text of the streamed bubble on the screen, or "" when no bubble was sent."""
         return self._shown if self.message_id else ""
 
-    async def on_text(self, text: str) -> None:
+    async def on_text(self, text: str, mid: int = 0, prefix: tuple[str, str] = ("", "")) -> None:
         """Show `text`, the start of the first bubble that the reply sends (`reply_parse.stream_reader`, from
         `compose._stream_sink`): send it as a new message, or edit the message to it.
 
@@ -174,7 +177,7 @@ class Streamer:
             return
         if not self.message_id:
             self.started = True
-        ok = await (self._edit(text) if self.message_id else self._create(text))
+        ok = await (self._edit(text) if self.message_id else self._create(text, mid, prefix))
         if not ok:
             # A first bubble that failed is not on screen (a late line can then stop the answer).
             self.started = bool(self.message_id)
@@ -183,59 +186,32 @@ class Streamer:
         self._shown = text
         self._sent_at = now
 
-    async def _create(self, text: str) -> bool:
-        # Pre-flight calibration: adjust self._anchor and self._quote if earlier turn matches closer.
-        # Calibrate target reference dynamically to latest contextual state.
-        if len(text) >= _STREAM_MIN_CHARS:
-            reply_msg = getattr(self._message, "reply_to_message", None)
-            reply_origin_id = int(getattr(reply_msg, "message_id", 0) or 0)
-            reply_origin_uid = int(getattr(getattr(reply_msg, "from_user", None), "id", 0) or 0)
-            bot_uid = int(getattr(self._bot, "id", 0) or 0)
-            # Direct reply guard: lock triggering message if user directly replied to bot.
-            if not (bot_uid > 0 and reply_origin_uid == bot_uid):
-                # A private chat has one other person: no re-anchoring there.
-                hist_msgs = self._store.messages.recent(self._chat_id, 10) if is_group_chat(self._chat_id) else []
-                cur_labels = self._store.messages.anchor_labels(self._chat_id, self._anchor)
-                cur_score = calculate_text_relevance(text, cur_labels[1]) if cur_labels else 0.0
-                best_mid = 0
-                best_score = cur_score
-                now_stream_ts = int(time.time())
-                for hm in reversed(hist_msgs):
-                    hts = int(hm.get("ts") or 0)
-                    if hts > 0 and (now_stream_ts - hts) > 180:
-                        continue
-                    hmid = int(hm.get("message_id") or 0)
-                    if hmid <= 0 or hmid == self._anchor or int(hm.get("user_id") or 0) == bot_uid:
-                        continue
-                    htext = str(hm.get("text") or "").strip()
-                    if not htext:
-                        continue
-                    h_score = calculate_text_relevance(text, htext)
-                    if h_score > best_score and (
-                        h_score - cur_score >= 14.0 or (cur_score <= 4.0 and h_score >= 18.0)
-                    ):
-                        best_score = h_score
-                        best_mid = hmid
-                if best_mid > 0 and best_mid != reply_origin_id:
-                    log.info(
-                        "Stream anchor moved anchor=%s to=%s score=%.1f>%.1f",
-                        self._anchor,
-                        best_mid,
-                        best_score,
-                        cur_score,
-                    )
-                    self._anchor = best_mid
-                    _, raw_t = self._store.messages.anchor_labels(self._chat_id, self._anchor)
-                    self._quote = clean_quote_snippet(raw_t, QUOTE_LIMIT)
-
-        # finish() and record_partial() store self._anchor: a group row keeps whom
-        # she answered also when the bubble shows no reply.
-        target = reply_target(self._store, self._chat_id, self._anchor)
-        if target.shown != self._anchor:
-            self._quote = ""
+    async def _create(self, text: str, mid: int = 0, prefix: tuple[str, str] = ("", "")) -> bool:
+        # Only a single direct turn streams, so line 1 names this message.
+        start = Anchor(self._anchor, self._quote, "this_turn")
+        try:
+            pick = choose_anchor(
+                self._store, self._bot.id, self._message, start,
+                turns=[], segments=[text], quote_ref=None, direct=True, streamed=False,
+            )
+            # A direct answer can still match an older line in the per-bubble window.
+            ids = resolve_segment_anchors(
+                self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id,
+                explicit_ids=[self._message.message_id if mid == -1 else mid], reply_prefixes=[prefix],
+                history_block=pick.history_block, batch_ids={self._message.message_id},
+            )
+            pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
+            target = reply_target(self._store, self._chat_id, pick.message_id, streaming=True)
+        except _STORE_READ_ERRORS as exc:
+            log.warning("Stream anchor read failed chat=%s error=%s", self._chat_id, type(exc).__name__)
+            pick = start
+            target = reply_target(self._store, self._chat_id, start.message_id)
+        if pick.source == "first_bubble":
+            log.info("Stream anchor moved chat=%s anchor=%s default=%s", self._chat_id, pick.message_id, start.message_id)
         self._anchor = target.stored
+        self._quote = pick.quote if target.shown else ""
         quote = None
-        if self._quote and target.shown:
+        if self._quote:
             quote = "" if is_synthetic_quote_label(self._quote) else self._quote
         payload = reply_kwargs(target.shown, quote, message_thread_id=self._thread_id)
         prepared = prepare_text(text, self._sources)
@@ -263,6 +239,7 @@ class Streamer:
             else:
                 log.warning("Stream first bubble refused chat=%s: %s", self._chat_id, exc)
                 return False
+        self.sent_anchor = pick
         self.message_id = int(sent.message_id)
         self._shown = text
         if self._sent_marker is not None:
@@ -473,52 +450,6 @@ def compute_segment_delay(text: str, base_min: float, base_max: float) -> float:
     return min(high + 0.6, max(low, base + type_bonus))
 
 
-def _bubble_target(
-    store: Store,
-    chat_id: int,
-    *,
-    index: int,
-    seg_pos: int,
-    anchor: int,
-    anchors: list[int] | None,
-    seen_reply_targets: set[int],
-    bot_uid: int,
-    entry_human_mid: int,
-) -> tuple[int | None, int]:
-    """The message that bubble `index` answers before the newest-message rule (`reply_target`).
-
-    A target that an earlier bubble already answered is dropped, unless a member wrote in the
-    pause; then the main anchor comes back. `seen_reply_targets` gets the new target. Returns the
-    target and the newest member message ID to compare with at the next bubble.
-    """
-    # Match target reference per segment, deduping repeated references.
-    cur_target_mid = None
-    if anchors and seg_pos < len(anchors):
-        if anchors[seg_pos] > 0:
-            cur_target_mid = anchors[seg_pos]
-    elif index == 0 and anchor > 0:
-        cur_target_mid = anchor
-
-    # Deduplicate repeated references: follow-up segments send as clean bubbles.
-    # Restore anchor reference if interrupted by third-party chat during pause.
-    if cur_target_mid:
-        if cur_target_mid in seen_reply_targets:
-            if not was_interrupted_by_human(store, chat_id, bot_uid, entry_human_mid):
-                cur_target_mid = None
-            else:
-                entry_human_mid = latest_human_mid(store, chat_id, bot_uid)
-        else:
-            seen_reply_targets.add(cur_target_mid)
-    elif (
-        index > 0
-        and anchor > 0
-        and was_interrupted_by_human(store, chat_id, bot_uid, entry_human_mid)
-    ):
-        cur_target_mid = anchor
-        entry_human_mid = latest_human_mid(store, chat_id, bot_uid)
-    return cur_target_mid, entry_human_mid
-
-
 class _BubbleStep(Enum):
     """What `send_segments` does after `_send_bubble`."""
 
@@ -536,8 +467,6 @@ async def _send_bubble(
     *,
     index: int,
     thread_id: int | None,
-    cur_target_mid: int | None,
-    anchor: int,
     failures: int,
     voice: VoiceNote | None = None,
     sources: PageSources | None = None,
@@ -561,8 +490,7 @@ async def _send_bubble(
             if "reply_parameters" not in payload:
                 raise
             log.warning("Quote refused chat=%s; the reply goes to the full message", chat_id)
-            payload.pop("reply_parameters")
-            payload["reply_to_message_id"] = cur_target_mid or anchor
+            payload["reply_to_message_id"] = payload.pop("reply_parameters").message_id
             payload["allow_sending_without_reply"] = True
             sent_msg = await send(**payload)
     except TELEGRAM_ERRORS as exc:
@@ -715,25 +643,16 @@ async def _send_sticker(
             is_animation = (sticker.get("kind") or "sticker") == "animation"
             label = "GIF" if is_animation else "sticker"
             try:
-                if is_animation:
-                    # GIFs must not use send_sticker API which is rejected by Telegram.
-                    sent_sticker = await bot.send_animation(
-                        chat_id,
-                        sticker["file_id"],
-                        reply_to_message_id=anchor if not sent_any else None,
-                        allow_sending_without_reply=True,
-                        message_thread_id=thread_id,
-                        disable_notification=True,
-                    )
-                else:
-                    sent_sticker = await bot.send_sticker(
-                        chat_id,
-                        sticker["file_id"],
-                        reply_to_message_id=anchor if not sent_any else None,
-                        allow_sending_without_reply=True,
-                        message_thread_id=thread_id,
-                        disable_notification=True,
-                    )
+                send = bot.send_animation if is_animation else bot.send_sticker
+                target = quote_target(chat_id, anchor, first=not sent_any)
+                sent_sticker = await send(
+                    chat_id,
+                    sticker["file_id"],
+                    reply_to_message_id=target.shown or None,
+                    allow_sending_without_reply=True,
+                    message_thread_id=thread_id,
+                    disable_notification=True,
+                )
             except TELEGRAM_ERRORS as exc:
                 err_lower = str(exc).lower()
                 is_dead_file = any(
@@ -792,7 +711,7 @@ async def send_segments(
     bot_name: str,
     segments: list[str],
     emotion: str | None,
-    anchor: int = 0,
+    anchor: int | None = None,
     quote: str = "",
     first_done: bool = False,
     max_messages: int = 0,
@@ -814,8 +733,9 @@ async def send_segments(
     """
     chat_id = message.chat.id
     sent_any = first_done
-    anchor = anchor or message.message_id
-    reply_name, reply_text = store.messages.anchor_labels(chat_id, anchor)
+    # An explicit 0 is a plain join, also when the only bubble is a sticker.
+    if anchor is None:
+        anchor = message.message_id
     thread_id = getattr(message, "message_thread_id", None)
 
     cap = max_messages if max_messages > 0 else settings.reply_segments_hard_max
@@ -858,12 +778,15 @@ async def send_segments(
                 trace("reply", "typing not shown", chat=chat_id, site="bubble", index=index, error=type(exc).__name__)
             await asyncio.sleep(delay)
 
-        cur_target_mid, entry_human_mid = _bubble_target(
-            store, chat_id, index=index, seg_pos=seg_pos, anchor=anchor, anchors=anchors,
-            seen_reply_targets=seen_reply_targets, bot_uid=bot_uid, entry_human_mid=entry_human_mid,
+        interrupted = index > 0 and was_interrupted_by_human(store, chat_id, bot_uid, entry_human_mid)
+        if interrupted:
+            entry_human_mid = latest_human_mid(store, chat_id, bot_uid)
+        # After an interruption a plain join resumes at the turn, not at the new member's line.
+        target = reply_target(
+            store, chat_id, anchor or message.message_id, first=index == 0,
+            segment=anchors[seg_pos] if anchors and seg_pos < len(anchors) else None,
+            seen=seen_reply_targets, interrupted=interrupted,
         )
-        # A group row keeps the target that is not shown (see reply_target).
-        target = reply_target(store, chat_id, cur_target_mid)
         cur_target_mid = target.shown or None
 
         seg_quote = ""
@@ -887,7 +810,7 @@ async def send_segments(
         )
         sent_msg, step, failures = await _send_bubble(
             bot, chat_id, text, payload, index=index, thread_id=thread_id, sources=sources, page=page,
-            cur_target_mid=cur_target_mid, anchor=anchor, failures=failures, voice=voice if index == 0 else None,
+            failures=failures, voice=voice if index == 0 else None,
         )
         if step is _BubbleStep.STOP:
             stopped_at = seg_pos
@@ -896,6 +819,9 @@ async def send_segments(
             break
         if step is _BubbleStep.SKIP:
             continue
+        # Only a delivered bubble can use up a quote.
+        if target.answered:
+            seen_reply_targets.add(target.answered)
         failures = 0
         sent_bubbles += 1
         note_decision(Decision("send", "go", "bubble_sent", "bubble sent", {

@@ -787,8 +787,8 @@ def _focused_reply(chat_id, turns, answer="好的", *, earlier=(), stream=False,
 
 
 def test_focused_segment_anchor_handover() -> None:
-    """A misplaced segment-0 tag moves to the segment that matches it, and segment 0 re-anchors."""
-    print("\n--- Focused: segment anchor handover ---")
+    """A stronger text match on a later bubble cannot take a valid mark from the first."""
+    print("\n--- Focused: an explicit target stays on its bubble ---")
     import time
 
     store = Store(":memory:")
@@ -803,8 +803,7 @@ def test_focused_segment_anchor_handover() -> None:
             segments=["周末爬山的话去西山比较好", "火锅店一般十点关门"],
             default_anchor=7003, bot_id=999, explicit_ids=[7002, 0],
         )
-        check("focused_seg0_handed_to_earlier_message", anchors[0] == 7001, repr(anchors))
-        check("focused_later_seg_receives_claimed_target", anchors[1] == 7002, repr(anchors))
+        check("focused_mark_stays_on_first_bubble", anchors == [7002, 0], repr(anchors))
     finally:
         store.close()
 
@@ -876,7 +875,7 @@ def test_focused_sticker_quote_and_frozen_anchor() -> None:
                                 text="你还记得吗", stored="你还记得吗", at=now)
         start = Anchor(8202, "你还记得吗", "this_turn")
         picked = choose_anchor(
-            ctx, chat, start, [turn], segments=["周末爬山的话去西山比较好"],
+            ctx.store, ctx.bot_id, message, start, turns=[turn], segments=["周末爬山的话去西山比较好"],
             quote_ref=("history", 8200, "周末去哪里爬山比较好"), direct=True, streamed=True,
         )
         check("focused_streamed_first_bubble_keeps_anchor", picked.message_id == 8202, str(picked))

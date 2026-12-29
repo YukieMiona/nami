@@ -6480,8 +6480,8 @@ def test_s32_the_batch_writes_its_decision() -> None:
           f"pending={pending} sends={len(bot.sends)}")
 
 
-def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest_id=950, sticker_chat=0):
-    """One direct reply in `chat_id` whose send attempts follow `script` (see `FakeBot`).
+def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest_id=950, sticker_chat=0, direct=True):
+    """One reply in `chat_id` whose send attempts follow `script` (see `FakeBot`).
 
     The store has one sticker for 开心, seen in the chat `sticker_chat` (0 = every chat), so a
     `[[sticker:开心]]` answer can send it when that chat is `chat_id` or 0. The wait
@@ -6509,7 +6509,7 @@ def _send_with_script(chat_id, answer, script, *, title=None, earlier=(), newest
     stream.SEND_RETRY_WAIT, stream.STICKER_PICK_SECONDS = 0.0, (0.0, 0.0)
     try:
         out = kit.reply_once(
-            settings, kit.chat(chat_id, title), [kit.turn("下班了吗", 111, "Mio", message_id=newest_id)],
+            settings, kit.chat(chat_id, title), [kit.turn("下班了吗", 111, "Mio", message_id=newest_id, direct=direct)],
             earlier=[*earlier, kit.Row(111, "Mio", "下班了吗", message_id=newest_id, ago=1)],
             llm=kit.FakeLLM(answer), bot=bot, bot_id=bot_id, store=store,
         )
@@ -7086,10 +7086,9 @@ def test_s34_the_anchor_from_bubble_1() -> None:
     check("s34_newest_kept_to_her_row_answers_the_newest", " anchor=571 source=this_turn " in got.sent
           and got.stored == [571], f"{got.sent} stored={got.stored}")
 
-    # A batch: bubble 1 matches turn 620 best (batch_match), then the older message 619 better
-    # still (history_match). The decision names the anchor that it replaces: 620, not the newest turn 621.
+    # The reaction can match history (619). The bubble answers the turn in this batch (620).
     got = _anchor_reply(
-        hall, [kit.turn("周末呢", 222, "Mio", message_id=620), kit.turn("哈哈哈哈", 333, "Ren", message_id=621)], answer,
+        hall, [kit.turn("周末呢", 222, "Mio", message_id=620), kit.turn("哈哈哈哈", 333, "Ren", message_id=621)], answer + " [[react:👍]]",
         earlier=[kit.Row(707, "Ren", "周末去哪里爬山比较好", message_id=619, ago=60),
                  kit.Row(222, "Mio", "周末呢", message_id=620, ago=2), kit.Row(333, "Ren", "哈哈哈哈", message_id=621, ago=1)],
     )
@@ -7097,7 +7096,8 @@ def test_s34_the_anchor_from_bubble_1() -> None:
           str(got.anchor))
     check("s34_batch_then_history_names_the_replaced_anchor",
           _has_decision(got.anchor, "change", "history_match", "message_id=619 default=620 "), str(got.anchor))
-    check("s34_batch_then_history_bubble_quotes_it", got.shown == [619], str(got.shown))
+    check("s34_batch_before_history", got.shown == [620] and got.stored == [620], (got.shown, got.stored))
+    check("s34_batch_reaction_unchanged", [r["message_id"] for r in got.out.bot.reactions] == [619], got.out.bot.reactions)
 
     got = _anchor_reply(hall, [kit.turn("哈哈", 222, "Mio", message_id=580, direct=False)], "西山的风景很不错",
                         earlier=[kit.Row(222, "Mio", "哈哈", message_id=580, ago=1)])
@@ -7326,7 +7326,7 @@ def test_s35_a_merge_gives_bubble_1_no_new_target() -> None:
     limited = limit_bubbles(ctx, hall, ["嗯", "十点关门"], [0, 722], cap=1, anchor=main, planned=2, first_done=False)
     check("s35_merge_one_bubble_no_new_target",
           (limited.segments, limited.anchors, limited.rule) == (("嗯，十点关门",), (0,), "merged"), str(limited))
-    pick = anchor_after_limit(ctx, hall, limited.anchor, list(limited.anchors), first_done=False)
+    pick = anchor_after_limit(ctx.store, hall, limited.anchor, list(limited.anchors), first_done=False)
     check("s35_merge_main_anchor_kept", pick.message_id == 721, str(pick))
 
 
@@ -8897,11 +8897,12 @@ def test_stream_work_per_answer_is_bounded_by_bubbles() -> None:
 
     shown: list[str] = []
 
-    async def on_text(text: str) -> None:
+    async def on_text(text: str, mid: int, prefix: tuple[str, str]) -> None:
         shown.append(text)
 
     async def feed() -> None:
-        sink = compose._stream_sink(on_text, on_screen=lambda: bool(shown), bot_name="Nami", options=options, asleep=False)
+        sink = compose._stream_sink(on_text, on_screen=lambda: bool(shown), bot_name="Nami", options=options, asleep=False,
+                                    prompt=SimpleNamespace(by_mid={}, by_index={}), batch_mids={})
         for start in starts:
             await sink(start)
 
@@ -11027,7 +11028,7 @@ def test_s46_a_failed_first_bubble_is_not_started() -> None:
         message = kit.fake_message("在吗 s46", kit.chat(_S41_OWNER, None), _S41_OWNER, "Mio", message_id=900)
         streamer = Streamer(kit.FakeBot(), message, store=None, bot_name="Nami", anchor=900)
 
-        async def fail(_text):
+        async def fail(_text, _mid, _prefix):
             return False
 
         streamer._create = fail
@@ -17788,7 +17789,165 @@ def test_silent_decisions() -> None:
                    llm=kit.FakeLLM("[[pass]]"))
 
 
+def test_quote_at_delivery() -> None:
+    """Compare Telegram targets with the rows of the bubbles that arrived, through `_flush`."""
+    import sqlite3
+    from unittest.mock import patch
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+    from app.handlers import stream as sending
+    from tests.doubles import replykit as kit
+
+    old = kit.Row(222, "Mio", "周末去哪里爬山比较好", message_id=710, ago=60)
+    now = kit.Row(333, "Ren", "你怎么看呢", message_id=720, ago=1)
+    trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+    late = [old, *(kit.Row(444, "Lin", f"下班 {i}", message_id=i, ago=730 - i) for i in range(711, 720)), now]
+    same = "[[reply:#710]] 我去问问|||[[reply:#710]] 明早告诉你"
+    hers = kit.Row(999, "Nami", "我也想去", message_id=715, ago=40)
+    follow = [dataclasses.replace(old, ago=600), hers, now]
+    short = kit.Row(333, "Ren", "哈哈", message_id=720, ago=1)
+    later = kit.Row(444, "Lin", "吃饭啦", message_id=730, ago=0)
+    prefix = f"（回复 Mio：{old.text}）"
+    private_old = dataclasses.replace(old, user_id=333, name="Ren")
+    food = kit.Row(333, "Ren", "有人知道火锅店几点关门吗", message_id=718, ago=12)
+    copied = f"（回复 Ren：{old.text}）火锅店一般十点关门，坐地铁到南门再往东走就能看到，记得早点去排队，晚了就没座位啦。"
+    for i, (case, rows, answer, errors, shown, stored) in enumerate((
+        ("private", [now], "还没呢", [], [0], [0]),
+        ("group", [old, now], "还没呢", [], [0], [720]),
+        ("batch", [old, now], "[[reply:1]] 去西山吧|||[[reply:2]] 还没呢", [], [710, 720], [710, 720]),
+        ("joined", [old, now], "[[reply:1]] 去西山吧", [], [710], [710]),
+        ("followup", [old, now], trail, [], [0], [720]),
+        ("followup_stream", [old, now], trail, [], [0], [720]),
+        ("followup_older", follow, trail, [], [0], [720]),
+        ("followup_older_stream", follow, trail, [], [0], [720]),
+        ("late", late, trail, [], [710], [710]),
+        ("late_stream", late, trail, [], [710], [710]),
+        ("older", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),
+        ("older_stream", [dataclasses.replace(old, ago=600), now], trail, [], [710], [710]),
+        ("moved_stream", [old, now], trail + "|||[[reply:#710]] 记得带水", [], [710, 0], [710, 0]),
+        ("her", follow, trail, [], [0], [720]),
+        ("her_stream", follow, trail, [], [0], [720]),
+        ("her_batch", follow, trail, [], [710], [710]),
+        ("her_batch_later", [*follow, later], trail, [], [710], [710]),
+        ("her_batch_two", follow, trail + "|||记得带水", [], [710, 0], [710, 0]),
+        ("her_batch_second_mark", follow, trail + "|||[[reply:#720]] 你呢 [[react:👍]]", [], [710, 720], [710, 720]),
+        ("private_prefix", [private_old, food, now], copied, [], [710], [710]),
+        ("private_expired", [dataclasses.replace(private_old, ago=2000), food, now], copied, [], [0], [0]),
+        ("her_prefix", follow, prefix + trail, [], [710], [710]),
+        ("her_prefix_stream", follow, prefix + trail, [], [710], [710]),
+        ("her_line", follow, "[[reply:1]] " + trail, [], [0], [720]),
+        ("her_outside", follow, "[[reply:7]] " + trail, [], [0], [720]),
+        ("her_batch_asker", follow, "[[reply:2]] " + trail, [], [0], [720]),
+        ("her_batch_outside", follow, "[[reply:7]] " + trail, [], [710], [710]),
+        ("her_mark", follow, "[[reply:#710]] " + trail, [], [710], [710]),
+        ("her_mark_stream", follow, "[[reply:#710]] " + trail, [], [710], [710]),
+        ("asker_stream", [old, now], "[[reply:1]] " + trail, [], [0], [720]),
+        ("reaction", [old, now], trail + " [[react:👍]]", [], [710], [710]),
+        ("reaction_stream", [old, now], trail + " [[react:👍]]", [], [710], [710]),
+        ("interrupt", [short], "西山的风景不错|||记得带水", [], [0, 720], [0, 720]),
+        ("labels_stream", [old, now], trail, [], [0], [720]),
+        ("history_stream", [old, now], trail, [], [0], [720]),
+        ("newest_stream", [old, now], trail, [], [0], [720]),
+        ("repeat", [old, now], same, [], [710, 0], [710, 0]),
+        ("dropped", [old, now], same, [TelegramForbiddenError(method=None, message="forbidden")], [710], [710]),
+        ("edited", [old, now], "[[reply:#720]] 好的|||[[reply:#710]] 去西山吧", [None, "quote text invalid"], [0, 710], [720, 710]),
+        ("deleted", [old, now], "[[reply:#710]] 去西山吧", ["reply not found"] * 2, [0], [710]),
+    )):
+        chat = 333 if case.startswith("private") else -100804 - i
+        origin = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710) if case.startswith("followup") else None
+        if case.startswith("her"):
+            origin = kit.fake_message(hers.text, kit.chat(chat), 999, "Nami", message_id=715)
+        topic = {"message_thread_id": 8, "is_topic_message": True} if case in ("edited", "deleted") else {}
+        batch = rows if case in ("batch", "joined") else ([rows[0], now] if case.startswith("her_batch") else rows[-1:])
+        turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case not in ("joined", "interrupt"),
+                          reply_to_message=origin if row == now else None, **topic) for row in batch]
+        bot = kit.FakeBot(bot_id=999, script=[TelegramBadRequest(method=None, message=e) if isinstance(e, str) else e for e in errors])
+        stream = case.endswith("_stream")
+        llm = _s37_streams(answer.split("|||")[0], answer) if stream else None
+        with contextlib.closing(Store(":memory:")) as store:
+            if case == "interrupt":
+                async def interrupt(*args, **kwargs):
+                    if len(bot.sends) == 1:
+                        store.messages._add(chat, 444, "Lin", "走吧", message_id=730)
+                bot.send_chat_action = interrupt
+            if case in ("labels_stream", "history_stream", "newest_stream"):
+                read = "anchor_labels" if case == "labels_stream" else "recent"
+                stream_answer = llm.stream
+
+                async def interrupted_read(*args, **kwargs):
+                    original = getattr(store.messages, read)
+
+                    def fail_once(*args, **kwargs):
+                        if case == "newest_stream" and args[1] != 20:
+                            return original(*args, **kwargs)
+                        setattr(store.messages, read, original)
+                        raise sqlite3.OperationalError("synthetic read failure")
+
+                    with patch.object(store.messages, read, fail_once):
+                        return await stream_answer(*args, **kwargs)
+                llm.stream = interrupted_read
+            try:
+                got = _anchor_reply(chat, turns, answer, earlier=rows, stream=stream, bot=bot, llm=llm,
+                                    store=store, delay=0.001 if case == "interrupt" else 0)
+            except sqlite3.OperationalError as exc:
+                check(f"quote_{case}", False, type(exc).__name__)
+                continue
+        if case in ("labels_stream", "history_stream", "newest_stream"):
+            warnings = [line for line in got.out.log if line.startswith("Stream anchor read failed")]
+            check(f"quote_{case}_warning", warnings == [f"Stream anchor read failed chat={chat} error=OperationalError"], warnings)
+        if case == "older_stream":
+            moved = [line for line in got.out.log if line.startswith("Stream anchor moved")]
+            check("quote_stream_source", "source=first_bubble " in got.sent and moved == [
+                f"Stream anchor moved chat={chat} anchor=710 default=720"], (got.sent, moved))
+        if case.startswith("reaction") or case == "her_batch_second_mark":
+            ids = [r["message_id"] for r in bot.reactions]
+            check(f"quote_{case}_on_request", ids == [710 if case == "reaction" else 720], ids)
+        check(f"quote_{case}", (got.shown, got.stored) == (shown, stored), (got.shown, got.stored, got.sent))
+        if stream:
+            check(f"quote_{case}_started", " streamed=True " in got.sent, got.sent)
+        if case in ("edited", "deleted"):
+            check(f"quote_{case}_topic", [s.kwargs.get("message_thread_id") for s in bot.tried] == [8] * (1 + len(errors)), bot.tried)
+
+    send_sticker = kit.FakeBot.send_sticker
+    stickers = []
+
+    async def sticker(bot, chat_id, file_id, **kwargs):
+        stickers.append(kwargs.get("reply_to_message_id"))
+        return await send_sticker(bot, chat_id, file_id, **kwargs)
+
+    with patch.object(kit.FakeBot, "send_sticker", sticker):
+        for text in ("", "好呀"):
+            _send_with_script(-100123, text + "[[sticker:开心]]", [], title="Game Hall")
+        join, _ = _send_with_script(-100123, "[[sticker:开心]]", [], title="Game Hall", direct=False)
+    check("quote_only_a_sticker_on_its_own", stickers[:2] == [950, None], stickers)
+    check("quote_plain_join_keeps_no_target", stickers[2:] == [None] and any(
+        "anchor=0 source=interjection_plain" in line for line in join.log), (stickers, join.log))
+
+    pick = sending.choose_sticker
+
+    async def animation(*args, **kwargs):
+        return {**await pick(*args, **kwargs), "kind": "animation"}
+
+    stickers.clear()
+    with patch.object(sending, "choose_sticker", animation), patch.object(kit.FakeBot, "send_animation", sticker):
+        for text in ("", "好呀"):
+            _send_with_script(-100123, text + "[[sticker:开心]]", [], title="Game Hall")
+    check("quote_only_an_animation_on_its_own", stickers == [950, None], stickers)
+
+    use = _late_voices()
+    try:
+        for name, send, extra, want in (("own", use.own, "", 0), ("adjacent", use.reply, "", 0), ("later", use.reply, "晚点再聊", 9001)):
+            out = send(content=extra)
+            check(f"quote_voice_{name}", [v.kwargs.get("reply_to_message_id", 0) for v in out.bot.voices] == [want], out.bot.voices)
+            if name == "own":
+                check("quote_own_text", [(s.kwargs.get("reply_to_message_id"), s.kwargs.get("reply_parameters"))
+                                         for s in out.bot.sends] == [(None, None)], out.bot.sends)
+    finally:
+        _late_reset()
+
+
 def _check_focused_replies() -> None:
+    test_quote_at_delivery()
     test_one_reply_for_restarted_timers()
     test_silent_decisions()
     test_outbound_requests()
