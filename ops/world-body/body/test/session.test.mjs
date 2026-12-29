@@ -59,7 +59,8 @@ test('the transcript is what the body says', async () => {
     ['act', 'dig', { x: 0, y: 64, z: 3, block: 'snow_block' }], ['act', 'walk', { x: 2, y: 64, z: 0 }],
     ['act', 'place', { x: 2, y: 64, z: 2, block: 'dirt' }], ['act', 'collect', {}],
     ['act', 'recipe', { item: 'torch', count: 4 }], ['act', 'craft', { item: 'oak_planks', count: 4 }],
-    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'dirt' }], ['act', 'craft', { item: 'torch', count: 4 }], ['act', 'fly', {}], ['close']]
+    ['act', 'dig', { x: 0, y: 64, z: 3, block: 'dirt' }], ['act', 'craft', { item: 'torch', count: 4 }],
+    ['act', 'build', { x: 2, y: 64, z: 2, to_x: 0, to_y: 64, to_z: 2, block: 'dirt' }], ['act', 'fly', {}], ['close']]
   const rows = []
   for (const [op, name, args] of steps) {
     const answer = name ? await visit.act(name, args) : await visit.ask(op)
@@ -500,8 +501,70 @@ test('a click on a block that reacts places, and opens nothing', async () => {
   }
 })
 
+const corners = ([x, y, z], [to_x, to_y, to_z]) => ({ x, y, z, to_x, to_y, to_z })
+const build = (cells, from, to, server = {}, { block = 'dirt', ...more } = {}) => once(cells, { bag: { 9: [block, 16] }, ...server }, 'build', { ...corners(from, to), block }, more)
+const sum = (placed, had, undone, block = 'dirt') => ({ block, placed, had, undone })
+/** The cells that she clicked for, in order. */
+const order = got => clicks(got).map(what => { const [base, face] = what.split(' ').slice(1).map(one => one.split(',').map(Number)); return base.map((n, i) => n + face[i]).join() })
+
+test('build fills a row, a wall and a floor, the lowest and the farthest cell first', async () => {
+  const back = fill('stone', [-1, 1], [64, 65], [3, 3]); const shelf = fill('stone', [0, 0], [64, 64], [2, 3]); const step = { '0,64,0': 'stone' }
+  for (const [cells, from, to, want, more] of [[{}, [-1, 64, 2], [2, 64, 2], '2,64,2 -1,64,2 1,64,2 0,64,2'], [{}, [2, 64, 2], [-1, 64, 2], '2,64,2 -1,64,2 1,64,2 0,64,2'],
+    [back, [-1, 65, 2], [1, 64, 2], '-1,64,2 1,64,2 0,64,2 -1,65,2 1,65,2 0,65,2'], [shelf, [0, 65, 2], [0, 65, 3], '0,65,3 0,65,2'], // the near one first hides the other one
+    [step, [-1, 64, 2], [1, 66, 2], '-1,64,2 1,64,2 0,64,2 -1,65,2 1,65,2 0,65,2 -1,66,2 1,66,2 0,66,2', { at: [0.5, 65, 0.5] }],
+    [{}, [-1, 64, 2], [1, 64, 4], '-1,64,4 1,64,4 0,64,4 -1,64,3 1,64,3 0,64,3 -1,64,2 1,64,2 0,64,2']]) {
+    const got = await build(cells, from, to, {}, more); const all = want.split(' ')
+    assert.deepEqual([...got.said, got.answer.data], ['ok', '', sum(all.length, 0, 0)]); assert.deepEqual(order(got), all)
+    assert.deepEqual([all.every(cell => got.bot.cells.get(cell) === 'dirt'), got.bot.heldItem?.count ?? 0, got.did.includes('forward')], [true, 16 - all.length, false])
+  }
+})
+
+test('the same build again goes on with the rest, and a done one costs nothing', async () => {
+  const visit = new Visit({}, { bag: { 9: ['dirt', 1], 10: ['dirt', 1] } }); await visit.ask('open')
+  const again = async () => { const { status, reason, data } = await visit.act('build', { ...corners([-1, 64, 2], [2, 64, 2]), block: 'dirt' }); return [status, reason, data] }
+  assert.deepEqual(await again(), ['partial', 'not_in_bag', sum(2, 0, 2)]); assert.deepEqual(await again(), ['refused', 'not_in_bag', sum(0, 2, 2)])
+  visit.bot.put(12, 'dirt', 3); assert.deepEqual(await again(), ['ok', '', sum(2, 2, 0)])
+  const count = visit.bot.did.length; assert.deepEqual(await again(), ['ok', '', sum(0, 4, 0)]); assert.equal(visit.bot.did.length, count)
+  visit.input.end(); assert.ok(await visit.over())
+  const far = fill('dirt', [4, 6], [64, 64], [2, 2]); assert.deepEqual((await build(far, [3, 64, 2], [6, 64, 2])).answer.data, sum(1, 3, 0)) // she sees them, and they need no hand
+  const taken = bot => setTimeout(() => bot.cells.set('2,64,2', 'dirt'), 150) // another player puts the block that she is about to put
+  const got = await build({}, [-1, 64, 2], [2, 64, 2], { slow: 300 }, { during: taken }); assert.deepEqual([...got.said, got.answer.data], ['ok', '', sum(3, 1, 0)])
+})
+
+test('build skips a cell that cannot take a block, and never digs', async () => {
+  const wall = fill('stone', [-9, 9], [64, 67], [1, 1]); const row = [[-1, 64, 2], [2, 64, 2]]; const pig = { mobs: [['pig', 0.9, 0.9, [0.5, 64, 2.5]]] }
+  for (const [cells, [from, to], reason, counts, server, more] of [[{ '0,64,2': 'stone' }, row, 'not_free', [3, 0, 1]], [{ '0,64,2': 'short_grass', '1,64,2': 'dirt' }, row, 'not_free', [2, 1, 1]],
+    [fill('stone', [-1, 2], [64, 64], [2, 2]), row, 'not_free', [0, 0, 4]], [{}, [[0, 64, 0], [1, 64, 0]], 'covered', [1, 0, 1]], [{}, row, 'covered', [3, 0, 1], pig],
+    [{}, [[2, 64, 2], [5, 64, 2]], 'too_far', [3, 0, 1]], [{}, [[-8, 64, 2], [7, 64, 2]], 'too_far', [9, 0, 7]], [{}, [[40, 64, 2], [41, 64, 2]], 'not_loaded', [0, 0, 2]],
+    [{ ...wall, '0,64,2': 'dirt' }, row, 'not_in_sight', [0, 0, 4]], // no count of a block that something hides
+    [fill('dirt', [0, 0], [65, 65], [2, 3]), [[0, 65, 2], [0, 65, 3]], 'not_in_sight', [0, 1, 1]],
+    [{ '-1,63,2': 'farmland' }, row, 'not_safe', [3, 0, 1]], [{}, [[-1, 66, 2], [2, 66, 2]], 'no_neighbour', [0, 0, 4]], [{}, [[0, 64, 2], [0, 66, 2]], 'no_neighbour', [2, 0, 1]],
+    [{}, row, 'window_open', [0, 0, 4], { window: {} }], [{}, row, 'not_in_bag', [0, 0, 4], { bag: {} }], [{}, row, 'not_in_hand', [0, 0, 4], { keepsHand: true, bag: { 40: ['dirt', 9] } }],
+    [{}, row, 'too_slow', [0, 0, 4], {}, { deadline_ms: 10500 }], [{}, row, 'not_placed', [2, 0, 2], { at: { '1,64,2': 'refuse' } }]]) {
+    const got = await build(cells, from, to, server, more); const what = `${reason} ${counts}`
+    assert.deepEqual([...got.said, got.answer.data], [counts[0] ? 'partial' : 'refused', reason, sum(...counts)], what)
+    assert.ok(!got.did.includes('dig') && !got.did.includes('forward') && Object.entries(cells).every(([cell, name]) => got.bot.cells.get(cell) === name), what)
+    if (!counts[0] && reason !== 'not_in_hand') assert.ok(!got.did.some(did => /^(click|hand|swap)/.test(did)), what)
+  }
+})
+
+test('build refuses more than 16 cells, a thick shape and a block that place does not take', async () => {
+  for (const [from, to, reason, block, cells] of [[[-8, 64, 2], [8, 64, 2], 'too_many'], [[-2, 64, 2], [2, 67, 2], 'too_many'], [[1, 64, 2], [2, 65, 3], 'not_flat'],
+    [[-30000000, -2048, -30000000], [30000000, 2047, -30000000], 'too_many'], [[1, 64, 2], [2, 64, 2], 'ambiguous', 'birch_planks', fill('birch_planks', [1, 2], [64, 64], [2, 2])],
+    [[1, 64, 2], [2, 64, 2], 'cannot_place', 'chest', fill('chest', [1, 2], [64, 64], [2, 2])]]) {
+    const got = await build(cells ?? {}, from, to, {}, { block }); assert.deepEqual([...got.said, got.answer.data], ['refused', reason, {}]); assert.deepEqual(clicks(got), [])
+  }
+})
+
+test('build keeps the time that a place needs, and an unknown block ends it', async () => {
+  const late = await build({}, [-1, 64, 2], [1, 64, 4], { slow: 200 }, { deadline_ms: 11700 }); const { placed, undone } = late.answer.data
+  assert.deepEqual(late.said, ['partial', 'too_slow']); assert.ok(placed > 0 && placed < 9 && placed + undone === 9 && clicks(late).length === placed, placed)
+  const lost = await build({}, [-1, 64, 2], [2, 64, 2], { at: { '1,64,2': 'silent' } }); assert.deepEqual([...lost.said, lost.answer.data], ['unknown', 'no_confirmation', {}]); assert.equal(clicks(lost).length, 3)
+  const log = await build({}, [0, 64, 2], [0, 65, 2], {}, { block: 'oak_log' }); assert.deepEqual([...log.said, log.answer.data], ['ok', '', sum(2, 0, 0, 'oak_log')])
+})
+
 test('arguments that do not fit do nothing', async () => {
-  for (const [name, args] of [['walk', { x: 1, y: 64 }], ['walk', { x: 1.5, y: 64, z: 0 }], ['walk', { x: '1', y: 64, z: 0 }], ['look', { far: true }], ['collect', { x: 1 }], ['place', { x: 1, y: 64, z: 0 }], ['craft', { item: 'stick' }], ['recipe', { item: 'stick', count: '1' }],
+  for (const [name, args] of [['walk', { x: 1, y: 64 }], ['walk', { x: 1.5, y: 64, z: 0 }], ['walk', { x: '1', y: 64, z: 0 }], ['look', { far: true }], ['collect', { x: 1 }], ['place', { x: 1, y: 64, z: 0 }], ['build', { x: 1, y: 64, z: 0, block: 'dirt' }], ['craft', { item: 'stick' }], ['recipe', { item: 'stick', count: '1' }],
     ['dig', { x: 1, y: 64, z: 0, block: 7 }], ['walk', { x: 1, y: 64, z: 0, dig: true }]]) {
     assert.deepEqual((await once({}, {}, name, args)).said, ['refused', 'bad_args'])
   }
@@ -512,7 +575,7 @@ test('each end stops the action, leaves the server and gives no late answer', as
   const ends = { eof: v => v.input.end(), signal: v => v.session.leave(), second: v => v.send('close'), garbage: v => v.input.write('{}\n') }
   const kicks = { kicked: v => v.bot.emit('kicked', PRIVATE), connection: v => v.bot.end(), dead: v => v.bot.emit('death') }
   for (const [name, args] of [['walk', { x: 9, y: 64, z: 0 }], ['dig', { x: 2, y: 64, z: 0, block: 'dirt' }],
-    ['collect', {}], ['place', { x: 2, y: 64, z: 0, block: 'dirt' }], ['craft', { item: 'oak_planks', count: 64 }]]) {
+    ['collect', {}], ['place', { x: 2, y: 64, z: 0, block: 'dirt' }], ['build', { ...corners([2, 64, 0], [2, 64, 1]), block: 'dirt' }], ['craft', { item: 'oak_planks', count: 64 }]]) {
     for (const [what, end] of Object.entries({ ...ends, ...kicks, deadline: null })) {
       const visit = new Visit(name === 'dig' ? { '2,64,0': 'dirt' } : {}, { digTime: 600, place: 'silent', drops: [['coal', 1, [7.5, 64, 0.5]]], bag: { 9: ['dirt', 5], 10: ['oak_log', 64] } }); await visit.ask('open')
       // An action that does not fit in its time is refused, so for each other one the test gives the end.

@@ -8,6 +8,7 @@ player gave. An answer that does not fit its action raises `BadAnswer`; `app/wor
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from dataclasses import MISSING, dataclass, fields
@@ -15,12 +16,13 @@ from dataclasses import MISSING, dataclass, fields
 NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a block or an item, with no namespace
 FAR = 30_000_000  # the border of a world
 RANGES = {"x": (-FAR, FAR), "y": (-2048, 2047), "z": (-FAR, FAR), "count": (1, 64)}
+RANGES |= {f"to_{key}": RANGES[key] for key in "xyz"}
 COUNT_MAX = 9999  # more than her bag holds, and more than the cells that `look` reads
 NAMES_MAX = 40  # the slots of her bag, and the kinds in one answer
 
 _CELL = ("x", "y", "z")
 WANTS = {"look": (), "walk": _CELL, "dig": (*_CELL, "block"), "collect": (), "place": (*_CELL, "block"),
-         "recipe": ("item", "count"), "craft": ("item", "count")}
+         "build": (*_CELL, "to_x", "to_y", "to_z", "block"), "recipe": ("item", "count"), "craft": ("item", "count")}
 
 Cell = tuple[int, int, int]
 Counts = dict[str, int]
@@ -93,6 +95,16 @@ class Changed:
 
 
 @dataclass(frozen=True)
+class Built:
+    """The cells of a `build`: how many got the block now, had it before, and are not done."""
+
+    block: str
+    placed: int
+    had: int
+    undone: int
+
+
+@dataclass(frozen=True)
 class Found:
     """What the cell of a refused `dig` or `place` has."""
 
@@ -107,7 +119,7 @@ class Recipe:
     table: str
 
 
-Data = Place | Changed | Found | Recipe
+Data = Place | Changed | Built | Found | Recipe
 
 
 @dataclass(frozen=True)
@@ -199,6 +211,7 @@ READ: dict[str, Callable] = {
     "time": _or_none(_whole(0, 23999)), "hand": _or_none(_name), "bag": _counts, "blocks": _list_of(_kind, 0, NAMES_MAX),
     "more": _whole(0, COUNT_MAX), "gained": _counts, "used": _counts, "left": _names, "lost": _names,
     "offered": _or_none(_name), "was": _name, "now": _name,
+    "block": _name, "placed": _whole(0, COUNT_MAX), "had": _whole(0, COUNT_MAX), "undone": _whole(0, COUNT_MAX),
     "axis": _one_of("x", "y", "z"), "needs": _counts, "missing": _counts, "makes": _count,
     "table": _one_of("none", "near", "missing"),
 }
@@ -207,6 +220,7 @@ SHAPES: dict[tuple[str, str], tuple[type, ...]] = {
     ("open", "ok"): (Place,), ("look", "ok"): (Look,), ("recipe", "ok"): (Recipe,),
     ("walk", "ok"): (Place,), ("walk", "partial"): (Place,), ("walk", "refused"): (Place,),
     ("dig", "ok"): (Changed,), ("dig", "refused"): (Found,), ("place", "ok"): (Changed,), ("place", "refused"): (Found,),
+    ("build", "ok"): (Built,), ("build", "partial"): (Built,), ("build", "refused"): (Built,),
     ("collect", "ok"): (Collected,), ("collect", "partial"): (Collected,), ("collect", "refused"): (Collected,),
     ("craft", "ok"): (Crafted,), ("craft", "partial"): (Crafted,), ("craft", "refused"): (Crafted, Recipe),
 }
@@ -227,6 +241,10 @@ def read_data(name: str, args: dict, status: str, raw: dict) -> Data | None:
 
 def _agrees(name: str, args: dict, status: str, data: Data) -> bool:
     """An `ok` tells of the thing that was asked, all of it. With a `refused`, nothing moved."""
+    if isinstance(data, Built):
+        cells = math.prod(abs(args[key] - args[f"to_{key}"]) + 1 for key in _CELL)
+        right = "ok" if not data.undone else "partial" if data.placed else "refused"
+        return data.block == args["block"] and data.placed + data.had + data.undone == cells and status == right
     if status == "refused":
         return not any(getattr(data, key, None) for key in ("gained", "used", "lost"))
     if status == "partial" or name in ("open", "look"):

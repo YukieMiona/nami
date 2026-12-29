@@ -46,7 +46,7 @@ from .world_prompt import body_visit_prompt, note_prompt
 log = logging.getLogger(__name__)
 
 ACTION_SECONDS = 30.0 + SPARE_SECONDS
-# A walk of 32 blocks and a `place` have enough time with this.
+# A walk of 32 blocks and a `place` have enough time with this. A `build` then puts the blocks that it has the time for.
 SHORT_SECONDS = 14.0
 NO_TIME = f"{engine.NOT_DONE}: too little time is left in this visit for it."
 NO_MORE = f"{engine.NOT_DONE}: this visit has no more actions."
@@ -94,7 +94,7 @@ def _done_kinds(effects: Effects) -> set[str]:
 def effect_kinds(effects: Effects) -> list[str]:
     """The kinds of action that the body confirmed, for `note_acts`, with the names of her other world."""
     return [*["move"] * len(effects.walked), *["dig"] * sum(effects.dug.values()), *["collect"] * bool(effects.gained),
-            *["place"] * sum(effects.placed.values()), *["craft"] * len(effects.crafted)]
+            *["place"] * (sum(effects.placed.values()) - sum(effects.built)), *["build"] * len(effects.built), *["craft"] * len(effects.crafted)]
 
 
 async def visit_body(llm: Any, body: Body, before: Before | Callable[[], Awaitable[Before | None]], *, steps: int,

@@ -27,6 +27,7 @@ from .world_body import Body
 from .world_body_data import (
     RANGES,
     WANTS,
+    Built,
     Cell,
     Changed,
     Collected,
@@ -61,10 +62,14 @@ ABOUT = {
     "place": "put one block of your bag in an empty place beside a whole block, 4.5 blocks from your eyes at most. Only a whole "
              "block that does not fall and has no front or other state, such as dirt, planks or a log: no furnace, door, bed, stairs, "
              "plant, sand or gravel.",
+    "build": "put one kind of block in each empty place between two corners: a row, a wall or a floor, one block thick, 16 places at "
+             "most. You do not move, and each block has the rules of `place`. You must see the top of a block to put the next one on it, so "
+             "from the ground a wall gets 2 high. A place that has the block is done: the same call again goes on with the rest. A row of 3: "
+             '{"x": 4, "y": 64, "z": 7, "to_x": 6, "to_y": 64, "to_z": 7, "block": "dirt"}.',
     "recipe": "what one recipe needs to make a thing, and what you lack. Nothing is made.",
     "craft": "make this many of a thing, or some more, from your bag. For some things you must be near a crafting table.",
 }
-_FORM = dict.fromkeys("xyz", "whole number") | {"count": "{} to {}".format(*RANGES["count"]), "block": "name", "item": "name"}
+_FORM = dict.fromkeys((*"xyz", "to_x", "to_y", "to_z"), "whole number") | {"count": "{} to {}".format(*RANGES["count"]), "block": "name", "item": "name"}
 
 
 def _form(action: str) -> str:
@@ -110,6 +115,7 @@ _REACH = "it is more than 4.5 blocks from your eyes. Walk nearer first."
 _NOT_LOADED = "you cannot know what is there from so far away. Walk nearer first."
 _WINDOW = "a window of the world is open before you. Do something else."
 _NO_ROOM = "your bag has no room for it. Place blocks from your bag until one slot is empty, or leave it."
+_NOT_PLAIN = "you can only place a whole block that does not fall and has no front or other state, such as dirt, planks or a log. Choose another one."
 _RECIPE = {
     "ambiguous": "its name, or a thing that it needs, can stand for two different ones, so you cannot make it. Choose something else.",
     "no_recipe": "no crafting recipe makes this, and you have no other way to make things. Choose something else.",
@@ -147,7 +153,7 @@ WHY: dict[str, dict[str, str]] = {
     },
     "place": {
         "ambiguous": _NO_NAME,
-        "cannot_place": "you can only place a whole block that does not fall and has no front or other state, such as dirt, planks or a log. Choose another one.",
+        "cannot_place": _NOT_PLAIN,
         "not_in_bag": "it is not in your bag. Look at what you have, then dig or craft it first.",
         "not_loaded": _NOT_LOADED,
         "not_free": "something is there already. Choose an empty place, or dig what is there first, if it is not water or lava.",
@@ -160,6 +166,24 @@ WHY: dict[str, dict[str, str]] = {
         "too_slow": "there is not enough time for it now. Do something else.",
         "not_in_hand": "you did not get it into your hand. Look at what you have, then try again.",
         "not_placed": "the world did not let you put it there. Choose another place.",
+    },
+    "build": {
+        "not_flat": "a row, a wall or a floor is one block thick, and this is thicker. Choose other corners.",
+        "too_many": "there are more than 16 places between these corners. Build a smaller part first, then the next one.",
+        "ambiguous": _NO_NAME,
+        "cannot_place": _NOT_PLAIN,
+        "not_in_bag": "your bag has none of it now. Get more, then build the same again.",
+        "not_loaded": "you cannot know what is at one of the places from so far away. Walk nearer, then build the same again.",
+        "not_free": "something else is at one of the places. Dig what is there first, if it is not water or lava, or choose other corners.",
+        "too_far": "one of the places is more than 4.5 blocks from your eyes. Walk nearer, then build the same again.",
+        "not_in_sight": "something hides one of the places. Walk to where you see it, then build the same again.",
+        "covered": "you stand in one of the places, or something else is in it. Walk away from it, or choose other corners.",
+        "not_safe": "a block at one of the places would break a cactus or spoil the ground below it. Choose other corners.",
+        "window_open": _WINDOW,
+        "no_neighbour": "at one of the places, you see no side of a whole block that can hold the next one. Walk to where you see such a side, or stand higher, then build the same again.",
+        "too_slow": "there is not enough time for all of it now. Build the same again: it goes on with the rest.",
+        "not_in_hand": "you did not get it into your hand. Look at what you have, then build the same again.",
+        "not_placed": "the world did not let you put a block at one of the places. Choose other corners.",
     },
     "recipe": _RECIPE,
     "craft": _RECIPE | {
@@ -212,6 +236,7 @@ class Effects:
 
     dug: Counts = field(default_factory=dict)
     placed: Counts = field(default_factory=dict)
+    built: list[int] = field(default_factory=list)  # for each `build`, how many of `placed` it put
     gained: Counts = field(default_factory=dict)  # from the ground, or left after a craft (an empty bucket)
     used: Counts = field(default_factory=dict)  # by a craft; a placed block is only in `placed`
     crafted: Counts = field(default_factory=dict)
@@ -256,6 +281,10 @@ class BodyVisit:
         done = self.effects
         if isinstance(data, Changed):
             _add(done.dug if name == "dig" else done.placed, {data.was if name == "dig" else data.now: 1})
+        elif isinstance(data, Built):
+            if data.placed:  # with all blocks there before, she did nothing
+                _add(done.placed, {data.block: data.placed})
+                done.built.append(data.placed)
         elif isinstance(data, Collected):
             _add(done.gained, data.gained)
         elif isinstance(data, Crafted):
@@ -275,6 +304,8 @@ def _confirmed(data: Data | None) -> set[str]:
     names: set[str | None] = set()
     if isinstance(data, Changed):
         names |= {data.was, data.now}
+    elif isinstance(data, Built):
+        names |= {data.block} if data.placed or data.had else set()
     elif isinstance(data, Recipe):
         names |= {thing for thing, count in data.needs.items() if count > data.missing.get(thing, 0)}
         names |= {"crafting_table"} if data.table == "near" else set()
@@ -326,6 +357,10 @@ def _facts(name: str, data: Data | None) -> list[str]:
         if name == "dig":
             return [f"You dug {data.was} at {_at(data.cell)}. That place shows {data.now} now.", "If something fell out, it can be in your bag already; `collect` picks up the rest."]
         return [f"You placed {data.now} at {_at(data.cell)}." + (f" It lies along {data.axis}." if data.axis else "")]
+    if isinstance(data, Built):
+        placed = [f"You placed {data.placed} {data.block}."] if data.placed else []
+        had = [f"Places that had {data.block} before: {data.had}."] if data.had else []
+        return [*placed, *had, *([f"Places that are not done: {data.undone}."] if data.undone else [])]
     if isinstance(data, Found):
         return [f"That place shows {data.now}."]
     if isinstance(data, Recipe):

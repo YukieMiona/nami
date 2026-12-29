@@ -4690,6 +4690,8 @@ def _data_that_does_not_agree() -> None:
             ("walk", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"cell": [2, 64, 1]}), ("dig", "ok", {"was": "stone"}), ("dig", "ok", {"now": "dirt"}),
             ("place", "ok", {"cell": [2, 64, 1]}), ("place", "ok", {"now": "stone"}), ("place", "ok", {"axis": "w"}),
             ("collect", "ok", {"gained": {}}), ("collect", "ok", {"left": ["dirt"]}), ("collect", "ok", {"more": 1}), ("collect", "refused", {}),
+            ("build", "ok", {"block": "stone"}), ("build", "ok", {"placed": 1}), ("build", "ok", {"placed": 1, "undone": 1}), ("build", "partial", {}),
+            ("build", "partial", {"placed": 0, "undone": 2}), ("build", "refused", {"placed": 1, "undone": 1}),
             ("craft", "ok", {"gained": {"oak_planks": 3}}), ("craft", "ok", {"lost": ["dirt"]}),
             ("craft", "refused", {"gained": {}, "used": {}, "lost": ["dirt"]}), ("craft", "refused", {"gained": {}}),
             ("recipe", "ok", {"makes": 3}), ("recipe", "ok", {"table": "far"}), ("look", "partial", {}), ("open", "partial", {}),
@@ -4700,6 +4702,7 @@ def _data_that_does_not_agree() -> None:
         data = {**row["answer"]["data"], **change}
         check(f"b6_{name}_{status}_{'_'.join(change)}", not _reads(name, row.get("action", {}).get("args", {}), status, data), change)
     for name, status, change in (("walk", "partial", {"cell": [2, 64, 1]}), ("collect", "partial", {"left": ["dirt"]}), ("place", "ok", {"axis": "y"}),
+                                 ("build", "partial", {"placed": 1, "undone": 1}), ("build", "refused", {"placed": 0, "undone": 2}), ("build", "ok", {"placed": 0, "had": 3}),
                                  ("collect", "refused", {"gained": {}}), ("craft", "partial", {"offered": None, "lost": ["dirt"]})):
         row = _row(name)
         check(f"b6_{name}_{status}_reads", _reads(name, row["action"]["args"], status, {**row["answer"]["data"], **change}), change)
@@ -4712,6 +4715,8 @@ def test_b7_no_bad_argument_goes_out() -> None:
     cases += [("bad_args", name, args) for name, args in (("look", None), ("look", []), ("look", {"x": 1}), ("dig", cell), ("walk", {**cell, "more": 1}))]
     cases += [("bad_x", "walk", {**cell, "x": bad}) for bad in (None, True, "2", 2.0, 1e999, 30_000_001, -30_000_001, 10**400)]
     cases += [("bad_y", "walk", {**cell, "y": bad}) for bad in (2048, -2049)] + [("bad_z", "walk", {**cell, "z": 30_000_001})]
+    wall = {**cell, "to_x": 2, "to_y": 65, "to_z": 0, "block": "dirt"}
+    cases += [("bad_args", "build", {**cell, "block": "dirt"}), ("bad_to_x", "build", {**wall, "to_x": 1e999}), ("bad_to_y", "build", {**wall, "to_y": 2048}), ("bad_to_z", "build", {**wall, "to_z": None})]
     cases += [("bad_block", "dig", {**cell, "block": bad}) for bad in (None, 5, "", "Dirt", "dirt\n", "a" * 65, "minecraft:dirt")]
     cases += [("bad_count", "craft", {"item": "oak_planks", "count": bad}) for bad in (None, True, "4", 4.0, 1e999, 0, 65)]
     cases += [("bad_item", "recipe", {"item": {"a": 1}, "count": 4})]
@@ -4955,6 +4960,7 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
     x = {"x": 2, "y": 64, "z": 0}
     dirt = {"cell": [2, 64, 0], "was": "dirt", "now": "water"}
     cake, block = {"item": "cake", "count": 1}, {"sure": True, "count": 1}
+    three = {**x, "to_x": 4, "to_y": 64, "to_z": 0, "block": "dirt"}
     kinds = [{**block, "name": f"far_{n}", "at": [9, 64, 30 - n]} for n in range(25)] + [{**block, "name": "bricks", "at": [0, 66, 0], "sure": False}]
     script = [
         (_row("open"), "Done. You are at 0 64 0 at midday. In your hand: nothing. In your bag: 5 dirt."),
@@ -4974,6 +4980,11 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
          f"Not done: {wbt.WHY['walk']['way_changed']} You are at 1 64 1 at midday."),
         (_answered("walk", {**x, "x": 1, "z": 1}, "ok", "", cell=[1, 64, 1]), "Done. You are at 1 64 1 at midday."),
         (_answered("place", _row("place")["action"]["args"], "ok", "", axis="y"), "Done. You placed dirt at 2 64 2. It lies along y."),
+        (_row("build"), "Done. You placed 2 dirt. Places that had dirt before: 1."),
+        (_answered("build", three, "ok", "", placed=0, had=3), "Done. Places that had dirt before: 3."),
+        (_answered("build", {**three, "to_x": 5}, "partial", "not_free", placed=1, had=2, undone=1),
+         f"Not all of it was done: {wbt.WHY['build']['not_free']} You placed 1 dirt. Places that had dirt before: 2. Places that are not done: 1."),
+        (_answered("build", three, "refused", "too_far", placed=0, had=0, undone=3), f"Not done: {wbt.WHY['build']['too_far']} Places that are not done: 3."),
         (_row("collect"), "Done. New in your bag: 2 oak_log. You are at -2 64 2 at midday."),
         (_answered("collect", {}, "partial", "gone", gained={}, left=["coal"], more=2, time=13000),
          f"Not done: {wbt.WHY['collect']['gone']} New in your bag: nothing. Still on the ground: coal; and 2 more. You are at -2 64 2 at night."),
@@ -4997,8 +5008,11 @@ def test_b10_what_she_reads_and_what_she_did() -> None:
             check(f"b10_{n}_{name}_{status}", want in (got, None), (got, want))
         check("b10_nothing_after_unknown", texts[-1] == f"Not done: this visit is over. {_BACK}" and visit.over and len(host.ran()) == len(script) - 1, (texts[-1], host.ran()))
         check("b10_effects", dataclasses.asdict(visit.effects) == {
-            "dug": {"dirt": 2}, "placed": {"dirt": 1}, "gained": {"oak_log": 2, "bucket": 4}, "used": {"oak_log": 1, "egg": 2},
+            "dug": {"dirt": 2}, "placed": {"dirt": 4}, "built": [2, 1], "gained": {"oak_log": 2, "bucket": 4}, "used": {"oak_log": 1, "egg": 2},
             "crafted": {"oak_planks": 4, "cake": 1}, "walked": [(2, 64, 0), (1, 64, 0)]}, visit.effects)
+        check("b10_a_build_is_one_act", wbv.effect_kinds(visit.effects) == ["move"] * 2 + ["dig"] * 2 + ["collect", "place"] + ["build"] * 2 + ["craft"] * 2, wbv.effect_kinds(visit.effects))
+        nothing = asyncio.run(_one_answer("build", wbd.Outcome("ok", "", wbd.Built("dirt", 0, 3, 0))))[1].effects
+        check("b10_a_build_that_was_done_before_is_no_act", nothing == wbt.Effects() and not wbv._done_kinds(nothing), nothing)
     seen = texts[-3].partition("first: ")[2].rstrip(".").split("; ")
     check("b10_look_nearest_first", seen[0] == "looks like bricks at 0 66 0" and seen[1] == "far_24 at 9 64 6", texts[-3])
     check("b10_look_tells_that_more_is_there", len(seen) > 8 and seen[-1] == f"and {26 + 3 - len(seen) + 1} more", texts[-3])
@@ -5039,7 +5053,7 @@ def _fits(row: dict) -> dict:
 
 def _hands_and_bad_calls() -> None:
     """A call that has a wrong form is refused with no request. It does not end the visit. A stream that ended does."""
-    none = "Not done: there is no such action. The actions are look, walk, dig, collect, place, recipe, craft."
+    none = "Not done: there is no such action. The actions are look, walk, dig, collect, place, build, recipe, craft."
     count = 'Not done: the args do not fit. `craft` takes {"item": name, "count": 1 to 64}. A name is one of the game, for example oak_log.'
     bad = [(None, none), ("look", none), ({}, none), ({"action": ["look"]}, none), ({"action": "open"}, none), ({"action": "Say hi", "args": {}}, none),
            ({"action": "craft", "args": {"item": "stick", "count": 65}}, count), ({"action": "craft", "args": [1]}, count), ({"action": "craft"}, count),
@@ -5120,7 +5134,7 @@ def test_b12_no_word_from_another_place() -> None:
 async def _b12() -> None:
     dice = random.Random(12)
     starts = {"ok": "Done.", "partial": "Not all of it was done: ", "refused": "Not done: ", "unknown": "Nobody can tell if this was done: "}
-    own = {float(n) for n in ("1", "3", "4.5", "8", "20", "32", "64")}
+    own = {float(n) for n in ("1", "3", "4.5", "8", "16", "20", "32", "64")}
     longest, bad = 0, {"text": [], "effects": [], "numbers": []}
     for _ in range(1000):
         name, status = dice.choice([key for key in wbd.SHAPES if key[0] != "open"] + [("dig", "unknown")])
@@ -5159,7 +5173,7 @@ async def _made(dice: random.Random, first: str, name: str, status: str, shape: 
     made = {"at": tuple(map(float, cell)), "cell": cell, "health": round(dice.uniform(0, 30), 2), "food": dice.randint(0, 20), "time": dice.choice((None, dice.randrange(24000))),
             "hand": dice.choice((None, word())), "bag": words(), "more": dice.randint(0, 99), "gained": words(), "used": words(), "left": tuple(words()),
             "lost": tuple(words()), "offered": dice.choice((None, word())), "was": word(), "now": word(), "axis": dice.choice((None, "x", "z")), "needs": words(), "missing": words(),
-            "makes": dice.randint(1, 64), "table": dice.choice(("none", "near", "missing")),
+            "block": word(), "placed": dice.randint(1, 16), "had": dice.randint(0, 16), "undone": dice.randint(0, 16), "makes": dice.randint(1, 64), "table": dice.choice(("none", "near", "missing")),
             "blocks": tuple(wbd.Kind(word(), tuple(dice.randint(-999, 999) for _ in range(3)), dice.randint(1, 999), dice.random() < 0.5) for _ in range(dice.randint(0, 40)))}
     data = shape(**{each.name: made[each.name] for each in dataclasses.fields(shape)}) if shape else None
     if status == "refused" and name in ("collect", "craft") and shape is not wbd.Recipe:
@@ -5368,6 +5382,7 @@ def _words_of_the_real_game() -> None:
             ("craft", wbd.Crafted(**here, gained={}, used={"egg": 1}, lost=("cake",), offered="iron_sword"), {"torch", "stick", "egg", "cake"}),
             ("recipe", wbd.Recipe({"coal": 1, "stick": 2}, {"coal": 1}, 4, "near"), {"stick", "crafting_table"}),
             ("recipe_with_no_table", wbd.Recipe({"coal": 1}, {"coal": 1}, 4, "missing"), set()),
+            ("build", wbd.Built("dirt", 1, 0, 2), {"dirt"}), ("build_that_was_there", wbd.Built("dirt", 0, 1, 2), {"dirt"}), ("build_of_nothing", wbd.Built("dirt", 0, 0, 3), set()),
             ("dig", wbd.Changed((0, 0, 0), "dirt", "air"), {"dirt", "air"}), ("refused", wbd.Found("water"), set()), ("nothing", None, set())):
         check(f"b15_confirmed_{name}", wbt._confirmed(data) == want, wbt._confirmed(data))
     land = {"coal_ore", "crafting_table", "oak_planks", "stick", "stone", "wheat_seeds"}

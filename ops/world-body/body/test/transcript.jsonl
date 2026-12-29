@@ -9,5 +9,6 @@
 {"op":"act","action":{"name":"craft","args":{"item":"oak_planks","count":4}},"answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":8,"status":"ok","reason":"","data":{"at":[-2,64,2],"cell":[-2,64,2],"health":20,"food":20,"time":6000,"hand":"dirt","bag":{"dirt":4,"oak_log":1,"oak_planks":4},"gained":{"oak_planks":4},"used":{"oak_log":1},"lost":[]}}}
 {"op":"act","action":{"name":"dig","args":{"x":0,"y":64,"z":3,"block":"dirt"}},"answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":9,"status":"refused","reason":"other_block","data":{"now":"snow_block"}}}
 {"op":"act","action":{"name":"craft","args":{"item":"torch","count":4}},"answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":10,"status":"refused","reason":"missing","data":{"needs":{"charcoal":1,"stick":1},"missing":{"charcoal":1,"stick":1},"makes":4,"table":"none"}}}
-{"op":"act","action":{"name":"fly","args":{}},"answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":11,"status":"refused","reason":"unknown_action","data":{}}}
-{"op":"close","answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":12,"status":"ok","reason":"","data":{}}}
+{"op":"act","action":{"name":"build","args":{"x":2,"y":64,"z":2,"to_x":0,"to_y":64,"to_z":2,"block":"dirt"}},"answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":11,"status":"ok","reason":"","data":{"block":"dirt","placed":2,"had":1,"undone":0}}}
+{"op":"act","action":{"name":"fly","args":{}},"answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":12,"status":"refused","reason":"unknown_action","data":{}}}
+{"op":"close","answer":{"v":1,"generation":"g1","session":"s1","visit":"v1","seq":13,"status":"ok","reason":"","data":{}}}

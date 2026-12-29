@@ -71,6 +71,7 @@ class Visit {
   walk (x, y, z, more) { return this.act('walk', { x, y, z }, more) }
   place (x, y, z, block) { return this.act('place', { x, y, z, block }) }
   craft (item, count, more) { return this.act('craft', { item, count }, more) }
+  build ([x, y, z], [to_x, to_y, to_z], block) { return this.act('build', { x, y, z, to_x, to_y, to_z, block }) }
   dig (x, y, z, block, more) { return this.act('dig', { x, y, z, block }, more) }
 }
 
@@ -116,6 +117,30 @@ async function place_and_collect (visit, at) {
   const lying = async () => (await ask('execute as @e[type=item,limit=1] run data get entity @s Item.count', /entity data: (\d+)/))?.[1]
   await expect('collect_a_part', visit.act('collect'), 'partial full_bag', async data => data.gained.dirt === 1 && data.left.includes('dirt') && await lying() === '4')
   order(`clear ${NAME}`); order('kill @e[type=!player]'); await sleep(500)
+}
+
+/** A row, walls and floors on a clean part of the platform. The server tells what each cell has. */
+async function build (visit, at) {
+  const range = (a, b) => Array.from({ length: Math.abs(a - b) + 1 }, (_, i) => Math.min(a, b) + i)
+  const all = async (from, to, name) => {
+    for (const x of range(from[0], to[0])) for (const y of range(from[1], to[1])) for (const z of range(from[2], to[2])) if (!await isBlock([x, y, z], name)) return false
+    return true
+  }
+  const scene = async (dirt, place, ...more) => { for (const text of ['fill -3 101 7 5 105 12 air', `clear ${NAME}`, `give ${NAME} dirt ${dirt}`, ...more]) order(text); await at(...place) }
+  const counts = (placed, had, undone) => data => data.block === 'dirt' && data.placed === placed && data.had === had && data.undone === undone
+  /** One request, and the cells that must be dirt after it. */
+  const one = async (name, [from, to], want, told, rest, also = () => all(from, to, 'dirt')) =>
+    await expect(name, visit.build(from, to, 'dirt'), want, async data => counts(...told)(data) && await has('dirt', rest) && also())
+  const here = [0.5, 101, 7.5]; const row = [[2, 101, 9], [-1, 101, 9]]; const floor = [[-1, 101, 9], [1, 101, 11]]
+  await scene(9, here); await one('build_a_row', row, 'ok', [4, 0, 0], 5)
+  await scene(9, [0.5, 102, 7.5], 'setblock 0 101 7 stone'); await one('build_a_wall', [[-1, 101, 9], [1, 103, 9]], 'ok', [9, 0, 0], 0)
+  await scene(4, here); await one('build_a_part_of_a_floor', floor, 'partial not_in_bag', [4, 0, 5], 0, () => all([-1, 101, 11], [1, 101, 11], 'dirt'))
+  order(`give ${NAME} dirt 6`); await sleep(500); await one('build_goes_on', floor, 'ok', [5, 4, 0], 1); await one('build_that_is_done', floor, 'ok', [0, 9, 0], 1)
+  await scene(9, here, 'setblock 0 101 9 stone')
+  await one('build_around_a_block', row, 'partial not_free', [3, 0, 1], 6, async () => await isBlock([0, 101, 9], 'stone') && await all([-1, 101, 9], [-1, 101, 9], 'dirt') && all([1, 101, 9], row[0], 'dirt'))
+  await scene(16, [0, 101, 7.5]); await one('build_16', [[-2, 101, 8], [1, 101, 11]], 'ok', [16, 0, 0], 0)
+  order(`gamemode adventure ${NAME}`); await scene(4, here); await one('build_that_the_server_refuses', row, 'refused not_placed', [0, 0, 4], 4, () => all(...row, 'air'))
+  order(`gamemode survival ${NAME}`); await scene(1, here); order(`clear ${NAME}`)
 }
 
 /** No item lies on the platform. A chicken far below it can lay an egg. */
@@ -189,18 +214,19 @@ async function hands () {
   await visit.ask('close'); await sleep(THROTTLE)
 
   const calls = ['look', 'dig:{"x":3,"y":101,"z":5,"block":"dirt"}', 'collect', 'walk:{"x":0,"y":101,"z":5}', 'place:{"x":2,"y":101,"z":5,"block":"dirt"}',
-    'craft:{"item":"oak_planks","count":4}', 'dig:{"x":2,"y":101,"z":5,"block":"stone"}', 'recipe:{"item":"furnace","count":1}', 'walk:{"x":"2","y":101,"z":3}']
+    'craft:{"item":"oak_planks","count":8}', 'build:{"x":-1,"y":101,"z":7,"to_x":1,"to_y":101,"to_z":7,"block":"oak_planks"}', 'dig:{"x":2,"y":101,"z":5,"block":"stone"}', 'recipe:{"item":"furnace","count":1}', 'walk:{"x":"2","y":101,"z":3}']
   const told = await command(...calls)
   say('  ', told.entered); for (const { action, result } of told.steps) say('  ', `${action}: ${result}`)
   const starts = told.steps.map(({ result }) => result.split(/[.:]/)[0]); say('  ', JSON.stringify(told.effects))
-  mark('hands_texts', starts.join() === [...Array(6).fill('Done'), 'Not done', 'Done', 'Not done'].join() && !told.over, starts.join())
+  mark('hands_texts', starts.join() === [...Array(7).fill('Done'), 'Not done', 'Done', 'Not done'].join() && !told.over, starts.join())
   mark('hands_effects', JSON.stringify(told.effects) === JSON.stringify({
-    dug: { dirt: 1 }, placed: { dirt: 1 }, gained: { dirt: 1 }, used: { oak_log: 1 }, crafted: { oak_planks: 4 }, walked: [[0, 101, 5]]
+    dug: { dirt: 1 }, placed: { dirt: 1, oak_planks: 3 }, built: [3], gained: { dirt: 1 }, used: { oak_log: 2 }, crafted: { oak_planks: 8 }, walked: [[0, 101, 5]]
   }))
 
   await sleep(THROTTLE); visit = new Visit()
   await expect('hands_effects_are_true', visit.ask('open'), 'ok', async data => await stands([0, 101, 5])(data) && await isBlock([3, 101, 5], 'air') &&
-    await isBlock([2, 101, 5], 'dirt') && await has('dirt', 0) && await has('oak_log', 2) && has('oak_planks', 4))
+    await isBlock([2, 101, 5], 'dirt') && await isBlock([-1, 101, 7], 'oak_planks') && await isBlock([0, 101, 7], 'oak_planks') && await isBlock([1, 101, 7], 'oak_planks') &&
+    await has('dirt', 0) && await has('oak_log', 1) && has('oak_planks', 5))
   await visit.ask('close')
 }
 
@@ -213,7 +239,7 @@ async function whole () {
   say('  ', JSON.stringify(told.effects), JSON.stringify(told.note), told.seconds, 's')
   mark('whole_visit', left && told.end === 'stopped' && told.model_requests === 5 && told.prompt.includes('oak_planks') && told.note.did === did, told.end)
   mark('whole_visit_effects', JSON.stringify(told.effects) === JSON.stringify({
-    dug: { dirt: 1 }, placed: {}, gained: { dirt: 1 }, used: { oak_planks: 2 }, crafted: { stick: 4 }, walked: []
+    dug: { dirt: 1 }, placed: {}, built: [], gained: { dirt: 1 }, used: { oak_planks: 2 }, crafted: { stick: 4 }, walked: []
   }) && await isBlock([2, 101, 5], 'air'))
 }
 
@@ -271,6 +297,7 @@ async function main () {
   await expect('dig_that_the_server_refuses', visit.dig(0, 101, 4, 'dirt'), 'refused not_broken', () => isBlock([0, 101, 4], 'dirt'))
   await place_and_collect(visit, at)
   await craft(visit, at)
+  await build(visit, at)
   mark('second_stream', (await new Visit().ask('open'))[0] === 'refused busy')
   const memory = readFileSync(`/proc/${body}/status`, 'utf8').match(/VmHWM:\s+(\d+)/); say('  most memory of the body:', Math.round(memory[1] / 1024), 'MB (the default limit of the supervisor is 256)')
   await expect('close', visit.ask('close'), 'ok', async () => !await online())
