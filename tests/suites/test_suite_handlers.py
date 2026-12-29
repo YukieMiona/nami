@@ -18013,7 +18013,53 @@ def test_quote_gaps() -> None:
               and (" streamed=True " in got.sent) == stream, (got.stored, moves, got.sent))
 
 
+def test_later_quote_scope() -> None:
+    """A later answer cannot widen the search of the first bubble or take another bubble's mark."""
+    from app.llm_types import LLMError
+    from tests.doubles import replykit as kit
+
+    old = kit.Row(222, "Mio", "明天几点出发", message_id=710, ago=60)
+    other = kit.Row(444, "Kai", "周末爬山带什么好", message_id=718, ago=30)
+    last = kit.Row(333, "Ren", "火锅店几点关门", message_id=720, ago=1)
+    second = "火锅店一般十点关门"
+    first = kit.turn(old.text, old.user_id, old.name, message_id=710)
+    request = kit.turn(last.text, last.user_id, last.name, message_id=720)
+    for i, (case, text, suffix, want) in enumerate((
+        ("batch_outsider", "周末再说吧", "", [0, 720]),
+        ("single_weak", "周末再说吧", "", [0, 720]),
+        ("batch_weak", "稍等我看看店", "", [0, 720]),
+        ("own_parent", "稍等一下", "", [0, 720]),
+        ("third_mark", "周末爬山记得带水", "|||[[reply:#720]] 可以先打电话问问", [718, 0, 720]),
+        ("third_prefix", "周末爬山记得带水", f"|||（回复 Ren：{last.text}）可以先打电话问问", [718, 0, 720]),
+    )):
+        chat = -101120 - i
+        turns = [first, request] if case.startswith("batch") else [request]
+        rows = [old, other, last]
+        if case == "own_parent":
+            parent = kit.fake_message("现在出门吗", kit.chat(chat), 999, "Nami", message_id=719)
+            turns = [kit.turn(last.text, last.user_id, last.name, message_id=720, reply_to_message=parent)]
+        if case.startswith("third"):
+            rows = [dataclasses.replace(other, ago=600), last]
+        got = _anchor_reply(chat, turns, text + "|||" + second + suffix, earlier=rows)
+        check(f"claim_scope_{case}", got.shown == want and got.stored == want, (got.shown, got.stored))
+
+    trail = "周末爬山记得带水和外套，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+
+    class Interrupted(kit.FakeLLM):
+        async def stream(self, messages, on_text=None, **kwargs):
+            self.prompts.append(messages)
+            await on_text(trail + "|||")
+            raise LLMError("synthetic interruption")
+
+    for i, llm in enumerate((Interrupted(trail), _s37_streams(trail, trail))):
+        got = _anchor_reply(-101130 - i, [request], earlier=[other, last], stream=True, llm=llm)
+        moves = [line for line in got.out.log if line.startswith("Anchor moved")]
+        check(f"claim_stream_log_{i}", got.shown == [718] and moves == [
+            "Anchor moved to an older message anchor=718 default=720"], (got.shown, moves))
+
+
 def _check_focused_replies() -> None:
+    test_later_quote_scope()
     test_quote_gaps()
     test_quote_at_delivery()
     test_one_reply_for_restarted_timers()
