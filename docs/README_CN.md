@@ -48,7 +48,7 @@ Docker 是运行她的程序。打开你的系统对应的部分。
 <details>
 <summary><b>Windows</b></summary>
 
-1. 下载 [Windows 版 Docker Desktop](https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe)，在「下载」文件夹里打开它。（只有 Arm 处理器的电脑才需要从[这个页面](https://docs.docker.com/desktop/setup/install/windows-install/)下载 Arm 版。）
+1. 下载 [Windows 版 Docker Desktop](https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe)，在「下载」文件夹里打开它。多数电脑用这个就对。如果「设置」→「系统」→「系统信息」里写着「基于 ARM 的处理器」，就从[这个页面](https://docs.docker.com/desktop/setup/install/windows-install/)下载 Arm 版。
 2. Windows 询问时点「是」，安装程序的选项都不用改。如果它要求重启，就重启电脑，然后重新打开这个页面，从这里继续。
 3. 按 Windows 键，输入 `docker`，打开 **Docker Desktop**。点 **Accept**。登录可以跳过。
 4. 等它的窗口显示引擎正在运行。如果它说缺少 WSL 或者 WSL 太旧，按它的提示做，或者参阅[微软的页面](https://learn.microsoft.com/zh-cn/windows/wsl/install)。
