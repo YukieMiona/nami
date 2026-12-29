@@ -6,6 +6,41 @@ To add lines to "Unreleased" from the merged PRs since the last tag, run `python
 
 ## Unreleased
 
+## v0.1.1 (2026-12-29)
+
+The database schema did not change. The data works with v0.1.0 and v0.1.1. The [list of all commits](https://github.com/YukieMiona/nami/compare/v0.1.0...v0.1.1) has the details.
+
+### Added
+
+- Chat: an owner who adds her to a group needs no change of the settings (#105). She joins a repeated line after the second member (#132).
+- Clock: `TZ_NAME` names a time zone, and her clock follows its summer time (#98).
+- Control app: pages for her memories (#35), her room (#39) and her impression of each member (#143), a key for each model provider (#33), and a new order of the settings (#80).
+- Links: she reads long posts on X and the posts that they quote, with `TWEET_TEXT_FALLBACK_ENABLED` (#37, #46).
+- Search: a second web search when the first one finds nothing, with `SEARCH_BACKUP_ENABLED` (#40). The summary of Wikipedia comes first (#126).
+- Voice: her voice comes after the text when the speech engine wakes up (#49).
+- Logs: a rule that keeps her silent leaves its reason (#117).
+- World: a body for a real Minecraft server (#147 to #159). It is an experiment and off by default.
+
+### Changed
+
+- `PLANNER_TICK_SECONDS` over 1800 is refused at the start (#61).
+- A server of the format `anthropic-messages` gets the key as `Authorization: Bearer`, not as `x-api-key` (#72).
+- Diary: she writes in the hour before she sleeps (#61), and only when something moved her (#63).
+- Free time: she reads articles, not charts and result tables (#34). She does one thing at a time (#67).
+- The image has Python 3.15 (#74).
+
+### Fixed
+
+- Security: `aiohttp` 3.14.5 replaces 3.10.11, which has 50 published vulnerabilities (#52). ffmpeg opens only the formats that a member can send (#146), with limits for memory and time (#140).
+- Privacy: a member who used `/forgetme` stays out of late model calls (#28), forwarded messages, quotes and pins (#47).
+- Privacy: a muted name does not show in cards, summaries, plans and `/say` (#103, #111, #112, #120).
+- Privacy: a group does not read the memories, the cost and the impressions (#131, #133, #136).
+- Privacy: she opens only links from a member or a known source (#99).
+- Replies: a price, a date, code and a minus arrive whole (#41, #92, #125, #127). The thoughts of a model do not show (#65).
+- Replies: she answers a message that came while she restarted (#66, #145). When a model is slow, the next one gets its turn (#30, #88).
+- Memory: a fact stays with the member who told it (#64, #100, #104, #141). One bad memory does not stop the vector index (#29).
+- Operation: a restore is exact, and the watchdog leaves a stopped bot (#139). It tells of each outage (#90).
+
 ## v0.1.0 (2026-12-25)
 
 The first version. Before you update to a version that changes the database schema, back up `data/bot.db`.
