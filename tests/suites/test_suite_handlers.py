@@ -7094,8 +7094,9 @@ def test_s34_the_anchor_from_bubble_1() -> None:
     )
     check("s34_batch_then_history_batch_match", _has_decision(got.anchor, "change", "batch_match", "message_id=620 default=621"),
           str(got.anchor))
-    check("s34_batch_then_history_names_the_replaced_anchor",
-          _has_decision(got.anchor, "change", "history_match", "message_id=619 default=620 "), str(got.anchor))
+    check("s34_batch_log_keeps_the_target_not_the_reaction",
+          not _has_decision(got.anchor, "change", "history_match") and " anchor=620 " in got.sent,
+          (got.anchor, got.sent))
     check("s34_batch_before_history", got.shown == [620] and got.stored == [620], (got.shown, got.stored))
     check("s34_batch_reaction_unchanged", [r["message_id"] for r in got.out.bot.reactions] == [619], got.out.bot.reactions)
 
@@ -7175,7 +7176,7 @@ def test_s34_each_bubble_and_the_anchor_after_the_limit() -> None:
           str(got.anchor))
     check("s34_first_bubble_decision", _has_decision(got.anchor, "change", "first_bubble", "message_id=610 before=611"),
           str(got.anchor))
-    check("s34_first_bubble_reply_sent_line_is_before_it", " anchor=611 source=this_turn " in got.sent, got.sent)
+    check("s34_first_bubble_reply_sent_line_has_final_target", " anchor=610 source=first_bubble " in got.sent, got.sent)
     check("s34_first_bubble_quotes_the_older_message", got.shown == [610] and got.stored == [610],
           f"shown={got.shown} stored={got.stored}")
 
@@ -8902,7 +8903,7 @@ def test_stream_work_per_answer_is_bounded_by_bubbles() -> None:
 
     async def feed() -> None:
         sink = compose._stream_sink(on_text, on_screen=lambda: bool(shown), bot_name="Nami", options=options, asleep=False,
-                                    prompt=SimpleNamespace(by_mid={}, by_index={}), batch_mids={})
+                                    prompt=SimpleNamespace(by_mid={}, by_index={}), batch_mids={}, bot_id=999)
         for start in starts:
             await sink(start)
 
@@ -17946,7 +17947,131 @@ def test_quote_at_delivery() -> None:
         _late_reset()
 
 
+def test_quote_gaps() -> None:
+    """Compare the quote on screen, its row and the final anchor in the log."""
+    from tests.doubles import replykit as kit
+
+    trail = "周末爬山的话去西山比较好，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+    food = "火锅店一般十点关门"
+    # In replykit the turn ID doubles as its row ID. Row 3 is the request, not part of history.
+    earlier = [kit.Row(222, "Mio", "明天去逛街吗", message_id=1, ago=4000),
+               kit.Row(444, "Kai", "从哪个门出发", message_id=2, ago=2000),
+               kit.Row(333, "Ren", "有什么建议", message_id=3, ago=1)]
+    for i, (case, answer, want) in enumerate((
+        ("complete", "[[reply:#2]] " + trail, [2]),
+        ("stream", "[[reply:#2]] " + trail, [2]),
+        ("expired_stream", "[[reply:#1]] " + trail, [0]),
+        ("own_stream", "[[reply:#2]] " + trail, [0]),
+        ("later", "稍等一下|||[[reply:#2]] " + trail, [0, 2]),
+    )):
+        stream = case.endswith("stream")
+        rows = list(earlier)
+        if case == "own_stream":
+            rows[1] = dataclasses.replace(rows[1], user_id=999, name="Nami")
+        got = _anchor_reply(-100951 - i, [kit.turn(earlier[-1].text, 333, "Ren", message_id=3)], answer,
+                            earlier=rows, stream=stream, llm=_s37_streams(answer, answer) if stream else None)
+        check(f"quote_offered_{case}", got.shown == want and got.stored == [mid or 3 for mid in want]
+              and (" streamed=True " in got.sent) == stream, (got.shown, got.stored, got.sent))
+
+    old = kit.Row(222, "Mio", "明天去逛街吗", message_id=710, ago=700)
+    other = kit.Row(444, "Kai", "周末去哪里爬山比较好", message_id=718, ago=600)
+    now = kit.Row(333, "Ren", "有人知道火锅店几点关门吗", message_id=720, ago=1)
+    for i, (case, first, want) in enumerate((
+        ("followup", trail, [718, 720]),
+        ("interrupted", trail, [718, 720]),
+        ("batch", "稍等一下", [0, 720]),
+        ("parent", "明天去逛街的话可以从北门进去", [0, 720]),
+    )):
+        chat = -100961 - i
+        parent = kit.fake_message(old.text, kit.chat(chat), old.user_id, old.name, message_id=710)
+        batch = case == "batch"
+        turns = [kit.turn(now.text, now.user_id, now.name, message_id=720, reply_to_message=None if batch else parent)]
+        if batch:
+            turns.insert(0, kit.turn(old.text, old.user_id, old.name, message_id=710))
+        bot = kit.FakeBot(bot_id=999)
+        with contextlib.closing(Store(":memory:")) as store:
+            async def interrupt(*args, **kwargs):
+                if len(bot.sends) == 1:
+                    store.messages._add(chat, 555, "Lin", "出发吧", message_id=730)
+
+            if case == "interrupted":
+                bot.send_chat_action = interrupt
+            got = _anchor_reply(chat, turns, first + "|||" + food, earlier=[old, other, now], bot=bot,
+                                store=store, delay=0.001 if case == "interrupted" else 0)
+        check(f"quote_claim_{case}", got.shown == want and got.stored == want, (got.shown, got.stored))
+
+    recent = dataclasses.replace(other, ago=60)
+    for i, (case, mark) in enumerate((("mark_stream", "[[reply:1]] "), ("prefix", f"（回复 Ren：{now.text}）"),
+                                      ("prefix_stream", f"（回复 Ren：{now.text}）"))):
+        stream = case.endswith("stream")
+        answer = mark + trail
+        got = _anchor_reply(-100971 - i, [kit.turn(now.text, now.user_id, now.name, message_id=720)], answer,
+                            earlier=[recent, now], stream=stream, llm=_s37_streams(answer, answer) if stream else None)
+        moves = [line for line in got.out.log if line.startswith(("Anchor moved", "Stream anchor moved"))]
+        check(f"quote_log_{case}", got.stored == [720] and not moves and " anchor=720 " in got.sent
+              and "history_match" not in got.sent and not _has_decision(got.anchor, "change", "history_match")
+              and (" streamed=True " in got.sent) == stream, (got.stored, moves, got.sent))
+
+
+def test_later_quote_scope() -> None:
+    """A later answer cannot widen the search of the first bubble or take another bubble's mark."""
+    from app.llm_types import LLMError
+    from tests.doubles import replykit as kit
+
+    old = kit.Row(222, "Mio", "明天几点出发", message_id=710, ago=60)
+    other = kit.Row(444, "Kai", "周末爬山带什么好", message_id=718, ago=30)
+    last = kit.Row(333, "Ren", "火锅店几点关门", message_id=720, ago=1)
+    second = "火锅店一般十点关门"
+    first = kit.turn(old.text, old.user_id, old.name, message_id=710)
+    request = kit.turn(last.text, last.user_id, last.name, message_id=720)
+    for i, (case, text, suffix, want) in enumerate((
+        ("batch_outsider", "周末再说吧", "", [0, 720]),
+        ("batch_old_outsider", "周末再说吧", "", [0, 720]),
+        ("single_weak", "check pc", "", [0, 720]),
+        ("single_far", "周末爬山记得带水", "", [0, 720]),
+        ("batch_weak", "稍等我看看店", "", [0, 720]),
+        ("own_parent", "稍等一下", "", [0, 720]),
+        ("recent_third", "周末爬山记得带水", "|||[[reply:#720]] 可以先打电话问问", [718, 0, 720]),
+        ("third_mark", "周末爬山记得带水", "|||[[reply:#720]] 可以先打电话问问", [718, 0, 720]),
+        ("third_prefix", "周末爬山记得带水", f"|||（回复 Ren：{last.text}）可以先打电话问问", [718, 0, 720]),
+    )):
+        chat = -101120 - i
+        turns = [first, request] if case.startswith("batch") else [request]
+        rows = [old, other, last]
+        if case == "own_parent":
+            parent = kit.fake_message("现在出门吗", kit.chat(chat), 999, "Nami", message_id=719)
+            turns = [kit.turn(last.text, last.user_id, last.name, message_id=720, reply_to_message=parent)]
+        if case.startswith("third") or case == "batch_old_outsider":
+            rows = [dataclasses.replace(other, ago=600), old, last]
+        if case == "single_weak":
+            rows = [dataclasses.replace(other, text="周末爬山 pc", ago=600), last]
+        if case == "single_far":
+            rows = [dataclasses.replace(other, message_id=709, ago=600),
+                    *(kit.Row(555, "Lin", "谢谢", message_id=mid, ago=20) for mid in range(710, 719)), last]
+        got = _anchor_reply(chat, turns, text + "|||" + second + suffix, earlier=rows)
+        check(f"claim_scope_{case}", got.shown == want and got.stored == want, (got.shown, got.stored))
+        if case == "batch_outsider":
+            check("claim_no_outsider_in_log", " anchor=720 " in got.sent
+                  and not _has_decision(got.anchor, "change", "history_match"), got.sent)
+
+    trail = "周末爬山记得带水和外套，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
+
+    class Interrupted(kit.FakeLLM):
+        async def stream(self, messages, on_text=None, **kwargs):
+            self.prompts.append(messages)
+            await on_text(trail + "|||")
+            raise LLMError("synthetic interruption")
+
+    for i, llm in enumerate((Interrupted(trail), _s37_streams(trail, trail))):
+        got = _anchor_reply(-101130 - i, [request], earlier=[other, last], stream=True, llm=llm)
+        moves = [line for line in got.out.log if line.startswith("Anchor moved")]
+        check(f"claim_stream_log_{i}", got.shown == [718] and moves == [
+            "Anchor moved to an older message anchor=718 default=720"], (got.shown, moves))
+
+
 def _check_focused_replies() -> None:
+    test_later_quote_scope()
+    test_quote_gaps()
     test_quote_at_delivery()
     test_one_reply_for_restarted_timers()
     test_silent_decisions()

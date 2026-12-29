@@ -198,7 +198,7 @@ class Streamer:
             ids = resolve_segment_anchors(
                 self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id,
                 explicit_ids=[self._message.message_id if mid == -1 else mid], reply_prefixes=[prefix],
-                history_block=pick.history_block, batch_ids={self._message.message_id},
+                history_block=pick.history_block, batch_ids={self._message.message_id}, prompt_marks=True,
             )
             pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
             target = reply_target(self._store, self._chat_id, pick.message_id, streaming=True)
@@ -206,8 +206,6 @@ class Streamer:
             log.warning("Stream anchor read failed chat=%s error=%s", self._chat_id, type(exc).__name__)
             pick = start
             target = reply_target(self._store, self._chat_id, start.message_id)
-        if pick.source == "first_bubble":
-            log.info("Stream anchor moved chat=%s anchor=%s default=%s", self._chat_id, pick.message_id, start.message_id)
         self._anchor = target.stored
         self._quote = pick.quote if target.shown else ""
         quote = None
@@ -239,6 +237,9 @@ class Streamer:
             else:
                 log.warning("Stream first bubble refused chat=%s: %s", self._chat_id, exc)
                 return False
+        pick.report_history(self._chat_id, start.message_id)
+        if pick.source == "first_bubble" and pick.message_id != start.message_id:
+            log.info("Stream anchor moved chat=%s anchor=%s default=%s", self._chat_id, pick.message_id, start.message_id)
         self.sent_anchor = pick
         self.message_id = int(sent.message_id)
         self._shown = text

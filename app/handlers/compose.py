@@ -296,25 +296,29 @@ def _later_claim(segments: list[str], seg0_text: str, text: str) -> int:
     return -1
 
 
-def _best_text_match(
-    msgs: list[dict], text: str, skip_mid: int, *, start: float, at_least: float
+def _first_match(
+    messages: list[dict], text: str, default_anchor: int, default_text: str,
+    batch: set[int], history_block: int | None,
 ) -> int:
-    """The newest message of `msgs` (not `skip_mid`, not empty) whose text matches `text` best:
-    its score is more than `start` and at least `at_least`. 0 when none."""
+    """A later answer never widens the search of bubble 1. A batch stays within its turns."""
+    if len(batch) > 1:
+        candidates = [m for m in messages if m["message_id"] in batch]
+    elif history_block is None:
+        return 0
+    else:
+        candidates = messages[-10:]
+    if default_text and calculate_text_relevance(text, default_text) > 4.0:
+        return 0
     best_mid = 0
-    best_score = start
-    for m in reversed(msgs):
-        mid = int(m.get("message_id") or 0)
-        if mid == skip_mid:
+    best_score = 0.0
+    for row in reversed(candidates):
+        mid = row["message_id"]
+        if mid == default_anchor:
             continue
-        mtext = str(m.get("text") or "").strip()
-        if not mtext:
-            continue
-        score = calculate_text_relevance(text, mtext)
-        if score > best_score and score >= at_least:
-            best_score = score
-            best_mid = mid
-    return best_mid
+        score = calculate_text_relevance(text, str(row.get("text") or ""))
+        if score >= 18.0 and score > best_score:
+            best_score, best_mid = score, mid
+    return 0 if best_mid == history_block and best_mid not in batch else best_mid
 
 
 def _prefix_match(cand_msgs: list[dict], seg: str, p_author: str, p_snippet: str, *, private: bool) -> int:
@@ -397,6 +401,8 @@ def resolve_segment_anchors(
     max_age: int = 1800,
     history_block: int | None = 0,
     batch_ids: set[int] | None = None,
+    prompt_marks: bool = False,
+    request_id: int = 0,
 ) -> list[int]:
     """Choose each bubble's target in this order for a stream, a complete answer and a batch:
 
@@ -425,86 +431,57 @@ def resolve_segment_anchors(
     }
     active_uid = mid_to_uid.get(default_anchor, 0)
 
-    # Disambiguate multi-turn replies where model addresses earlier and later turns concurrently.
-    # Latter segment claims default anchor when strongly matching, while initial segment re-anchors earlier message.
-    # Re-anchors leading segment to earlier relevant turn.
-    default_msg = next(
-        (m for m in cand_msgs if int(m.get("message_id") or 0) == default_anchor), None
-    )
-    default_text = str(default_msg.get("text") or "").strip() if default_msg else ""
-
-    claimed_default_by_later_seg = -1
-    if len(segments) >= 2 and default_text and not private and history_block == 0 and len(batch) <= 1:
-        claimed_default_by_later_seg = _later_claim(segments, segments[0], default_text)
-
-    prev_neighbor_mid = 0
-    if claimed_default_by_later_seg > 0 and cand_msgs:
-        best_s0_mid = _best_text_match(cand_msgs, segments[0], default_anchor, start=-1.0, at_least=12.0)
-        if best_s0_mid > 0:
-            prev_neighbor_mid = best_s0_mid
-        else:
-            def_idx = next(
-                (
-                    i
-                    for i, m in enumerate(cand_msgs)
-                    if int(m.get("message_id") or 0) == default_anchor
-                ),
-                -1,
-            )
-            if def_idx > 0:
-                prev_neighbor_mid = int(cand_msgs[def_idx - 1].get("message_id") or 0)
-
-    anchors: list[int] = []
-    for idx, seg in enumerate(segments):
+    # The prompt already checked the age of a mark against its own last history row.
+    # The newer request must not shorten that window. Guesses still use max_age.
+    def directed(idx: int, seg: str) -> int | None:
         eid = explicit_ids[idx] if explicit_ids and idx < len(explicit_ids) else 0
-        if eid and (eid in batch or eid in mid_to_uid):
-            anchors.append(eid)
-            active_uid = mid_to_uid.get(eid, active_uid)
-            continue
-
+        if eid > 0 and (prompt_marks or eid in batch or eid in mid_to_uid):
+            return eid
         if reply_prefixes and idx < len(reply_prefixes):
-            p_author, p_snippet = reply_prefixes[idx]
-            if p_author or p_snippet:
-                matched_mid = _prefix_match(cand_msgs, seg, p_author, p_snippet, private=private)
-                if matched_mid > 0:
-                    anchors.append(matched_mid)
-                    active_uid = mid_to_uid.get(matched_mid, active_uid)
-                    continue
+            author, snippet = reply_prefixes[idx]
+            if author or snippet:
+                mid = _prefix_match(cand_msgs, seg, author, snippet, private=private)
+                if mid:
+                    return mid
                 note_decision(Decision("anchor", "change", "prefix_unmatched", "Quote prefix ignored", {
                     "index": idx, "candidates": len(cand_msgs),
                 }), chat_id=chat_id)
+        return None
 
+    fixed = [directed(i, seg) for i, seg in enumerate(segments)]
+    # A history guess can be the reaction target. It is not a turn of the batch.
+    request = request_id or default_anchor
+    matched_other_turn = default_anchor in batch and default_anchor != request
+    claim = -1
+    if len(segments) > 1 and not private and fixed[0] is None and not matched_other_turn:
+        request_text = next((str(m["text"]) for m in cand_msgs if m["message_id"] == request), "")
+        if request_text:
+            claim = _later_claim(segments, segments[0], request_text)
+        if claim > 0 and fixed[claim] in (None, request):
+            fixed[0] = _first_match(cand_msgs, segments[0], request, request_text, batch, history_block)
+            if request not in fixed:
+                fixed[claim] = request
+
+    anchors: list[int] = []
+    for idx, seg in enumerate(segments):
+        if (target := fixed[idx]) is not None:
+            anchors.append(target)
+            active_uid = mid_to_uid.get(target, 0)
+            continue
         if private or (idx == 0 and (len(batch) > 1 or history_block is None)):
             anchors.append(default_anchor if idx == 0 else 0)
             continue
 
-        if claimed_default_by_later_seg > 0:
-            if idx == 0 and prev_neighbor_mid > 0:
-                anchors.append(prev_neighbor_mid)
-                active_uid = mid_to_uid.get(prev_neighbor_mid, active_uid)
-                continue
-            if idx == claimed_default_by_later_seg:
-                anchors.append(default_anchor)
-                active_uid = mid_to_uid.get(default_anchor, active_uid)
-                continue
-
         if idx == 0:
-            # Leading segment semantic audit: re-anchors to earlier turn if unrelated to default anchor but strongly matches history.
-            seg0_vs_def = calculate_text_relevance(seg, default_text) if default_text else 0.0
-            if seg0_vs_def <= 4.0:
-                best_s0_mid = _best_text_match(
-                    cand_msgs[-10:], seg, default_anchor, start=seg0_vs_def, at_least=18.0,
-                )
-                if best_s0_mid > 0 and best_s0_mid != history_block:
-                    anchors.append(best_s0_mid)
-                    active_uid = mid_to_uid.get(best_s0_mid, active_uid)
-                    continue
-            anchors.append(default_anchor)
-            active_uid = mid_to_uid.get(default_anchor, active_uid)
+            text = next((str(m["text"]) for m in cand_msgs if m["message_id"] == default_anchor), "")
+            target = _first_match(cand_msgs, seg, default_anchor, text, batch, history_block) or default_anchor
+            anchors.append(target)
+            active_uid = mid_to_uid.get(target, active_uid)
             continue
 
-        # 3. Subsequent unannotated segments: evaluate context for same-speaker continuity vs cross-user topic switch.
         later = _later_segment_anchor(cand_msgs, seg, active_uid, default_anchor)
+        if later in fixed[idx + 1:]:
+            later = 0  # A guess cannot consume the target of a later mark or prefix.
         anchors.append(later)
         if later:
             active_uid = mid_to_uid.get(later, active_uid)
@@ -1648,24 +1625,25 @@ def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
 
 
 def _bubble_id(
-    qid: int, line_mark: bool, prompt: Built, batch_mids: dict[int, int] | None, line_count: int,
+    qid: int, line_mark: bool, prompt: Built, batch_mids: dict[int, int] | None, line_count: int, bot_id: int,
 ) -> int:
-    """A message ID, a batch line (-n), or 0. A bare line number cannot name a history index."""
+    """A member message in the prompt, a batch line (-n), or 0. A bare number cannot name a history index."""
     if not qid:
         return 0
     if batch_mids and qid in batch_mids:
         return qid
-    if row := prompt.by_mid.get(qid):
-        return int(row.get("message_id") or 0)
-    if not line_mark and (row := prompt.by_index.get(qid)):
-        return int(row.get("message_id") or 0)
+    row = prompt.by_mid.get(qid)
+    if not row and not line_mark:
+        row = prompt.by_index.get(qid)
+    if row:
+        return 0 if _is_own_row(row, bot_id) else int(row.get("message_id") or 0)
     return -qid if 1 <= qid <= (line_count or len(batch_mids or {})) else 0
 
 
 def _stream_sink(
     on_text: Callable[[str, int, tuple[str, str]], Awaitable[None]], *, on_screen: Callable[[], bool],
     bot_name: str, options: dict[str, Any], prompt: Built, batch_mids: dict[int, int] | None,
-    asleep: bool, links: tuple[tuple[str, str], ...] = (),
+    asleep: bool, bot_id: int, links: tuple[tuple[str, str], ...] = (),
 ) -> OnText:
     """The `on_text` of the model call: the streamer gets the text of `stream_reader` for the answer so far, the
     start of the first bubble that the reply sends. In her sleep time the streamer gets nothing: a `[[pass]]` anywhere in the answer
@@ -1678,7 +1656,7 @@ def _stream_sink(
         bubble = None if asleep else read(raw)
         # The selection can follow a written activity URL. Leave that bubble for the final send or edit.
         if bubble and not any(url in bubble.text and has_page(bubble.text, url) for _, url in links):
-            mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, 1)
+            mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, 1, bot_id)
             await on_text(bubble.text, mid, bubble.prefix)
         return on_screen()
 
@@ -1738,14 +1716,15 @@ def _parse_answer(
     # Her [[quiet:N]] choice: `_flush` starts it when the answer was delivered.
     quiet = quiet_choice(message, raw, direct=direct, batched=batched,
                          owner_ids=getattr(settings, "owner_ids", frozenset()))
+    bot_id = int(getattr(ctx, "bot_id", 0) or 0)
     resolved_seg_qids: list[int] = []
     for bubble in bubbles:
-        mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, line_count)
+        mid = _bubble_id(bubble.quote_id, bubble.line_mark, prompt, batch_mids, line_count, bot_id)
         if bubble.quote_id and not mid:
             note_decision(Decision("anchor", "change", "bubble_quote_missing", "Bubble quote ignored"), chat_id=chat_id)
         resolved_seg_qids.append(mid)
     quote_ref = _resolve_quote(raw, line_count, by_mid, by_index, batch_mids,
-                               bot_id=int(getattr(ctx, "bot_id", 0) or 0), chat_id=chat_id)
+                               bot_id=bot_id, chat_id=chat_id)
     return Parsed(
         tuple(segments),
         emotion,
@@ -1852,7 +1831,8 @@ async def compose_reply(
     options = _parse_options(ctx, prompt, hour)
     if on_text is not None:
         on_text = _stream_sink(on_text, on_screen=on_screen, bot_name=bot_name, options=options,
-                               asleep=known.asleep, links=known.state.her.links, prompt=prompt, batch_mids=batch_mids)
+                               asleep=known.asleep, links=known.state.her.links, prompt=prompt, batch_mids=batch_mids,
+                               bot_id=int(getattr(ctx, "bot_id", 0) or 0))
     try:
         answer = await _ask_model(
             ctx, prompt, chat_id=chat_id, on_text=on_text, note_owner=note_owner, say=say, voice=voice,

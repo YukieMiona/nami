@@ -824,6 +824,12 @@ def test_focused_segment0_anchor_isolation() -> None:
             segments=["check pc", "火锅店一般十点关门"],
             default_anchor=8002, bot_id=999,
         )
+        check("focused_seg0_weak_match_stays_plain", anchors == [0, 8002], repr(anchors))
+        anchors = resolve_segment_anchors(
+            chat_id=chat, store=store,
+            segments=["周末爬山记得带水", "火锅店一般十点关门"],
+            default_anchor=8002, bot_id=999,
+        )
         check("focused_seg0_keeps_semantic_anchor", anchors[0] == 8001, repr(anchors))
         check("focused_later_seg_claims_default_anchor", anchors[1] == 8002, repr(anchors))
     finally:
