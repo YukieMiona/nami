@@ -261,8 +261,8 @@ function look (bot) {
     const name = view.block(...at)?.name
     if (!name || AIR.has(name) || !view.bare(at) || !view.sees(at)) continue
     const had = kinds.get(name)
-    // A block of a building is no use to her when she can dig another one of its kind, so that one takes its place.
-    if (!had || (keeps(bot, had.at) && !keeps(bot, at))) { kinds.delete(name); kinds.set(name, { name, at, count: 1 + (had?.count ?? 0), sure: !SUBSTITUTES.has(name) }) } else had.count++
+    // She cannot dig a block of a building, so another one of its kind takes its place. A table is for use where it stands.
+    if (!had || (name !== TABLE && keeps(bot, had.at) && !keeps(bot, at))) { kinds.delete(name); kinds.set(name, { name, at, count: 1 + (had?.count ?? 0), sure: !SUBSTITUTES.has(name) }) } else had.count++
   }
   return ['ok', '', { ...state(bot), blocks: [...kinds.values()].slice(0, VIEW.kinds), more: Math.max(0, kinds.size - VIEW.kinds) }]
 }
