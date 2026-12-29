@@ -155,7 +155,12 @@ _VERB_EN = {kind: re.compile(r"(?<![a-z])(?:" + "|".join(verb.en) + r")(?![a-z])
 _NOT_DONE_EN = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(w) for w in NOT_DONE_EN if w != "n't") + r")(?![a-z])|n't")
 
 
-def said_done(text: str, names: Any = ()) -> set[str]:
+# More words for `place` in a visit to the real game, where a wall can be there before she comes.
+# "砌好的墙" only describes a wall, and 建造物 is a building.
+GAME_BUILT = re.compile(r"(?:建造(?!物)|[造砌搭盖蓋建]好)(?!的)")
+
+
+def said_done(text: str, names: Any = (), built: re.Pattern[str] | None = None) -> set[str]:
     """The kinds of action (VERBS) that `text` says that she did. A part with a negation, a wish, a try or an
     earlier time (NOT_DONE_WORDS) says nothing. Her names of places and animals are taken out first."""
     kinds: set[str] = set()
@@ -163,6 +168,7 @@ def said_done(text: str, names: Any = ()) -> set[str]:
         if not part.strip() or any(w in part for w in NOT_DONE_WORDS) or _NOT_DONE_EN.search(part):
             continue
         kinds.update(kind for kind, verb in VERBS.items() if any(w in part for w in verb.cjk) or _VERB_EN[kind].search(part))
+        kinds.update({"place"} if built and built.search(part) else ())
     return kinds
 
 
@@ -257,7 +263,7 @@ def _blocked(claim: str, muted: Any, record: str, names: Any, done: Any, *, felt
         return "muted_name"
     if unseen_things(text, record, names) if confirmed is None else unconfirmed_things(f"{claim}\n{felt}", confirmed):
         return "not_seen"
-    if done is not None and said_done(claim, names if confirmed is None else (*names, *TABLE_NAMES)) - set(done):
+    if done is not None and said_done(claim, *((names,) if confirmed is None else ((*names, *TABLE_NAMES), GAME_BUILT))) - set(done):
         return "not_done"
     return ""
 

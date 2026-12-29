@@ -1,6 +1,6 @@
 # 她的世界的身体：主机一侧
 
-`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，执行动作，然后离开。动作有查看、行走、挖掘、捡物品、放置方块和合成物品。bot 中的客户端是 `app/world_body.py`。`app/world_body_tool.py` 定义给模型的工具，并写出每个结果的文字。`app/world_body_visit.py` 用它完成模型的一次完整访问。设置 bot 的 `WORLD_BODY_SOCKET` 和 `WORLD_BODY_GENERATION` 后，她自己的访问使用它（见 `.env.example`）。**这两项默认为空**。supervisor 和客户端的测试使用 `tests/doubles/fake_world_body.py`。
+`supervisor.py` 让容器中的 bot 通过主机上的一个进程控制一个玩家。`body/` 是这个进程，用 Node 编写。它进入 Minecraft 服务器，执行动作，然后离开。动作有查看、行走、挖掘、捡物品、放置方块、建造和合成物品。bot 中的客户端是 `app/world_body.py`。`app/world_body_tool.py` 定义给模型的工具，并写出每个结果的文字。`app/world_body_visit.py` 用它完成模型的一次完整访问。设置 bot 的 `WORLD_BODY_SOCKET` 和 `WORLD_BODY_GENERATION` 后，她自己的访问使用它（见 `.env.example`）。**这两项默认为空**。supervisor 和客户端的测试使用 `tests/doubles/fake_world_body.py`。
 
 supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个专用的用户启动它：`python3 supervisor.py config.json`。
 
@@ -37,7 +37,7 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 
 它使用 26.1 版协议。更新的服务器需要 ViaVersion 和 ViaBackwards 插件。
 
-英文版 `README.md` 的表格列出了 `open`、`look`、`walk`、`dig`、`collect`、`place`、`recipe` 和 `craft` 的参数、数据和拒绝原因。
+英文版 `README.md` 的表格列出了 `open`、`look`、`walk`、`dig`、`collect`、`place`、`build`、`recipe` 和 `craft` 的参数、数据和拒绝原因。
 
 - `walk` 的目标是双脚所在的格子。目标必须在视线内，距离最多 32 格。她不破坏方块，也不放置方块。路线每步最多上 1 格，最多下 3 格。
 - 她的身体宽 0.6 格，不能立即停住。如果目标格、周围 8 格或低一层有水、岩浆、火等有害方块，原因是 `not_safe`。她不沿水边行走。冰和粘液块不算地面。在边缘旁，她潜行，速度是每秒 1.3 格。
@@ -52,6 +52,10 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 - 如果她的身体或任何实体在格子中，原因是 `covered`。物品也是实体。画的范围按 3 格计算。如果格子旁有仙人掌，原因是 `not_safe`，因为仙人掌会损坏。如果格子下方是 `farmland` 或 `dirt_path`，原因也是 `not_safe`，因为它们会变成泥土。如果服务器打开了一个窗口，原因是 `window_open`。
 - 放置时她潜行。点击木桶、工作台、熔炉或音符盒时，她只放置方块，不使用它们。箱子和门不是完整方块，她不点击它们。
 - `place` 可以把物品移到手持栏，状态为 `refused` 时也可能如此。下一次 `look` 给出新的 `hand`。
+- `build` 用一种方块填满两个角之间的格子（包括两个角）：一排、一面墙或一层地板。三个长度中必须有一个是 1，否则原因是 `not_flat`。最多 16 格，否则原因是 `too_many`。她不走动，也不挖掘。每个方块是一次 `place`，遵守它的所有规则。服务器确认一个方块后，她才放下一个。她先放最低的格子，同一高度先放最远的格子，因为近处的方块可能挡住后面的格子。
+- 如果格子已有该方块，她看得见，并且在 `look` 的范围内或够得着，这一格算作完成（`had`）。如果更远，原因是 `too_far`。因此，在 `partial` 之后，用相同的参数再次 `build` 会继续剩下的部分，在以后的访问中也可以。如果格子被挡住，原因是 `not_in_sight`，即使该格已有方块。她必须看见一个方块的顶面，才能在上面放下一个。如果墙的侧面没有其他方块，她站在地面时，墙最多 2 格高。如果她站在 1 格高的方块上，墙最多 3 格高。
+- `build` 跳过不能放置的格子，并完成其他格子。如果一次已经开始的 `place` 被拒绝（例如 `not_placed`、`not_in_bag` 或 `too_slow`），`build` 结束。`placed` 是放下的个数，`undone` 是没有完成的格数。如果没有剩下格子，状态是 `ok`。如果放下了方块但有格子剩下，状态是 `partial`。如果没有放下方块，状态是 `refused`。`reason` 是结束的原因，或第一个被跳过的格子的原因。如果剩余时间少于 10.1 秒，她不放下一个方块。在同一台主机的服务器上，一次测试中 16 个方块用了 0.8 秒。
+- 如果服务器没有确认其中一个方块，状态是 `unknown`，回答不含个数，因为 `supervisor.py` 不传递它的数据。下一次访问可以用相同的参数再次 `build`，已有的方块算作 `had`。
 - `recipe` 只查询，不执行动作。`needs` 是需要的物品，`missing` 是缺少的物品，`makes` 是得到的个数。`table` 说明工作台：`none` 是不需要，`near` 是可以使用，`missing` 是需要但附近没有。如果有多个配方，它给出缺少物品最少的一个。如果物品也是自己的原料（锻造模板），只需要 1 个。
 - `craft` 只执行一个一步的配方，按 `count`（1 至 64）重复。例如，要 5 块木板时，她合成两次，每次 4 块。它使用背包的 2x2 合成栏。如果配方更大，它使用看得见的工作台，距离最多 4.5 格。它不使用副手的物品，也不混用不同的木板。
 - 配方来自 26.1 版，由服务器决定结果。如果服务器不给出结果，原因是 `no_result`。如果服务器给出其他物品，原因是 `other_result`。`offered` 是该物品的名称。
@@ -59,7 +63,7 @@ supervisor 需要 Linux 和 Python 3.11，不需要其他软件包。用一个�
 - `craft` 结束时关闭窗口，服务器把合成栏中剩下的物品放回背包。`lost` 是没有回到背包的物品的名称。如果背包已满，这些物品掉在地上。
 - 在同一台主机的服务器上，64 根木棍用 2 秒，64 个熔炉用 15 秒。如果剩余时间少于 16 秒，`craft` 不开始。它保留最后 10 秒。因此，给它 30 秒或更长的期限。
 - 如果访问在 `craft` 期间结束，她关闭窗口，最多等待服务器 0.3 秒。被踢出时她不能关闭窗口，合成栏中的物品掉在地上。
-- ViaBackwards 把新方块显示为旧方块。如果一个名称可能代表两种方块，`look` 给出 `sure: false`，`dig`、`place`、`recipe` 和 `craft` 给出 `ambiguous`。列表在 `body/substitutes.mjs`，适用于 26.4 的服务器。服务器更新后，重新生成列表。`now` 和 `bag` 也可能含有这样的名称。
+- ViaBackwards 把新方块显示为旧方块。如果一个名称可能代表两种方块，`look` 给出 `sure: false`，`dig`、`place`、`build`、`recipe` 和 `craft` 给出 `ambiguous`。列表在 `body/substitutes.mjs`，适用于 26.4 的服务器。服务器更新后，重新生成列表。`now` 和 `bag` 也可能含有这样的名称。
 - 期限、踢出、死亡、stdin 结束或 SIGTERM 会结束访问。她停止动作并离开服务器，然后进程结束。身体的期限比帧的期限早 1 秒。如果总时间的四分之一小于 1 秒，提前量是四分之一。
 - 回答只含游戏内的名称，不含聊天、告示牌、玩家名称或服务器的文字。
 

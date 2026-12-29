@@ -1,4 +1,4 @@
-// What the body can do in the world: look, walk, dig, collect, place and craft. An action gives [status, reason, data]
+// What the body can do in the world: look, walk, dig, collect, place, build and craft. An action gives [status, reason, data]
 // (../README.md). The server decides what happened: a walk ends with a question that the server answers after all moves,
 // a dig is `ok` only when the server sent air or a fluid for the cell after her last hit, and a place only when it sent
 // the block for the cell and took one from her hand. A craft reads all slots from the server after each click.
@@ -28,6 +28,7 @@ const OFFHAND = 45 // the slot of the other hand
 const ITEM_DATA = 8 // where the data of a drop has the item
 const TABLE = 'crafting_table'
 const MOST = 64 // the most items that one craft is asked for
+const CELLS = 16 // the most cells of one build
 const END_MS = 3 * CONFIRM_MS + 1000 // of a craft: one click, and `tidy`
 const VIEW = { side: 10, down: 4, up: 5, kinds: 40 }
 
@@ -251,6 +252,12 @@ async function confirmed (bot, signal) {
 
 /** True for a cell in the list `keep` of the config: a block there is a part of a building. */
 const keeps = (bot, cell) => bot.kept.has(cell.join())
+
+/** True for a cell in the part of the world that `look` reads. */
+const inView = (bot, cell) => {
+  const [dx, dy, dz] = cell.map((n, i) => n - feet(bot)[i])
+  return Math.max(Math.abs(dx), Math.abs(dz)) <= VIEW.side && -dy <= VIEW.down && dy <= VIEW.up
+}
 
 function look (bot) {
   const view = new View(bot); const [x, y, z] = feet(bot); const cells = []; const kinds = new Map()
@@ -519,6 +526,9 @@ function plain (bot, name) {
   return !!kind && !!kind.states?.every(state => state.name === 'axis') && full(kind) && !FALLS.test(name) && !NOT_PLACED.has(name)
 }
 
+/** Why no cell can take a block with this name, or ''. */
+const unfit = (bot, name) => SUBSTITUTES.has(name) ? 'ambiguous' : plain(bot, name) ? '' : 'cannot_place'
+
 /** Take this item in her hand. True when the server handled it. */
 async function hold (bot, { slot }, signal) {
   const { hotbarStart } = bot.inventory
@@ -532,9 +542,8 @@ async function hold (bot, { slot }, signal) {
 }
 
 async function place (bot, { x, y, z, block: name }, signal, left) {
-  const cell = [x, y, z]
-  if (SUBSTITUTES.has(name)) return ['refused', 'ambiguous', {}]
-  if (!plain(bot, name)) return ['refused', 'cannot_place', {}]
+  const cell = [x, y, z]; const never = unfit(bot, name)
+  if (never) return ['refused', never, {}]
   const items = bot.inventory.items().filter(item => item.name === name)
   if (!items.length) return ['refused', 'not_in_bag', {}]
   const first = spot(bot, cell)
@@ -572,6 +581,38 @@ async function place (bot, { x, y, z, block: name }, signal, left) {
     unwatch()
     client.removeListener('acknowledge_player_digging', ack); bot.inventory.removeListener('updateSlot', pay)
   }
+}
+
+/** Fill a row, a wall or a floor between two corners from where she stands: one `place` after the other, and each refusal of
+ * a `place` ends it. A cell that shows this block is done, so the same request goes on with the rest. */
+async function build (bot, { x, y, z, to_x: toX, to_y: toY, to_z: toZ, block }, signal, left) {
+  const from = [x, y, z]; const to = [toX, toY, toZ]; const [a, b, c] = from.map((n, i) => Math.abs(n - to[i]) + 1)
+  if (![a, b, c].includes(1)) return ['refused', 'not_flat', {}]
+  if (a * b * c > CELLS) return ['refused', 'too_many', {}]
+  const never = unfit(bot, block)
+  if (never) return ['refused', never, {}]
+  const low = from.map((n, i) => Math.min(n, to[i])); const { eye } = new View(bot); let rest = []
+  for (let i = 0; i < a; i++) for (let j = 0; j < b; j++) for (let k = 0; k < c; k++) rest.push([low[0] + i, low[1] + j, low[2] + k])
+  // The lowest first, then the farthest: a near block can hide a cell behind it.
+  const away = cell => far(eye, cell.map(n => n + 0.5)); rest.sort((p, q) => p[1] - q[1] || away(q) - away(p))
+  let placed = 0; let had = 0; let why = ''
+  while (!why) {
+    const view = new View(bot); const count = rest.length
+    // Only a block that `look` can show her, or in reach: a count of the others tells what is in the ground, or far away.
+    const known = cell => (inView(bot, cell) || near(eye, cell) <= REACH) && view.sees(cell)
+    rest = rest.filter(cell => view.block(...cell)?.name !== block || !known(cell)); had += count - rest.length
+    let next = null; let skipped = ''
+    for (const cell of rest) {
+      const { refusal } = spot(bot, cell)
+      if (!refusal) { next = cell; break }
+      skipped ||= refusal[1]
+    }
+    if (!next) { why = skipped; break }
+    const [status, reason, data] = await place(bot, { x: next[0], y: next[1], z: next[2], block }, signal, left)
+    if (status === 'unknown') return [status, reason, data]
+    if (status === 'ok') { placed++; rest = rest.filter(cell => cell !== next) } else if (data.now !== block) why = reason // else another player put it
+  }
+  return [!rest.length ? 'ok' : placed ? 'partial' : 'refused', why, { block, placed, had, undone: rest.length }]
 }
 
 /** The server puts this item on this stack. A name of its own or another component keeps two stacks apart. */
@@ -739,8 +780,9 @@ async function craft (bot, { item, count }, signal, left) {
 const CELL = { x: 'int', y: 'int', z: 'int' }
 const BLOCK = { ...CELL, block: 'string' }
 const ITEM = { item: 'string', count: 'int' }
+const CORNERS = { ...BLOCK, to_x: 'int', to_y: 'int', to_z: 'int' }
 const ACTIONS = { look: [look, {}], walk: [walk, CELL], dig: [dig, BLOCK], collect: [collect, {}], place: [place, BLOCK],
-  recipe: [recipe, ITEM], craft: [craft, ITEM] }
+  build: [build, CORNERS], recipe: [recipe, ITEM], craft: [craft, ITEM] }
 
 /** One action. `left` gives the milliseconds to the deadline. */
 export async function act (bot, { name, args }, signal, left) {

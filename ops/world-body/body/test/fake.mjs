@@ -206,7 +206,7 @@ export class FakeBot extends EventEmitter {
 
   async _genericPlace (base, face, { delta }) {
     const sequenceId = this._nextSequence(); const at = base.position.plus(face); const { name, count } = this.heldItem
-    const slot = 36 + this.quickBarSlot; const { place = 'put' } = this.server; const ack = id => this._client.emit('acknowledge_player_digging', { sequenceId: id })
+    const slot = 36 + this.quickBarSlot; const place = this.server.at?.[point(at)] ?? this.server.place ?? 'put'; const ack = id => this._client.emit('acknowledge_player_digging', { sequenceId: id })
     this.did.push(`click ${point(base.position)} ${point(face)} ${point(delta)}`)
     ack(sequenceId - 2) // the late answer to an earlier dig
     const opens = REACTS.has(base.name) && !this.controls.sneak
