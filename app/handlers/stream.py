@@ -30,7 +30,7 @@ from ..decide import effective_sticker_chance
 from ..i18n import current_locale
 from ..llm import LLMClient
 from ..media import choose_sticker, sticker_line
-from ..messages import actor_id
+from ..messages import actor_id, topic_of
 from ..outbound import prepare_text
 from ..quotes import quote_target
 from ..reply_parse import pick_auto_emotion, reply_units
@@ -285,6 +285,7 @@ class Streamer:
             reply_to_id=self._anchor,
             reply_to_name=(reply_name or ""),
             reply_to_text=reply_text,
+            topic_id=topic_of(self._message),
             message_id=self.message_id,
         )
 
@@ -326,6 +327,7 @@ class Streamer:
             return type(exc).__name__
         self._store.messages.add_her(
             self._chat_id, self._bot.id, self._bot_name, missing, kind="text",
+            topic_id=topic_of(self._message),
             message_id=int(getattr(sent, "message_id", 0) or 0),
         )
         return ""
@@ -379,6 +381,7 @@ class Streamer:
                     reply_to_id=self._anchor,
                     reply_to_name=reply_name,
                     reply_to_text=reply_text,
+                    topic_id=topic_of(self._message),
                     message_id=self.message_id,
                 )
             else:
@@ -690,6 +693,7 @@ async def _send_sticker(
                             "animation" if is_animation else "sticker",
                         ),
                         kind="sticker",
+                        topic_id=topic_of(message),
                         message_id=sent_mid,
                     )
                     # Map Telegram message ID back to sticker record for subsequent reaction feedback.
@@ -851,6 +855,7 @@ async def send_segments(
             reply_to_id=final_reply_id,
             reply_to_name=reply_name,
             reply_to_text=reply_text,
+            topic_id=topic_of(message),
             message_id=final_mid,
         )
         if report is not None:

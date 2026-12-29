@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_to_name TEXT    NOT NULL DEFAULT '',
     reply_to_text TEXT    NOT NULL DEFAULT '',
     ts            INTEGER NOT NULL,
-    message_id    INTEGER NOT NULL DEFAULT 0
+    message_id    INTEGER NOT NULL DEFAULT 0,
+    topic_id      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id, id DESC);
 
@@ -268,6 +269,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "messages",
         "message_id",
         "ALTER TABLE messages ADD COLUMN message_id INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "messages",
+        "topic_id",
+        "ALTER TABLE messages ADD COLUMN topic_id INTEGER NOT NULL DEFAULT 0",
     ),
     (
         "stickers",

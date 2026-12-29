@@ -17859,6 +17859,8 @@ def test_quote_at_delivery() -> None:
         if case.startswith("her"):
             origin = kit.fake_message(hers.text, kit.chat(chat), 999, "Nami", message_id=715)
         topic = {"message_thread_id": 8, "is_topic_message": True} if case in ("edited", "deleted") else {}
+        if topic:
+            rows = [dataclasses.replace(row, topic_id=8) for row in rows]
         batch = rows if case in ("batch", "joined") else ([rows[0], now] if case.startswith("her_batch") else rows[-1:])
         turns = [kit.turn(row.text, row.user_id, row.name, message_id=row.message_id, direct=case not in ("joined", "interrupt"),
                           reply_to_message=origin if row == now else None, **topic) for row in batch]
@@ -18143,20 +18145,25 @@ def test_topic_quotes() -> None:
         ("mark", "[[reply:#710]] " + plain), ("position", "[[reply:#1]] " + plain),
         ("late", plain + "|||[[reply:#710]] 等我一下"), ("batch_text", trail),
         ("batch_id", "[[reply:#710]] " + plain), ("batch_line", "[[reply:1]] " + plain),
-        ("newest", plain), ("thread", "[[reply:#710]] " + plain),
+        ("newest", plain), ("thread", "[[reply:#710]] " + plain), ("same", "[[reply:#710]] " + plain),
+        ("general", "[[reply:#710]] " + plain), ("different", "[[reply:#710]] " + plain),
     )):
         for stream in (False, True) if not case.startswith("batch") else (False,):
             chat = -101500 - 2 * i - int(stream)
-            fields = dict(message_thread_id=8, is_topic_message=case != "thread")
+            topic = 0 if case in ("thread", "general") else 8
+            fields = dict(message_thread_id=8, is_topic_message=bool(topic))
             turns = [kit.turn(now.text, now.user_id, now.name, message_id=720, **fields)]
             if case.startswith("batch"):
                 turns.insert(0, kit.turn(old.text, old.user_id, old.name, message_id=710))
-            rows = [old, now]
+            other = {"same": 8, "general": 9, "different": 9}.get(case, 0)
+            rows = [dataclasses.replace(old, topic_id=other), dataclasses.replace(now, topic_id=topic)]
             if case == "newest":
                 rows.append(kit.Row(444, "Ash", "At home", message_id=730, ago=0))
             llm = _s37_streams(answer.split("|||")[0], answer) if stream else None
             got = _anchor_reply(chat, turns, answer, earlier=rows, stream=stream, llm=llm)
-            want = ([710], [710]) if case == "thread" else (([0, 0], [720, 0]) if case == "late" else ([0], [720]))
+            want = ([710], [710]) if case in ("thread", "same") else ([0], [720])
+            if case == "late":
+                want = ([0, 0], [720, 0])
             name = f"topic_{case}_{'stream' if stream else 'complete'}"
             check(name, (got.shown, got.stored) == want, (got.shown, got.stored))
             if stream:
