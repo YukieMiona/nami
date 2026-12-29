@@ -7510,7 +7510,7 @@ def test_s42c_control_lists() -> None:
 
     good = dict(name="works", file="app/limits.py", old="count <= 5", new="True", suite="test_tiny", fails=["a limit of 5"])
     cases = {"empty": "", "array": "control = []", "table": "control = [1]", "not_toml": "[[control", "top": _s42c_list(good) + "[[controls]]\nname='omitted'"}
-    for name, change in {"no_names": {"fails": []}, "wrong_key": {"nwe": ""}, "type": {"suite": 1},
+    for name, change in {"no_names": {"fails": []}, "wrong_key": {"nwe": "misspelled"}, "type": {"suite": 1},
                          "space": {"old": "  "}, "name_type": {"fails": [2]}, "blank": {"fails": [""]},
                          "duplicate": {"fails": ["a", "a"]}, "same": {"new": good["old"]}}.items():
         cases[name] = _s42c_list(good, {**good, "name": name, **change})

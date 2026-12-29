@@ -59,7 +59,7 @@ fails = ["build refuses more than 16 cells, a thick shape and a block that place
 
 - Use nonempty text for each field. In `fails`, list each full name once, including colons but not failure details.
 - For Python, use the names of `check` calls. For Node, select one `*.test.mjs` file. Include failed parent tests in `fails`.
-- Each listed name must run and pass on the unchanged code. The runner uses the recorded names, not the printed summary.
+- Each listed name must run and pass on the unchanged code. The runner reads the recorded names directly.
 - In place of `file`, `old` and `new`, use `patch` for the text of a `git diff`. To show that a test fails on the code before a change, use the diff that goes back: `git diff HEAD origin/main -- app/`.
 - The push starts the workflow `.github/workflows/controls.yml`. To run the list on this computer, use `python tests/controls.py`.
 - A second push that does not change the list starts no run. Use `gh workflow run controls.yml --ref try/<name>`.

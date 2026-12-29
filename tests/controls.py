@@ -57,7 +57,7 @@ def inside(tree: Path, name: str) -> Path:
 
 def change(tree: Path, item: dict) -> None:
     if "patch" in item:
-        # Git checks paths before applying the patch. Compare the resulting files, not hunk counts.
+        # A hunk can replace a line with itself. Compare the resulting files.
         done = subprocess.run(["git", "apply", "--apply", "--numstat", "-z", "--whitespace=nowarn", "-"],
                               cwd=tree, input=item["patch"], capture_output=True, encoding="utf-8",
                               env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)})
