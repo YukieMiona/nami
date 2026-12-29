@@ -510,7 +510,7 @@ const order = got => clicks(got).map(what => { const [base, face] = what.split('
 test('build fills a row, a wall and a floor, the lowest and the farthest cell first', async () => {
   const back = fill('stone', [-1, 1], [64, 65], [3, 3]); const shelf = fill('stone', [0, 0], [64, 64], [2, 3]); const step = { '0,64,0': 'stone' }
   for (const [cells, from, to, want, more] of [[{}, [-1, 64, 2], [2, 64, 2], '2,64,2 -1,64,2 1,64,2 0,64,2'], [{}, [2, 64, 2], [-1, 64, 2], '2,64,2 -1,64,2 1,64,2 0,64,2'],
-    [back, [-1, 65, 2], [1, 64, 2], '-1,64,2 1,64,2 0,64,2 -1,65,2 1,65,2 0,65,2'], [shelf, [0, 65, 2], [0, 65, 3], '0,65,3 0,65,2'], // the near one first hides the other one
+    [back, [-1, 65, 2], [1, 64, 2], '-1,64,2 1,64,2 0,64,2 -1,65,2 1,65,2 0,65,2'], [shelf, [0, 65, 2], [0, 65, 3], '0,65,3 0,65,2'], [fill('stone', [0, 0], [64, 66], [3, 3]), [0, 64, 2], [0, 66, 2], '0,64,2 0,65,2 0,66,2'], // the near one first hides the other one
     [step, [-1, 64, 2], [1, 66, 2], '-1,64,2 1,64,2 0,64,2 -1,65,2 1,65,2 0,65,2 -1,66,2 1,66,2 0,66,2', { at: [0.5, 65, 0.5] }],
     [{}, [-1, 64, 2], [1, 64, 4], '-1,64,4 1,64,4 0,64,4 -1,64,3 1,64,3 0,64,3 -1,64,2 1,64,2 0,64,2']]) {
     const got = await build(cells, from, to, {}, more); const all = want.split(' ')
