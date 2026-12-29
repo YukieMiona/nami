@@ -2078,6 +2078,7 @@ def test_n84_a_note_to_itself_goes_as_a_whole() -> None:
         ("two_bars", "（她低头||不说话）明天见", "明天见"),
         ("inner_close", "（她低头\n（想了想）不说话）明天见", "明天见"),
         ("face", "(she waits\nsmiles :) then turns)明天见", "明天见"),
+        ("crossed", "（她低头\n[思考：等一等）还有一句]明天见", "明天见"),
     ):
         got = sent(raw)
         check(f"n84_action_{name}", got == [want], got)

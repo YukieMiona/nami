@@ -218,10 +218,13 @@ _BRACKET_ACTION_RE = re.compile(
     rf"[【\[]{_NOTE_LABEL}[^】\]]*?[】\]](?!\()"
 )
 
-# Where a note can start. In （） a label has a colon, and a time or 注意： is no label: it can be a plan or advice of hers.
-# Half-width round brackets are not here, because `:(` and `:)` have them too.
-_NOTE_RE = re.compile(rf"(?<!\[)[\[【](?={_NOTE_LABEL})|（(?=[^\S\n]*(?:{_NOTE_WORDS})[:：])")
-_NOTE_CLOSERS = {k: v for k, v in _BRACKETS.items() if k != "("}
+# A time or advice in round brackets can be her words. A face like :( or :) does not pair across bubbles.
+_NOT_FACE = r"(?<![:;=])(?<![:;=][-'])"
+_PAIR_RE = re.compile(rf"{_NOT_FACE}[()]|[（）\[\]【】]")
+_NOTE_RE = re.compile(
+    rf"(?<!\[)[\[【](?={_NOTE_LABEL})|（(?=[^\S\n]*(?:{_NOTE_WORDS})[:：])|"
+    rf"(?P<action>（|{_NOT_FACE}\()(?!\s*(?:\d{{1,2}}[:：]\d{{2}}|注意[:：]))"
+)
 _LINK_TARGET_RE = re.compile(r"\(https?://", re.IGNORECASE)
 # In the place of a note until the split: the separators next to it keep their meaning.
 _NOTE_SLOT = "\ue002"
@@ -229,13 +232,13 @@ _LINK_NOTE_SLOT = "\ue004"
 
 
 def _bracket_ends(text: str) -> dict[int, int]:
-    """The end of each closed pair of `_NOTE_CLOSERS`, by the position where the pair starts."""
+    """The end of each closed pair, by the position where the pair starts."""
     ends: dict[int, int] = {}
-    waiting: dict[str, list[int]] = {closer: [] for closer in _NOTE_CLOSERS.values()}
-    for found in _ANY_BRACKET_RE.finditer(text):
+    waiting: dict[str, list[int]] = {closer: [] for closer in _BRACKETS.values()}
+    for found in _PAIR_RE.finditer(text):
         mark = found.group()
-        if mark in _NOTE_CLOSERS:
-            waiting[_NOTE_CLOSERS[mark]].append(found.start())
+        if mark in _BRACKETS:
+            waiting[_BRACKETS[mark]].append(found.start())
         elif waiting.get(mark):
             ends[waiting[mark].pop()] = found.end()
     return ends
@@ -247,13 +250,31 @@ def _note_spans(text: str) -> list[tuple[int, int, bool]]:
     They are part of the note: a split there sent the later lines of the note as bubbles. An open note goes
     to the end of the text, and a closed note in it has its own span. The text of a link is no note.
     """
-    starts = [found.start() for found in _NOTE_RE.finditer(text)]
-    ends = _bracket_ends(text) if starts else {}
+    starts = list(_NOTE_RE.finditer(text))
+    if not starts:
+        return []
+    ends = _bracket_ends(text)
+    breaks = (m.start() for m in _SEGMENT_SPLIT_RE.finditer(text))
+    boundary = next(breaks, len(text))
     spans: list[tuple[int, int, bool]] = []
     after = 0
-    for start in starts:
+    for found in starts:
+        start = found.start()
         end = ends.get(start)
-        if start < after or (end and text[start] == "[" and _LINK_TARGET_RE.match(text, end)):
+        if end and text[start] == "[" and _LINK_TARGET_RE.match(text, end):
+            continue
+        if found["action"]:
+            # Leave single-bubble brackets to the rules for details, faces and asides. Hold an unfinished
+            # action in the stream, but never delete an open round bracket from the final answer here.
+            while boundary < start:
+                boundary = next(breaks, len(text))
+            if boundary >= (end or len(text)) or _LINK_TARGET_RE.match(text, start) or _LAUGH_RE.match(text, start + 1):
+                continue
+        if start < after:
+            # If two notes cross, the closer of the first must not expose the tail of the second.
+            if end and end > after:
+                spans[-1] = (spans[-1][0], end, True)
+                after = end
             continue
         spans.append((start, end or len(text), end is not None))
         after = end or after
@@ -539,6 +560,7 @@ _DANGLING_DIRECTIVE_RE = re.compile(
 # text: it stays at the end of a bubble and before a mark or a space (`（草，后来呢`), also as `（草草`
 # before words. A single 草 in `（草莓` starts a word.
 _SOFT_LAUGH = r"(?:草{2,}|草(?:$|[^\w（()）]))"
+_LAUGH_RE = re.compile(_SOFT_LAUGH)
 _DANGLING_BRACKET_RE = re.compile(
     rf"(?:[\[【]|[（(](?!{_SOFT_LAUGH}))[^{_OPEN}{_CLOSE}\nA-Za-z0-9{_SAD_BRACKET}]{{1,24}}$"
 )
