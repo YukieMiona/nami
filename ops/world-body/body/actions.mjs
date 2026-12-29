@@ -587,7 +587,7 @@ async function build (bot, { x, y, z, to_x: toX, to_y: toY, to_z: toZ, block }, 
   if (never) return ['refused', never, {}]
   const low = from.map((n, i) => Math.min(n, to[i])); const { eye } = new View(bot); let rest = []
   for (let i = 0; i < a; i++) for (let j = 0; j < b; j++) for (let k = 0; k < c; k++) rest.push([low[0] + i, low[1] + j, low[2] + k])
-  // The lowest first, then the farthest: a block that she put hides no cell that is still empty.
+  // The lowest first, then the farthest: a near block can hide a cell behind it.
   const away = cell => far(eye, cell.map(n => n + 0.5)); rest.sort((p, q) => p[1] - q[1] || away(q) - away(p))
   let placed = 0; let had = 0; let why = ''
   while (!why) {
