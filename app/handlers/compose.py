@@ -296,25 +296,29 @@ def _later_claim(segments: list[str], seg0_text: str, text: str) -> int:
     return -1
 
 
-def _best_text_match(
-    msgs: list[dict], text: str, skip_mid: int, *, start: float, at_least: float
+def _first_match(
+    messages: list[dict], text: str, default_anchor: int, default_text: str,
+    batch: set[int], history_block: int | None,
 ) -> int:
-    """The newest message of `msgs` (not `skip_mid`, not empty) whose text matches `text` best:
-    its score is more than `start` and at least `at_least`. 0 when none."""
+    """A later answer never widens the search of bubble 1. A batch stays within its turns."""
+    if len(batch) > 1:
+        candidates = [m for m in messages if m["message_id"] in batch]
+    elif history_block is None:
+        return 0
+    else:
+        candidates = messages[-10:]
+    if default_text and calculate_text_relevance(text, default_text) > 4.0:
+        return 0
     best_mid = 0
-    best_score = start
-    for m in reversed(msgs):
-        mid = int(m.get("message_id") or 0)
-        if mid == skip_mid:
+    best_score = 0.0
+    for row in reversed(candidates):
+        mid = row["message_id"]
+        if mid == default_anchor:
             continue
-        mtext = str(m.get("text") or "").strip()
-        if not mtext:
-            continue
-        score = calculate_text_relevance(text, mtext)
-        if score > best_score and score >= at_least:
-            best_score = score
-            best_mid = mid
-    return best_mid
+        score = calculate_text_relevance(text, str(row.get("text") or ""))
+        if score >= 18.0 and score > best_score:
+            best_score, best_mid = score, mid
+    return 0 if best_mid == history_block and best_mid not in batch else best_mid
 
 
 def _prefix_match(cand_msgs: list[dict], seg: str, p_author: str, p_snippet: str, *, private: bool) -> int:
@@ -398,7 +402,7 @@ def resolve_segment_anchors(
     history_block: int | None = 0,
     batch_ids: set[int] | None = None,
     prompt_marks: bool = False,
-    batch_match: int = 0,
+    request_id: int = 0,
 ) -> list[int]:
     """Choose each bubble's target in this order for a stream, a complete answer and a batch:
 
@@ -445,17 +449,18 @@ def resolve_segment_anchors(
         return None
 
     fixed = [directed(i, seg) for i, seg in enumerate(segments)]
-    default_msg = next((m for m in cand_msgs if m["message_id"] == default_anchor), None)
-    default_text = str(default_msg.get("text") or "").strip() if default_msg else ""
-    if len(segments) > 1 and default_text and not private and fixed[0] is None and not batch_match:
-        claim = _later_claim(segments, segments[0], default_text)
-        if claim > 0 and fixed[claim] in (None, default_anchor):
-            # A later answer leaves the first bubble plain unless its own words identify a target.
-            candidates = [m for m in cand_msgs if m["message_id"] in batch or (
-                history_block is not None and m["message_id"] != history_block
-            )]
-            fixed[0] = _best_text_match(candidates, segments[0], default_anchor, start=-1.0, at_least=12.0)
-            fixed[claim] = default_anchor
+    # A history guess can be the reaction target. It is not a turn of the batch.
+    request = request_id or default_anchor
+    matched_other_turn = default_anchor in batch and default_anchor != request
+    claim = -1
+    if len(segments) > 1 and not private and fixed[0] is None and not matched_other_turn:
+        request_text = next((str(m["text"]) for m in cand_msgs if m["message_id"] == request), "")
+        if request_text:
+            claim = _later_claim(segments, segments[0], request_text)
+        if claim > 0 and fixed[claim] in (None, request):
+            fixed[0] = _first_match(cand_msgs, segments[0], request, request_text, batch, history_block)
+            if request not in fixed:
+                fixed[claim] = request
 
     anchors: list[int] = []
     for idx, seg in enumerate(segments):
@@ -468,22 +473,15 @@ def resolve_segment_anchors(
             continue
 
         if idx == 0:
-            # Leading segment semantic audit: re-anchors to earlier turn if unrelated to default anchor but strongly matches history.
-            seg0_vs_def = calculate_text_relevance(seg, default_text) if default_text else 0.0
-            if seg0_vs_def <= 4.0:
-                best_s0_mid = _best_text_match(
-                    cand_msgs[-10:], seg, default_anchor, start=seg0_vs_def, at_least=18.0,
-                )
-                if best_s0_mid > 0 and best_s0_mid != history_block:
-                    anchors.append(best_s0_mid)
-                    active_uid = mid_to_uid.get(best_s0_mid, active_uid)
-                    continue
-            anchors.append(default_anchor)
-            active_uid = mid_to_uid.get(default_anchor, active_uid)
+            text = next((str(m["text"]) for m in cand_msgs if m["message_id"] == default_anchor), "")
+            target = _first_match(cand_msgs, seg, default_anchor, text, batch, history_block) or default_anchor
+            anchors.append(target)
+            active_uid = mid_to_uid.get(target, active_uid)
             continue
 
-        # 3. Subsequent unannotated segments: evaluate context for same-speaker continuity vs cross-user topic switch.
         later = _later_segment_anchor(cand_msgs, seg, active_uid, default_anchor)
+        if later in fixed[idx + 1:]:
+            later = 0  # A guess cannot consume the target of a later mark or prefix.
         anchors.append(later)
         if later:
             active_uid = mid_to_uid.get(later, active_uid)

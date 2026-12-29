@@ -206,8 +206,6 @@ class Streamer:
             log.warning("Stream anchor read failed chat=%s error=%s", self._chat_id, type(exc).__name__)
             pick = start
             target = reply_target(self._store, self._chat_id, start.message_id)
-        if pick.source == "first_bubble" and pick.message_id != start.message_id:
-            log.info("Stream anchor moved chat=%s anchor=%s default=%s", self._chat_id, pick.message_id, start.message_id)
         self._anchor = target.stored
         self._quote = pick.quote if target.shown else ""
         quote = None
@@ -239,6 +237,9 @@ class Streamer:
             else:
                 log.warning("Stream first bubble refused chat=%s: %s", self._chat_id, exc)
                 return False
+        pick.report_history(self._chat_id, start.message_id)
+        if pick.source == "first_bubble" and pick.message_id != start.message_id:
+            log.info("Stream anchor moved chat=%s anchor=%s default=%s", self._chat_id, pick.message_id, start.message_id)
         self.sent_anchor = pick
         self.message_id = int(sent.message_id)
         self._shown = text

@@ -29,7 +29,6 @@ from .anchors import (
     limit_bubbles,
 )
 from .bg import keep_task
-from .reply_trace import note as note_decision
 from .stream import Streamer, send_segments
 
 if TYPE_CHECKING:
@@ -76,9 +75,8 @@ class Reply:
 def _log_reply(ctx: AppContext, chat_id: int, reply: Reply, pick: Anchor, *, streamed: bool) -> None:
     """Report the final target with the bubble count before the limit."""
     turns, direct, segments = reply.turns, reply.direct, reply.segments
-    if pick.history:
-        log.info("Anchor moved to an older message anchor=%s default=%s", pick.message_id, reply.primary.message.message_id)
-        note_decision(pick.history, chat_id=chat_id)
+    if not streamed:
+        pick.report_history(chat_id, reply.primary.message.message_id)
     answered_by, by_fallback = reply.answered_by, reply.by_fallback
     taken_at, took = reply.taken_at, reply.took
     if not answered_by:
@@ -197,8 +195,12 @@ async def send_reply(
         ctx, chat_id, turns, segments, reply.anchor, quote_ids=seg_quote_ids,
         reply_prefixes=seg_reply_prefixes, direct=direct, first_done=first_done,
     ).ids)
+    main = reply.anchor
+    if not first_done and seg_anchors and not seg_anchors[0] and main.history:
+        # A plain first bubble rejected the history guess. An interruption still refers to the request.
+        main = Anchor(primary.message.message_id, "", "batch_tail" if len(turns) > 1 else "this_turn")
     limited = limit_bubbles(
-        ctx, chat_id, segments, seg_anchors, cap=reply_cap, anchor=reply.anchor,
+        ctx, chat_id, segments, seg_anchors, cap=reply_cap, anchor=main,
         planned=planned_bubbles, first_done=first_done, before=fit_before, link_index=link_index,
     )
     segments, seg_anchors, reply_cap, kept = list(limited.segments), list(limited.anchors), limited.cap, limited.kept

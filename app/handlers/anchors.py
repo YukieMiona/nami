@@ -41,8 +41,9 @@ class Anchor:
     message). `source` is the key of the rule that chose it, as the INFO line
     `Reply sent … source=` shows it: `this_turn`, `batch_tail`, `media_fallback`,
     `model_line_<n>`, `model_history`, `batch_match`, `first_bubble`, `history_match:<score>><score>`
-    or `interjection_plain`, with `+streamed` when the streamed first bubble kept its anchor.
-    The send stage can still show no quote for the newest message of the chat (`stream.py`).
+    or `interjection_plain`. An unmarked answer keeps the source of the stream. If a later
+    mark names a different target, `+streamed` on the mark's source means the sent target won.
+    The send stage can still hide the quote for the newest message of the chat (`stream.py`).
     """
 
     message_id: int
@@ -50,7 +51,13 @@ class Anchor:
     source: str
     history_block: int | None = 0  # None blocks all history guesses, a positive ID blocks that parent only.
     batch_match: int = 0  # Keep the turn even when the reaction goes to a stronger match outside the batch.
-    history: Decision | None = None  # Report a guess only if the first bubble keeps it.
+    history: Decision | None = None
+
+    def report_history(self, chat_id: int, request_id: int) -> None:
+        """Report the history match once, when the first bubble keeps it."""
+        if self.history:
+            log.info("Anchor moved to an older message anchor=%s default=%s", self.message_id, request_id)
+            note_decision(self.history, chat_id=chat_id)
 
 
 @dataclass(frozen=True)
@@ -128,8 +135,8 @@ def choose_anchor(
     better takes its place. `streamed` is True when the first bubble is already on screen:
     then its anchor stays.
 
-    Exits, each with one debug `Decision` of the stage `anchor` (two when a rule of the
-    group branch and a later rule both choose):
+    An unmarked answer after a stream returns the sent anchor without a second decision.
+    The other rules give these debug decisions of the stage `anchor`:
     - `change`, rule `model_line`: the mark names line n of the batch.
     - `change`, rule `model_history`: the mark names an older message. Not direct and
       older than 180 seconds: also the INFO line `Join answers an older message`.
@@ -139,7 +146,8 @@ def choose_anchor(
       answers bubble 1 best.
     - `change`, rule `history_match`: no mark, a group, and a message of the last 180
       seconds scores 14 more than the anchor (or 18 when the anchor scores 4 or less).
-      Also the INFO line `Anchor moved to an older message`.
+      Only a final match gives the decision and the INFO line `Anchor moved to an older message`:
+      at the first stream send, or after the limit for a complete reply.
     - `go`, rule `newest_kept`: as `history_match`, but the newest turn replies to that
       message or to her. Also the INFO line `Anchor kept on the newest message`.
     - `change`, rule `interjection_plain`: no mark, not direct, no better message, and
@@ -362,7 +370,7 @@ def bubble_anchors(
         bot_id=ctx.bot_id,
         explicit_ids=explicit_qids,
         prompt_marks=True,
-        batch_match=main.batch_match,
+        request_id=turns[-1].message.message_id if not first_done else anchor,
         history_block=0 if first_done else main.history_block,
         batch_ids={turn.message.message_id for turn in turns},
         reply_prefixes=prefixes,

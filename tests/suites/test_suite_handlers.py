@@ -18031,6 +18031,7 @@ def test_later_quote_scope() -> None:
         ("single_far", "周末爬山记得带水", "", [0, 720]),
         ("batch_weak", "稍等我看看店", "", [0, 720]),
         ("own_parent", "稍等一下", "", [0, 720]),
+        ("recent_third", "周末爬山记得带水", "|||[[reply:#720]] 可以先打电话问问", [718, 0, 720]),
         ("third_mark", "周末爬山记得带水", "|||[[reply:#720]] 可以先打电话问问", [718, 0, 720]),
         ("third_prefix", "周末爬山记得带水", f"|||（回复 Ren：{last.text}）可以先打电话问问", [718, 0, 720]),
     )):
@@ -18049,6 +18050,9 @@ def test_later_quote_scope() -> None:
                     *(kit.Row(555, "Lin", "谢谢", message_id=mid, ago=20) for mid in range(710, 719)), last]
         got = _anchor_reply(chat, turns, text + "|||" + second + suffix, earlier=rows)
         check(f"claim_scope_{case}", got.shown == want and got.stored == want, (got.shown, got.stored))
+        if case == "batch_outsider":
+            check("claim_no_outsider_in_log", " anchor=720 " in got.sent
+                  and not _has_decision(got.anchor, "change", "history_match"), got.sent)
 
     trail = "周末爬山记得带水和外套，坐公交车到北门下车，然后沿着石阶往上走就能看到山顶的小亭子。"
 
