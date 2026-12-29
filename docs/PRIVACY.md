@@ -34,6 +34,7 @@ This page tells which data goes where. It is for the owner, who runs the bot, an
 | Videos (`WATCH_LINKS_ENABLED`) | Bilibili, then the AI model and the speech service | a request for the video, then its pictures and its sound |
 | The control app (`PANEL_URL`) | the company of your tunnel | what the app shows: her chats, memories and settings, and the names of the members with her impressions of them |
 | Error reports (`ERROR_ISSUES_REPO`) | your repository on GitHub | the kind of each error, and the bug reports that she writes in her own words |
+| Her body in Minecraft (`WORLD_BODY_SOCKET` with `WORLD_ENABLED`) | the Minecraft server that you choose | the IP address of your computer, her player name, and what she does there. No chat text. |
 | Checks by Jev (`JEV_API_KEY`) | TypeSafe | see the next section |
 
 ### Jev

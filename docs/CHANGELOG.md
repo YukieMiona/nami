@@ -27,6 +27,7 @@ The database schema did not change. The data works with v0.1.0 and v0.1.1. The [
 - A server of the format `anthropic-messages` gets the key as `Authorization: Bearer`, not as `x-api-key` (#72).
 - Diary: she writes in the hour before she sleeps (#61), and only when something moved her (#63).
 - Free time: she reads articles, not charts and result tables (#34). She does one thing at a time (#67).
+- Voice messages need ffmpeg (#140). The image has it. Without Docker, or with an image of your own, make sure that ffmpeg is there.
 - The image has Python 3.15 (#74).
 
 ### Fixed
