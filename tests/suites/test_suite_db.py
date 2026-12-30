@@ -3788,7 +3788,29 @@ def test_p45_digest_punctuation() -> None:
     check("p45_digest_punctuation", *property_result(prop))
 
 
+def test_topic_migration() -> None:
+    """An old row has no known topic. An insert from the old version still works."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "chat.db")
+        with contextlib.closing(Store(path)) as store:
+            store.messages.record(-100123, 111, "Ash", "Before", message_id=41)
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            if any(row[1] == "topic_id" for row in conn.execute("PRAGMA table_info(messages)")):
+                conn.execute("ALTER TABLE messages DROP COLUMN topic_id")
+                conn.commit()
+        with contextlib.closing(Store(path)) as store:
+            old = store.messages.recent(-100123, 1)[0]
+            check("topic_old_row", (old["text"], old.get("topic_id")) == ("Before", 0), old)
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("INSERT INTO messages (chat_id, user_id, text, ts) VALUES (-100123, 222, 'After', 1)")
+            conn.commit()
+        with contextlib.closing(Store(path)) as store:
+            rows = [(r["text"], r.get("topic_id")) for r in store.messages.recent(-100123, 2)]
+            check("topic_old_insert", rows == [("Before", 0), ("After", 0)], rows)
+
+
 def main() -> None:
+    test_topic_migration()
     test_p44_summary_time_and_source()
     test_p45_digest_punctuation()
     test_p43_summary_pages_cover_the_requested_range()

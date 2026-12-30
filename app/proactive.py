@@ -43,6 +43,7 @@ from .jev import looks_like_a_plan
 from .llm import LLMClient, answer_route, chat_scope, direct_reply, error_text, reply_model_for_all
 from .llm_types import LLMError
 from .local_time import Zone
+from .messages import topic_of
 from .names import mask_muted, mentions_muted, quoted
 from .near_text import repeats_topic, same_topic
 from .outbound import prepare_text
@@ -746,6 +747,7 @@ class OwnMessages:
                 self.ctx.bot_name,
                 segment,
                 kind="voice" if index == 0 and voice is not None and voice.sent else "text",
+                topic_id=topic_of(message),
                 message_id=message_id,
             )
             if delivery is not None:

@@ -508,6 +508,7 @@ def _say_elsewhere(ctx: AppContext, bot: Bot, sources: PageSources | None = None
                 ctx.bot_name,
                 text,
                 kind="text",
+                topic_id=topic_of(sent),
                 message_id=int(getattr(sent, "message_id", 0) or 0),
             )
         except sqlite3.Error as exc:
@@ -1750,6 +1751,7 @@ async def _welcome_newcomers(ctx: AppContext, bot: Bot, message: Message, chat_i
         text,
         kind="text",
         reply_to_id=int(getattr(message, "message_id", 0) or 0),
+        topic_id=topic_of(message),
         message_id=getattr(sent, "message_id", 0) if sent else 0,
     )
 
@@ -1963,6 +1965,7 @@ async def _check_instant_interceptors(
                         ctx.bot_name,
                         echo_text,
                         kind="text",
+                        topic_id=topic_of(message),
                         message_id=getattr(sent_echo, "message_id", 0) if sent_echo else 0,
                     )
                 except sqlite3.Error as exc:
@@ -2708,7 +2711,8 @@ async def _receive(ctx: AppContext, bot: Bot, message: Message, *, sound: bool) 
         # Before the read, because the transcript of a voice message can cost money.
         _log_repeat(message, sent_at)
         return
-    msg_kwargs: dict = {"message_id": message_id, "username": username, "profile": not is_anon, "once": sound}
+    msg_kwargs: dict = {"message_id": message_id, "username": username, "profile": not is_anon, "once": sound,
+                        "topic_id": topic_of(message)}
     if backlog is not Backlog.NONE:
         # Do not give a row a future time when the host clock is behind Telegram.
         msg_kwargs.update(ts=int(min(sent_at, time.time())), once=True)

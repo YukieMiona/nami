@@ -161,7 +161,7 @@ def _parse_context_reset(payload: str) -> tuple[float, int | None, bool]:
 # A Telegram ID below 0 is of the time before the group became a supergroup (`Store.move_group`): it joins an
 # answer to its message, and a reader gets 0, because no message of the chat has it now. Such a row is `moved`.
 _LINE_COLUMNS = (
-    "m.id, m.user_id, m.name, m.text, m.kind, MAX(m.reply_to_id, 0) AS reply_to_id, m.reply_to_name,"
+    "m.id, m.user_id, m.name, m.text, m.kind, m.topic_id, MAX(m.reply_to_id, 0) AS reply_to_id, m.reply_to_name,"
     " m.reply_to_text, m.ts, MAX(m.message_id, 0) AS message_id, m.message_id < 0 AS moved, COALESCE(o.user_id, 0) AS reply_to_user_id,"
     " o.kind AS reply_to_kind FROM messages m"
     " LEFT JOIN messages o ON m.reply_to_id <> 0 AND o.id = (SELECT p.id FROM messages p"
@@ -231,6 +231,7 @@ class Messages(TableGroup):
         kind: str = "text",
         profile: bool = True,
         once: bool = False,
+        topic_id: int = 0,
         **msg_kwargs: Any,
     ) -> int:
         """Store one incoming message, bump its sender's profile, prune if due.
@@ -242,7 +243,7 @@ class Messages(TableGroup):
         with self._lock:
             if once and self.has(chat_id, int(msg_kwargs.get("message_id") or 0)):
                 return 0
-            row_id = self._add(chat_id, user_id, name, text, kind=kind, **msg_kwargs)
+            row_id = self._add(chat_id, user_id, name, text, kind=kind, topic_id=topic_id, **msg_kwargs)
             if profile:
                 self._profiles.touch(chat_id, user_id, name, username)
             if self.needs_prune(chat_id):
@@ -275,6 +276,8 @@ class Messages(TableGroup):
         reply_to_name: str = "",
         reply_to_text: str = "",
         message_id: int = 0,
+        *,
+        topic_id: int = 0,
     ) -> int:
         """Store one message that she sent, and return its row ID.
 
@@ -284,7 +287,7 @@ class Messages(TableGroup):
         """
         return self._add(
             chat_id, bot_id, bot_name, text, kind=kind, reply_to_id=reply_to_id, reply_to_name=reply_to_name,
-            reply_to_text=reply_to_text, message_id=message_id,
+            reply_to_text=reply_to_text, message_id=message_id, topic_id=topic_id,
         )
 
     def _add(
@@ -299,13 +302,14 @@ class Messages(TableGroup):
         reply_to_text: str = "",
         message_id: int = 0,
         ts: float | int | None = None,
+        topic_id: int = 0,
     ) -> int:
         now = self._clock.now(ts)
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO messages (chat_id, user_id, name, text, kind,"
-                " reply_to_id, reply_to_name, reply_to_text, ts, message_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " reply_to_id, reply_to_name, reply_to_text, ts, message_id, topic_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     chat_id,
                     user_id,
@@ -317,6 +321,7 @@ class Messages(TableGroup):
                     reply_to_text[:200],
                     now,
                     int(message_id or 0),
+                    topic_id,
                 ),
             )
             hour_ts = (now // 3600) * 3600
@@ -334,12 +339,15 @@ class Messages(TableGroup):
             self._since_prune[chat_id] = self._since_prune.get(chat_id, 0) + 1
         return rowid
 
-    def recent(self, chat_id: int, limit: int) -> list[dict]:
-        """Leave a voice out of other turns until its handler finishes. Later lines do not wait for it."""
+    def recent(self, chat_id: int, limit: int, *, topic_id: int | None = None) -> list[dict]:
+        """Leave a voice out of other turns until its handler finishes. Later lines do not wait for it.
+
+        With `topic_id`, the last `limit` rows of that topic, however many rows of other topics came after them."""
         with self._lock:
             cursor = self._conn.execute(
-                f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? ORDER BY m.id DESC",
-                (chat_id,),
+                f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ?"
+                f"{'' if topic_id is None else ' AND m.topic_id = ?'} ORDER BY m.id DESC",
+                (chat_id,) if topic_id is None else (chat_id, topic_id),
             )
             ready = (dict(r) for r in cursor if not self._waiting(chat_id, r))
             rows = list(islice(ready, limit if limit >= 0 else None))
@@ -691,6 +699,8 @@ class Messages(TableGroup):
         chat_id: int,
         exclude_ids: Iterable[int] = (),
         exclude_user_id: int = 0,
+        *,
+        topic_id: int = 0,
     ) -> tuple[int, str]:
         """Most recent message that has text and a recorded message_id.
 
@@ -699,10 +709,10 @@ class Messages(TableGroup):
         """
         sql = (
             "SELECT message_id, text FROM messages"
-            " WHERE chat_id = ? AND message_id > 0"
+            " WHERE chat_id = ? AND topic_id = ? AND message_id > 0"
             " AND TRIM(COALESCE(text, '')) <> ''"
         )
-        params: list = [chat_id]
+        params: list = [chat_id, topic_id]
         skip = [int(i) for i in exclude_ids]
         if skip:
             sql += " AND id NOT IN (" + ",".join("?" for _ in skip) + ")"

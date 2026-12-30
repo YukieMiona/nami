@@ -30,7 +30,7 @@ from ..decide import effective_sticker_chance
 from ..i18n import current_locale
 from ..llm import LLMClient
 from ..media import choose_sticker, sticker_line
-from ..messages import actor_id
+from ..messages import actor_id, topic_of
 from ..outbound import prepare_text
 from ..quotes import quote_target
 from ..reply_parse import pick_auto_emotion, reply_units
@@ -132,6 +132,7 @@ class Streamer:
         self._interval = max(0.2, interval)
         self._chat_id = message.chat.id
         self._thread_id = getattr(message, "message_thread_id", None)
+        self._topic_id = topic_of(message)
         self._shown = ""
         self._sources = sources
         self._page = ""
@@ -198,14 +199,14 @@ class Streamer:
             ids = resolve_segment_anchors(
                 self._chat_id, self._store, [text], pick.message_id, bot_id=self._bot.id,
                 explicit_ids=[self._message.message_id if mid == -1 else mid], reply_prefixes=[prefix],
-                history_block=pick.history_block, batch_ids={self._message.message_id}, prompt_marks=True,
+                history_block=pick.history_block, batch_ids={self._message.message_id}, prompt_marks=True, topic_id=self._topic_id,
             )
             pick = anchor_after_limit(self._store, self._chat_id, pick, ids, first_done=False)
-            target = reply_target(self._store, self._chat_id, pick.message_id, streaming=True)
+            target = reply_target(self._store, self._chat_id, pick.message_id, topic_id=self._topic_id, streaming=True)
         except _STORE_READ_ERRORS as exc:
             log.warning("Stream anchor read failed chat=%s error=%s", self._chat_id, type(exc).__name__)
             pick = start
-            target = reply_target(self._store, self._chat_id, start.message_id)
+            target = reply_target(self._store, self._chat_id, start.message_id, topic_id=self._topic_id)
         self._anchor = target.stored
         self._quote = pick.quote if target.shown else ""
         quote = None
@@ -285,6 +286,7 @@ class Streamer:
             reply_to_id=self._anchor,
             reply_to_name=(reply_name or ""),
             reply_to_text=reply_text,
+            topic_id=self._topic_id,
             message_id=self.message_id,
         )
 
@@ -326,6 +328,7 @@ class Streamer:
             return type(exc).__name__
         self._store.messages.add_her(
             self._chat_id, self._bot.id, self._bot_name, missing, kind="text",
+            topic_id=self._topic_id,
             message_id=int(getattr(sent, "message_id", 0) or 0),
         )
         return ""
@@ -379,6 +382,7 @@ class Streamer:
                     reply_to_id=self._anchor,
                     reply_to_name=reply_name,
                     reply_to_text=reply_text,
+                    topic_id=self._topic_id,
                     message_id=self.message_id,
                 )
             else:
@@ -411,10 +415,10 @@ def _bubble_gone(exc: BaseException) -> bool:
     return isinstance(exc, TelegramBadRequest) and ("not found" in text or "message_id_invalid" in text)
 
 
-def latest_human_mid(store: Store, chat_id: int, bot_id: int) -> int:
+def latest_human_mid(store: Store, chat_id: int, bot_id: int, topic_id: int = 0) -> int:
     """Get the message_id of the most recent human message in the chat to detect interjections."""
     with contextlib.suppress(_STORE_READ_ERRORS):
-        rows = store.messages.recent(chat_id, 3)
+        rows = store.messages.recent(chat_id, 3, topic_id=topic_id)
         for r in reversed(rows or ()):
             uid = int(r.get("user_id") or 0)
             mid = int(r.get("message_id") or 0)
@@ -423,12 +427,12 @@ def latest_human_mid(store: Store, chat_id: int, bot_id: int) -> int:
     return 0
 
 
-def was_interrupted_by_human(store: Store, chat_id: int, bot_id: int, baseline_mid: int) -> bool:
+def was_interrupted_by_human(store: Store, chat_id: int, bot_id: int, baseline_mid: int, topic_id: int = 0) -> bool:
     """Check whether other members sent messages since baseline_mid (interjection detection)."""
     if baseline_mid <= 0:
         return False
     with contextlib.suppress(_STORE_READ_ERRORS):
-        rows = store.messages.recent(chat_id, 1)
+        rows = store.messages.recent(chat_id, 1, topic_id=topic_id)
         if rows:
             last_r = rows[-1]
             uid = int(last_r.get("user_id") or 0)
@@ -690,6 +694,7 @@ async def _send_sticker(
                             "animation" if is_animation else "sticker",
                         ),
                         kind="sticker",
+                        topic_id=topic_of(message),
                         message_id=sent_mid,
                     )
                     # Map Telegram message ID back to sticker record for subsequent reaction feedback.
@@ -758,7 +763,8 @@ async def send_segments(
     if first_done and anchor:
         seen_reply_targets.add(anchor)
     bot_uid = int(getattr(bot, "id", 0) or 0)
-    entry_human_mid = latest_human_mid(store, chat_id, bot_uid)
+    topic_id = topic_of(message)
+    entry_human_mid = latest_human_mid(store, chat_id, bot_uid, topic_id)
 
     note_decision(Decision("send", "go", "send_bubbles", "sending", {
         "bubbles": len(segments), "first_already_sent": first_done, "bubble_cap": cap, "emotion": mood(emotion),
@@ -779,14 +785,14 @@ async def send_segments(
                 trace("reply", "typing not shown", chat=chat_id, site="bubble", index=index, error=type(exc).__name__)
             await asyncio.sleep(delay)
 
-        interrupted = index > 0 and was_interrupted_by_human(store, chat_id, bot_uid, entry_human_mid)
+        interrupted = index > 0 and was_interrupted_by_human(store, chat_id, bot_uid, entry_human_mid, topic_id)
         if interrupted:
-            entry_human_mid = latest_human_mid(store, chat_id, bot_uid)
+            entry_human_mid = latest_human_mid(store, chat_id, bot_uid, topic_id)
         # After an interruption a plain join resumes at the turn, not at the new member's line.
         target = reply_target(
             store, chat_id, anchor or message.message_id, first=index == 0,
             segment=anchors[seg_pos] if anchors and seg_pos < len(anchors) else None,
-            seen=seen_reply_targets, interrupted=interrupted,
+            seen=seen_reply_targets, interrupted=interrupted, topic_id=topic_id,
         )
         cur_target_mid = target.shown or None
 
@@ -851,6 +857,7 @@ async def send_segments(
             reply_to_id=final_reply_id,
             reply_to_name=reply_name,
             reply_to_text=reply_text,
+            topic_id=topic_id,
             message_id=final_mid,
         )
         if report is not None:

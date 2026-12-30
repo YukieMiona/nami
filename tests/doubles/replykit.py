@@ -165,6 +165,7 @@ class Row:
     message_id: int = 0
     ago: float = 60.0
     chat_id: int | None = None
+    topic_id: int = 0
 
 
 @dataclasses.dataclass
@@ -405,7 +406,7 @@ def reply_once(
     for row in earlier:
         store.messages._add(
             in_chat.id if row.chat_id is None else row.chat_id, row.user_id, row.name, row.text,
-            message_id=row.message_id, ts=now - row.ago,
+            message_id=row.message_id, ts=now - row.ago, topic_id=row.topic_id,
         )
     ctx = core.AppContext(
         store=store, llm=llm, memory=AsyncMock(), settings=with_settings,
