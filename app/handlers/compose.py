@@ -45,7 +45,7 @@ from ..i18n import (
     template_variants,
 )
 from ..i18n import t as i18n_t
-from ..jev import REPEAT_MIN, looks_like_a_plan, repeat_score
+from ..jev import HELD_MAX, REPEAT_MIN, held_scores, looks_like_a_plan, repeat_score
 from ..link_digest import digest_note, digest_urls_cached, digest_without_request
 from ..llm import answer_route, chat_scope, direct_reply, reply_model_for_all
 from ..llm_types import OnText
@@ -1456,6 +1456,25 @@ async def _guard_answer(
     return raw
 
 
+async def _second_look(raw: str, options: dict[str, Any], settings: Any, chat_id: int, store: Any) -> bool:
+    """Can an answer go out that the parse would hold back as a whole? Only when its words stand between asides
+    (`open_blocks` of the parse), and Jev reads the exact bubbles as chat (`held_scores`). Each other case is False, and
+    the answer is lost as without this look. Its INFO line has the two scores."""
+    if not raw or not any(mark in raw for mark in ")）"):
+        return False
+    changes: list[str] = []
+    if parse_reply_bubbles(raw, sticker_enabled=False, changes=changes, **options)[0] or "dropped:bracket" not in changes:
+        return False
+    held, _ = parse_reply_bubbles(raw, sticker_enabled=False, open_blocks=True, **options)
+    if not held:
+        return False
+    scores = await held_scores("\n".join(bubble.text for bubble in held), settings, chat_id, store=store)
+    sent = scores is not None and max(scores) < HELD_MAX
+    log_event(log, "Held answer looked at again chat=%s bubbles=%d plan=%s part=%s sent=%s", chat_id, len(held),
+              *(("none", "none") if scores is None else (f"{score:.2f}" for score in scores)), "yes" if sent else "no")
+    return sent
+
+
 def _guard_bubbles(
     segments: Sequence[str],
     quote_ids: Sequence[int],
@@ -1874,6 +1893,8 @@ async def compose_reply(
     if voice is not None and voice.note is not None:
         # The sound says each sentence, so the text under it has each one too; `voice.SPOKEN_CHARS` is its limit.
         options["whole_first"] = True
+    elif not on_screen() and await _second_look(raw, options, ctx.settings, chat_id, ctx.store):
+        options["open_blocks"] = True
     links = known.state.her.links
     link_id = chosen_link(raw, links, topic="reply", chat_id=chat_id) if links else ""
     parsed = _parse_answer(

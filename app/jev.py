@@ -33,6 +33,15 @@ _PLAN_QUESTION = (
     "This text is a draft chat message from a group chat character. Is it reasoning about how to reply, "
     "or a description of the chat from outside, instead of a line said to the group?"
 )
+_PART_QUESTION = (
+    "This is one chat message that a chat character is about to send to a group. Does any part of it, also inside "
+    "brackets, show her hidden thoughts about how to answer, a note to herself, an instruction or a plan for the reply? "
+    "Faces, a short aside such as (laughs), and her own plans for the day are normal chat."
+)
+# Both questions must score below this. Calibrated on 2026-12-29 (30 synthetic texts in 5 languages, written after the
+# questions, 2 runs each), the higher score of the two: thoughts and instructions 0.73-0.97, chat 0.08-0.45. The plan
+# question alone gave 0.27-0.36 to 3 of the 15 texts with thoughts.
+HELD_MAX = 0.4
 _SENSITIVE_QUESTION = (
     "This is a private note a group chat character wrote about a member. Would raising it in front of the "
     "whole group be sensitive: health, mental state, family, money, relationships, work trouble, or anything private?"
@@ -248,6 +257,26 @@ async def looks_like_a_plan(raw: str, settings: Any, chat_id: int, max_segments:
         return False
     score = await jev_score([("", draft)], _PLAN_QUESTION, settings, store)
     return score is not None and score >= _PLAN_MIN
+
+
+async def held_scores(text: str, settings: Any, chat_id: int, *, store: Any) -> tuple[float, float] | None:
+    """Two scores for the words of an answer that the parse holds back: is it a plan, and does a part of it show her
+    thoughts. The caller sends the words only when both are below HELD_MAX. Only a group can go to Jev. None without a
+    key, for a text that Jev would not read to its end, or if the call fails: the answer stays held back."""
+    if not may_send(settings, chat_id, owner_private=False) or not text or len(text) > RAW_CHARS:
+        return None
+    questions = {
+        key: {"type": "noul", "instructions": with_output_language(question, "en", "the answer", follow_chat=False)}
+        for key, question in (("plan", _PLAN_QUESTION), ("part", _PART_QUESTION))
+    }
+    answers = await ask([("", text)], questions, settings, store, "held answer")
+    if answers is None:
+        return None
+    try:
+        return parse_score(answers["plan"]["noul"]), parse_score(answers["part"]["noul"])
+    except (ValueError, KeyError, TypeError, OverflowError) as exc:
+        log.warning("Jev scores of a held answer not parsed error=%s", type(exc).__name__)
+        return None
 
 
 async def repeat_score(bubble: str, line: str, settings: Any, chat_id: int, *, store: Any) -> float | None:

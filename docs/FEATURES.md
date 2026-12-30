@@ -27,6 +27,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
   - A bubble that the code drops or cuts needs a log line (2026-11-11: 3 of 4 bubbles were lost with no line).
   - The second model (`REPLY_MODEL_ORDER=second`) gets the reply only when the first fails; the `reply model fallbacks` count tells how often.
   - A bracket goes, because the model writes its plans in one. A price, a date or a time right after a word stays (`_DETAIL_RE` in `app/reply_parse.py`): the whole inside has a known form. Do not turn this around: with a list of what must go, each plan that the list does not know is sent.
+  - When the bracket rule leaves nothing of an answer in a group, Jev reads the words between the asides (`compose._second_look`), and two low scores send them. Do not give it an open bracket or a lone monologue: a wider rule sent thoughts in two reviews.
   - Find a construct that can hold a separator (a directive, a note in brackets) before the split, with one function for the sent text, the stream and the plan filter. Count nested brackets: a pattern cannot find the pair.
   - Split a text with her words and her directives one time, before any clean-up. A clean-up of the whole text changes the directives too.
   - Check a name or a word in the text that the parse sends, and not only in the text that the model wrote.

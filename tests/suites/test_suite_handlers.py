@@ -9144,6 +9144,60 @@ def test_s920_repeat_only_join() -> None:
           str(got.stage("guards")))
 
 
+def test_held_answer_second_look() -> None:
+    """The bracket rule holds back a whole answer between two asides. In a group Jev reads its words, and only two low
+    scores let them out. (Synthetic IDs and text.)"""
+    from unittest.mock import patch
+
+    from tests.doubles import replykit as kit
+
+    held = "（笑）今天好开心（她低头没说话）明天见（逃）"
+    low = {"plan": {"noul": 0.1}, "part": {"noul": 0.39}}
+
+    def reply(answer=held, scores=low, *, chat=_S37_HALL, key="k", stream=False):
+        asked = []
+
+        async def post(state, questions, settings, what):
+            if "part" not in questions:
+                return {"q": {"noul": 0.0}}
+            asked.append(state)
+            return scores
+
+        run = _s37_direct if chat == _S37_OWNER else lambda text, **kwargs: _stage_reply(
+            _S37_HALL, [kit.turn(_S37_SAID, 222, "Mio", message_id=870)], answer=text, **kwargs)
+        kwargs = {"llm": _s37_streams(answer, answer)} if stream else {}
+        with patch("app.jev._post", post):
+            got = run(answer, jev_api_key=key, stream=stream, **kwargs)
+        return got, asked
+
+    for stream in (False, True):
+        got, asked = reply(stream=stream)
+        sent = " ".join(got.out.bubbles)
+        check(f"held_answer_goes_out_{stream}", "今天好开心" in sent and "明天见" in sent, got.out.bubbles)
+        check(f"held_answer_is_what_jev_read_{stream}", asked == ["\n".join(got.out.bubbles)], (asked, got.out.bubbles))
+    line = [x for x in got.info if x.startswith("Held answer looked at again")]
+    check("held_answer_log_line", len(line) == 1 and "plan=0.10 part=0.39 sent=yes" in line[0] and "开心" not in line[0], got.info)
+
+    # Each reason to keep it back. The words must not go out, and a text that is no candidate does not go to Jev.
+    for case, asks, kwargs in (
+        ("plan", 1, {"scores": {"plan": {"noul": 0.4}, "part": {"noul": 0.1}}}),
+        ("part", 1, {"scores": {"plan": {"noul": 0.1}, "part": {"noul": 0.4}}}),
+        ("failed_call", 1, {"scores": None}),
+        ("no_score", 1, {"scores": {"plan": {"noul": 0.1}}}),
+        ("not_a_number", 1, {"scores": {"plan": {"noul": 0.1}, "part": {"noul": "nan"}}}),
+        ("no_key", 0, {"key": ""}),
+        ("private_chat", 0, {"chat": _S37_OWNER}),
+        ("one_monologue", 0, {"answer": "（今天好开心，她低头没说话，明天见，想先看看对方怎么回答再决定）"}),
+        ("open_bracket", 0, {"answer": "（笑）今天好开心（她低头没说话，明天见（逃）"}),
+    ):
+        got, asked = reply(**kwargs)
+        check(f"held_answer_stays_{case}", "今天好开心" not in " ".join(got.out.bubbles), got.out.bubbles)
+        check(f"held_answer_asked_{case}", len(asked) == asks, asked)
+    # An answer that the parse sends as it is gets no second look.
+    got, asked = reply("（笑）今天好开心（逃）")
+    check("held_answer_not_for_a_sent_one", "今天好开心" in " ".join(got.out.bubbles) and not asked, (got.out.bubbles, asked))
+
+
 def test_s920_repeat_kept_direct() -> None:
     """A member who calls her gets an answer, also when the answer repeats her bubble of 10 s
     before (a second member can ask the same). (Synthetic IDs and text.)"""
@@ -18262,6 +18316,7 @@ def _check_focused_replies() -> None:
     test_topic_writers()
     test_topic_quotes()
     test_topic_interruption()
+    test_held_answer_second_look()
     test_later_quote_scope()
     test_quote_gaps()
     test_quote_at_delivery()
