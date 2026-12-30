@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 try:
     from datetime import UTC
@@ -45,7 +45,7 @@ from ..i18n import (
     template_variants,
 )
 from ..i18n import t as i18n_t
-from ..jev import REPEAT_MIN, looks_like_a_plan, repeat_score
+from ..jev import HELD_MAX, REPEAT_MIN, held_scores, looks_like_a_plan, repeat_score
 from ..link_digest import digest_note, digest_urls_cached, digest_without_request
 from ..llm import answer_route, chat_scope, direct_reply, reply_model_for_all
 from ..llm_types import OnText
@@ -77,6 +77,7 @@ from ..reply_parse import (
     is_pass,
     is_reasoning_leak,
     mend_directives,
+    own_brackets_only,
     parse_quote_ref,
     parse_reaction,
     parse_reaction_big,
@@ -102,6 +103,7 @@ from .reply_trace import note as note_decision
 if TYPE_CHECKING:
     from ..db.store import Store
     from ..handlers import AppContext, PendingTurn
+    from ..reply_parse import _Bubble
 
 log = logging.getLogger("tgbot")
 
@@ -1456,6 +1458,21 @@ async def _guard_answer(
     return raw
 
 
+async def _second_look(raw: str, options: dict[str, Any], settings: Any, chat_id: int, store: Any) -> _ParseResult | None:
+    """The parse of an answer that the bracket rule held back as a whole, or None: it stays held back. It goes out only
+    when its words stand between asides (`open_blocks` of the parse), no other bracket is left in them, and Jev reads the
+    exact bubbles as chat (`held_scores`). The INFO line has the two scores."""
+    changes: list[str] = []
+    bubbles, emotion = parse_reply_bubbles(raw, changes=changes, open_blocks=True, **options)
+    if not bubbles or not all(own_brackets_only(bubble.text) for bubble in bubbles):
+        return None
+    scores = await held_scores("\n".join(bubble.text for bubble in bubbles), settings, chat_id, store=store)
+    sent = scores is not None and max(scores) < HELD_MAX
+    log_event(log, "Held answer looked at again chat=%s bubbles=%d plan=%s part=%s sent=%s", chat_id, len(bubbles),
+              *(("none", "none") if scores is None else (f"{score:.2f}" for score in scores)), "yes" if sent else "no")
+    return _ParseResult(bubbles, emotion, changes) if sent else None
+
+
 def _guard_bubbles(
     segments: Sequence[str],
     quote_ids: Sequence[int],
@@ -1587,6 +1604,14 @@ def guard_empty(
     return result
 
 
+class _ParseResult(NamedTuple):
+    """One parse of an answer, with its list of changes."""
+
+    bubbles: list[_Bubble]
+    emotion: str | None
+    changes: list[str]
+
+
 @dataclass(frozen=True)
 class Parsed:
     """The answer as bubbles: the result of the `parse` stage (`_parse_answer`).
@@ -1688,21 +1713,20 @@ def _parse_answer(
     message: Message,
     raw: str,
     prompt: Built,
+    result: _ParseResult,
     *,
     direct: bool,
     line_count: int,
     batch_mids: dict[int, int] | None,
-    options: dict[str, Any],
-    link_id: str,
     one_member: bool = False,
     excluded: frozenset[int] = frozenset(),
 ) -> Parsed:
     """The `parse` stage: the bubbles of the answer, with their quote IDs and prefixes, and the emotion.
 
-    One parse (`parse_reply_bubbles`, with `options`, the result of `_parse_options`) gives the bubbles with
-    their quote IDs and prefixes. A quote ID becomes a message ID: an ID of the batch stays, a history number
-    goes to its row (`prompt.by_mid`, then `prompt.by_index`), a line number of a numbered batch becomes `-n`,
-    any other is 0. Between the parse and the IDs, `feel_reply` applies `[[felt:...]]` (a store
+    `result` is the one parse of the answer (`parse_reply_bubbles`, with the result of `_parse_options`), or the parse
+    that `_second_look` let out: the bubbles with their quote IDs and prefixes.
+    A quote ID becomes a message ID: an ID of the batch stays, a history number goes to its row (`prompt.by_mid`,
+    then `prompt.by_index`), a line number of a numbered batch becomes `-n`, any other is 0. Between the parse and the IDs, `feel_reply` applies `[[felt:...]]` (a store
     write), as before the split. A numbered batch counts as one message for the feeling when
     `one_member` is True: each line is from that member (for example the two lines of the private
     short-line hold).
@@ -1715,10 +1739,7 @@ def _parse_answer(
     settings = ctx.settings
     chat_id = message.chat.id
     by_mid, by_index = prompt.by_mid, prompt.by_index
-    bubbles, emotion = parse_reply_bubbles(
-        raw, sticker_enabled=settings.sticker_enabled, changes=(parse_changes := []), link_id=link_id,
-        **options,
-    )
+    bubbles, emotion, parse_changes = result
     segments = [bubble.text for bubble in bubbles]
     if parse_changes:
         # Text that she wrote does not go out: a line tells it (AGENTS.md, "Logs").
@@ -1876,8 +1897,13 @@ async def compose_reply(
         options["whole_first"] = True
     links = known.state.her.links
     link_id = chosen_link(raw, links, topic="reply", chat_id=chat_id) if links else ""
+    parse = {"sticker_enabled": ctx.settings.sticker_enabled, "link_id": link_id, **options}
+    bubbles, emotion = parse_reply_bubbles(raw, changes=(changes := []), **parse)
+    result = _ParseResult(bubbles, emotion, changes)
+    if not bubbles and "dropped:bracket" in changes and not on_screen() and (voice is None or voice.note is None):
+        result = await _second_look(raw, parse, ctx.settings, chat_id, ctx.store) or result
     parsed = _parse_answer(
-        ctx, message, raw, prompt, direct=direct, line_count=line_count, batch_mids=batch_mids, options=options, link_id=link_id,
+        ctx, message, raw, prompt, result, direct=direct, line_count=line_count, batch_mids=batch_mids,
         one_member=one_member, excluded=excluded,
     )
     note = voice.note_for(parsed.segments, **options) if voice is not None else None

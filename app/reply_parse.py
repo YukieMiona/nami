@@ -311,6 +311,27 @@ def _is_standalone_bracket_block(chunk: str) -> bool:
         inner = stripped[1:-1].strip()
         return bool(_REASONING_PREFIX_RE.match(inner))
     return False
+_INNER_ASIDE_RE = re.compile(r"[(（][^()（）]*[)）]")
+
+
+def _words_between_asides(chunk: str) -> bool:
+    """True if a bubble that `_is_standalone_bracket_block` holds back has words of its own outside each round bracket,
+    as in （笑）今天好开心（她低头没说话）明天见（逃）. An open bracket, a square one or a removed note gives False."""
+    text = chunk.strip()
+    if text[:1] not in ("(", "（"):
+        return False
+    while (rest := _INNER_ASIDE_RE.sub(" ", text)) != text:
+        text = rest
+    return _letters(text) > 0 and _NOTE_SLOT not in text and not _ANY_BRACKET_RE.search(text)
+
+
+def own_brackets_only(text: str) -> bool:
+    """True if each bracket of a parsed bubble belongs to a face, an aside or a detail. The parse takes out a short pair with
+    other words. A long one, one with two widths or a deep one stays in the bubble."""
+    rest = _ASIDE_RE.sub("", _full_width_asides(_FACE_RE.sub("", text)))
+    return not _ANY_BRACKET_RE.search(_put_for_details(rest, lambda _: ""))
+
+
 # Splitting rule: 3+ consecutive pipes, blank lines, or a line break before more text trigger segments. The spaces after a
 # line break (an indent, or the space that the parse writes for a directive) belong to the break: without them the two
 # lines became one bubble with a comma after the full stop.
@@ -1670,6 +1691,7 @@ def _parse_bubbles(
     names: Iterable[str] = (),
     whole_first: bool = False,
     link_id: str = "",
+    open_blocks: bool = False,
 ) -> tuple[list[_Bubble], list[str], bool]:
     """The one parse of a reply: (bubbles, emotion directives, wanted a reaction).
 
@@ -1719,7 +1741,7 @@ def _parse_bubbles(
     for index, ((start, end), tagged) in enumerate(zip(spans, chunk_ids, strict=True)):
         # Removing a note can expose a broken tag at the end of this bubble.
         chunk = _DANGLING_DIRECTIVE_RE.sub(" ", text[start:end])
-        block = _is_standalone_bracket_block(chunk)
+        block = _is_standalone_bracket_block(chunk) and not (open_blocks and _words_between_asides(chunk))
         chunk = chunk.replace(_NOTE_SLOT, "")
         limit = 0 if whole_first and not bubbles else max_sentences
         quote_id = tagged or pending
@@ -1735,7 +1757,7 @@ def _parse_bubbles(
         if block and changes is not None and _letters(chunk):
             changes.append("dropped:bracket")
         for sub in subs:
-            if _is_standalone_bracket_block(sub):
+            if _is_standalone_bracket_block(sub) and not (open_blocks and _words_between_asides(sub)):
                 if changes is not None:
                     changes.append("dropped:bracket")
                 continue
@@ -1827,6 +1849,7 @@ def parse_reply_bubbles(
     names: Iterable[str] = (),
     whole_first: bool = False,
     link_id: str = "",
+    open_blocks: bool = False,
 ) -> tuple[list[_Bubble], str | None]:
     """The bubbles of `parse_reply` with their quote IDs and reply prefixes, and the emotion, from one parse.
 
@@ -1835,13 +1858,14 @@ def parse_reply_bubbles(
     has the ID of its first part that has one) and `prefix` (the reply prefix, author and quoted text,
     that the model copied at the start of the bubble). The reply path calls this function, so the answer
     of the model is parsed one time.
-    `changes` and `whole_first` are as in `parse_reply`.
+    `changes` and `whole_first` are as in `parse_reply`. `open_blocks`: a bubble between two asides with words of its
+    own is not held back (`_words_between_asides`). Only for the answer that a second look let out (`compose._second_look`).
     """
     if not raw:
         return [], None
     bubbles, emotions, wanted_reaction = _parse_bubbles(
         raw, max_segments=max_segments, max_sentences=max_sentences, hour=hour, changes=changes,
-        names=tuple(names), whole_first=whole_first, link_id=link_id,
+        names=tuple(names), whole_first=whole_first, link_id=link_id, open_blocks=open_blocks,
     )
 
     emotion: str | None = None
