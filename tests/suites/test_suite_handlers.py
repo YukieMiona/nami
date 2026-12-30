@@ -11221,16 +11221,23 @@ def test_s41_the_early_read_stops_cleanly() -> None:
 def test_s41_typing_from_the_take_to_the_first_bubble() -> None:
     """A direct batch sends "typing" when the batch is taken (after the gates), and again after each
     `TYPING_REPEAT_SECONDS` until the first bubble, also with no typing pause. The model answers only when the third
-    action is there, so the order of the events decides and a slow machine changes nothing. (Synthetic IDs and text.)"""
+    action is there, and a pause of 1 s or more ends after 0.05 s and is recorded with the seconds that the program asked for.
+    So the order of the events decides, and a slow machine changes nothing. (Synthetic IDs and text.)"""
     print("\n--- Section 41: typing from the take to the first bubble ---")
     from unittest.mock import patch
 
     from tests.doubles import replykit as kit
 
-    from app.handlers import core
-
     events: list[str] = []
+    pauses: list[float] = []
     third = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def short_sleep(delay, *args):
+        if delay >= 1:
+            events.append("pause")
+            pauses.append(delay)
+        return await real_sleep(min(delay, 0.05), *args)
 
     class WaitingLLM(kit.FakeLLM):
         async def _until_the_third(self) -> None:
@@ -11258,13 +11265,13 @@ def test_s41_typing_from_the_take_to_the_first_bubble() -> None:
             events.append("bubble")
             return await super().send_message(*args, **kwargs)
 
-    # Telegram shows an action for 5 seconds: a longer pause between two actions leaves a gap.
-    check("s41_typing_repeats_before_it_ends", 0 < core.TYPING_REPEAT_SECONDS < 5, core.TYPING_REPEAT_SECONDS)
-    with patch.object(core, "TYPING_REPEAT_SECONDS", 0.05):
+    with patch.object(asyncio, "sleep", short_sleep):
         out = kit.reply_once(_s41_settings(), kit.chat(_S41_OWNER), [kit.turn("在吗", _S41_OWNER, "Mio")],
                              bot=TypingBot(), llm=WaitingLLM("在呀"))
     before_first = events[:events.index("bubble")] if "bubble" in events else events
-    check("s41_typing_at_the_take", "typing" in events[:events.index("model")], events)
+    # Telegram shows an action for 5 seconds: a longer pause between two actions leaves a gap.
+    check("s41_typing_repeats_before_it_ends", bool(pauses) and max(pauses) < 5, pauses)
+    check("s41_typing_at_the_take", events[:1] == ["typing"], events)
     check("s41_typing_again_before_the_bubble", before_first.count("typing") >= 3, events)
     check("s41_typing_reply_sent", out.bubbles == ["在呀"], out.bubbles)
 
