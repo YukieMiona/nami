@@ -77,6 +77,7 @@ from ..reply_parse import (
     is_pass,
     is_reasoning_leak,
     mend_directives,
+    own_brackets_only,
     parse_quote_ref,
     parse_reaction,
     parse_reaction_big,
@@ -1459,11 +1460,11 @@ async def _guard_answer(
 
 async def _second_look(raw: str, options: dict[str, Any], settings: Any, chat_id: int, store: Any) -> _ParseResult | None:
     """The parse of an answer that the bracket rule held back as a whole, or None: it stays held back. It goes out only
-    when its words stand between asides (`open_blocks` of the parse) and Jev reads the exact bubbles as chat
-    (`held_scores`). The INFO line has the two scores."""
+    when its words stand between asides (`open_blocks` of the parse), no other bracket is left in them, and Jev reads the
+    exact bubbles as chat (`held_scores`). The INFO line has the two scores."""
     changes: list[str] = []
     bubbles, emotion = parse_reply_bubbles(raw, changes=changes, open_blocks=True, **options)
-    if not bubbles:
+    if not bubbles or not all(own_brackets_only(bubble.text) for bubble in bubbles):
         return None
     scores = await held_scores("\n".join(bubble.text for bubble in bubbles), settings, chat_id, store=store)
     sent = scores is not None and max(scores) < HELD_MAX

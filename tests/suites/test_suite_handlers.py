@@ -9189,6 +9189,11 @@ def test_held_answer_second_look() -> None:
         ("private_chat", 0, {"chat": _S37_OWNER}),
         ("one_monologue", 0, {"answer": "（今天好开心，她低头没说话，明天见，想先看看对方怎么回答再决定）"}),
         ("open_bracket", 0, {"answer": "（笑）今天好开心（她低头没说话，明天见（逃）"}),
+        # Jev would read `[link]` in the place of the link and of the words right after it.
+        ("link", 0, {"answer": "（笑）今天好开心 https://example.org/a，其实不想理他（她低头没说话）明天见（逃）"}),
+        ("handle", 0, {"answer": "（笑）今天好开心 @synthetic_user（她低头没说话）明天见（逃）"}),
+        ("long_bracket", 0, {"answer": "（笑）今天好开心（" + "她其实不想去，先装作开心，" * 5 + "）明天见（逃）"}),
+        ("two_widths", 0, {"answer": "（笑）今天好开心（其实不想理他)明天见（逃）"}),
     ):
         got, asked = reply(**kwargs)
         check(f"held_answer_stays_{case}", "今天好开心" not in " ".join(got.out.bubbles), got.out.bubbles)

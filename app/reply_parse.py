@@ -325,6 +325,13 @@ def _words_between_asides(chunk: str) -> bool:
     return _letters(text) > 0 and _NOTE_SLOT not in text and not _ANY_BRACKET_RE.search(text)
 
 
+def own_brackets_only(text: str) -> bool:
+    """True if each bracket of a parsed bubble belongs to a face, an aside or a detail. The parse takes out a short pair with
+    other words. A long one, one with two widths or a deep one stays in the bubble."""
+    rest = _ASIDE_RE.sub("", _full_width_asides(_FACE_RE.sub("", text)))
+    return not _ANY_BRACKET_RE.search(_put_for_details(rest, lambda _: ""))
+
+
 # Splitting rule: 3+ consecutive pipes, blank lines, or a line break before more text trigger segments. The spaces after a
 # line break (an indent, or the space that the parse writes for a directive) belong to the break: without them the two
 # lines became one bubble with a comma after the full stop.

@@ -146,8 +146,12 @@ async def close_jev_client() -> None:
 
 
 async def ask(texts: Iterable[tuple[str, str]], questions: dict[str, Any], settings: Any, store: Any, what: str, *,
-              each: int | None = None, chars: int | None = None, names: Iterable[str] = ()) -> dict[str, Any] | None:
+              each: int | None = None, chars: int | None = None, names: Iterable[str] = (),
+              exact: bool = False) -> dict[str, Any] | None:
     """One query to Jev. The answers object, or None without a key or if the call fails.
+
+    `exact`: no call when the scrub would change a text. Then Jev would judge other words than the caller has: a link
+    takes the Chinese words right after it too.
 
     `texts` has a label (fixed text) and a text for each part of the state. Each text is scrubbed here, with the
     names of the members who used /forgetme from `store` and with `names`, and then cut to `each`. The state is
@@ -171,7 +175,11 @@ async def ask(texts: Iterable[tuple[str, str]], questions: dict[str, Any], setti
     for index, (label, text) in enumerate(texts):
         state += ("\n" if index else "") + label
         room = [limit for limit in (each, None if chars is None else max(0, chars - len(state))) if limit is not None]
-        state += scrub(text, muted, forgotten, names, min(room, default=None))
+        clean = scrub(text, muted, forgotten, names, min(room, default=None))
+        if exact and clean != text.strip():
+            log.info("Jev not asked for=%s reason=text_would_change", what.replace(" ", "_"))
+            return None
+        state += clean
     return await _post(state[:chars], questions, settings, what)
 
 
@@ -262,14 +270,15 @@ async def looks_like_a_plan(raw: str, settings: Any, chat_id: int, max_segments:
 async def held_scores(text: str, settings: Any, chat_id: int, *, store: Any) -> tuple[float, float] | None:
     """Two scores for the words of an answer that the parse holds back: is it a plan, and does a part of it show her
     thoughts. The caller sends the words only when both are below HELD_MAX. Only a group can go to Jev. None without a
-    key, for a text that Jev would not read to its end, or if the call fails: the answer stays held back."""
+    key, for a text that Jev would not read as it is (a link, a masked name, too long), or if the call fails: the answer
+    stays held back."""
     if not may_send(settings, chat_id, owner_private=False) or not text or len(text) > RAW_CHARS:
         return None
     questions = {
         key: {"type": "noul", "instructions": with_output_language(question, "en", "the answer", follow_chat=False)}
         for key, question in (("plan", _PLAN_QUESTION), ("part", _PART_QUESTION))
     }
-    answers = await ask([("", text)], questions, settings, store, "held answer")
+    answers = await ask([("", text)], questions, settings, store, "held answer", exact=True)
     if answers is None:
         return None
     try:
