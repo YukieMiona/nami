@@ -60,7 +60,7 @@ from app.handlers.games import on_choose_command
 from app.handlers.gates import check_early_dismiss
 from app.i18n import t as i18n_t
 from app.pacing import Pacing
-from app.reply_parse import pangu, parse_reply
+from app.reply_parse import pangu, parse_reply, parse_reply_bubbles
 
 PASS = 0
 FAIL = 0
@@ -9193,6 +9193,9 @@ def test_held_answer_second_look() -> None:
         got, asked = reply(**kwargs)
         check(f"held_answer_stays_{case}", "今天好开心" not in " ".join(got.out.bubbles), got.out.bubbles)
         check(f"held_answer_asked_{case}", len(asked) == asks, asked)
+    # A bubble with no words outside the brackets is held back by the parse itself, before Jev.
+    parse_reply_bubbles("（她想先看看对方怎么回答再决定）", changes=(changes := []), open_blocks=True)
+    check("held_answer_no_words_outside", changes == ["dropped:bracket"], changes)
     # An answer that the parse sends as it is gets no second look.
     got, asked = reply("（笑）今天好开心（逃）")
     check("held_answer_not_for_a_sent_one", "今天好开心" in " ".join(got.out.bubbles) and not asked, (got.out.bubbles, asked))

@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 try:
     from datetime import UTC
@@ -1469,7 +1469,7 @@ async def _second_look(raw: str, options: dict[str, Any], settings: Any, chat_id
     sent = scores is not None and max(scores) < HELD_MAX
     log_event(log, "Held answer looked at again chat=%s bubbles=%d plan=%s part=%s sent=%s", chat_id, len(bubbles),
               *(("none", "none") if scores is None else (f"{score:.2f}" for score in scores)), "yes" if sent else "no")
-    return (bubbles, emotion, changes) if sent else None
+    return _ParseResult(bubbles, emotion, changes) if sent else None
 
 
 def _guard_bubbles(
@@ -1603,8 +1603,12 @@ def guard_empty(
     return result
 
 
-#: The bubbles, the emotion and the changes of one parse of an answer.
-type _ParseResult = tuple[list[_Bubble], str | None, list[str]]
+class _ParseResult(NamedTuple):
+    """One parse of an answer, with its list of changes."""
+
+    bubbles: list[_Bubble]
+    emotion: str | None
+    changes: list[str]
 
 
 @dataclass(frozen=True)
@@ -1894,7 +1898,7 @@ async def compose_reply(
     link_id = chosen_link(raw, links, topic="reply", chat_id=chat_id) if links else ""
     parse = {"sticker_enabled": ctx.settings.sticker_enabled, "link_id": link_id, **options}
     bubbles, emotion = parse_reply_bubbles(raw, changes=(changes := []), **parse)
-    result: _ParseResult = (bubbles, emotion, changes)
+    result = _ParseResult(bubbles, emotion, changes)
     if not bubbles and "dropped:bracket" in changes and not on_screen() and (voice is None or voice.note is None):
         result = await _second_look(raw, parse, ctx.settings, chat_id, ctx.store) or result
     parsed = _parse_answer(
