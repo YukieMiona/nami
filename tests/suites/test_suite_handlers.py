@@ -11219,43 +11219,53 @@ def test_s41_the_early_read_stops_cleanly() -> None:
 
 
 def test_s41_typing_from_the_take_to_the_first_bubble() -> None:
-    """A direct batch sends "typing" when the batch is taken (after the gates), and again each
-    `TYPING_REPEAT_SECONDS` until the first bubble, also with no typing pause. (Synthetic IDs and text.)"""
+    """A direct batch sends "typing" when the batch is taken (after the gates), and again after each
+    `TYPING_REPEAT_SECONDS` until the first bubble, also with no typing pause. The model answers only when the third
+    action is there, so the order of the events decides and a slow machine changes nothing. (Synthetic IDs and text.)"""
     print("\n--- Section 41: typing from the take to the first bubble ---")
+    from unittest.mock import patch
+
     from tests.doubles import replykit as kit
 
-    class SlowLLM(kit.FakeLLM):
+    from app.handlers import core
+
+    events: list[str] = []
+    third = asyncio.Event()
+
+    class WaitingLLM(kit.FakeLLM):
+        async def _until_the_third(self) -> None:
+            events.append("model")
+            with contextlib.suppress(TimeoutError):  # with no repeat, the checks below fail and the run ends
+                await asyncio.wait_for(third.wait(), 10)
+
         async def chat(self, messages, **kwargs):
-            await asyncio.sleep(5.5)
+            await self._until_the_third()
             return await super().chat(messages, **kwargs)
 
         stream = chat
 
         async def chat_with_tools(self, messages, tools, **kwargs):
-            await asyncio.sleep(5.5)
+            await self._until_the_third()
             return await super().chat_with_tools(messages, tools, **kwargs)
 
     class TypingBot(kit.FakeBot):
-        def __init__(self) -> None:
-            super().__init__()
-            self.typing: list[float] = []
-            self.first = 0.0
-
         async def send_chat_action(self, *args, **kwargs):
-            self.typing.append(time.monotonic())
+            events.append("typing")
+            if events.count("typing") == 3:
+                third.set()
 
         async def send_message(self, *args, **kwargs):
-            self.first = self.first or time.monotonic()
+            events.append("bubble")
             return await super().send_message(*args, **kwargs)
 
-    bot = TypingBot()
-    start = time.monotonic()
-    out = kit.reply_once(_s41_settings(), kit.chat(_S41_OWNER), [kit.turn("在吗", _S41_OWNER, "Mio")], bot=bot,
-                         llm=SlowLLM("在呀"))
-    before_first = [t - start for t in bot.typing if t <= bot.first]
-    check("s41_typing_at_the_take", bool(before_first) and before_first[0] < 1.0, str(before_first))
-    check("s41_typing_again_before_the_bubble", len(before_first) >= 2 and 3.5 < before_first[1] < 5.5,
-          f"{before_first} first={bot.first - start:.1f}")
+    # Telegram shows an action for 5 seconds: a longer pause between two actions leaves a gap.
+    check("s41_typing_repeats_before_it_ends", 0 < core.TYPING_REPEAT_SECONDS < 5, core.TYPING_REPEAT_SECONDS)
+    with patch.object(core, "TYPING_REPEAT_SECONDS", 0.05):
+        out = kit.reply_once(_s41_settings(), kit.chat(_S41_OWNER), [kit.turn("在吗", _S41_OWNER, "Mio")],
+                             bot=TypingBot(), llm=WaitingLLM("在呀"))
+    before_first = events[:events.index("bubble")] if "bubble" in events else events
+    check("s41_typing_at_the_take", "typing" in events[:events.index("model")], events)
+    check("s41_typing_again_before_the_bubble", before_first.count("typing") >= 3, events)
     check("s41_typing_reply_sent", out.bubbles == ["在呀"], out.bubbles)
 
 
