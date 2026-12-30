@@ -1627,7 +1627,7 @@ def _parse_options(ctx: AppContext, prompt: Built, hour: int) -> dict[str, Any]:
 
 
 def _off_topic_marks(prompt: Built, turns: Sequence[PendingTurn], topic_id: int) -> frozenset[int]:
-    """Check resolved marks, not their spelling: an ID can also be a history index or a batch line.
+    """Check the topic after resolving each mark. An ID can also be a history index or a batch line.
 
     A positive number is a Telegram ID and -n is the original batch line n. Keep both maps and
     the entire transcript intact so an excluded mark cannot fall through to a different row.

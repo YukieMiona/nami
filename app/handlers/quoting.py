@@ -137,7 +137,7 @@ def quote_text(quote: object) -> str:
 
 
 def quote_history(store: Store, chat_id: int, limit: int, topic_id: int) -> list[dict]:
-    """Keep the chat window and its order. Only quotes, not the prompt, stay in one topic."""
+    """Keep the order of the chat window. Only quotes stay in one topic. The prompt includes all topics."""
     return [row for row in store.messages.recent(chat_id, limit) if row.get("topic_id", 0) == topic_id]
 
 
