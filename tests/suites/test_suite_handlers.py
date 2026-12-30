@@ -9189,6 +9189,8 @@ def test_held_answer_second_look() -> None:
         ("private_chat", 0, {"chat": _S37_OWNER}),
         ("one_monologue", 0, {"answer": "（今天好开心，她低头没说话，明天见，想先看看对方怎么回答再决定）"}),
         ("open_bracket", 0, {"answer": "（笑）今天好开心（她低头没说话，明天见（逃）"}),
+        # The parse would cut the open bracket at the end, and Jev would read only the first words.
+        ("open_at_the_end", 0, {"answer": "（笑）今天好开心（其实不想理他（她低头没说话）"}),
         # Jev would read `[link]` in the place of the link and of the words right after it.
         ("link", 0, {"answer": "（笑）今天好开心 https://example.org/a，其实不想理他（她低头没说话）明天见（逃）"}),
         ("handle", 0, {"answer": "（笑）今天好开心 @synthetic_user（她低头没说话）明天见（逃）"}),
