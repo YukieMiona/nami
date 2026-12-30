@@ -45,7 +45,6 @@ from .quoting import (
     QUOTE_LIMIT,
     clean_quote_snippet,
     is_synthetic_quote_label,
-    quote_history,
     quote_text,
     reply_kwargs,
     reply_target,
@@ -419,7 +418,7 @@ def _bubble_gone(exc: BaseException) -> bool:
 def latest_human_mid(store: Store, chat_id: int, bot_id: int, topic_id: int = 0) -> int:
     """Get the message_id of the most recent human message in the chat to detect interjections."""
     with contextlib.suppress(_STORE_READ_ERRORS):
-        rows = quote_history(store, chat_id, 3, topic_id)
+        rows = store.messages.recent(chat_id, 3, topic_id=topic_id)
         for r in reversed(rows or ()):
             uid = int(r.get("user_id") or 0)
             mid = int(r.get("message_id") or 0)
@@ -433,7 +432,7 @@ def was_interrupted_by_human(store: Store, chat_id: int, bot_id: int, baseline_m
     if baseline_mid <= 0:
         return False
     with contextlib.suppress(_STORE_READ_ERRORS):
-        rows = quote_history(store, chat_id, 1, topic_id)
+        rows = store.messages.recent(chat_id, 1, topic_id=topic_id)
         if rows:
             last_r = rows[-1]
             uid = int(last_r.get("user_id") or 0)

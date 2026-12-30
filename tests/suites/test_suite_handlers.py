@@ -18186,9 +18186,65 @@ def test_topic_quotes() -> None:
                 check(name + "_prompt", old.text in str(got.out.llm.prompts))
 
 
+def test_topic_interruption() -> None:
+    """A member of the topic writes between two bubbles: the second one names its message again. Lines of another
+    topic, before or after that line, do not hide it, and alone they are no interruption."""
+    from tests.doubles import replykit as kit
+
+    other = [(333, "Ren", text, mid, 9) for mid, text in ((721, "明天要下雨"), (722, "带伞了吗"), (723, "没带"))]
+    line = (222, "Ash", "周末吃什么", 730, 8)
+    for i, (case, during_model, between, want) in enumerate((
+        ("own_topic", [], [line], [720, 720]),
+        ("hidden_by_newer_line", [], [line, (333, "Ren", "明天要下雨", 731, 9)], [720, 720]),
+        ("after_busy_topic", other, [line], [720, 720]),
+        ("only_other_topic", [], other, [720, 0]),
+    )):
+        chat = -101600 - i
+        store = Store(":memory:")
+
+        def add(rows, *, to=store, chat=chat) -> None:
+            for uid, name, text, mid, topic in rows:
+                to.messages.record(chat, uid, name, text, message_id=mid, topic_id=topic)
+
+        add([(111, "Mio", "下班了吗", 720, 8)])
+
+        class Bot(kit.FakeBot):
+            pending = between
+            put = staticmethod(add)
+
+            async def send_chat_action(self, *args, **kwargs):
+                if len(self.sends) == 1:
+                    rows, self.pending = self.pending, []
+                    self.put(rows)
+
+        class BusyLLM(kit.FakeLLM):
+            pending = during_model
+            put = staticmethod(add)
+
+            async def chat(self, messages, **kwargs):
+                rows, self.pending = self.pending, []
+                self.put(rows)
+                return await super().chat(messages, **kwargs)
+
+        settings = kit.settings(
+            owner_ids=frozenset({111}), allowed_chat_ids=frozenset({chat}), allow_any_chat=False, segment_delay_min=0.001,
+            segment_delay_max=0.001, sticker_enabled=False, stream_enabled=False, reply_delay_enabled=False,
+        )
+        out = kit.reply_once(
+            settings, kit.chat(chat, "Game Hall"),
+            [kit.turn("下班了吗", 111, "Mio", message_id=720, is_topic_message=True, message_thread_id=8)],
+            llm=BusyLLM("西山的风景不错|||记得带水"), bot=Bot(bot_id=999), bot_id=999, rows_of=(chat,), store=store,
+        )
+        stored = [int(row["reply_to_id"]) for row in out.rows[chat] if row["user_id"] == 999]
+        shown = [int(getattr(sent.kwargs.get("reply_parameters"), "message_id", 0) or 0) for sent in out.bot.sends]
+        check(f"topic_interruption_{case}", (stored, shown[1:]) == (want, want[1:]), (stored, shown))
+        store.close()
+
+
 def _check_focused_replies() -> None:
     test_topic_writers()
     test_topic_quotes()
+    test_topic_interruption()
     test_later_quote_scope()
     test_quote_gaps()
     test_quote_at_delivery()

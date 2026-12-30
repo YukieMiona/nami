@@ -339,12 +339,15 @@ class Messages(TableGroup):
             self._since_prune[chat_id] = self._since_prune.get(chat_id, 0) + 1
         return rowid
 
-    def recent(self, chat_id: int, limit: int) -> list[dict]:
-        """Leave a voice out of other turns until its handler finishes. Later lines do not wait for it."""
+    def recent(self, chat_id: int, limit: int, *, topic_id: int | None = None) -> list[dict]:
+        """Leave a voice out of other turns until its handler finishes. Later lines do not wait for it.
+
+        With `topic_id`, the last `limit` rows of that topic, however many rows of other topics came after them."""
         with self._lock:
             cursor = self._conn.execute(
-                f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ? ORDER BY m.id DESC",
-                (chat_id,),
+                f"SELECT {_LINE_COLUMNS} WHERE m.chat_id = ?"
+                f"{'' if topic_id is None else ' AND m.topic_id = ?'} ORDER BY m.id DESC",
+                (chat_id,) if topic_id is None else (chat_id, topic_id),
             )
             ready = (dict(r) for r in cursor if not self._waiting(chat_id, r))
             rows = list(islice(ready, limit if limit >= 0 else None))
