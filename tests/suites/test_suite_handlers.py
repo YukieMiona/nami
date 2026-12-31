@@ -15514,6 +15514,34 @@ def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
 
     _room(cut, llm=replykit.FakeLLM("one|||two|||three|||four"), reply_segments_max=5, reply_segments_hard_max=2)
 
+    async def blank(client, ctx, bot, llm):
+        got = await _room_ask(client, _room_body("hello there"))
+        check("companion_sends_no_blank_bubble", got[1] == "fine" and [r[1] for r in _room_rows(ctx)] == ["hello there", "fine"],
+              (got, _room_rows(ctx)))
+
+    for unseen in "\u3000\u200b\u2800\u3164":
+        _room(blank, llm=replykit.FakeLLM(f"fine|||:{unseen}:"))
+
+    async def nothing(client, ctx, bot, llm):
+        got = await _room_ask(client, _room_body("hello there"))
+        check("companion_refuses_an_answer_that_nobody_sees", got[1] == "" and "error" in got[2] and "\u200b" not in [r[1] for r in _room_rows(ctx)], (got, _room_rows(ctx)))
+
+    _room(nothing, llm=replykit.FakeLLM("\u200b"))
+
+    async def slot(client, ctx, bot, llm):
+        got = await _room_ask(client, _room_body("hello there"))
+        check("companion_blank_bubble_takes_no_place", "alpha" in got[1] and "bravo" in got[1], got)
+
+    _room(slot, llm=replykit.FakeLLM("alpha " * 33 + "a|||" + "bravo " * 33 + "bb|||:\u200b:"), reply_segments_max=5, reply_segments_hard_max=2)
+
+    async def left_out(client, ctx, bot, llm):
+        with patch.object(companion, "log_event") as lines:
+            await _room_ask(client, _room_body("hello there"))
+        said = [call.args[1] % call.args[2:] for call in lines.call_args_list]
+        check("companion_logs_a_bubble_that_is_left_out", any("left_out=1" in line for line in said), said)
+
+    _room(left_out, llm=replykit.FakeLLM("alpha " * 25 + "|||" + "bravo " * 25), reply_segments_max=5, reply_segments_hard_max=1)
+
 
 def test_companion_start_needs_its_settings() -> None:
     """Off by default. A short key, a short mark or an unknown owner starts no server."""
