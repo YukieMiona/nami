@@ -32,6 +32,7 @@ import logging
 import re
 import sqlite3
 import time
+import unicodedata
 from collections import OrderedDict
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -166,6 +167,11 @@ def _message(owner: int, name: str, text: str) -> Any:
     )
 
 
+def _visible(text: str) -> bool:
+    """A character that a person sees. `str.strip` keeps a zero-width space and the fillers of Hangul and Braille."""
+    return any(unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp") and c not in "\u115f\u1160\u2800\u3164\uffa0" for c in text)
+
+
 class Companion:
     """Her answers for one owner. A request that comes again joins the first one, also after a lost connection."""
 
@@ -221,17 +227,17 @@ class Companion:
                     said=lambda: [words], read=known, topic_texts=(words,), shown=shown, own_tools=False,
                 )
                 HEALTH.note_success(time.time())
-                fitted = fit_bubbles(list(composed.segments), [], ctx.settings.reply_segments_hard_max,
-                                     link_index=composed.page.index if composed.page is not None else -1)
-                bubbles = fitted.texts
-                if not any(text.strip() for text in bubbles):
+                # Before the limit, because a blank bubble must not take the place of a bubble with words.
+                kept = [i for i, text in enumerate(composed.segments) if _visible(text)]
+                if not kept:
                     raise Busy("empty_answer")
+                link = -1 if composed.page is None else min(sum(i < composed.page.index for i in kept), len(kept) - 1)
+                fitted = fit_bubbles([composed.segments[i] for i in kept], [], ctx.settings.reply_segments_hard_max, link_index=link)
+                bubbles = fitted.texts
                 if state.topic_gen != topic:
                     raise Busy("new_topic")
                 if composed.page is not None:
                     bubbles = attach_link(bubbles, composed.page.url, fitted.link_index)
-                # After the address, because its index counts each bubble. A bubble can be one ideographic space.
-                bubbles = [text for text in bubbles if text.strip()]
                 if fitted.merged or fitted.left_out:
                     log_event(log, "Companion answer limited chat=%s limit=%d merged=%d left_out=%d", owner, fitted.limit,
                               fitted.merged, fitted.left_out)
