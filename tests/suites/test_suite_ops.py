@@ -5971,18 +5971,18 @@ def test_s35_data_reader_rights() -> None:
     if sys.platform != "linux":
         print("s35: mixed ownership unavailable: requires Linux")
         return
-    # As root, the offline guard stays in the child and refuses the synthetic .env outside the sandbox of the runner. The
-    # sandbox is no place for it: the job reads with the rights of another user. sudo starts the child with a clean environment.
-    if os.getuid() == 0 or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
-        print("s35: mixed ownership unavailable: it runs through sudo on GitHub-hosted runners only")
-        return
-    if not shutil.which("sudo") or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
-        print("s35: mixed ownership unavailable: non-interactive sudo is not available")
-        return
+    root = os.getuid() == 0
+    if not root:
+        if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+            print("s35: mixed ownership unavailable: sudo is restricted to GitHub-hosted runners")
+            return
+        if not shutil.which("sudo") or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
+            print("s35: mixed ownership unavailable: non-interactive sudo is not available")
+            return
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp).chmod(0o711)
-        cmd = ["sudo", "-n", sys.executable, "-B", __file__, "--error-job", tmp]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        cmd = [sys.executable, "-B", __file__, "--error-job", tmp]
+        result = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=60)
         failures = [line for line in result.stdout.splitlines() if "[FAIL]" in line]
         check("s35_error_job_install", result.returncode == 0, " ".join(failures) + "\n" + result.stderr)
 
