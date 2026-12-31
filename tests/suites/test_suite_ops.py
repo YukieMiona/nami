@@ -456,6 +456,48 @@ def test_s8_the_readiness_middleware() -> None:
     for error in (BrokenPipeError("mock closed pipe"), ValueError("mock closed stream")):
         check(f"s8_stdout_failure_preserves_updates_{type(error).__name__}", asyncio.run(broken_stdout_case(error)))
 
+    async def counted_polls():
+        now = [100.0]
+        given = [[object(), object()], [], [object()], [], []]
+        batches = iter(given)
+        lines: list[str] = []
+        handler = logging.Handler()
+        handler.emit = lambda record: lines.append(f"{record.levelname} {record.getMessage()}")
+        bot = Bot(token="123456:TEST_TOKEN_FOR_READINESS")
+        bot.session.middleware(_polling_readiness(clock=lambda: now[0]))
+
+        async def make_request(_bot, method, **_kwargs):
+            return next(batches) if isinstance(method, GetUpdates) else object()
+
+        logger = logging.getLogger("tgbot")
+        old_level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        seen, kept = [], []
+        try:
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                unittest.mock.patch.object(bot.session, "make_request", new=make_request),
+            ):
+                for step in (0, 1800, 1800, 3599, 1):
+                    now[0] += step
+                    await bot(GetMe())
+                    kept.append(await bot(GetUpdates()))
+                    seen.append(list(lines))
+            return seen, all(a is b for a, b in zip(kept, given, strict=True))
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+            await bot.session.close()
+
+    seen, all_kept = asyncio.run(counted_polls())
+    check("s8_each_counted_poll_keeps_its_updates", all_kept)
+    first = "INFO Telegram polled polls=3 updates=3 seconds=3600"
+    check("s8_no_poll_count_before_one_hour", seen[1] == [], seen[1])
+    check("s8_poll_count_after_one_hour", seen[2] == [first], seen[2])
+    check("s8_a_quiet_hour_has_a_line_too", seen[3] == [first] and seen[4] == [first, "INFO Telegram polled polls=2 updates=0 seconds=3600"],
+          seen[3:])
+
     # The real entry point gives the readiness middleware to the bot, and logs no premature marker.
     from tests.suites._fixtures import request_through_bot, run_main_until_polling
 

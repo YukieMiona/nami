@@ -11,7 +11,7 @@ import re
 import sqlite3
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import AsyncExitStack
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -342,14 +342,27 @@ class EnvProxySession(AiohttpSession):
         return self._session
 
 
-def _polling_readiness(ctx: AppContext | None = None):
-    """Report the first successful poll and check the grants that existed at startup."""
+_POLL_REPORT_SECONDS = 3600.0
+
+
+def _polling_readiness(ctx: AppContext | None = None, *, clock: Callable[[], float] = time.monotonic):
+    """Report the first successful poll, check the grants that existed at startup, and count the updates each hour."""
     reported = False
+    # Without this line, a quiet chat and an intake that lost its messages look the same in the log.
+    polls = updates = 0
+    since = clock()
     grants = {chat: ctx.store.plans.get(OWNER_GROUP, str(chat)) for chat in ctx.store.owner_groups()} if ctx else {}
 
     async def observe(make_request, bot: Bot, method):
-        nonlocal reported
+        nonlocal reported, polls, updates, since
         result = await make_request(bot, method)
+        if isinstance(method, GetUpdates):
+            polls += 1
+            updates += len(result)
+            if (now := clock()) - since >= _POLL_REPORT_SECONDS:
+                log.info("Telegram polled polls=%d updates=%d seconds=%d", polls, updates, now - since)
+                polls = updates = 0
+                since = now
         if isinstance(method, GetUpdates) and not reported:
             # A broken stdout must not discard updates already received from Telegram.
             with contextlib.suppress(OSError, ValueError):
