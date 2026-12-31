@@ -230,6 +230,11 @@ class Companion:
                     raise Busy("new_topic")
                 if composed.page is not None:
                     bubbles = attach_link(bubbles, composed.page.url, fitted.link_index)
+                # After the address, because its index counts each bubble. A bubble can be one ideographic space.
+                bubbles = [text for text in bubbles if text.strip()]
+                if fitted.merged or fitted.left_out:
+                    log_event(log, "Companion answer limited chat=%s limit=%d merged=%d left_out=%d", owner, fitted.limit,
+                              fitted.merged, fitted.left_out)
                 await store.run(self._book, row_id, bubbles)
                 apply_quiet(state, owner, composed)
                 told = close_notes_told(ctx, owner, composed, bubbles)
