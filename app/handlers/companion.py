@@ -68,8 +68,9 @@ MIN_MARK = 12
 MARK_WITHIN = 1000
 #: The app adds this block after the words of the person, and to no request that it writes by itself.
 TURN_TAG = "<companion_device_context>"
-#: The engine of the app can add messages of its own after the words of the person. Each text of them starts with this.
-REMINDER = "<system-reminder>"
+#: The engine of the app can add messages of its own after the words of the person. Each text of them starts with one of these:
+#: a reminder, or the notice in the first turn after the person chose another model.
+REMINDER = ("<system-reminder>", "[model changed:")
 #: A block of data that the app or its engine writes, such as `<system-reminder>`. A person can write "<3".
 DATA_TAG = re.compile(r"</?[a-z]+(?:[-_][a-z]+)+[ >]")
 #: Her row and the row of a member hold this many characters.

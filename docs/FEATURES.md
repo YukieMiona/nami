@@ -45,7 +45,7 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
 - **Suites:** `handlers` (`test_companion_*`).
 - **Pitfalls:**
   - Do not take one sign as proof of a chat turn. The test button of the app has tools, a notice of the app has the persona, and a summary of a long talk has both. `person_words` needs the mark, the last message and the data block of a turn.
-  - The last message is not always the person: the engine of the app can add a reminder after it (`turn_messages`).
+  - The last message is not always the person: the engine of the app can add a reminder after it, or a notice in the first turn after a change of the model (`REMINDER`, `turn_messages`). Try the real app with a changed model too.
   - A gateway that changes the format can join the text blocks of a message. The words of the person then cannot be told from the data of the app: use a Messages route on both sides.
   - The app shows one bubble for each part between blank lines.
 
