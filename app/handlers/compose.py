@@ -1072,6 +1072,7 @@ async def read_context(
     quote: Quote | None,
     incoming: str,
     turns: Sequence[PendingTurn],
+    groups: bool = True,
 ) -> ReplyContext:
     """The reads of the `context` stage. It writes only the link cache, so `_flush` can start it during the typing pause.
 
@@ -1084,7 +1085,8 @@ async def read_context(
     The result has no price hint and no celebrations (`celebrations` is empty): `_finish_context`
     adds them. A part that is not available (the embedding, her notes, her activities, her cup,
     the absence, the mood tint, her other chats) gives its own WARN or INFO line, and the context
-    goes on without it.
+    goes on without it. With `groups` False nothing of her other chats is read, also
+    no impression of a member.
     """
     settings = ctx.settings
     store = ctx.store
@@ -1111,7 +1113,7 @@ async def read_context(
         chat_title = mask_muted(message.chat.title or display_name(message), muted)
         roster = [
             person
-            for person in store.profiles.active(chat_id, 12)
+            for person in store.profiles.active(chat_id, 12, other_chats=groups)
             if not mentions_muted((person.get("name") or "") + "\n" + (person.get("note") or ""), muted)
         ]
         roster = trim_roster(roster, settings.roster_chars)
@@ -1174,7 +1176,7 @@ async def read_context(
             chat_id, settings.summary_keep, since_ts=boundary.ts, after_message_id=boundary.max_id, muted=muted,
         )
         since = time.monotonic()
-        rules, around, group_lines = await _other_chats(ctx, message)
+        rules, around, group_lines = await _other_chats(ctx, message) if groups else ([], [], [])
         lap("other", since)
         query_vec = await query
     finally:
@@ -1293,6 +1295,7 @@ def _build_prompt(
     say: SaySender | None,
     voice: VoiceBox | None = None,
     members: Sequence[str] = (),
+    own_tools: bool = True,
 ) -> Built:
     """The `prompt` stage: the messages to the model, from `known`. It reads no store.
 
@@ -1334,7 +1337,7 @@ def _build_prompt(
         rows=known.rows,
         around=known.around,
         tools=_offered_tools(settings, chat_id, known, say=say, voice=voice, members=members or (incoming,),
-                             quote=quote),
+                             quote=quote) if own_tools else (),
     )
     built = build_messages(known.state, parts, settings=settings)
     note_decision(Decision("prompt", "go", "prompt_built", "prompt: built", {
@@ -1824,6 +1827,7 @@ async def compose_reply(
     own_lines: Sequence[dict[str, Any]] = (),
     shown: set[int],
     sources: PageSources | None = None,
+    own_tools: bool = True,
 ) -> Composed:
     """One reply from the model: the stages `context`, `prompt`, `model`, `guards` (the answer),
     `parse` and `guards` (the bubbles).
@@ -1842,7 +1846,7 @@ async def compose_reply(
     `said()` gives the text of each member message of the batch, for the echo guard. The guard
     calls it after the model call, and only when no bubble is on screen; None is no message.
     `streamed` tells whether the first bubble is on screen (the streamer of `on_text` sent it);
-    None is never. `ChoseSilence` (a guard) and `LLMError` (the model) go to the caller.
+    None is never. With `own_tools` False she gets no tool. `ChoseSilence` (a guard) and `LLMError` (the model) go to the caller.
     """
     on_screen = streamed or (lambda: False)
     chat_id = message.chat.id
@@ -1860,7 +1864,7 @@ async def compose_reply(
         await voice.read_moment(own_lines, ctx.store)
     prompt = _build_prompt(
         ctx, message, known, bot_name=bot_name, direct=direct, quote=quote, incoming=incoming,
-        user_line=user_line, self_title=self_title, say=say, voice=voice, members=tuple(topic_texts),
+        user_line=user_line, self_title=self_title, say=say, voice=voice, members=tuple(topic_texts), own_tools=own_tools,
     )
     if sources is None:
         sources = PageSources.for_chat(ctx, chat_id)

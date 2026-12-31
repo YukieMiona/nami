@@ -11,6 +11,7 @@ Each section does one task. The commands start in the folder of your bot (`cd ~/
 - [Use a different model](#use-a-different-model)
 - [Change her character](#change-her-character)
 - [Open the control app](#open-the-control-app)
+- [Talk to her in another app](#talk-to-her-in-another-app)
 - [Run her on a server with the code](#run-her-on-a-server-with-the-code)
 - [Back up, restore, and restart after a failure](#back-up-restore-and-restart-after-a-failure)
 - [Choose a version](#choose-a-version)
@@ -151,6 +152,21 @@ The control app is a Telegram Mini App for the owner, with her status, her chats
 4. Run `docker compose up -d`. `/panel` and your private chat with her then have a button for the app.
 
 Each request must have a signature of Telegram from a user in `OWNER_IDS`. The page itself has no data.
+
+## Talk to her in another app
+
+An app that can use a model with the Anthropic Messages format can use her as that model. This was tried with the Companion Room of DSH Go 2.3.3 in its full mode. She has the history and the memories of your private chat there. She gets no text of a group and no tool, and she cannot see pictures. Her own first messages stay in Telegram.
+
+1. Make a key with `openssl rand -hex 24`, and a random word with `openssl rand -hex 8`.
+2. Set `COMPANION_PORT=8788` (or another free port), `COMPANION_KEY=<the key>` and `COMPANION_MARK=<the word>`.
+3. In Docker, also set `COMPANION_HOST=0.0.0.0`, and publish the port on this computer only: `127.0.0.1:8788:8788`.
+4. Run `docker compose up -d`. The log then has the line `Companion API started`.
+5. In the app, add a model with the format Anthropic, the address `http://127.0.0.1:8788`, the key, and any model name.
+6. In the app, put the random word at the start of the persona. She reads nothing else of that persona.
+
+The port has no encryption. From another device, use a VPN such as Tailscale, or a gateway with HTTPS.
+
+She answers only what you write. A request that the app makes by itself, for example to sort its memory or to shorten a long talk, gets the status 422. If an answer does not come, send the line again.
 
 ## Run her on a server with the code
 

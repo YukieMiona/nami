@@ -52,6 +52,7 @@ from .group_moves import GroupMoveMiddleware, move_on_refusal, restore_groups
 from .handlers import (
     AppContext,
     CommandCatchupMiddleware,
+    companion,
     drain_background,
     router,
     sweep_channel_pins,
@@ -843,6 +844,7 @@ async def _poll_then_shut_down(
     *,
     stop: asyncio.Event,
     control_runner: Any,
+    companion_server: Any,
     tasks: list[asyncio.Task],
     llm: LLMClient,
     store: Store,
@@ -873,6 +875,7 @@ async def _poll_then_shut_down(
             task.cancel()
         # First: a request of the control app must not reach the settings after the store closes.
         await control_api.stop(control_runner)
+        await companion.stop(companion_server)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1081,6 +1084,8 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
         # If the start fails after this line, the stack closes the server. After `pop_all()` the
         # `finally` of the polling closes it.
         stack.push_async_callback(control_api.stop, control_runner)
+        companion_server = await companion.start(ctx, bot)
+        stack.push_async_callback(companion.stop, companion_server)
         await set_app_menu_button(bot, ctx)
         maintenance_task = _spawn(_maintenance_loop(store, stop, settings.log_dir))
         # Measures loop stalls; it exits on its own within a second of stop.
@@ -1142,7 +1147,15 @@ async def main(env_file_problems: Iterable[str] = ()) -> int:
     if proactive_task is not None:
         tasks.append(proactive_task)
     await _poll_then_shut_down(
-        dispatcher, bot, ctx, stop=stop, control_runner=control_runner, tasks=tasks, llm=llm, store=store
+        dispatcher,
+        bot,
+        ctx,
+        stop=stop,
+        control_runner=control_runner,
+        companion_server=companion_server,
+        tasks=tasks,
+        llm=llm,
+        store=store,
     )
     return 0
 

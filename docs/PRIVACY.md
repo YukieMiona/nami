@@ -33,6 +33,7 @@ This page tells which data goes where. It is for the owner, who runs the bot, an
 | Posts on X (`TWEET_TEXT_ENABLED`) | X; with `TWEET_TEXT_FALLBACK_ENABLED` also api.fxtwitter.com | X gets the address of the post. api.fxtwitter.com gets the ID of the post when X gives nothing, only a link, a text that ends with "…", or a post that quotes another post. To find a quoted post, the bot asks t.co (the link service of X) where the last link of the post leads. |
 | Videos (`WATCH_LINKS_ENABLED`) | Bilibili, then the AI model and the speech service | a request for the video, then its pictures and its sound |
 | The control app (`PANEL_URL`) | the company of your tunnel | what the app shows: her chats, memories and settings, and the names of the members with her impressions of them |
+| Another app (`COMPANION_PORT`) | the app that has your key, and a gateway between them if you use one | her answers to what you write there. The app also sends her its own persona, memory and history: she reads only your last words. |
 | Error reports (`ERROR_ISSUES_REPO`) | your repository on GitHub | the kind of each error, and the bug reports that she writes in her own words |
 | Her body in Minecraft (`WORLD_BODY_SOCKET` with `WORLD_ENABLED`) | the Minecraft server that you choose | the IP address of your computer, her player name, and what she does there. No chat text. |
 | Checks by Jev (`JEV_API_KEY`) | TypeSafe | see the next section |

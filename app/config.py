@@ -866,6 +866,12 @@ class Settings:
     panel_port: int = 0
     # The address that the server listens on. In a container, 0.0.0.0 lets a tunnel container reach it.
     panel_host: str = "127.0.0.1"
+    # The companion API (app/handlers/companion.py): an owner talks to her in another app. 0: off.
+    companion_port: int = 0
+    companion_host: str = "127.0.0.1"
+    companion_key: str = dataclasses.field(default="", repr=False)
+    companion_mark: str = dataclasses.field(default="", repr=False)
+    companion_owner_id: int = 0
     # The public HTTPS address of the control app (a tunnel or a reverse proxy leads to PANEL_PORT).
     panel_url: str = ""
     # In an owner's private chat she is closer and more at ease (2026-11-10).
@@ -1311,6 +1317,11 @@ class Settings:
             hobby_per_day=_int("HOBBY_PER_DAY", 3, min_val=1, max_val=6),
             panel_port=_int("PANEL_PORT", 0, min_val=0, max_val=65535),
             panel_host=_str("PANEL_HOST", "127.0.0.1"),
+            companion_port=_int("COMPANION_PORT", 0, min_val=0, max_val=65535),
+            companion_host=_str("COMPANION_HOST", "127.0.0.1"),
+            companion_key=_str("COMPANION_KEY", ""),
+            companion_mark=_str("COMPANION_MARK", ""),
+            companion_owner_id=_int("COMPANION_OWNER_ID", 0),
             panel_url=_str("PANEL_URL").rstrip("/"),
             owner_closeness=_bool("OWNER_CLOSENESS", False),
             cocoa_enabled=_bool("COCOA_ENABLED", False),

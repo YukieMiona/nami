@@ -371,6 +371,7 @@ async def cost_alert(
     spent: float,
     budget: float,
     blocked: bool,
+    tell_chat: bool = True,
 ) -> None:
     """超预算提醒：给每个 owner 私聊一条；真拦下时在群里留一句。
 
@@ -397,7 +398,7 @@ async def cost_alert(
                 await bot.send_message(owner_id, text)
             except TELEGRAM_ERRORS as exc:  # Notification failure does not interrupt reply workflow.
                 log.info("Cost alert to owner not sent owner=%s: %s", owner_id, exc)
-    if notify_group:
+    if notify_group and tell_chat:
         text = settings.cost_alert_group_text or i18n_t("cost_alert_group", locale=chat_settings.effective_locale(ctx.store, chat_id))
         try:
             await bot.send_message(chat_id, text, link_preview_options=owner_preview(settings.cost_alert_group_text or ""))
@@ -434,6 +435,7 @@ async def gate_batch(
     direct: bool,
     requeue: Requeue,
     good_night: bool = False,
+    tell_chat: bool = True,
 ) -> Gate:
     """The `gate` stage: cooldown, hourly limits, rate windows, daily cost and silence; the bubble limit.
 
@@ -460,6 +462,7 @@ async def gate_batch(
 
     `good_night`: a batch that is not direct and has a good night to the group. It has the cooldown of a
     direct batch and waits for it, the hourly limit does not stop it, and a full window leaves it 1 bubble.
+    `tell_chat` False: the cost alert goes to the owners only, and the chat gets no line about it.
     """
     settings = ctx.settings
     invited = direct or good_night
@@ -559,6 +562,7 @@ async def gate_batch(
                 spent=day.total,
                 budget=settings.cost_budget_daily,
                 blocked=blocked,
+                tell_chat=tell_chat,
             )
             if blocked:
                 note_decision(Decision("gate", "drop", "daily_cost", "gate: daily cost", {
