@@ -18864,6 +18864,15 @@ def _check_echo_voice_inline_and_forwards() -> None:
     test_a_forward_without_its_words_stays_in_its_place()
 
 
+def _check_activity_links_and_companion() -> None:
+    test_s921_a_reply_links_the_page_of_her_activity()
+    test_companion_answers_a_chat_turn()
+    test_companion_has_no_group_text_and_no_tool()
+    test_companion_refuses_what_is_no_chat_turn()
+    test_companion_answers_one_time()
+    test_companion_start_needs_its_settings()
+
+
 def main() -> int:
     _check_reply_properties()
     print("=== Domain Test Suite: Handlers and Interaction (test_suite_handlers.py) ===")
@@ -19050,12 +19059,7 @@ def main() -> int:
     test_s725_her_reply_rows_go_through_one_writer()
     test_s735_a_runtime_error_is_not_a_telegram_error()
     test_s731_the_feelings_page_reads_as_the_app()
-    test_s921_a_reply_links_the_page_of_her_activity()
-    test_companion_answers_a_chat_turn()
-    test_companion_has_no_group_text_and_no_tool()
-    test_companion_refuses_what_is_no_chat_turn()
-    test_companion_answers_one_time()
-    test_companion_start_needs_its_settings()
+    _check_activity_links_and_companion()
     test_s930_the_debug_log_of_the_start_has_the_date_and_zone()
     test_s930_a_turn_logs_its_input_and_prompt_text()
     test_s930_the_reply_logs_its_context_and_guards()
