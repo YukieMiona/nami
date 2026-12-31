@@ -458,7 +458,8 @@ def test_s8_the_readiness_middleware() -> None:
 
     async def counted_polls():
         now = [100.0]
-        batches = iter([[object(), object()], [], [object()], [], []])
+        given = [[object(), object()], [], [object()], [], []]
+        batches = iter(given)
         lines: list[str] = []
         handler = logging.Handler()
         handler.emit = lambda record: lines.append(f"{record.levelname} {record.getMessage()}")
@@ -472,7 +473,7 @@ def test_s8_the_readiness_middleware() -> None:
         old_level = logger.level
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
-        seen = []
+        seen, kept = [], []
         try:
             with (
                 contextlib.redirect_stdout(io.StringIO()),
@@ -481,15 +482,16 @@ def test_s8_the_readiness_middleware() -> None:
                 for step in (0, 1800, 1800, 3599, 1):
                     now[0] += step
                     await bot(GetMe())
-                    await bot(GetUpdates())
+                    kept.append(await bot(GetUpdates()))
                     seen.append(list(lines))
-            return seen
+            return seen, all(a is b for a, b in zip(kept, given, strict=True))
         finally:
             logger.removeHandler(handler)
             logger.setLevel(old_level)
             await bot.session.close()
 
-    seen = asyncio.run(counted_polls())
+    seen, all_kept = asyncio.run(counted_polls())
+    check("s8_each_counted_poll_keeps_its_updates", all_kept)
     first = "INFO Telegram polled polls=3 updates=3 seconds=3600"
     check("s8_no_poll_count_before_one_hour", seen[1] == [], seen[1])
     check("s8_poll_count_after_one_hour", seen[2] == [first], seen[2])
