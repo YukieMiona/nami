@@ -15532,7 +15532,7 @@ def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
         got = await _room_ask(client, _room_body("hello there"))
         check("companion_blank_bubble_takes_no_place", "alpha" in got[1] and "bravo" in got[1], got)
 
-    _room(slot, llm=replykit.FakeLLM("alpha " * 33 + "a|||" + "bravo " * 33 + "b|||:\u3000:"), reply_segments_max=5, reply_segments_hard_max=2)
+    _room(slot, llm=replykit.FakeLLM("alpha " * 33 + "a|||" + "bravo " * 33 + "b|||:\u200b:"), reply_segments_max=5, reply_segments_hard_max=2)
 
     async def left_out(client, ctx, bot, llm):
         with patch.object(companion, "log_event") as lines:
