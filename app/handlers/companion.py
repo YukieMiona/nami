@@ -15,7 +15,8 @@ state, so she is one person in both places. What differs here:
 - no text of a group goes into the prompt (`read_context(groups=False)`), and no name of a group;
 - she gets no tool (`compose_reply(own_tools=False)`), and the tools of the request are not used;
 - no sticker, no reaction and no voice message;
-- nothing goes to Telegram. The rows have the message ID 0, so nothing quotes them there.
+- nothing of the talk goes to Telegram, also no follow-up line. The rows have the message ID 0, so nothing quotes them there.
+  Only the cost alert for the owners (`COST_BUDGET_DAILY`) goes there, as for each reply.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections import OrderedDict
@@ -37,6 +39,8 @@ from typing import TYPE_CHECKING, Any
 
 from .. import chat_settings, notes
 from ..events import log_event, raised_at
+from ..follow_up import FOLLOW_UP_KEY
+from ..her_state import attach_link
 from ..i18n import locale_from_text, set_context_locale
 from ..llm import error_text
 from ..llm_types import LLMError
@@ -64,6 +68,8 @@ MARK_WITHIN = 1000
 TURN_TAG = "<companion_device_context>"
 #: The engine of the app can add messages of its own after the words of the person. Each text of them starts with this.
 REMINDER = "<system-reminder>"
+#: A block of data that the app or its engine writes, such as `<system-reminder>`. A person can write "<3".
+DATA_TAG = re.compile(r"</?[a-z]+(?:[-_][a-z]+)+[ >]")
 #: Her row and the row of a member hold this many characters.
 MAX_WORDS = 2000
 #: A request that comes again gets the answer of the first one for this time.
@@ -132,7 +138,10 @@ def person_words(body: Any, mark: str) -> str:
     if len(texts) < 2 or not any(text.lstrip().startswith(TURN_TAG) for text in texts[1:]):
         return ""
     words = texts[0].strip()
-    return "" if words.startswith("<") else words[:MAX_WORDS]
+    if DATA_TAG.match(words):
+        return ""
+    # Half of a cut emoji (a lone surrogate) cannot be stored.
+    return words[:MAX_WORDS].encode("utf-8", "replace").decode()
 
 
 def owner_of(settings: Any) -> int:
@@ -191,9 +200,10 @@ class Companion:
         set_context_locale(chat_settings.effective_locale(store, owner, locale_from_text(words, None)))
         async with state.busy:
             await self._gate(state)
+            topic = state.topic_gen
             profile = await store.run(store.profiles.get, owner, owner)
             name = str((profile or {}).get("name") or "") or "Owner"
-            row_id = await store.run(self._row, name, words)
+            row_id = await store.run(self._row, profile, name, words)
             message = _message(owner, name, words)
             turn = PendingTurn(message, row_id, True, None, "", words, words, at=time.time())
             shown: set[int] = set()
@@ -213,7 +223,11 @@ class Companion:
                 bubbles = [text for text in composed.segments if text.strip()][: ctx.settings.reply_segments_hard_max]
                 if not bubbles:
                     raise Busy("empty_answer")
-                await store.run(self._book, bubbles)
+                if state.topic_gen != topic:
+                    raise Busy("new_topic")
+                if composed.page is not None:
+                    bubbles = attach_link(bubbles, composed.page.url, composed.page.index)
+                await store.run(self._book, row_id, bubbles)
                 apply_quiet(state, owner, composed)
                 told = close_notes_told(ctx, owner, composed, bubbles)
             except ChoseSilence as silence:
@@ -234,30 +248,37 @@ class Companion:
 
     async def _gate(self, state: Any) -> None:
         for _ in range(COOLDOWN_TRIES):
-            gate = await gates.gate_batch(self.ctx, self.bot, self.owner, state, [], direct=True, requeue=lambda turns, delay: None)
+            gate = await gates.gate_batch(self.ctx, self.bot, self.owner, state, [], direct=True, requeue=lambda turns, delay: None, tell_chat=False)
             if gate.allowed:
                 return
-            if gate.skipped_for != "cooldown":
+            if gate.rule != "cooldown":
                 break
             await asyncio.sleep(gates.requeue_delay(state, self.ctx.settings, cooldown=True))
-        raise Busy(gate.skipped_for)
+        raise Busy(gate.rule)
 
-    def _row(self, name: str, words: str) -> int:
+    def _row(self, profile: dict[str, Any] | None, name: str, words: str) -> int:
         """Store the line of the person. After a failed answer the same line comes again: it has its row already."""
         messages = self.ctx.store.messages
         last = messages.recent(self.owner, 1)
         if last and int(last[0]["user_id"]) == self.owner and not int(last[0].get("message_id") or 0) and last[0]["text"] == words:
             return int(last[0]["id"])
-        return messages.record(self.owner, self.owner, name, words)
+        # The app gives no name: without a profile none is made, and a known username stays.
+        username = str((profile or {}).get("username") or "")
+        return messages.record(self.owner, self.owner, name, words, username=username, profile=profile is not None)
 
-    def _book(self, bubbles: list[str]) -> None:
-        with self.ctx.store.transaction():
+    def _book(self, row_id: int, bubbles: list[str]) -> None:
+        """Store her bubbles, and mark the line of the person as followed up: a second thought would go to Telegram."""
+        store = self.ctx.store
+        with store.transaction():
+            at = next((int(row["ts"]) for row in store.messages.recent(self.owner, 40) if int(row["id"]) == row_id), 0)
+            if at:
+                store.plans.put(FOLLOW_UP_KEY, str(self.owner), payload=str(at))
             for text in bubbles:
                 self.ctx.store.messages.add_her(self.owner, self.ctx.bot_id, self.ctx.bot_name, text)
 
 
 def _event(name: str, **data: Any) -> bytes:
-    return f"event: {name}\ndata: {json.dumps({'type': name, **data}, ensure_ascii=False)}\n\n".encode()
+    return f"event: {name}\ndata: {json.dumps({'type': name, **data}, ensure_ascii=False)}\n\n".encode("utf-8", "replace")
 
 
 def build_app(companion: Companion, key: str, mark: str) -> Any:
@@ -272,7 +293,7 @@ def build_app(companion: Companion, key: str, mark: str) -> Any:
             return refuse(401, "authentication_error", "invalid key")
         try:
             body = await request.json()
-        except (ValueError, RecursionError):
+        except (ValueError, LookupError, RecursionError):
             return refuse(400, "invalid_request_error", "the body is not JSON")
         words = person_words(body, mark)
         if not words:

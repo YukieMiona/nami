@@ -254,9 +254,10 @@ class Profiles(TableGroup):
 
         return self._UID_MENTION_RE.sub(_repl, text)
 
-    def active(self, chat_id: int, limit: int) -> list[dict]:
-        """The members who write most, for the roster of the reply prompt. A /forgetme member stays in it."""
-        return self._most_active(chat_id, limit)
+    def active(self, chat_id: int, limit: int, *, other_chats: bool = True) -> list[dict]:
+        """The members who write most, for the roster of the reply prompt. A /forgetme member stays in it.
+        With `other_chats` False an empty impression stays empty: nothing comes from another chat."""
+        return self._most_active(chat_id, limit, other_chats=other_chats)
 
     def ranked(self, chat_id: int, limit: int) -> list[dict]:
         """The members who write most, for a list that people read. A /forgetme member is not in it."""
@@ -276,7 +277,7 @@ class Profiles(TableGroup):
         shown = [dict(row) for row in rows if str(row["note"]).strip() and not (forgotten and names_in_text(str(row["note"]), forgotten))]
         return shown[:limit]
 
-    def _most_active(self, chat_id: int, limit: int, *, rule: str = "") -> list[dict]:
+    def _most_active(self, chat_id: int, limit: int, *, rule: str = "", other_chats: bool = True) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT user_id, name, username, msg_count, note, hidden_note, affinity FROM profiles"
@@ -291,7 +292,7 @@ class Profiles(TableGroup):
             if (not raw_name or raw_name == f"用户{uid}") and uid in env_map:
                 item["name"] = env_map[uid]
             # Cross-group identity federation: backfill profile when user has default affinity in target chat.
-            if uid and (not (item.get("note") or "").strip() or item.get("affinity") == 50):
+            if other_chats and uid and (not (item.get("note") or "").strip() or item.get("affinity") == 50):
                 fed = self.federated(chat_id, uid)
                 if fed:
                     if not (item.get("note") or "").strip() and fed.get("note"):

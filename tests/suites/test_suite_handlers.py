@@ -15233,7 +15233,7 @@ def _room(run, *, llm=None, **changes):
         store.close()
 
 
-async def _room_ask(app, body, key=_ROOM_KEY):
+async def _room_ask(app, body, key=_ROOM_KEY, **headers):
     """The status, the text of the answer and the names of the events. The request goes to the handler with no socket."""
     from unittest.mock import AsyncMock, Mock
 
@@ -15244,7 +15244,7 @@ async def _room_ask(app, body, key=_ROOM_KEY):
     payload.feed_data(json.dumps(body).encode())
     payload.feed_eof()
     writer = Mock(write=AsyncMock(), write_headers=AsyncMock(), write_eof=AsyncMock(), drain=AsyncMock())
-    request = make_mocked_request("POST", "/v1/messages", headers={"x-api-key": key}, payload=payload, app=app, writer=writer)
+    request = make_mocked_request("POST", "/v1/messages", headers={"x-api-key": key, **headers}, payload=payload, app=app, writer=writer)
     answer = await app._handle(request)
     raw = b"".join(call.args[0] for call in writer.write.await_args_list).decode()
     events = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: ")]
@@ -15294,12 +15294,18 @@ def test_companion_has_no_group_text_and_no_tool() -> None:
         store.messages._add(_ROOM_GROUP, 222, "GROUPMEMBER", "GROUPLINE of a member", message_id=2)
         store.memories.add(_ROOM_GROUP, "GROUPMEMORY about picnic")
         store.memories.add(_ROOM_OWNER, "OWNMEMORY about picnic")
+        # Her impression of the owner in the group names a member. The private chat has a profile with no impression.
+        store.profiles.touch(_ROOM_GROUP, _ROOM_OWNER, "Mio", "")
+        store.profiles.set_note(_ROOM_GROUP, _ROOM_OWNER, "GROUPNOTE argues with GROUPMEMBER")
+        store.profiles.touch(_ROOM_OWNER, _ROOM_OWNER, "Mio", "mio_handle")
         await _room_ask(client, _room_body("tell me about the picnic, your room, a reminder and the group"))
         prompt = json.dumps(llm.prompts, ensure_ascii=False, default=str)
-        for word in ("GROUPTITLE", "GROUPLINE", "GROUPMEMBER", "GROUPMEMORY"):
+        for word in ("GROUPTITLE", "GROUPLINE", "GROUPMEMBER", "GROUPMEMORY", "GROUPNOTE"):
             check(f"companion_prompt_without_{word.lower()}", bool(llm.prompts) and word not in prompt, prompt[:300])
         check("companion_prompt_with_her_own_memory", "OWNMEMORY" in prompt, "")
         check("companion_offers_no_tool", llm.offered == [], llm.offered)
+        profile = store.profiles.get(_ROOM_OWNER, _ROOM_OWNER)
+        check("companion_keeps_the_username", profile["username"] == "mio_handle", profile)
 
     _room(run)
 
@@ -15336,6 +15342,8 @@ def test_companion_refuses_what_is_no_chat_turn() -> None:
             got = await _room_ask(client, _room_body(), key)
             check(f"companion_refuses_{name}", got[0] == 401, got)
         check("companion_stores_nothing", _room_rows(ctx) == [], _room_rows(ctx))
+        got = await _room_ask(client, _room_body(), **{"Content-Type": "application/json; charset=nope"})
+        check("companion_refuses_an_unknown_charset", got[0] == 400, got)
         check("companion_asks_no_model", llm.prompts == [], len(llm.prompts))
 
     _room(run)
@@ -15381,6 +15389,92 @@ def test_companion_answers_one_time() -> None:
         check("companion_one_row_after_an_error", [r[1] for r in _room_rows(ctx)] == ["hi", "one line"], _room_rows(ctx))
 
     _room(again, llm=Broken("one line"))
+
+
+def test_companion_answers_odd_words() -> None:
+    """Words that start with "<" are words. Half of an emoji in the words or in the model name loses no answer."""
+    print("\n--- The companion API: odd words ---")
+
+    async def run(client, ctx, bot, llm):
+        for name, body in (("a_heart", _room_body("<3 miss you")), ("half_an_emoji", _room_body("ok \ud83d")),
+                           ("half_an_emoji_as_model", _room_body("fine", model="\ud83d"))):
+            got = await _room_ask(client, body)
+            check(f"companion_answers_{name}", got[0] == 200 and got[2][-1] == "message_stop" and bool(got[1]), got)
+        check("companion_makes_no_profile_without_a_name", ctx.store.profiles.get(_ROOM_OWNER, _ROOM_OWNER) is None, "")
+
+    _room(run)
+
+
+def test_companion_keeps_the_pace_and_the_topic() -> None:
+    """A line in the cooldown waits for its answer. An answer of the topic before `/new` is not stored or given."""
+    print("\n--- The companion API: the cooldown and a new topic ---")
+    from app.handlers.topic import reset_topic
+    from tests.doubles import replykit as kit
+
+    async def soon(client, ctx, bot, llm):
+        ctx.state(_ROOM_OWNER).pacing.note_reply(direct=True)
+        got = await _room_ask(client, _room_body("and one more"))
+        check("companion_waits_for_the_cooldown", got[1] == "one line\n\nsecond line", got)
+
+    _room(soon, direct_cooldown=0.6)
+
+    class Resets(kit.FakeLLM):
+        async def chat(self, messages, **kwargs):
+            reset_topic(self.ctx, _ROOM_OWNER)
+            return await super().chat(messages, **kwargs)
+
+        stream = chat
+
+    async def new_topic(client, ctx, bot, llm):
+        llm.ctx = ctx
+        got = await _room_ask(client, _room_body("about the exam"))
+        check("companion_drops_an_answer_of_the_old_topic", got[2][-1] == "error" and not got[1], got)
+        check("companion_stores_no_answer_of_the_old_topic", [r[1] for r in _room_rows(ctx)] == ["about the exam"], _room_rows(ctx))
+
+    _room(new_topic, llm=Resets("old answer"))
+
+
+def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
+    """No follow-up for a line that the app answered. Over the daily budget only the owner alert goes out."""
+    print("\n--- The companion API: what goes to Telegram ---")
+    from unittest.mock import patch
+
+    from app import cost
+    from app.follow_up import FollowUpWorker
+    from app.handlers import companion, gates
+    from app.handlers.compose import ReplyPage
+
+    async def follow_up(client, ctx, bot, llm):
+        await _room_ask(client, _room_body("hello there"))
+        worker = SimpleNamespace(ctx=ctx, store=ctx.store, _log=core_log)
+        human, her = FollowUpWorker._exchange_times(worker, _ROOM_OWNER)
+        check("companion_line_has_no_follow_up", human > 0 and her > 0 and FollowUpWorker._followed_turn(worker, _ROOM_OWNER) == human,
+              (human, her))
+
+    core_log = logging.getLogger("tgbot")
+    _room(follow_up)
+
+    async def over(client, ctx, bot, llm):
+        with patch.object(gates, "day_spend", lambda *a, **k: cost.DaySpend(5.0, 0.0)):
+            got = await _room_ask(client, _room_body("hello there"))
+        check("companion_over_the_budget_no_answer", got[2][-1] == "error" and not llm.prompts, got)
+        check("companion_over_the_budget_one_alert", len(bot.sends) == 1, bot.sends)
+
+    _room(over, cost_budget_daily=1.0, cost_gate="on", cost_alert_enabled=True)
+
+    async def page(client, ctx, bot, llm):
+        real = companion.compose_reply
+
+        async def with_page(*args, **kwargs):
+            composed = await real(*args, **kwargs)
+            composed.page = ReplyPage("a1", "https://www.example.org/n/1", 0)
+            return composed
+
+        with patch.object(companion, "compose_reply", with_page):
+            got = await _room_ask(client, _room_body("what did you read"))
+        check("companion_gives_the_page_of_her_activity", got[1] == "one line\nhttps://www.example.org/n/1\n\nsecond line", got)
+
+    _room(page)
 
 
 def test_companion_start_needs_its_settings() -> None:
@@ -18870,6 +18964,9 @@ def _check_activity_links_and_companion() -> None:
     test_companion_has_no_group_text_and_no_tool()
     test_companion_refuses_what_is_no_chat_turn()
     test_companion_answers_one_time()
+    test_companion_answers_odd_words()
+    test_companion_keeps_the_pace_and_the_topic()
+    test_companion_sends_no_line_of_the_talk_to_telegram()
     test_companion_start_needs_its_settings()
 
 

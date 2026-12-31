@@ -1085,7 +1085,8 @@ async def read_context(
     The result has no price hint and no celebrations (`celebrations` is empty): `_finish_context`
     adds them. A part that is not available (the embedding, her notes, her activities, her cup,
     the absence, the mood tint, her other chats) gives its own WARN or INFO line, and the context
-    goes on without it. With `groups` False nothing of her other chats is read.
+    goes on without it. With `groups` False nothing of her other chats is read, also
+    no impression of a member.
     """
     settings = ctx.settings
     store = ctx.store
@@ -1112,7 +1113,7 @@ async def read_context(
         chat_title = mask_muted(message.chat.title or display_name(message), muted)
         roster = [
             person
-            for person in store.profiles.active(chat_id, 12)
+            for person in store.profiles.active(chat_id, 12, other_chats=groups)
             if not mentions_muted((person.get("name") or "") + "\n" + (person.get("note") or ""), muted)
         ]
         roster = trim_roster(roster, settings.roster_chars)
