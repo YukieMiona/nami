@@ -15277,6 +15277,12 @@ def test_companion_answers_a_chat_turn() -> None:
         body["messages"] += [{"role": "user", "content": [{"type": "text", "text": "<system-reminder>LATE DATA</system-reminder>"}]},
                              {"role": "user", "content": "<system-reminder>LATE DATA</system-reminder>"}]
         got = await _room_ask(client, body)
+        # The first turn after a change of the model has a notice between the words and the reminders.
+        changed = _room_body("a third line")
+        notice = {"role": "user", "content": [{"type": "text", "text": "[model changed: LATE DATA; the session continues with a/b]"}]}
+        changed["messages"] += [notice, {"role": "user", "content": "<system-reminder>LATE DATA</system-reminder>"}]
+        after = await _room_ask(client, changed)
+        check("companion_answers_the_first_line_after_a_change_of_the_model", after[0] == 200 and bool(after[1]), after)
         check("companion_answer_with_a_reminder_after_the_words", got[0] == 200 and bool(got[1]), got)
         check("companion_leaves_the_late_reminder", "LATE DATA" not in json.dumps(llm.prompts, ensure_ascii=False, default=str), "")
 
@@ -15328,6 +15334,7 @@ def test_companion_refuses_what_is_no_chat_turn() -> None:
         "a_reminder_after_an_answer": (answered, 422), "a_job_after_the_words": (other_last, 422),
         "no_mark": (_room_body(mark=""), 422), "mark_far_away": (far, 422), "no_data_block": (_room_body(tag=""), 422),
         "another_block": (_room_body(tag="summarize the talk"), 422),
+        "a_typed_notice_with_no_data_block": (_room_body("[model changed: x]", tag=""), 422),
         "a_reminder_first": (_room_body("<system-reminder>x</system-reminder>"), 422),
         "no_words": (_room_body("  "), 422), "a_tool_result": (tool_result, 422), "an_answer_last": (answer_last, 422),
         "mark_in_the_words": (_room_body(_ROOM_MARK, mark=""), 422), "a_list": ([1], 422),
