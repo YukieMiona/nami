@@ -44,6 +44,7 @@ from ..her_state import attach_link
 from ..i18n import locale_from_text, set_context_locale
 from ..llm import error_text
 from ..llm_types import LLMError
+from ..reply_parse import fit_bubbles
 from ..trace import in_turn
 from . import gates, record
 from .bg import spawn_memory
@@ -220,13 +221,15 @@ class Companion:
                     said=lambda: [words], read=known, topic_texts=(words,), shown=shown, own_tools=False,
                 )
                 HEALTH.note_success(time.time())
-                bubbles = [text for text in composed.segments if text.strip()][: ctx.settings.reply_segments_hard_max]
-                if not bubbles:
+                fitted = fit_bubbles(list(composed.segments), [], ctx.settings.reply_segments_hard_max,
+                                     link_index=composed.page.index if composed.page is not None else -1)
+                bubbles = fitted.texts
+                if not any(text.strip() for text in bubbles):
                     raise Busy("empty_answer")
                 if state.topic_gen != topic:
                     raise Busy("new_topic")
                 if composed.page is not None:
-                    bubbles = attach_link(bubbles, composed.page.url, composed.page.index)
+                    bubbles = attach_link(bubbles, composed.page.url, fitted.link_index)
                 await store.run(self._book, row_id, bubbles)
                 apply_quiet(state, owner, composed)
                 told = close_notes_told(ctx, owner, composed, bubbles)
@@ -247,11 +250,11 @@ class Companion:
         return bubbles
 
     async def _gate(self, state: Any) -> None:
-        for _ in range(COOLDOWN_TRIES):
+        for tries_left in reversed(range(COOLDOWN_TRIES + 1)):
             gate = await gates.gate_batch(self.ctx, self.bot, self.owner, state, [], direct=True, requeue=lambda turns, delay: None, tell_chat=False)
             if gate.allowed:
                 return
-            if gate.rule != "cooldown":
+            if gate.rule != "cooldown" or not tries_left:
                 break
             await asyncio.sleep(gates.requeue_delay(state, self.ctx.settings, cooldown=True))
         raise Busy(gate.rule)
@@ -260,11 +263,13 @@ class Companion:
         """Store the line of the person. After a failed answer the same line comes again: it has its row already."""
         messages = self.ctx.store.messages
         last = messages.recent(self.owner, 1)
-        if last and int(last[0]["user_id"]) == self.owner and not int(last[0].get("message_id") or 0) and last[0]["text"] == words:
+        hidden = bool(last) and messages.context_reset_boundary(self.owner).hides(last[0])
+        if last and not hidden and int(last[0]["user_id"]) == self.owner and not int(last[0].get("message_id") or 0) and last[0]["text"] == words:
             return int(last[0]["id"])
-        # The app gives no name: without a profile none is made, and a known username stays.
+        # The app gives no name: without a known name no profile is touched, and a known username stays.
+        known = bool(str((profile or {}).get("name") or ""))
         username = str((profile or {}).get("username") or "")
-        return messages.record(self.owner, self.owner, name, words, username=username, profile=profile is not None)
+        return messages.record(self.owner, self.owner, name, words, username=username, profile=known)
 
     def _book(self, row_id: int, bubbles: list[str]) -> None:
         """Store her bubbles, and mark the line of the person as followed up: a second thought would go to Telegram."""

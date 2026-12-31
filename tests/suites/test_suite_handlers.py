@@ -15401,6 +15401,11 @@ def test_companion_answers_odd_words() -> None:
             got = await _room_ask(client, body)
             check(f"companion_answers_{name}", got[0] == 200 and got[2][-1] == "message_stop" and bool(got[1]), got)
         check("companion_makes_no_profile_without_a_name", ctx.store.profiles.get(_ROOM_OWNER, _ROOM_OWNER) is None, "")
+        # A feeling makes a profile with no name. It gets no made-up name.
+        ctx.store.profiles.bump_affinity(_ROOM_OWNER, _ROOM_OWNER, 2)
+        await _room_ask(client, _room_body("and again"))
+        profile = ctx.store.profiles.get(_ROOM_OWNER, _ROOM_OWNER)
+        check("companion_gives_a_profile_no_made_up_name", profile is not None and not profile["name"], profile)
 
     _room(run)
 
@@ -15408,6 +15413,9 @@ def test_companion_answers_odd_words() -> None:
 def test_companion_keeps_the_pace_and_the_topic() -> None:
     """A line in the cooldown waits for its answer. An answer of the topic before `/new` is not stored or given."""
     print("\n--- The companion API: the cooldown and a new topic ---")
+    from unittest.mock import patch
+
+    from app.handlers import companion
     from app.handlers.topic import reset_topic
     from tests.doubles import replykit as kit
 
@@ -15430,8 +15438,22 @@ def test_companion_keeps_the_pace_and_the_topic() -> None:
         got = await _room_ask(client, _room_body("about the exam"))
         check("companion_drops_an_answer_of_the_old_topic", got[2][-1] == "error" and not got[1], got)
         check("companion_stores_no_answer_of_the_old_topic", [r[1] for r in _room_rows(ctx)] == ["about the exam"], _room_rows(ctx))
+        # The same words again belong to the new topic: the hidden row does not count for them.
+        Resets.chat = Resets.stream = kit.FakeLLM.chat
+        body = _room_body("about the exam")
+        body["messages"].insert(0, {"role": "user", "content": "x"})
+        await _room_ask(client, body)
+        check("companion_same_words_in_the_new_topic", [r[1] for r in _room_rows(ctx)].count("about the exam") == 2, _room_rows(ctx))
 
     _room(new_topic, llm=Resets("old answer"))
+
+    async def last_try(client, ctx, bot, llm):
+        ctx.state(_ROOM_OWNER).pacing.note_reply(direct=True)
+        with patch.object(companion, "COOLDOWN_TRIES", 1):
+            got = await _room_ask(client, _room_body("and one more"))
+        check("companion_checks_after_the_last_wait", got[1] == "one line\n\nsecond line", got)
+
+    _room(last_try, direct_cooldown=0.4)
 
 
 def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
@@ -15443,6 +15465,7 @@ def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
     from app.follow_up import FollowUpWorker
     from app.handlers import companion, gates
     from app.handlers.compose import ReplyPage
+    from tests.doubles import replykit
 
     async def follow_up(client, ctx, bot, llm):
         await _room_ask(client, _room_body("hello there"))
@@ -15475,6 +15498,21 @@ def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
         check("companion_gives_the_page_of_her_activity", got[1] == "one line\nhttps://www.example.org/n/1\n\nsecond line", got)
 
     _room(page)
+
+    async def cut(client, ctx, bot, llm):
+        real = companion.compose_reply
+
+        async def with_page(*args, **kwargs):
+            composed = await real(*args, **kwargs)
+            composed.page = ReplyPage("a1", "https://www.example.org/n/1", len(composed.segments) - 1)
+            return composed
+
+        with patch.object(companion, "compose_reply", with_page):
+            got = await _room_ask(client, _room_body("what did you read"))
+        check("companion_keeps_the_page_past_the_bubble_limit",
+              got[1].count("https://www.example.org/n/1") == 1 and len(got[1].split("\n\n")) <= 2, got)
+
+    _room(cut, llm=replykit.FakeLLM("one|||two|||three|||four"), reply_segments_max=5, reply_segments_hard_max=2)
 
 
 def test_companion_start_needs_its_settings() -> None:
