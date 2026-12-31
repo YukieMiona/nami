@@ -5827,7 +5827,7 @@ def _error_job_install(home):
     import json
     import sqlite3
 
-    uid = int(os.getenv("SUDO_UID", "0")) or 65534
+    uid = int(os.environ["SUDO_UID"])
     home.chmod(0o755)
     ops, data = home / "ops", home / "data"
     ops.mkdir(mode=0o700)
@@ -6013,18 +6013,18 @@ def test_s35_data_reader_rights() -> None:
     if sys.platform != "linux":
         print("s35: mixed ownership unavailable: requires Linux")
         return
-    root = os.getuid() == 0
-    if not root:
-        if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
-            print("s35: mixed ownership unavailable: sudo is restricted to GitHub-hosted runners")
-            return
-        if not shutil.which("sudo") or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
-            print("s35: mixed ownership unavailable: non-interactive sudo is not available")
-            return
-    with tempfile.TemporaryDirectory(dir="/tmp" if root else None) as tmp:
+    # As root, the offline guard stays in the child. It refuses the synthetic .env outside the sandbox of the runner, and in
+    # the sandbox `s35_data_reader_and_host` fails. sudo starts the child with a clean environment.
+    if os.getuid() == 0 or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        print("s35: mixed ownership unavailable: it runs through sudo on GitHub-hosted runners only")
+        return
+    if not shutil.which("sudo") or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
+        print("s35: mixed ownership unavailable: non-interactive sudo is not available")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
         Path(tmp).chmod(0o711)
-        cmd = [sys.executable, "-B", __file__, "--error-job", tmp]
-        result = subprocess.run(cmd if root else ["sudo", "-n", *cmd], capture_output=True, text=True, timeout=60)
+        cmd = ["sudo", "-n", sys.executable, "-B", __file__, "--error-job", tmp]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         failures = [line for line in result.stdout.splitlines() if "[FAIL]" in line]
         check("s35_error_job_install", result.returncode == 0, " ".join(failures) + "\n" + result.stderr)
 
