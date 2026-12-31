@@ -38,6 +38,17 @@ All SQLite access goes through `Store` (`app/db/`). `ops/import_layers.py` gives
   - A check that guards a write sits after the last `await` before that write.
   - A call to Telegram before the model call has a time limit, or runs beside the pause.
 
+### The companion API
+
+- **Starts at:** `app/handlers/companion.py`: an HTTP server on `COMPANION_PORT` that speaks the Anthropic Messages format. An app uses her as a model. The answer comes from `compose_reply`, with `read_context(groups=False)` and `own_tools=False`.
+- **A user causes it:** the owner writes in the app.
+- **Suites:** `handlers` (`test_companion_*`).
+- **Pitfalls:**
+  - Do not take one sign as proof of a chat turn. The test button of the app has tools, a notice of the app has the persona, and a summary of a long talk has both. `person_words` needs the mark, the last message and the data block of a turn.
+  - The last message is not always the person: the engine of the app can add a reminder after it (`turn_messages`).
+  - A gateway that changes the format can join the text blocks of a message. The words of the person then cannot be told from the data of the app: use a Messages route on both sides.
+  - The app shows one bubble for each part between blank lines.
+
 ## area/chat — messages and access
 
 - **Starts at:** `app/messages.py` (who sent what), `app/access.py` (`chat_allowed`, the cooldown), the routers in `app/handlers/`. A group that becomes a supergroup: `app/group_moves.py`. A group that an owner adds her to: `app/handlers/joins.py`.

@@ -13461,7 +13461,7 @@ def test_s474_the_quiet_time_ends() -> None:
     state = core.ChatState()
     far = time.time() + 12000.0
     state.quiet_until[_S474_RUDE] = far
-    core._apply_quiet(state, -100497, SimpleNamespace(quiet=(_S474_RUDE, 30, "rude"), answered=frozenset({_S474_RUDE})))
+    core.apply_quiet(state, -100497, SimpleNamespace(quiet=(_S474_RUDE, 30, "rude"), answered=frozenset({_S474_RUDE})))
     check("s474_running_quiet_kept_by_own_quote", state.quiet_until.get(_S474_RUDE) == far, repr(state.quiet_until))
 
     # A start removes a time that ended.
@@ -13677,7 +13677,7 @@ def test_s559_the_cli_gives_one_reply_through_the_reply_path() -> None:
                                                                          owner_ids=()))
             before = set(bg._bg_tasks)
             with trace.turn("reply") as turn_id:
-                core._close_notes_told(ctx, -100140, SimpleNamespace(notes_shown=[told]),
+                core.close_notes_told(ctx, -100140, SimpleNamespace(notes_shown=[told]),
                                        ["对了 周六的音乐节门票我已经买好了"])
             # Only the task of this call: other tests leave tasks of event loops that are closed.
             await asyncio.gather(*(set(bg._bg_tasks) - before))
@@ -15191,6 +15191,216 @@ def test_preview_sources_at_delivery() -> None:
             out = _voice_answers().one(content="[[link:a1]]", hobby_enabled=True, store=store, **changes)
             check(f"preview_voice_{name}", [option(s.kwargs) for s in out.bot.sends] == [on]
                   and not any("link_preview_options" in s.kwargs for s in out.bot.voices), out.bot.sends)
+
+
+_ROOM_KEY, _ROOM_MARK, _ROOM_OWNER, _ROOM_GROUP = "k" * 40, "room-mark-0123456789", 111, -100777
+
+
+def _room_body(words="hello", *, mark=_ROOM_MARK, tag="<companion_device_context>{}</companion_device_context>", **fields):
+    """A chat turn as the app sends it: a text of its engine, the persona, reminders, the talk, and the words with a data block."""
+    content = [{"type": "text", "text": words}] + ([{"type": "text", "text": tag}] if tag else [])
+    return {"model": "nami", "stream": True, "max_tokens": 100, "system": [{"type": "text", "text": f"Engine text. {mark} APP PERSONA"}],
+            "tools": [{"name": "bash", "input_schema": {}}],
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "<system-reminder>APP DATA</system-reminder>"}]},
+                         {"role": "user", "content": content}], **fields}
+
+
+def _room(run, *, llm=None, **changes):
+    """Run `run(app, ctx, bot, llm)` with the companion API of one owner. (Synthetic IDs and text.)"""
+    from unittest.mock import AsyncMock
+
+    from app.handlers import companion, core
+    from tests.doubles import replykit as kit
+
+    settings = kit.settings(**{
+        "owner_ids": frozenset({_ROOM_OWNER}), "allowed_chat_ids": frozenset({_ROOM_GROUP}), "direct_cooldown": 0.0,
+        "tools_enabled": True, "diary_enabled": True, "reminders_enabled": True, "cocoa_enabled": True, "report_bug_enabled": True,
+        "room_enabled": True, "self_across_chats": True, "sticker_enabled": True, **changes,
+    })
+    llm, store = llm or kit.FakeLLM("one line|||second line"), Store(":memory:")
+    ctx = core.AppContext(store=store, llm=llm, memory=AsyncMock(), settings=settings, bot_id=kit.BOT_ID, bot_name="Nami",
+                          bot_username="NamiBot")
+    bot = kit.FakeBot()
+
+    async def go():
+        app = companion.build_app(companion.Companion(ctx, bot, _ROOM_OWNER), _ROOM_KEY, _ROOM_MARK)
+        app.freeze()
+        return await run(app, ctx, bot, llm)
+
+    try:
+        return asyncio.run(go())
+    finally:
+        store.close()
+
+
+async def _room_ask(app, body, key=_ROOM_KEY):
+    """The status, the text of the answer and the names of the events. The request goes to the handler with no socket."""
+    from unittest.mock import AsyncMock, Mock
+
+    from aiohttp import StreamReader
+    from aiohttp.test_utils import make_mocked_request
+
+    payload = StreamReader(Mock(_reading_paused=False), 2 ** 20, loop=asyncio.get_running_loop())
+    payload.feed_data(json.dumps(body).encode())
+    payload.feed_eof()
+    writer = Mock(write=AsyncMock(), write_headers=AsyncMock(), write_eof=AsyncMock(), drain=AsyncMock())
+    request = make_mocked_request("POST", "/v1/messages", headers={"x-api-key": key}, payload=payload, app=app, writer=writer)
+    answer = await app._handle(request)
+    raw = b"".join(call.args[0] for call in writer.write.await_args_list).decode()
+    events = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: ")]
+    return answer.status, "".join(e["delta"]["text"] for e in events if e["type"] == "content_block_delta"), [e["type"] for e in events]
+
+
+def _room_rows(ctx):
+    return [(r["user_id"], r["text"], r["message_id"]) for r in ctx.store.messages.recent(_ROOM_OWNER, 50)]
+
+
+def test_companion_answers_a_chat_turn() -> None:
+    """The owner talks to her in another app: one history with the private chat, and nothing goes to Telegram."""
+    print("\n--- The companion API: a chat turn ---")
+    from tests.doubles import replykit as kit
+
+    async def run(client, ctx, bot, llm):
+        ctx.store.messages._add(_ROOM_OWNER, _ROOM_OWNER, "Mio", "an earlier telegram line", message_id=5)
+        got = await _room_ask(client, _room_body("hello there"))
+        check("companion_answer", got[:2] == (200, "one line\n\nsecond line"), got)
+        check("companion_events", (got[2][0], got[2][-1]) == ("message_start", "message_stop"), got[2])
+        check("companion_rows", _room_rows(ctx)[1:] == [
+            (_ROOM_OWNER, "hello there", 0), (kit.BOT_ID, "one line", 0), (kit.BOT_ID, "second line", 0)], _room_rows(ctx))
+        prompt = json.dumps(llm.prompts, ensure_ascii=False, default=str)
+        check("companion_has_the_history", "an earlier telegram line" in prompt and "hello there" in prompt, prompt[-400:])
+        check("companion_leaves_the_data_of_the_app",
+              not any(word in prompt for word in ("APP PERSONA", "APP DATA", "companion_device", _ROOM_MARK)), "")
+        check("companion_sends_nothing_to_telegram", not bot.sends, bot.sends)
+        # The engine can add a reminder after the words, as a list of blocks or as a string.
+        body = _room_body("a second line")
+        body["messages"] += [{"role": "user", "content": [{"type": "text", "text": "<system-reminder>LATE DATA</system-reminder>"}]},
+                             {"role": "user", "content": "<system-reminder>LATE DATA</system-reminder>"}]
+        got = await _room_ask(client, body)
+        check("companion_answer_with_a_reminder_after_the_words", got[0] == 200 and bool(got[1]), got)
+        check("companion_leaves_the_late_reminder", "LATE DATA" not in json.dumps(llm.prompts, ensure_ascii=False, default=str), "")
+
+    _room(run)
+
+
+def test_companion_has_no_group_text_and_no_tool() -> None:
+    """No text and no name of a group is in the prompt, with each switch on that brings one; no tool is offered."""
+    print("\n--- The companion API: no group, no tool ---")
+
+    async def run(client, ctx, bot, llm):
+        store = ctx.store
+        store.group_titles.remember(_ROOM_GROUP, "GROUPTITLE")
+        store.messages._add(_ROOM_GROUP, _ROOM_OWNER, "Mio", "GROUPLINE of the owner", message_id=1)
+        store.messages._add(_ROOM_GROUP, 222, "GROUPMEMBER", "GROUPLINE of a member", message_id=2)
+        store.memories.add(_ROOM_GROUP, "GROUPMEMORY about picnic")
+        store.memories.add(_ROOM_OWNER, "OWNMEMORY about picnic")
+        await _room_ask(client, _room_body("tell me about the picnic, your room, a reminder and the group"))
+        prompt = json.dumps(llm.prompts, ensure_ascii=False, default=str)
+        for word in ("GROUPTITLE", "GROUPLINE", "GROUPMEMBER", "GROUPMEMORY"):
+            check(f"companion_prompt_without_{word.lower()}", bool(llm.prompts) and word not in prompt, prompt[:300])
+        check("companion_prompt_with_her_own_memory", "OWNMEMORY" in prompt, "")
+        check("companion_offers_no_tool", llm.offered == [], llm.offered)
+
+    _room(run)
+
+
+def test_companion_refuses_what_is_no_chat_turn() -> None:
+    """A request that the app writes by itself is not stored and starts no model call. Neither does a wrong key."""
+    print("\n--- The companion API: what it refuses ---")
+    tool_result = _room_body()
+    tool_result["messages"][-1]["content"] = [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]
+    answer_last = _room_body()
+    answer_last["messages"].append({"role": "assistant", "content": [{"type": "text", "text": "x"}]})
+    far = _room_body()
+    far["system"] = "x" * 3000 + _ROOM_MARK
+    reminder = {"role": "user", "content": [{"type": "text", "text": "<system-reminder>x</system-reminder>"}]}
+    answered = _room_body()
+    answered["messages"] += [{"role": "assistant", "content": [{"type": "text", "text": "x"}]}, reminder]
+    other_last = _room_body()
+    other_last["messages"] += [{"role": "user", "content": [{"type": "text", "text": "summarize the talk"}]}, reminder]
+    cases = {
+        "a_reminder_after_an_answer": (answered, 422), "a_job_after_the_words": (other_last, 422),
+        "no_mark": (_room_body(mark=""), 422), "mark_far_away": (far, 422), "no_data_block": (_room_body(tag=""), 422),
+        "another_block": (_room_body(tag="summarize the talk"), 422),
+        "a_reminder_first": (_room_body("<system-reminder>x</system-reminder>"), 422),
+        "no_words": (_room_body("  "), 422), "a_tool_result": (tool_result, 422), "an_answer_last": (answer_last, 422),
+        "mark_in_the_words": (_room_body(_ROOM_MARK, mark=""), 422), "a_list": ([1], 422),
+        "no_messages": ({"system": _ROOM_MARK}, 422), "no_stream": (_room_body(stream=False), 400),
+    }
+
+    async def run(client, ctx, bot, llm):
+        for name, (body, status) in cases.items():
+            got = await _room_ask(client, body)
+            check(f"companion_refuses_{name}", got[0] == status, got)
+        for name, key in (("wrong_key", "x" * 40), ("no_key", ""), ("a_part_of_the_key", _ROOM_KEY[:-1])):
+            got = await _room_ask(client, _room_body(), key)
+            check(f"companion_refuses_{name}", got[0] == 401, got)
+        check("companion_stores_nothing", _room_rows(ctx) == [], _room_rows(ctx))
+        check("companion_asks_no_model", llm.prompts == [], len(llm.prompts))
+
+    _room(run)
+
+
+def test_companion_answers_one_time() -> None:
+    """The app sends a turn again after a lost connection: one row and one model call. A failed call can be tried again."""
+    print("\n--- The companion API: the same turn again ---")
+    from app.llm_types import LLMError
+    from tests.doubles import replykit as kit
+
+    class Slow(kit.FakeLLM):
+        async def chat(self, messages, **kwargs):
+            await asyncio.sleep(0.05)
+            return await super().chat(messages, **kwargs)
+
+        stream = chat
+
+    async def twice(client, ctx, bot, llm):
+        both = await asyncio.gather(_room_ask(client, _room_body("hi")), _room_ask(client, _room_body("hi")))
+        later = await _room_ask(client, _room_body("hi"))
+        check("companion_the_same_answer", {got[1] for got in (*both, later)} == {"one line"}, (both, later))
+        check("companion_one_call", len(llm.prompts) == 1 and len(_room_rows(ctx)) == 2, (len(llm.prompts), _room_rows(ctx)))
+
+    _room(twice, llm=Slow("one line"))
+
+    class Broken(kit.FakeLLM):
+        broken = True
+
+        async def chat(self, messages, **kwargs):
+            if self.broken:
+                raise LLMError("SECRETBODY")
+            return await super().chat(messages, **kwargs)
+
+        stream = chat
+
+    async def again(client, ctx, bot, llm):
+        first = await _room_ask(client, _room_body("hi"))
+        check("companion_error_is_told", first[2][-1] == "error" and not first[1], first)
+        llm.broken = False
+        second = await _room_ask(client, _room_body("hi"))
+        check("companion_try_again", second[1] == "one line", second)
+        check("companion_one_row_after_an_error", [r[1] for r in _room_rows(ctx)] == ["hi", "one line"], _room_rows(ctx))
+
+    _room(again, llm=Broken("one line"))
+
+
+def test_companion_start_needs_its_settings() -> None:
+    """Off by default. A short key, a short mark or an unknown owner starts no server."""
+    print("\n--- The companion API: the start ---")
+    from app.handlers import companion
+    from tests.doubles import replykit as kit
+
+    good = {"companion_port": 1, "companion_key": _ROOM_KEY, "companion_mark": _ROOM_MARK, "owner_ids": frozenset({111})}
+    for name, changes in (("off", {"companion_port": 0}), ("short_key", {"companion_key": "k" * 31}),
+                          ("short_mark", {"companion_mark": "m" * 11}), ("no_owner", {"owner_ids": frozenset()}),
+                          ("two_owners", {"owner_ids": frozenset({111, 222})}), ("a_member_as_owner", {"companion_owner_id": 333})):
+        ctx = SimpleNamespace(settings=kit.settings(**{**good, **changes}))
+        check(f"companion_does_not_start_{name}", asyncio.run(companion.start(ctx, None)) is None, "")
+    two = kit.settings(owner_ids=frozenset({111, 222}), companion_owner_id=222)
+    check("companion_the_chosen_owner", companion.owner_of(two) == 222, companion.owner_of(two))
+    for name, owners, chosen in (("no_owner", (), 0), ("two_owners", (111, 222), 0), ("a_member_as_owner", (111,), 333)):
+        got = companion.owner_of(kit.settings(owner_ids=frozenset(owners), companion_owner_id=chosen))
+        check(f"companion_owner_not_known_{name}", got == 0, got)
+    check("companion_off_by_default", Settings.load().companion_port == 0, "")
 
 
 def test_s921_a_reply_links_the_page_of_her_activity() -> None:
@@ -18841,6 +19051,11 @@ def main() -> int:
     test_s735_a_runtime_error_is_not_a_telegram_error()
     test_s731_the_feelings_page_reads_as_the_app()
     test_s921_a_reply_links_the_page_of_her_activity()
+    test_companion_answers_a_chat_turn()
+    test_companion_has_no_group_text_and_no_tool()
+    test_companion_refuses_what_is_no_chat_turn()
+    test_companion_answers_one_time()
+    test_companion_start_needs_its_settings()
     test_s930_the_debug_log_of_the_start_has_the_date_and_zone()
     test_s930_a_turn_logs_its_input_and_prompt_text()
     test_s930_the_reply_logs_its_context_and_guards()

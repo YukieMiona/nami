@@ -33,6 +33,7 @@
 | X 上的帖子（`TWEET_TEXT_ENABLED`） | X；启用 `TWEET_TEXT_FALLBACK_ENABLED` 时还有 api.fxtwitter.com | X 收到帖子的地址。如果 X 没有给出内容、只给出链接、给出的文字以「…」结尾，或者帖子引用了另一条帖子，api.fxtwitter.com 会收到帖子的编号。为了确认帖子有没有引用，机器人会向 t.co（X 的短链接服务）查询帖子最后一个链接的去向。 |
 | 视频（`WATCH_LINKS_ENABLED`） | Bilibili，然后是 AI 模型和语音服务 | 读取视频的请求，然后是视频的画面和声音 |
 | 控制面板应用（`PANEL_URL`） | 你的隧道服务商 | 应用显示的内容：她的聊天、记忆和设置，以及成员的名字和她对他们的印象 |
+| 别的应用（`COMPANION_PORT`） | 拿到你的密钥的应用；如果中间有网关，还有这个网关 | 她对你在那里写的话的回答。应用也会把它自己的人设、记忆和记录发给她，她只读你最后写的话。 |
 | 错误报告（`ERROR_ISSUES_REPO`） | 你在 GitHub 上的仓库 | 每类错误，以及她用自己的话写的缺陷报告 |
 | 她在 Minecraft 里的身体（启用 `WORLD_ENABLED` 并填写 `WORLD_BODY_SOCKET` 后） | 你选的 Minecraft 服务器 | 你电脑的 IP 地址、她的玩家名、她在里面做的事。没有聊天内容。 |
 | Jev 的检查（`JEV_API_KEY`） | TypeSafe | 见下一节 |

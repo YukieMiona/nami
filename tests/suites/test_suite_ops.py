@@ -502,13 +502,18 @@ def test_s8_the_shutdown_block_of_main() -> None:
         drain = AsyncMock()
         llm = SimpleNamespace(aclose=AsyncMock())
         bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
-        # The server of the control app is closed first, before the store.
+        # The servers of the control app and of the companion API are closed first, before the store.
         order: list[str] = []
         store = SimpleNamespace(checkpoint=unittest.mock.Mock(), close=unittest.mock.Mock(side_effect=lambda: order.append("store")))
         control_runner = object()
 
         async def control_stop(runner):
             order.append("control_api" if runner is control_runner else "other runner")
+
+        companion_server = object()
+
+        async def companion_stop(started):
+            order.append("companion" if started is companion_server else "other server")
 
         dispatcher = SimpleNamespace(start_polling=AsyncMock(side_effect=error))
         old_level = logging.getLogger().level
@@ -520,6 +525,7 @@ def test_s8_the_shutdown_block_of_main() -> None:
             with (
                 contextlib.redirect_stdout(output), print_patch,
                 unittest.mock.patch.object(app_main, "control_api", SimpleNamespace(stop=control_stop)),
+                unittest.mock.patch.object(app_main, "companion", SimpleNamespace(stop=companion_stop)),
                 unittest.mock.patch.object(app_main, "_bg_tasks", {workers[4]}),
                 unittest.mock.patch.object(app_main, "drain_background", drain),
                 unittest.mock.patch.object(app_main, "close_jev_client", AsyncMock()),
@@ -527,7 +533,7 @@ def test_s8_the_shutdown_block_of_main() -> None:
                 try:
                     await app_main._poll_then_shut_down(
                         dispatcher, bot, SimpleNamespace(), stop=stop, control_runner=control_runner,
-                        tasks=workers[:4], llm=llm, store=store,
+                        companion_server=companion_server, tasks=workers[:4], llm=llm, store=store,
                     )
                 except (RuntimeError, asyncio.CancelledError) as exc:
                     propagated = exc is error
@@ -535,7 +541,7 @@ def test_s8_the_shutdown_block_of_main() -> None:
                        and drain.await_count == 1 and llm.aclose.await_count == 1
                        and bot.session.close.await_count == 1
                        and store.checkpoint.call_count == 1 and store.close.call_count == 1
-                       and order == ["control_api", "store"])
+                       and order == ["control_api", "companion", "store"])
             return output.getvalue(), output.flushed, cleaned, propagated
         finally:
             logging.getLogger().setLevel(old_level)

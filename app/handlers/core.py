@@ -1153,10 +1153,10 @@ class ReplyRun:
         """A reply went out: her [[quiet]] choice and the quotes of the answer apply now.
         `texts` has the bubbles that Telegram accepted (`sending.send_reply`); a reaction alone has none."""
         if self.composed is not None:
-            _apply_quiet(self.state, self.chat_id, self.composed)
+            apply_quiet(self.state, self.chat_id, self.composed)
             if self.batch.good_night:
                 gates.note_good_night(self.ctx, self.chat_id, min(t.at for t in self.turns if t.good_night))
-            self.notes_told.update(_close_notes_told(self.ctx, self.chat_id, self.composed, texts))
+            self.notes_told.update(close_notes_told(self.ctx, self.chat_id, self.composed, texts))
         # A link that she was still watching gets an open note when its
         # watch ends, so she can speak about it later. Nothing delivered: no note.
         if self.link_running:
@@ -1665,7 +1665,7 @@ async def _flush(ctx: AppContext, bot: Bot, chat_id: int) -> None:
 def _count_note_passes(run: ReplyRun) -> None:
     """The end of a reply turn: each note of hers that the prompt showed and the delivered answer did not
     tell counts one pass (`notes.shown`). The count comes after the delivery, so the answer of the last pass
-    can still close the note as said (`_close_notes_told`). Also after a failed or stopped model call: the
+    can still close the note as said (`close_notes_told`). Also after a failed or stopped model call: the
     prompt showed the note."""
     for note_id in sorted(run.notes_shown - run.notes_told):
         with contextlib.suppress(sqlite3.Error, OSError):
@@ -2299,7 +2299,7 @@ def _withhold(chat_id: int, user_id: int, left: float, *, direct: bool) -> None:
         trace("reply", "Line skipped", chat=chat_id, user=user_id, reason="chose_quiet", left=int(left))
 
 
-def _close_notes_told(ctx: AppContext, chat_id: int, composed: Any, texts: Sequence[str]) -> list[int]:
+def close_notes_told(ctx: AppContext, chat_id: int, composed: Any, texts: Sequence[str]) -> list[int]:
     """After a delivered answer: close each note of hers that the prompt showed and that the answer
     tells (`near_text.repeats_topic`, the test of her own messages). Without this the note stays open
     with one pass, and her next own message can tell the same thing again.
@@ -2341,7 +2341,7 @@ async def _close_same_topic(ctx: AppContext, chat_id: int, told: list[int]) -> N
         log.error("Note topic close stopped chat=%s error=%s", chat_id, type(exc).__name__)
 
 
-def _apply_quiet(state: ChatState, chat_id: int, composed: Any) -> None:
+def apply_quiet(state: ChatState, chat_id: int, composed: Any) -> None:
     """After a delivered answer: end the quiet time toward each member whose line she answered, then
     start the one that she chose in this answer. A quote in the same answer does not end the time that it starts.
     A pending line of the member that she is now quiet toward is dropped (`_withhold`)."""
