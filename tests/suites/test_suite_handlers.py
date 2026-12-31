@@ -15524,7 +15524,7 @@ def test_companion_sends_no_line_of_the_talk_to_telegram() -> None:
 
     async def nothing(client, ctx, bot, llm):
         got = await _room_ask(client, _room_body("hello there"))
-        check("companion_refuses_an_answer_that_nobody_sees", got[0] != 200 and "\u200b" not in [r[1] for r in _room_rows(ctx)], (got, _room_rows(ctx)))
+        check("companion_refuses_an_answer_that_nobody_sees", got[1] == "" and "error" in got[2] and "\u200b" not in [r[1] for r in _room_rows(ctx)], (got, _room_rows(ctx)))
 
     _room(nothing, llm=replykit.FakeLLM("\u200b"))
 
