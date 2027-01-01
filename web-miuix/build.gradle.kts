@@ -28,12 +28,12 @@ kotlin {
             implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
             implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
             implementation("org.jetbrains.compose.ui:ui:1.13.0")
-            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
+            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc07")
             // The icons of miuix since 0.9.5-rc03: MiuixIcons.Symbol (miuix-icons was removed).
-            implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-rc06")
-            implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.5-rc06")
+            implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-rc07")
+            implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.5-rc07")
             // The glass layers. It brings miuix-blur and miuix-material; miuix-ui brings miuix-squircle.
-            implementation("top.yukonga.miuix.kmp:miuix-glass:0.9.5-rc06")
+            implementation("top.yukonga.miuix.kmp:miuix-glass:0.9.5-rc07")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
         }
     }
